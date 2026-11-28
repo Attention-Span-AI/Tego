@@ -1329,7 +1329,10 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	if err := guideInstall(ctx, a.install, f); err != nil {
+	stop := g.swim()
+	err = guideInstall(ctx, a.install, f)
+	stop()
+	if err != nil {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -1349,6 +1352,40 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 		return false
 	}
 	return true
+}
+
+// swim draws the Mac installer's fish (scripts/install.sh) on one line while a step that prints nothing runs, until
+// stop, which clears the line. Such a step says nothing of its progress, so the share shown is an estimate from the
+// time taken that slows as it nears 99%: half of what is left by 90 seconds. Nothing else may print until stop.
+func (g *walk) swim() (stop func()) {
+	if !g.tty {
+		return func() {}
+	}
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		tick := time.NewTicker(150 * time.Millisecond)
+		defer tick.Stop()
+		start, pos, dir, width := time.Now(), 0, 1, 34
+		for {
+			fish := "><(((º>"
+			if dir < 0 {
+				fish = "<º)))><"
+			}
+			s := int(time.Since(start).Seconds())
+			fmt.Fprintf(g.out, "\r       %*s%s%*s %s%d%%%s\033[K", pos, "", fish, width-pos, "", g.dim, 99*s/(s+90), g.offEsc)
+			if pos += dir; pos >= width || pos <= 0 {
+				dir = -dir
+			}
+			select {
+			case <-done:
+				fmt.Fprint(g.out, "\r\033[K")
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() { close(done); <-finished }
 }
 
 // agentEnvRel is where a saved sign-in lives, under home: one VAR='value' line per variable, mode 0600.

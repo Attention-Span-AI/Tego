@@ -195,24 +195,60 @@ BEGIN { print compare(left, right) }'
 		echo "  Then run this installer again: ${install_line}"
 		exit "$code"
 	}
-	# quietly CMD...: runs CMD with its output in the log. On a terminal a fish swims while it runs. On failure it
-	# shows the log's last lines and where the whole log is.
-	quietly() {
-		"$@" >>"$log" 2>&1 &
-		pid=$!
-		if [ "$tty" = 1 ]; then
+	# start_swim: on a terminal a fish swims until stop_swim, with the time taken, or while the VM is being set up the
+	# estimated share of the whole setup done (swim_now says which). Anything printed while it swims calls stop_swim
+	# first, or the fish draws over it.
+	start_swim() {
+		[ "$tty" = 1 ] && [ -z "$swim_pid" ] || return 0
+		(
+			trap - EXIT INT TERM
 			start=$(date +%s) pos=0 dir=1 width=34
-			while kill -0 "$pid" 2>/dev/null; do
+			while :; do
 				if [ "$dir" = 1 ]; then fish='><(((º>'; else fish='<º)))><'; fi
-				t=$(($(date +%s) - start))
-				printf '\r       %*s%s%*s %s%d:%02d%s' "$pos" '' "$fish" $((width - pos)) '' "$dim" $((t / 60)) $((t % 60)) "$off"
+				now=$(date +%s)
+				phase="" a=$start b=0
+				[ ! -f "$swim_now" ] || read -r phase a b <"$swim_now" || :
+				case "$phase" in
+					# Downloading the guest binaries, a bytes in all (0 while not yet known): the first 30%, measured.
+					bytes)
+						pct=0
+						if [ "$a" -gt 0 ]; then
+							have=0
+							for f in "$workdir"/tego_*_linux_* "$workdir"/tego-control_*_linux_*; do
+								[ ! -f "$f" ] || have=$((have + $(wc -c <"$f")))
+							done
+							pct=$((have * 30 / a))
+							[ "$pct" -le 30 ] || pct=30
+						fi
+						;;
+					# A step that says nothing of its progress (Lima making or starting the VM, Homebrew), started at a
+					# after b% was done: an estimate from the time taken that slows as it nears 99%, half of what is
+					# left by 90 seconds.
+					*)
+						t=$((now - a))
+						pct=$((b + (99 - b) * t / (t + 90)))
+						;;
+				esac
+				shown="${pct}%"
+				printf '\r       %*s%s%*s %s%s%s\033[K' "$pos" '' "$fish" $((width - pos)) '' "$dim" "$shown" "$off"
 				pos=$((pos + dir))
 				if [ "$pos" -ge "$width" ] || [ "$pos" -le 0 ]; then dir=$((0 - dir)); fi
 				sleep 0.15
 			done
-			printf '\r\033[K'
+		) &
+		swim_pid=$!
+	}
+	# quietly CMD...: runs CMD with its output in the log while the fish swims. On failure it shows the log's last
+	# lines and where the whole log is.
+	quietly() {
+		"$@" >>"$log" 2>&1 &
+		pid=$!
+		start_swim # a fish already swimming keeps swimming
+		if wait "$pid"; then
+			stop_swim
+			return 0
 		fi
-		if wait "$pid"; then return 0; fi
+		stop_swim
 		echo ""
 		tail -n 5 "$log" | sed 's/^/      /'
 		note "The full log is in $log"
@@ -283,6 +319,15 @@ BEGIN { print compare(left, right) }'
 		# Cosign authenticated the whole checksums file. gh attests assets instead:
 		# authenticate the guest binaries and their entries before carrying this file's digest.
 		if [ "$verify" = gh ]; then
+			# Their sizes (the last Content-Length, after the redirects) are what the fish measures its first 30% by.
+			total=0
+			[ -z "$swim_pid" ] || for guest_asset in "tego_${version_no_v}_linux_${arch}" "tego-control_${version_no_v}_linux_${arch}"; do
+				size=$(curl -sIL --proto '=https,file' --proto-redir '=https' --connect-timeout 10 --max-time 20 \
+					"${base_url}/${tag}/${guest_asset}" 2>/dev/null |
+					tr -d '\r' | awk 'tolower($1)=="content-length:" {n=$2} END {print n+0}') || size=0
+				total=$((total + size))
+			done
+			echo "bytes $total" >"$swim_now"
 			for guest_asset in "tego_${version_no_v}_linux_${arch}" "tego-control_${version_no_v}_linux_${arch}"; do
 				guest_path="${workdir}/${guest_asset}"
 				download "${base_url}/${tag}/${guest_asset}" "$guest_path" "the guest Linux binary"
@@ -309,8 +354,16 @@ BEGIN { print compare(left, right) }'
 			todo "Tego's VM isn't set up yet. It takes about 2 minutes, only the first time."
 			ask "Set it up now?" && rc=0 || rc=$?
 			[ "$rc" = 0 ] || stop 0
+			# The downloads and their checks come first and can take minutes on a slow network: one fish swims through
+			# them and the VM's setup, showing the share done.
+			echo "bytes 0" >"$swim_now"
+			start_swim
 			prepare_release
 			verify_guest_install
+			# The first 30% went to the guest binaries when there were any to measure.
+			read -r _ total _ <"$swim_now"
+			if [ "$total" -gt 0 ]; then base=30; else base=0; fi
+			echo "vm $(date +%s) $base" >"$swim_now"
 			quietly limactl start --tty=false --name="$vm" --mount-none --param="tego_version=$tag" \
 				--param="installer_sha256=$installer_sha256" --param="checksums_sha256=$checksums_sha256" \
 				--param="release_base=$base_url" "$archive_path" || {
@@ -327,6 +380,7 @@ BEGIN { print compare(left, right) }'
 				fi
 				exit 8
 			}
+			rm -f "$swim_now" # a later step's fish starts its own estimate
 			done_ "Tego's VM is ready"
 			;;
 	esac
@@ -766,7 +820,17 @@ main() {
 	# die prints one line to stderr and exits with a code a caller can branch on: 2 missing dependency, 3
 	# unsupported platform, 4 unsupported architecture, 5 no such release, 6 download failed, 7 checksum
 	# mismatch, 8 local install step failed, 9 the release's signature or provenance did not verify.
+	# stop_swim ends the Mac installer's fish (start_swim) and clears its line; with no fish it does nothing.
+	swim_pid=""
+	stop_swim() {
+		[ -n "$swim_pid" ] || return 0
+		kill "$swim_pid" 2>/dev/null || :
+		wait "$swim_pid" 2>/dev/null || :
+		swim_pid=""
+		printf '\r\033[K'
+	}
 	die() {
+		stop_swim
 		echo "${prog}: $1" >&2
 		exit "$2"
 	}
@@ -822,11 +886,13 @@ main() {
 
 	# ---- version ---------------------------------------------------------------------------------------------
 	workdir=$(mktemp -d "${TMPDIR:-/tmp}/tego-install.XXXXXX") || die "could not create a temporary directory" 8
+	swim_now="${workdir}/swim.now"
 	tmp_bin=""
 	tmp_control=""
 	term_state=""
 	cleanup() {
 		cleanup_status=$?
+		stop_swim
 		[ -z "${term_state:-}" ] || restore_term
 		# Keep a failed Mac step's private diagnostic log at the path shown to the person.
 		if [ "$cleanup_status" -eq 0 ] || [ ! -s "$workdir/install.log" ]; then
@@ -971,6 +1037,7 @@ main() {
 		# verification failed, and the verifier's own words are what tell a forged release from an outdated tool or
 		# an unreachable trust root.
 		show_verifier() {
+			stop_swim
 			sed "s/^/  $1: /" "$verifier_out" >&2
 		}
 		case "$verify" in
@@ -1001,6 +1068,7 @@ main() {
 				attested "$archive_path" "$archive"
 				;;
 			none)
+				stop_swim
 				echo "${prog}: note: neither cosign nor a logged-in gh is on PATH, so only the checksum is checked. It proves the download is intact, not who published it: install cosign (how: https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login) and run this again, or set TEGO_VERIFY=sha256 to silence this." >&2
 				;;
 		esac
