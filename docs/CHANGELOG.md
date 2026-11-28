@@ -305,6 +305,11 @@ Settings and platforms:
 - The Mac installer checks the VM template and the VM's installer against the selected release before it uses them,
   installs that same version in the VM, opens the dashboard only after a tunnel that belongs to you is confirmed, and
   adds `tego` to fish's `PATH`. Pinning a version on a Mac (`TEGO_VERSION`) needs this release or a later one.
+- The Mac installer shows progress from the moment you agree to set up the VM: one line with a fish that swims while
+  it downloads and checks the release and while Lima makes the VM, and the share of the setup done. The download
+  share is measured; the VM's is an estimate from the time taken, as Lima reports none. Before, the screen stayed
+  still while the release downloaded, which took minutes on a slow network. `tego start` shows the same line while it
+  installs Claude Code or Codex.
 - Enforcing starts print a `[startup-wait]` note after about one second while kernel checks and program preparation are
   pending. Fast starts print none.
 

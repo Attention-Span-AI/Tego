@@ -683,3 +683,18 @@ func TestDashboardReadyHasFallback(t *testing.T) {
 		t.Errorf("Linux Ready: %v", got)
 	}
 }
+
+// A silent install shows one fish on one line and leaves the line clear; with no terminal it prints nothing.
+func TestSwim(t *testing.T) {
+	var out bytes.Buffer
+	stop := (&walk{out: &out, tty: true}).swim()
+	stop()
+	if s := out.String(); !strings.Contains(s, "><(((º>") || !strings.Contains(s, " 0%") || !strings.HasSuffix(s, "\r\033[K") || strings.Contains(s, "\n") {
+		t.Errorf("terminal swim drew %q", s)
+	}
+	out.Reset()
+	(&walk{out: &out}).swim()()
+	if out.Len() != 0 {
+		t.Errorf("swim without a terminal printed %q", out.String())
+	}
+}
