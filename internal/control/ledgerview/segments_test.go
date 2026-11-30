@@ -1026,12 +1026,15 @@ func TestChainKeyOfASplitRun(t *testing.T) {
 	if c := VerifyRun(context.Background(), root, chainID, anchor, r); c.State != ChainVerified {
 		t.Fatalf("%+v", c)
 	}
-	// The last sealed segment replaced by another file is another record to the key.
+	// The last sealed segment replaced by another file is another record to the key. The replacement comes after the
+	// clock has passed the segment's own writing (settleStamps): a file made within the same tick of a coarse clock can
+	// take the freed inode number and the same stamps.
 	p := filepath.Join(root, chainID, segName(1))
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
+	settleStamps(t, p)
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
