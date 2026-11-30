@@ -390,3 +390,10 @@ internal/doctor TestIntegrationProbeProcessExitDropsProgramsAndLinks # a probe p
 internal/platform/hostaddr TestIntegrationPolicyRuleTables # policy rules and routes added as root in a network namespace: a table a rule leads to is this host's, one behind a mark is named (GAPS C46, D30)
 internal/doctor TestIntegrationAPlaneProbeOfARunStopsAtTheSelectedMode # a run's plane probe stops after the mode selection takes (LSM mode where it passed) and selects what doctor's scope selects, leaving nothing behind
 internal/runtime TestIntegrationAWindowHoldsAgainstItsOwnAgent # limits.window against its own agent: a user's launcher and root's at tier landlock deny an agent's removal, rename and edit of an earlier run's ledger and chain.log, and the restart is still stopped at the window's ceiling (ADR 0165)
+
+# The run-probe cache's root tests (public issue 62): each skips off root, and on a runner without its preconditions; the job exists to run them.
+internal/doctor TestIntegrationForRunAsRoot # a run's probe keeps its answer in /run/tego and the next run reads it, as root
+internal/doctor TestIntegrationRestrictedRootRunAfterFullRoot # a root run with capabilities removed reads the answer a full-root run kept and leaves it in place
+internal/doctor TestIntegrationSecondScopeReadsMachineHalf # a second cgroup reads the machine half and probes only its own place
+internal/doctor TestIntegrationMachineCheckHalfIsReadByALaterRun # a half kept by the machine check is read by a later run
+internal/doctor TestIntegrationTamperedMachineHalfIsRefused # a half a user could have written is never read

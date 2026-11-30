@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // MaxStreams bounds the streams open at once: a browser uses a handful of connections per origin, and each stream
@@ -43,6 +45,31 @@ type Session struct {
 	done     chan struct{}
 
 	peerPort uint16
+	// reading is set once the reader runs: a failed write can then wait for what the other end sent before it left.
+	reading atomic.Bool
+}
+
+// writeFailedGrace is how long a failed write waits for the reader to end the session with what the other end said
+// before it left (its GOAWAY, or the end of its pipe), before it ends the session with the write error itself.
+var writeFailedGrace = 2 * time.Second
+
+// writeFailed ends the session for a write that failed, but where the other end has gone it gives the reader the
+// chance to say why first: an end that sends GOAWAY and closes its pipe makes the next write here fail with a broken
+// pipe while its GOAWAY is still unread, and "the other end ended the relay: the dashboard moved to port 7" is the
+// reason a person can use, not "writing to the relay pipe: broken pipe". Every other write failure stays the error
+// it was: the reader ends the session with its own error at once where the pipe is gone, and where it does not
+// (a write that failed and a read that waits) the grace runs out.
+func (s *Session) writeFailed(err error) {
+	if s.reading.Load() {
+		t := time.NewTimer(writeFailedGrace)
+		select {
+		case <-s.done:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+	s.end(fmt.Errorf("writing to the relay pipe: %w", err))
 }
 
 // Start sends this end's HELLO, reads the other end's and starts the reader. r and w are the pipe's two halves;
@@ -67,6 +94,7 @@ func Start(r io.ReadCloser, w io.WriteCloser, o Options) (*Session, error) {
 		s.closePipe()
 		return nil, err
 	}
+	s.reading.Store(true)
 	go s.read(buf)
 	return s, nil
 }
@@ -128,7 +156,7 @@ func (s *Session) Open() (*Stream, error) {
 	err := s.sendLocked(TypeOpen, st.id, nil)
 	s.wmu.Unlock()
 	if err != nil {
-		s.end(fmt.Errorf("writing to the relay pipe: %w", err))
+		s.writeFailed(err)
 		return nil, err
 	}
 	return st, nil
@@ -166,7 +194,7 @@ func (s *Session) send(t byte, id uint32, payload []byte) error {
 	err := s.sendLocked(t, id, payload)
 	s.wmu.Unlock()
 	if err != nil {
-		s.end(fmt.Errorf("writing to the relay pipe: %w", err))
+		s.writeFailed(err)
 	}
 	return err
 }

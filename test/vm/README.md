@@ -126,6 +126,17 @@ VM_ONLY=kt4 VM_KT4_TOOLS=1 VM_KT4_TIERS=bpflsm test/vm/matrix.sh debian-13   # k
 | `fedora-7.2` | 7.2 | the newest 7.2.x `kernel-core` on koji (*added 2026-10-05*): Landlock ABI 10, so the pathname unix socket rules of ABI 9 and the UDP port rules of ABI 10, which no other row's kernel has, run against a kernel that has them (`TestIntegrationUnixConnect` and `TestIntegrationUDPPorts` in `enforce/landlock`: with Landlock alone, no supervisor, an undeclared pathname socket and UDP port are refused by the kernel) |
 | `ubuntu-22.04` | 5.15 GA | `linux-image-generic`'s image in jammy-updates, archive.ubuntu.com (*added 2026-10-05*): **doctor-only**, see below |
 
+### Module BTF
+
+A kernel exposes one BTF object for vmlinux and one for each loaded module that has BTF (`/sys/kernel/btf/`), and a program
+load's relocations search all of them. The parallel load's loader threads once shared one BTF cache and crashed the
+test binary ("fatal error: concurrent map writes") only where a module's BTF was present to search; a guest with none, as
+the 6.17 default guest is, cannot show it. `TestIntegrationParallelLoadEqualsSequential` therefore logs
+"kernel BTF objects: vmlinux and N modules", and the row that proves the loader must read N above 0. `fedora-7.0`
+carries module BTF in the root suites' guests: the shared-cache crash showed there in a full root-suites run, so a module
+loaded there has BTF. A row whose log reads 0 has not run what the per-thread caches
+are for.
+
 Matrix guests request `kvm-run.sh --sudo --delegate-user`: a `user@<uid>.service` subtree with cpu, memory and
 pids delegated to the invoking uid, and the command inside its leaf. This guest fixture is independent of
 the host's cgroup ownership. Hosted runners may start jobs in root-owned service scopes without a user manager;

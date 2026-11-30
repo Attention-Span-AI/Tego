@@ -139,8 +139,16 @@ func TestIntegrationSecondScopeReadsMachineHalf(t *testing.T) {
 	if loads() != firstLoads {
 		t.Errorf("the second run loaded %d plane rigs, want none", loads()-firstLoads)
 	}
-	if second.Plane == nil || second.Plane.Source != planeSourceRunCache || second.Plane.Selected != first.Plane.Selected {
-		t.Errorf("the second run's plane %+v, want the first's answer from the cache", second.Plane)
+	// Where the first run adopted its plane answer from a pinned build (a tier-2 run leaves its build pinned for bpf.linger,
+	// so where the root suites run one after another on one machine an earlier test's run has left this one), that answer
+	// is never filed machine-wide (the pin may outlive the state it was proven in): the second run adopts it from the pin
+	// again, the same mode and still no rig. Else the first probed the plane, and the second reads that answer from the cache.
+	wantSource := planeSourceRunCache
+	if first.Plane != nil && first.Plane.Source == planeSourcePin {
+		wantSource = planeSourcePin
+	}
+	if first.Plane == nil || second.Plane == nil || second.Plane.Source != wantSource || second.Plane.Selected != first.Plane.Selected {
+		t.Errorf("the second run's plane %+v, want the first's answer (%+v) from %s", second.Plane, first.Plane, wantSource)
 	}
 	// D7's rows are the first run's, in the same order, and every cgroup row was attached by this run in this place.
 	if len(second.Programs) != len(first.Programs) {

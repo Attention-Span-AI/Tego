@@ -410,6 +410,7 @@ func diffInventories(t *testing.T, label string, seq, par inventory) {
 // links were attached in.
 func TestIntegrationParallelLoadEqualsSequential(t *testing.T) {
 	requireRealPrepare(t)
+	logKernelBTFObjects(t)
 	for _, plane := range planeChoices(t) {
 		t.Run(plane.String(), func(t *testing.T) {
 			pid := os.Getpid()
@@ -846,4 +847,28 @@ func TestIntegrationParallelLoadBenchmark(t *testing.T) {
 		float64(median(two2))/float64(median(two1)))
 	t.Logf("parload benchmark: the whole object, sequential %v, on %d threads %v ratio_all=%.2f", median(all1), threads, median(allN),
 		float64(median(allN))/float64(median(all1)))
+}
+
+// logKernelBTFObjects says how many BTF objects the kernel exposes: vmlinux and one per loaded module that has BTF. A
+// relocation searches all of them, and loader threads that shared one BTF cache wrote the kernel's decoder at once
+// only where a module's BTF was there to search (a kernel with no module BTF, or with no module loaded, cannot show
+// it), so a row that reads "modules 0" has not tried what the per-thread caches are for. The row's record
+// (test/vm/README.md, "Module BTF") names the rows that carry it; one of them must run this test.
+func logKernelBTFObjects(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir("/sys/kernel/btf")
+	if err != nil {
+		t.Logf("kernel BTF objects: unreadable (%v)", err)
+		return
+	}
+	mods := 0
+	for _, e := range entries {
+		if e.Name() != "vmlinux" {
+			mods++
+		}
+	}
+	t.Logf("kernel BTF objects: vmlinux and %d modules", mods)
+	if mods == 0 {
+		t.Log("this kernel exposes no module BTF: the shared-cache crash cannot show here")
+	}
 }

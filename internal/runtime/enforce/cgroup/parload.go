@@ -205,9 +205,16 @@ func loadParallel(ctx context.Context, ld objectLoad, newColl collectionFunc, na
 		specs[w] = ebpfbindings.CopySpec(ld.spec)
 	}
 	// Every program reads the maps just made: each load is handed the ones it names as replacements, which it clones (a
-	// descriptor each) and closes with its collection, and which no load creates, pins or opens by name. The kernel's
-	// BTF is decoded once for all of them (btf.Cache is safe for concurrent use).
-	cache := btf.NewCache()
+	// descriptor each) and closes with its collection, and which no load creates, pins or opens by name. Each thread
+	// has its own BTF cache, and so its own decode of the kernel's BTF and of its modules': a btf.Cache is safe to
+	// call from several threads, but the specs it hands out are not safe to read from several threads when they
+	// belong to different modules. A module's decoder reads the kernel's types through the kernel decoder without
+	// taking that decoder's lock, so two threads relocating against two specs of one cache (the kernel's and a
+	// module's, which every relocation searches on a kernel with BTF for modules) write the kernel decoder's maps at
+	// once and the runtime ends the process ("fatal error: concurrent map writes", seen on a hosted runner whose kernel has BTF
+	// for its modules, and in no guest). TestLoadParallelEachThreadHasItsOwnBTFCache and
+	// TestWorkerCachesAreSafeBesideEachOther.
+	caches := workerCaches(threads)
 	load := func(worker int, name string) (*ebpf.Program, error) {
 		ws := specs[worker]
 		// Only the maps this program's instructions name: a call clones one descriptor per map it is handed, and the
@@ -220,7 +227,7 @@ func loadParallel(ctx context.Context, ld objectLoad, newColl collectionFunc, na
 		}
 		one := &ebpf.CollectionSpec{Maps: own, Programs: map[string]*ebpf.ProgramSpec{name: ws.Programs[name]},
 			Types: ws.Types, ByteOrder: ws.ByteOrder}
-		coll, err := newColl(one, ebpf.CollectionOptions{MapReplacements: replace, Programs: ld.opts.Programs, Cache: cache})
+		coll, err := newColl(one, ebpf.CollectionOptions{MapReplacements: replace, Programs: ld.opts.Programs, Cache: caches[worker]})
 		if err != nil {
 			return nil, err
 		}
@@ -268,6 +275,15 @@ func loadParallel(ctx context.Context, ld objectLoad, newColl collectionFunc, na
 		progs[name] = res.progs[i]
 	}
 	return &ebpf.Collection{Programs: progs, Maps: mcoll.Maps, Variables: mcoll.Variables}, nil
+}
+
+// workerCaches are the BTF caches of a load's threads: one each, shared by no two.
+func workerCaches(threads int) []*btf.Cache {
+	caches := make([]*btf.Cache, threads)
+	for i := range caches {
+		caches[i] = btf.NewCache()
+	}
+	return caches
 }
 
 // poolResult is what runOrdered leaves: progs[i] is the program names[i] loaded, nil when it did not; err is the

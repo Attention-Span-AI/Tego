@@ -17,6 +17,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
@@ -314,7 +315,6 @@ func TestLoadParallelMapsFirstThenEveryProgramOverThoseMaps(t *testing.T) {
 	if f.maps[0].Maps["tego_a"] != spec.Maps["tego_a"] {
 		t.Error("the maps call was not handed the object's own map specs")
 	}
-	var cache any
 	for _, o := range f.opts[1:] {
 		if o.Maps.PinPath != "" {
 			t.Errorf("a program's call carries the pin directory %q: it could create or open a map by name", o.Maps.PinPath)
@@ -323,12 +323,7 @@ func TestLoadParallelMapsFirstThenEveryProgramOverThoseMaps(t *testing.T) {
 			t.Errorf("a program's call replaces %d maps, want the one or two it names", n)
 		}
 		if o.Cache == nil {
-			t.Fatal("a program's call has no shared BTF cache")
-		}
-		if cache == nil {
-			cache = o.Cache
-		} else if cache != any(o.Cache) {
-			t.Error("the programs' calls do not share one BTF cache")
+			t.Fatal("a program's call has no BTF cache")
 		}
 	}
 	if len(f.opts) != 1+len(names) {
@@ -342,6 +337,82 @@ func TestLoadParallelMapsFirstThenEveryProgramOverThoseMaps(t *testing.T) {
 			t.Errorf("%s is not the program its load returned", n)
 		}
 	}
+}
+
+// TestLoadParallelEachThreadHasItsOwnBTFCache: two loads that run at once never hold one BTF cache. A cache's specs
+// are not safe to read from two threads when one is a module's and one the kernel's (a module's decoder reads the
+// kernel's types without the kernel decoder's lock), and a relocation searches the kernel's and every module's: a
+// hosted runner ended the process with "fatal error: concurrent map writes" on the shared cache this replaced. The fake
+// holds each call until every thread has one in flight, so the calls are on distinct threads.
+func TestLoadParallelEachThreadHasItsOwnBTFCache(t *testing.T) {
+	t.Parallel()
+	const threads = 3
+	var mu sync.Mutex
+	caches := map[*btf.Cache]int{}
+	inFlight := make(chan struct{})
+	var arrived atomic.Int32
+	f := &fakeLoader{progs: map[string]*ebpf.Program{}}
+	load := func(spec *ebpf.CollectionSpec, o ebpf.CollectionOptions) (*ebpf.Collection, error) {
+		if len(spec.Programs) == 0 {
+			return f.load(spec, o)
+		}
+		mu.Lock()
+		caches[o.Cache]++
+		mu.Unlock()
+		if arrived.Add(1) == threads {
+			close(inFlight)
+		}
+		<-inFlight
+		return f.load(spec, o)
+	}
+	if _, err := loadCollection(context.Background(), objectLoad{spec: fakeSpec(fakeNames(threads)...), threads: threads, newCollection: load}); err != nil {
+		t.Fatal(err)
+	}
+	if len(caches) != threads {
+		t.Errorf("%d loads in flight at once used %d BTF caches, want one each", threads, len(caches))
+	}
+	if caches[nil] != 0 {
+		t.Error("a program's call has no BTF cache")
+	}
+}
+
+// TestWorkerCachesAreSafeBesideEachOther is the real-kernel side of the test above: every thread walks the kernel's
+// BTF and the types of the loaded modules (which refer to the kernel's) through its own cache of workerCaches, at
+// once. Under -race it fails on one shared cache; on a kernel without BTF for modules it has nothing to search and
+// passes without having shown anything, which it logs.
+func TestWorkerCachesAreSafeBesideEachOther(t *testing.T) {
+	t.Parallel()
+	caches := workerCaches(maxLoadThreads)
+	mods, err := caches[0].Modules()
+	if err != nil || len(mods) < 2 {
+		t.Logf("no module BTF to search on this machine (%d modules, %v): nothing was shown", len(mods), err)
+	}
+	var wg sync.WaitGroup
+	for _, c := range caches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			k, err := c.Kernel()
+			if err != nil {
+				return
+			}
+			targets := []*btf.Spec{k}
+			for _, m := range mods[:min(len(mods), 20)] {
+				if s, err := c.Module(m); err == nil {
+					targets = append(targets, s)
+				}
+			}
+			var typ *btf.Struct
+			for i := range 1000 {
+				_ = k.TypeByName([]string{"task_struct", "file", "inode", "path", "dentry", "sock"}[i%6], &typ)
+			}
+			for _, s := range targets[1:] {
+				for range s.All() {
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // TestLoadParallelEachThreadHasItsOwnSpec: no two loads that can run at once read one program spec.
