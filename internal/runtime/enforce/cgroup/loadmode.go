@@ -25,6 +25,9 @@ func loadModeFile(hash string) string { return "bpf-" + hash + ".load" }
 // newline. Every writer writes all of it in one write(2) at offset 0, and the file is never truncated, so two launchers
 // that write at once leave one whole record or the other, never a mixture ("serial" over "parallel4" once left
 // "serial\nl4\n" and doctor read nothing).
+// A reader is not ordered against a writer in flight: it can open the file between the create and the write and find it
+// empty, or read while a write is half copied and find the end of one record on the start of another. Either reads as
+// no mode recorded (the next read finds the record); the record the writers leave at rest is whole.
 const loadModeSize = 16
 
 // writeLoadMode records that the launcher loaded build hash with threads threads (1 is serial).

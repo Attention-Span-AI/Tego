@@ -607,13 +607,17 @@ func sampleDisturbance(before, after sampleState, edge time.Duration) string {
 	}
 }
 
-// TestOwnTimeTakesOutTheRunQueueDelay: a sample that does not block reads its own time as its wall clock less the
-// run-queue delay schedstat reports over it beyond its process's other threads' CPU time (ownTime), to the
-// nanosecond. The sample reads a schedstat stand-in whose delay the measured function moves by 100 µs after 200 µs of
-// work, and writing it must not block the thread: the stand-in is a memfd (schedStandIn) rewritten in place with
-// pwrite, where a file on disk rewritten with os.WriteFile blocked the thread in all five tries in 53 runs of 200
-// while small fsync'd writes kept the filesystem's journal committing. A try counts where the other
-// threads had under half the delay's CPU time, so the delay visibly comes out.
+// TestOwnTimeTakesOutTheRunQueueDelay: a sample that does not block reads its own time as accountedOwn says: its wall
+// clock less the run-queue delay schedstat reports over it beyond its process's other threads' CPU time (ownTime), and
+// never more than the CPU time the process was charged over it (its thread's and the others'), to the nanosecond. The
+// second bound binds where time passed that no thread was charged for (a preemption between two reads, steal, a
+// softirq): on a hosted runner a try read wall 463 µs, CPU 246 µs, others 22 µs with a delay of 100 µs, and the own
+// time is then the charged 268 µs, not the 385 µs the first rule alone leaves (TestAccountedOwnBoundsByChargedCPU holds
+// both rules apart on that very sample). The sample reads a schedstat stand-in whose delay the measured function moves by
+// 100 µs after 200 µs of work, and writing it must not block the thread: the stand-in is a memfd (schedStandIn)
+// rewritten in place with pwrite, where a file on disk rewritten with os.WriteFile blocked the thread in all five
+// tries in 53 runs of 200 while small fsync'd writes kept the filesystem's journal committing. The delay the sample
+// reads is exactly the stand-in's, and the first try that does not block is held to the figure.
 func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -642,15 +646,46 @@ func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 			}
 			continue
 		}
-		if want := max(s.wall-max(delay-s.others, 0), 0); s.own != want {
-			t.Errorf("a sample over which the run-queue delay moved by %v measured %+v: want its own time %v, its wall "+
-				"clock less the delay beyond the other threads' CPU time", delay, s, want)
+		if s.delay != delay {
+			t.Errorf("a sample over which the stand-in moved the run-queue delay by %v read %v: %+v", delay, s.delay, s)
 		}
-		if s.others < delay/2 {
-			return
+		want := min(max(s.wall-max(delay-s.others, 0), 0), s.cpu+s.others)
+		if s.own != want {
+			t.Errorf("a sample over which the run-queue delay moved by %v measured %+v: want its own time %v, its wall "+
+				"clock less the delay beyond the other threads' CPU time, and no more than the CPU time charged over it",
+				delay, s, want)
+		}
+		return
+	}
+	t.Error("no try ran without blocking")
+}
+
+// TestAccountedOwnBoundsByChargedCPU holds the two rules of a nonblocking sample's own time apart, on exact samples:
+// the run-queue delay comes out of the wall clock beyond what the other threads' CPU time accounts for (ownTime), and
+// the result is never more than the CPU charged to the process over the sample, since time nobody was charged for is
+// not the code's work; a sample that blocked keeps its whole wall clock whatever it was charged.
+func TestAccountedOwnBoundsByChargedCPU(t *testing.T) {
+	const us, ns = time.Microsecond, time.Nanosecond
+	for _, c := range []struct {
+		name string
+		s    sample
+		want time.Duration
+	}{
+		{"the delay comes out and the charged CPU covers what is left",
+			sample{wall: 1000 * us, cpu: 700 * us, others: 0, delay: 400 * us}, 600 * us},
+		{"uncharged time beyond the delay is not own time (a hosted runner's try)",
+			sample{wall: 463174 * ns, cpu: 246102 * ns, others: 21772 * ns, delay: 100000 * ns}, 267874 * ns},
+		{"no delay, uncharged time: the charged CPU",
+			sample{wall: 1000 * us, cpu: 300 * us, others: 50 * us, delay: 0}, 350 * us},
+		{"helper work the other threads were charged for stays",
+			sample{wall: 1000 * us, cpu: 200 * us, others: 700 * us, delay: 400 * us}, 900 * us},
+		{"a sample that blocked keeps its whole wall clock",
+			sample{wall: 1000 * us, cpu: 100 * us, others: 0, delay: 400 * us, blocked: true}, 1000 * us},
+	} {
+		if got := accountedOwn(c.s, c.s.delay); got != c.want {
+			t.Errorf("%s: accountedOwn(%+v) = %v, want %v", c.name, c.s, got, c.want)
 		}
 	}
-	t.Error("no try ran without blocking, and with the process's other threads idle enough to show the delay come out")
 }
 
 // TestOwnTimeFormula: ownTime keeps the wall clock of a sample that blocked, and of one that did not takes out the

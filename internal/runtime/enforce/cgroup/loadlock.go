@@ -34,8 +34,8 @@ var loadingLockBound = 90 * time.Second
 func loadingLockFile(hash string) string { return "bpf-" + hash + ".loading" }
 
 // acquireLoadingLock takes build hash's loading lock exclusively, polling a non-blocking flock so that the wait has a
-// bound and a cancelled context ends it. It returns the held file; a nil file with a nil error means the bound ran
-// out and the caller loads without the lock. Release it with unlockClose.
+// bound (it ends at the bound, not before it) and a cancelled context ends it. It returns the held file; a nil file
+// with a nil error means the bound ran out and the caller loads without the lock. Release it with unlockClose.
 func acquireLoadingLock(ctx context.Context, d *hoststate.Dir, hash string, bound time.Duration) (*os.File, error) {
 	f, err := d.OpenFile(loadingLockFile(hash), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -54,11 +54,13 @@ func acquireLoadingLock(ctx context.Context, d *hoststate.Dir, hash string, boun
 			_ = f.Close()
 			return nil, err
 		}
-		if time.Now().Add(pause).After(deadline) {
+		left := time.Until(deadline)
+		if left <= 0 {
 			_ = f.Close()
 			return nil, nil
 		}
-		time.Sleep(pause)
+		// The last pause is cut to what is left, so the wait ends at its bound and not up to one pause before it.
+		time.Sleep(min(pause, left))
 	}
 }
 

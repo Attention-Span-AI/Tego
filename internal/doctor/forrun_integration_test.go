@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -359,31 +360,60 @@ func TestIntegrationRestrictedRootRunAfterFullRoot(t *testing.T) {
 	}
 	restricted := []string{setpriv, "--no-new-privs", "--bounding-set", "-bpf,-sys_admin,-perfmon,-net_admin", "--"}
 
-	var kept string
-	var keptAt os.FileInfo
+	// A root process that holds every capability in the initial user namespace keeps its answer in two halves, the
+	// machine half and its own process half (machinecache.go); any other keeps one entry under its whole key. Which
+	// of the two this test's full-root runs are is read here as the product reads it, from the key of this process,
+	// whose children the full-root runs are.
+	rc := defaultRunCache()
+	invokingUID, _ := config.InvokingUID()
+	wantKept, shared := 1, false
+	if rep, err := ForRun(context.Background(), nil, backend.TierLandlock); err != nil {
+		t.Fatal(err)
+	} else if ckey, ok := rc.key(rep.Kernel, invokingUID); ok && rc.qualifies(ckey) {
+		wantKept, shared = 2, true
+	}
+	snapshot := func() []string {
+		names := entries()
+		slices.Sort(names)
+		return names
+	}
+	var kept []string
+	keptAt := map[string]os.FileInfo{}
 	for round := 1; round <= 2; round++ {
 		if tier := run(fmt.Sprintf("round %d, full root", round)); tier != full {
 			t.Fatalf("round %d: the full-root auto run ran at %q, want %s", round, tier, full)
 		}
-		names := entries()
-		if len(names) != 1 {
-			t.Fatalf("round %d: after the full-root run the kept answers are %v, want one", round, names)
+		names := snapshot()
+		if len(names) != wantKept {
+			t.Fatalf("round %d: after the full-root run the kept answers are %v, want %d (shared halves %v)", round, names, wantKept, shared)
 		}
-		fi, err := os.Stat(names[0])
-		if err != nil {
-			t.Fatal(err)
+		if shared && (!strings.HasPrefix(filepath.Base(names[0]), machineFilePrefix) || !strings.HasPrefix(filepath.Base(names[1]), processFilePrefix)) {
+			t.Fatalf("round %d: the kept answers are %v, want a machine half and a process half", round, names)
+		}
+		infos := map[string]os.FileInfo{}
+		for _, n := range names {
+			fi, err := os.Stat(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			infos[n] = fi
 		}
 		if round == 1 {
-			kept, keptAt = names[0], fi
-		} else if names[0] != kept || !os.SameFile(fi, keptAt) || !fi.ModTime().Equal(keptAt.ModTime()) {
-			// A run that read the answer writes nothing; one that probed would have replaced the file.
-			t.Errorf("round 2: the full-root run did not run from the answer round 1 kept (%s, then %s)", kept, names[0])
+			kept, keptAt = names, infos
+		} else {
+			// A run that read the answer writes nothing; one that probed would have replaced the file. The machine half (or the
+			// one entry) is the answer; the process half is compared by name.
+			if !slices.Equal(names, kept) {
+				t.Errorf("round 2: the full-root run did not run from the answers round 1 kept (%v, then %v)", kept, names)
+			} else if fi := infos[kept[0]]; !os.SameFile(fi, keptAt[kept[0]]) || !fi.ModTime().Equal(keptAt[kept[0]].ModTime()) {
+				t.Errorf("round 2: the full-root run replaced the answer round 1 kept (%s)", kept[0])
+			}
 		}
 		if tier := run(fmt.Sprintf("round %d, restricted root", round), restricted...); tier != string(backend.TierLandlock) {
 			t.Errorf("round %d: the restricted root auto run ran at %q, want landlock", round, tier)
 		}
-		if names := entries(); len(names) != 1 || names[0] != kept {
-			t.Errorf("round %d: after the restricted run the kept answers are %v, want only %s", round, names, kept)
+		if names := snapshot(); !slices.Equal(names, kept) {
+			t.Errorf("round %d: after the restricted run the kept answers are %v, want only %v", round, names, kept)
 		}
 	}
 }

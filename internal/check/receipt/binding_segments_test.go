@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -332,7 +331,7 @@ func TestOneFileRecordRefusesBinding4(t *testing.T) {
 // oldGateSource is, verbatim, the three lines of internal/check/receipt/check.go as that file stood in the build before
 // binding 4 (a build that reads bindings 1 to 3 only, as v0.2.0-rc.2 does): the case that refuses a binding version it does not read, and the
 // words it answers with. oldReaderGate below is those lines written as a function, with BindingVersion 2 and
-// BaselineBindingVersion 3; TestOldGateIsTheOldCode fails when that file no longer holds these lines.
+// BaselineBindingVersion 3; TestOldGateIsTheOldCode holds them to the hash of that release's text.
 const oldGateSource = `	case b.V != 1 && b.V != BindingVersion && b.V != BaselineBindingVersion:
 		k.res.versionNotRead = true
 		k.step("receipt", StepNotChecked, fmt.Sprintf("binding v %d, which another release of tego made: this tego reads binding v 1, %d and %d", b.V, BindingVersion, BaselineBindingVersion))`
@@ -344,15 +343,22 @@ func oldReaderGate(v int) (readsIt bool, why string) {
 	return true, ""
 }
 
-// TestOldGateIsTheOldCode: the pinned lines are in the old build's source. It needs the repository's history (git and the
-// file's object, named by its hash below), which a published tree does not carry, and then it has nothing to compare.
+// oldGateSourceSHA256 is the SHA-256 of oldGateSource's text, as the reader shipped in v0.2.0-rc.2 holds it (those
+// three lines of its internal/check/receipt/check.go, checked against that release's file when the pin was made).
+const oldGateSourceSHA256 = "121983430cc6caa79ba7aaba33fa1c37bb2c3df415e11d3a23fdcf9cb46adb3d"
+
+// TestOldGateIsTheOldCode: the pinned lines are the old reader's lines. The text above is held to the hash of the
+// reader that shipped in v0.2.0-rc.2, so a change to the lines, or to oldReaderGate's words they stand for, fails here
+// on any checkout, with no repository history to read.
 func TestOldGateIsTheOldCode(t *testing.T) {
-	out, err := exec.Command("git", "show", "8471998e890ce09190d993b2f5093fcfe2569bda").Output()
-	if err != nil {
-		t.Skipf("no history to read the old build from: %v", err)
+	sum := sha256.Sum256([]byte(oldGateSource))
+	if got := hex.EncodeToString(sum[:]); got != oldGateSourceSHA256 {
+		t.Errorf("oldGateSource is not the text of the reader shipped in v0.2.0-rc.2: sha256 %s, pinned %s", got, oldGateSourceSHA256)
 	}
-	if !strings.Contains(string(out), oldGateSource) {
-		t.Errorf("the old build's check.go no longer holds the pinned lines:\n%s", oldGateSource)
+	// oldReaderGate answers with the words of the pinned lines for the versions it does not read.
+	if _, why := oldReaderGate(4); !strings.Contains(oldGateSource, "this tego reads binding v 1, %d and %d") ||
+		!strings.Contains(why, "this tego reads binding v 1, 2 and 3") {
+		t.Errorf("oldReaderGate's words are not the pinned lines: %q", why)
 	}
 }
 

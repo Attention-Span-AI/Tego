@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -503,4 +504,104 @@ func FuzzSession(f *testing.F) {
 			t.Fatal("the session did not end at the pipe's end")
 		}
 	})
+}
+
+// gatedPeer is a pipe whose reading half gives the other end's HELLO at once and then holds everything else back until
+// release is closed, and whose writing half takes the first frame (this end's HELLO) and fails every later write with a
+// broken pipe, as a pipe whose reader has gone does. after is what the held-back half then gives (nothing: it stays held
+// to the end of the test), and breakSoon makes the failed write release it a little after it has failed.
+type gatedPeer struct {
+	hello, after []byte
+	release      chan struct{}
+	closed       chan struct{}
+	wrote        int
+	breakSoon    bool
+}
+
+func newGatedPeer(after []byte, breakSoon bool) *gatedPeer {
+	return &gatedPeer{hello: AppendFrame(nil, TypeHello, 0, helloPayload(9)), after: after, release: make(chan struct{}),
+		closed: make(chan struct{}), breakSoon: breakSoon}
+}
+
+func (g *gatedPeer) Read(p []byte) (int, error) {
+	if len(g.hello) > 0 {
+		n := copy(p, g.hello)
+		g.hello = g.hello[n:]
+		return n, nil
+	}
+	select {
+	case <-g.release:
+	case <-g.closed:
+		return 0, io.EOF
+	}
+	if len(g.after) > 0 {
+		n := copy(p, g.after)
+		g.after = g.after[n:]
+		return n, nil
+	}
+	<-g.closed
+	return 0, io.EOF
+}
+
+func (g *gatedPeer) Write(p []byte) (int, error) {
+	if g.wrote++; g.wrote == 1 {
+		return len(p), nil
+	}
+	if g.breakSoon {
+		time.AfterFunc(20*time.Millisecond, func() { close(g.release) })
+		g.breakSoon = false
+	}
+	return 0, syscall.EPIPE
+}
+
+func (g *gatedPeer) Close() error {
+	select {
+	case <-g.closed:
+	default:
+		close(g.closed)
+	}
+	return nil
+}
+
+// TestFailedWriteGivesTheOtherEndsGoAwayItsSay: the other end sends GOAWAY and closes its pipe; the write that meets the
+// closed pipe fails before the reader has taken the GOAWAY. The session ends with the other end's reason, which says
+// why, and not with the broken pipe the write saw.
+func TestFailedWriteGivesTheOtherEndsGoAwayItsSay(t *testing.T) {
+	g := newGatedPeer(AppendFrame(nil, TypeGoAway, 0, []byte("the dashboard moved to port 7")), true)
+	s, err := Start(g, g, Options{Opener: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.Open(); err == nil {
+		t.Fatal("a write to a broken pipe succeeded")
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session did not end")
+	}
+	if err := s.Err(); err == nil || !strings.Contains(err.Error(), "the dashboard moved to port 7") {
+		t.Fatalf("ended with %v, want the other end's GOAWAY reason", err)
+	}
+}
+
+// TestFailedWriteWithNothingToReadStaysAWriteError: a write that fails where the other end said nothing ends the session
+// with the write's error once the grace is over.
+func TestFailedWriteWithNothingToReadStaysAWriteError(t *testing.T) {
+	old := writeFailedGrace
+	writeFailedGrace = 50 * time.Millisecond
+	defer func() { writeFailedGrace = old }()
+	g := newGatedPeer(nil, false)
+	s, err := Start(g, g, Options{Opener: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.Open(); err == nil {
+		t.Fatal("a write to a broken pipe succeeded")
+	}
+	if err := s.Err(); err == nil || !errors.Is(err, syscall.EPIPE) || !strings.Contains(err.Error(), "writing to the relay pipe") {
+		t.Fatalf("ended with %v, want the write's broken pipe", err)
+	}
 }

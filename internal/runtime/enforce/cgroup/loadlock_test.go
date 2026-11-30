@@ -5,6 +5,8 @@ package cgroup
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,7 +127,35 @@ func TestLockLoadingIsForParallelLaunchersAndOnce(t *testing.T) {
 	late.unlockLoading()
 }
 
+// rawLoadMode is the bytes of build hash's mode file.
+func rawLoadMode(d *hoststate.Dir, hash string) []byte {
+	f, err := d.OpenFile(loadModeFile(hash), os.O_RDONLY, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, 2*loadModeSize)
+	n, _ := f.ReadAt(b, 0)
+	return b[:n]
+}
+
+// wholeLoadModeRecord is whether b is exactly one record some writer wrote.
+func wholeLoadModeRecord(b []byte) bool {
+	for _, threads := range []int{1, 2, 3, 4} {
+		word := loadModeWord(threads)
+		if string(b) == word+strings.Repeat(" ", loadModeSize-1-len(word))+"\n" {
+			return true
+		}
+	}
+	return false
+}
+
 // TestLoadModeRecordIsNeverTorn: launchers that write the mode file at once leave one whole record, whichever wrote last.
+// What a reader meets while writers are at work is not held to that: the file is created and then written, and a read
+// is not ordered against a write in flight, so a reader can find it empty or half one record and half another (a
+// hosted runner's test read 0, false, and the same test read "serial  4" with 100 runs at one CPU). Such a read says
+// no mode recorded, which is no failure (loadmode.go), and never a mode out of range. The record the writers leave at
+// rest is whole.
 func TestLoadModeRecordIsNeverTorn(t *testing.T) {
 	t.Parallel()
 	d := stateDirOf(t)
@@ -140,12 +170,18 @@ func TestLoadModeRecordIsNeverTorn(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if got, ok := readLoadMode(d, "h1"); !ok || got < 1 || got > 4 {
-					t.Errorf("a record read as %d, %v", got, ok)
+				if got, ok := readLoadMode(d, "h1"); ok && (got < 1 || got > 4) {
+					t.Errorf("a record read as %d", got)
 					return
 				}
 			}
 		}()
 	}
 	wg.Wait()
+	if b := rawLoadMode(d, "h1"); !wholeLoadModeRecord(b) {
+		t.Errorf("after every writer returned, the file holds %q: not one whole record", b)
+	}
+	if got, ok := readLoadMode(d, "h1"); !ok || got < 1 || got > 4 {
+		t.Errorf("after every writer returned, the record reads as %d, %v", got, ok)
+	}
 }
