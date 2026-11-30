@@ -871,7 +871,9 @@ jobs:
     runs-on: ubuntu-24.04
     # enforce/cgroup has 50 minutes (VM_SUITE_TIMEOUT below) in each of its two builds: a part of its tests (a sixth)
     # takes at most 22 minutes of both builds together on the guest numbers of 2026-11-19, and its whole tegobpf suite took 2517-3765 s in KVM guests on a
-    # loaded host. The other shards' suites have 25 minutes each, as before, so a suite that runs to its own bound
+    # loaded host. internal/runtime has the same 50 minutes: a third of its tegobpf suite took 12 minutes of tests on
+    # one hosted runner and ran past a 20-minute go test bound on a runner twice as slow the same day (2026-11-30).
+    # The other shards' suites have 25 minutes each, as before, so a suite that runs to its own bound
     # is reported by root-suites.sh with its log, never cut off by the job's.
     timeout-minutes: 120
     strategy:
@@ -902,7 +904,7 @@ jobs:
       - name: the privileged suites of this shard, as root through sudo; every skip allowed
         env:
           VM_SHARD: ${{ matrix.shard }}
-        run: TEGO_TEST_PLANE_PREEMPT=waive VM_SUITE_TIMEOUT="1500 internal/runtime/enforce/cgroup=3000" VM_HOST=sudo VM_BPF=yes VM_OUT=/tmp/root-suites test/vm/root-suites.sh
+        run: TEGO_TEST_PLANE_PREEMPT=waive VM_SUITE_TIMEOUT="1500 internal/runtime/enforce/cgroup=3000 internal/runtime=3000" VM_HOST=sudo VM_BPF=yes VM_OUT=/tmp/root-suites test/vm/root-suites.sh
       # The product build refuses fmod_ret mode on this kernel and says why (ADR 0024 (16)): unless doctor proves a
       # preemption model that never preempts kernel code (none or voluntary), its fmod_ret line must be ruled out before
       # any load, naming the preemption, and tier cgroup must not select the mode.
