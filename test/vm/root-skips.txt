@@ -206,6 +206,7 @@ internal/doctor TestIntegrationForRunAsRoot # untagged: no bpf_hash in a build w
 internal/doctor TestIntegrationSecondScopeReadsMachineHalf # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
 internal/doctor TestIntegrationMachineCheckHalfIsReadByALaterRun # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
 internal/doctor TestIntegrationTamperedMachineHalfIsRefused # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
+internal/doctor TestMachineKeyReadsTheSysctlsAndTheBinaryContent # untagged: no bpf_hash in a build without the objects, so no machine key to read; the tagged build reads and compares every field
 internal/doctor TestIntegrationFailedLaunchDropsBothHalvesOnARealKernel # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
 internal/doctor TestIntegrationCancelledDuringProgramsAndFanotifyLeavesNothing # untagged: D7 loads the compiled objects
 internal/doctor TestD7NamesALegacyExclusiveAttachAbove # untagged: D7 loads the compiled objects

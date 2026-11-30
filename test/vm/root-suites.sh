@@ -26,10 +26,11 @@
 #   its own tests the expression matches, and a part that has none runs no guest; a package that is not split runs
 #   them by -test.run; the must-pass gate holds nothing then, as with VM_RUN), VM_COUNT (a -test.count for every suite: one
 #   guest loops a test, as a capture loss once needed tens of rounds of one test), VM_SUITE_TIMEOUT (seconds per
-#   guest; "pkg=seconds" sets one package, "suite=seconds" one build (e.g. internal_runtime_enforce_cgroup.tegobpf); default "1500 internal/runtime/enforce/cgroup=3000": that
+#   guest; "pkg=seconds" sets one package, "suite=seconds" one build (e.g. internal_runtime_enforce_cgroup.tegobpf); default "1500 internal/runtime/enforce/cgroup=3000 internal/runtime=3000": the first
 #   package runs as the parts of test/vm/suites.sh's ROOT_SPLITS (below), a guest each, and a part takes at most 1111 s (its whole
 #   tegobpf suite took 5093 s on 2026-11-19, 2517-3765 s on a loaded host on 2026-10-17, past 1500's own 1200 s; a cap named for
-#   a package or a build is each part's);
+#   a package or a build is each part's; internal/runtime's parts have the same bound since a hosted runner twice as slow as
+#   the round before ran one part's tegobpf suite, 722 s of tests there, past 1200 s on 2026-11-30);
 #   the suite's own go test -timeout is that less 300), VM_HOST (kvm, the default, or sudo: see below), VM_BOOTS (empty, or both: every
 #   suite on the lsm=...,bpf boot and again on the host's list without bpf, below; lsm-bpf or default-lsm: that boot alone), VM_CGROUP (empty, or
 #   service: see below), VM_MODULES (kernel modules each guest loads before its suite, space-separated,
@@ -202,7 +203,7 @@ GO="${GO:-go}"
 OUT="${VM_OUT:-$repo/bin/vm}"
 case "$OUT" in /*) ;; *) OUT="$repo/$OUT" ;; esac
 BPF="${VM_BPF:-auto}"
-SUITE_TIMEOUT_SPEC="${VM_SUITE_TIMEOUT:-1500 internal/runtime/enforce/cgroup=3000}"
+SUITE_TIMEOUT_SPEC="${VM_SUITE_TIMEOUT:-1500 internal/runtime/enforce/cgroup=3000 internal/runtime=3000}"
 HOSTMODE="${VM_HOST:-kvm}"
 # DISPOSABLE is the TEGO_DISPOSABLE_HOST a VM_HOST=sudo suite gets (a guest always gets "kvm"): the caller's own, or
 # github-actions on a GitHub Actions runner, whose sudo drops GITHUB_ACTIONS from the tests' environment.

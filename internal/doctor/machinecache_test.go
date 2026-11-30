@@ -1298,6 +1298,9 @@ func TestMachineKeyReadsTheSysctlsAndTheBinaryContent(t *testing.T) {
 	}
 	k, ok := machineRunCacheKey(defaultRunCache(), strings.TrimSpace(string(rel)), os.Getuid())
 	if !ok {
+		if !bpfobj.Available() {
+			t.Skip("no bpf_hash in a build without the objects, so there is no machine key to read")
+		}
 		if _, err := os.ReadFile(jitHardenPath); os.IsPermission(err) {
 			t.Skip("bpf_jit_harden is readable by root only (mode 0600), so an unprivileged process has no machine key to read")
 		}
