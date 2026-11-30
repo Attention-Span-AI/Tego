@@ -20,6 +20,36 @@ import (
 // every view to the same line: the verdict goes to broken, and no page, window or download shows forged bytes as the record
 // the page was built from.
 
+// settleStamps waits until the filesystem's clock has passed the last change of the file at path, so that the next
+// change to it shows in its stamps. A kernel before 6.13 stamps a change with the time of the last timer tick (4 ms at
+// HZ=250): a rewrite within that tick of the file's last change keeps its mtime (put back) and its ctime, and a test that
+// rewrites straight after writing then compares two equal keys. That is the hole racySlack and the verdict's periodic
+// check are for; a test of "a later rewrite is another key" has to make the rewrite later.
+func settleStamps(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := fileIDOf(fi).ctime
+	probe := filepath.Join(t.TempDir(), "probe")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if err := os.WriteFile(probe, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pi, err := os.Lstat(probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fileIDOf(pi).ctime > was {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the filesystem's clock did not pass %s's last change in 5 s", path)
+		}
+	}
+}
+
 // rewriteInPlace replaces old by nw (the same length) in the file at path, writing into the same inode, and puts the mtime
 // back when keep.
 func rewriteInPlace(t *testing.T, path, old, nw string, keep bool) {
@@ -240,6 +270,7 @@ func TestChainKeyHoldsEverySegment(t *testing.T) {
 	}
 	prev := k0
 	for i, from := range []string{"f1.md", "f12.md", "f22.md", "f32.md"} {
+		settleStamps(t, filepath.Join(root, chainID, segName(i))) // backdate has just changed it: see settleStamps
 		rewriteInPlace(t, filepath.Join(root, chainID, segName(i)), from, "g"+from[1:], true)
 		k, _ := chainKeyOf(root, chainID, anchor, r)
 		if k == prev {

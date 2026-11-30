@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,15 +84,21 @@ func stayInUninterruptibleSleep(ctx context.Context, d time.Duration) error {
 			done <- err
 			return
 		}
+		// The vfork is a raw system call: the Go runtime counts the thread as running, so a garbage collection cannot stop
+		// the world or scan this goroutine until the fork returns, and the answer that ends the fork is made by a goroutine
+		// that a stopped world cannot run and that a collection in progress holds in its first allocation. So no collection
+		// may be in progress or start while the hold lasts: the heap and memory-limit triggers are turned off, and
+		// runtime.GC then waits out a collection that a goroutine had already decided on (it checked the trigger before the
+		// line above and starts its collection after it: on a hosted runner the answering goroutine did exactly that, and the
+		// race build's whole test binary stood still until go test killed it). Only then is the answering goroutine made.
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
+		runtime.GC()
 		stop, answerEnded := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(answerEnded)
 			answerExec(ctx, fd, d, stop)
 		}()
-		// The vfork is a raw system call: the Go runtime counts the thread as running, so a stop-the-world (a garbage collection
-		// started by any allocation) would wait for the fork to return, and the answer that ends it is made by a goroutine
-		// the stopped world cannot run. No collection starts while the hold lasts.
-		defer debug.SetGCPercent(debug.SetGCPercent(-1))
 		// The child dies with this thread (Pdeathsig fires when the thread that made it ends, which a vfork form allows:
 		// it is set in the child before its exec, which the filter does not touch), so a held child cannot outlive the
 		// process whose thread is holding it.
