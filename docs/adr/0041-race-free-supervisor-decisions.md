@@ -2456,3 +2456,50 @@ mounted for a moment, every case it cannot read, a stale file removed, the bytes
 and the config layer rule. Owed in a guest (the guest row for public issue 76): Docker's defaults on Debian 12 and 13 with the
 documented flow: held opens work when the list was handed in, are refused with the true words when it was not, and a list
 file the agent's uid can write is refused; the read-only bind of the host's list under `docker-default`.
+
+### Public issue 104, 2026-11-26: the deputy pins GOMAXPROCS before it confines itself; the filter is unchanged
+
+**Seen.** On a hosted runner (kernel 7.0.0-1014-aws, Go 1.27.4, as root) the root-suites job's
+`TestDeputyFilterRefusesAFileReadAndLives` failed once: its child, the test binary under the deputy's filter, died with
+SIGSYS. The same test passed an hour earlier on the same tree and kernel.
+
+**Cause.** Since Go 1.25 the runtime's monitor thread (sysmon) refreshes GOMAXPROCS from the CPU count and the process's
+cgroup CPU limit: `sysmonUpdateGOMAXPROCS`, which calls `sched_getaffinity` and, where the process's cgroup has a `cpu.max`
+file (a hosted runner's does; so does a run's own under a CPU limit), `pread64` on it. The first pass comes as soon as the
+thread runs (its last-pass time starts at 0), the next one second later, and it runs on waking if the thread slept longer
+than that. The filter lists `sched_getaffinity` and not `pread64`, which is not a call the deputy may make. A first pass that
+the scheduler delayed past the filter's install (on a loaded or throttled machine the thread starts late) killed the process.
+Shown: with `cpu.max` readable, a child kept busy for more than a second after the filter dies at
+`runtime.sysmonUpdateGOMAXPROCS` -> `internal/runtime/cgroup.readV2Limit` -> `pread64` (read from a scratch build whose filter trapped in place of killing, never the product's); the same child started in 32 parallel loops under a CPU quota (4800 starts a run) died 54 and 66
+times in two runs with that stack every time, and 0 times in two runs (9600 starts) with the change below.
+
+**Which deputy.** The deputy the stage starts is not hit: `launch.deputyEnv` sets `GOMAXPROCS=2`, and the runtime stops its
+refresh when the environment sets it. That was chosen for the thread count and the mapping names, and no comment tied it to the
+filter. The deputies the tests start through `deputy.Main` without that environment, and the filter test's child, are hit.
+A deputy lost this way is lost as any deputy is (fail closed: the held opens after it are refused as held-unavailable and the
+run goes on); nothing in the product's own start path made it happen.
+
+**Decided.** `installTSync`, the one way a filter of this package reaches a process, calls `pinRuntime` first
+(`runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))`): the runtime stops its refresh once GOMAXPROCS is set by a call, a call
+waits for a refresh in flight, and the current value stops no world. The refresh therefore ends before the filter exists,
+whatever the environment, for the deputy and for the filter test's child (`forbiddenMain` installs through the same
+function), and no caller can install the filter without the pin: `seccompTSync`, the bare call, is reached from
+`installTSync` alone. The deputy no longer relies on its launcher's `GOMAXPROCS`. The filter gains no call: `pread64` stays
+refused. **Rejected.** Listing `pread64` (a read of any descriptor the deputy holds, which the filter refuses on purpose:
+`retEPERM` answers `read`, and `pread64` would be its sibling); `GODEBUG=updatemaxprocs=0` in the environment (an
+environment, again, which the refresh needs not to be set by anyone but the process itself).
+
+**Other Go processes under a filter.** Audited the same day: the deputy's is the one filter in the tree that kills (or
+traps) on a call it does not list. The run's listener filter (`landlock.BuildFilter`, also the observe run's) allows what it
+does not name and answers named calls with a notification or an errno; the stage installs it on its own locked thread, with
+no TSYNC, so the runtime's monitor thread is not under it, and none of the refresh's calls (`sched_getaffinity`, `pread64`)
+is among the named ones (only `sched_setaffinity` and the other setters are, and the runtime's preemption signal SIGURG is
+allowed by name). A Go program that runs in the run under that filter (the MCP relay shim, the path-check worker, a Go
+agent) is in the same position. The doctor's probes stack a filter that notifies one call. `TestFilteredGoProcessesInstallThroughThePin`
+holds the inventory: seccomp(2) is made in one function whose only caller pins first, and no other file of the tree names a
+killing or trapping action or the TSYNC flag, so a new filter of that kind is a test failure until it goes through the pin.
+
+**Proof.** `TestDeputyRuntimeDoesNotRefreshItsCPUCountAfterTheFilter`: a second filter, test-only, stacked after the pin, kills
+`sched_getaffinity` (the refresh's call on every host, with or without a `cpu.max`); a control child with no pin and a busy thread is killed within
+1.5 s (so the tripwire fires), and a deputy through `Main`, idle past a second and then served, lives. It failed before the
+change (the first request after the idle second: connection reset) and passes after.

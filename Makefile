@@ -1,5 +1,5 @@
 # Common targets. `make help` lists them.
-.PHONY: help gen build build-bpf test integration lint precommit precommit-affected spdx licenses vm-test vm-matrix vm-root-test vm-perf vm-pairs vm-clang release doctor overhead e2e-reason
+.PHONY: help regen regen-check gen build build-bpf test integration lint precommit precommit-affected spdx licenses vm-test vm-matrix vm-root-test vm-perf vm-pairs vm-clang release doctor overhead e2e-reason
 GO ?= go
 # Override for an isolated build without replacing the checkout's binaries.
 BIN_DIR ?= bin
@@ -66,6 +66,10 @@ precommit:   ## CI build-test's checks before a commit: gofmt, vets, both lints,
 # precommit-affected: BASE is a revision here (bench-gate's BASE is a checkout); main when unset.
 precommit-affected: ## in-between check of what the change since BASE (a revision, default main) reaches (tools/affected); never a merge's gate
 	TEGO_PRECOMMIT_SINCE="$(or $(BASE),main)" GO="$(GO)" ./scripts/precommit.sh
+regen:       ## regenerate every inventory, hash, count and golden that follows from the code (scripts/regen.sh; ARGS=--allow-dirty for an uncommitted change)
+	GO="$(GO)" ./scripts/regen.sh $(ARGS)
+regen-check: ## fail if scripts/regen.sh would change a file: the one check for every derived file
+	GO="$(GO)" ./scripts/regen.sh --check
 spdx:        ## SPDX header check
 	./scripts/check-spdx.sh
 licenses:    ## license texts and notices for the linked dependency versions
@@ -137,6 +141,7 @@ harness-test: ## the kill tests', overhead harness's and kernel matrix's own she
 	./scripts/scrub-capture_test.sh
 	./scripts/check-licenses_test.sh
 	./scripts/fuzz-corpus_test.sh
+	./scripts/tag-twins_test.sh
 	./test/e2e/lib_test.sh
 	./test/e2e/kt4_test.sh
 	./test/e2e/kt5_test.sh

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,5 +240,59 @@ func TestCheckLoosening(t *testing.T) {
 		if err := CheckLoosening(ended, liveRun); !errors.Is(err, ErrNotRunning) {
 			t.Fatalf("a %s run that is not running: %v, want ErrNotRunning", name, err)
 		}
+	}
+}
+
+// TestBlockUntilNeedsThePlaneClock: an unblock for a while of a file block is refused (ErrNoPlaneClock, in the words
+// every writer says) on a run whose plane holds file blocks (its launcher's live-plane mark) and whose launcher has not
+// made the mark that it can give the plane the kernel's clock; with the mark, or with no time limit, it is taken, and a
+// block's own end is never refused for it. The refusal crosses the control process boundary as a cause too.
+func TestBlockUntilNeedsThePlaneClock(t *testing.T) {
+	outsideRun(t)
+	ctx := context.Background()
+	root, dir := liveDir(t, `"tier":"cgroup","command":["sh"],"record_minor":26`)
+	holdRunLock(t, dir)
+	if _, err := BlockUntil(ctx, root, liveRun, "write", "/srv/a", true, time.Time{}, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	// A launcher of an earlier build has the plane mark and no held mark: a timed unblock is judged as it always was.
+	if err := liveblock.MarkPlane(dir); err != nil {
+		t.Fatal(err)
+	}
+	early := time.Now().Add(time.Hour).UTC()
+	if _, err := BlockUntil(ctx, root, liveRun, "write", "/srv/a", false, early, "dashboard"); errors.Is(err, ErrNoPlaneClock) {
+		t.Fatalf("an earlier build's launcher was refused for the plane clock: %v", err)
+	}
+	if _, err := BlockUntil(ctx, root, liveRun, "write", "/srv/a", true, time.Time{}, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if err := liveblock.MarkPlaneHeld(dir); err != nil {
+		t.Fatal(err)
+	}
+	back := time.Now().Add(time.Hour).UTC()
+	_, err := BlockUntil(ctx, root, liveRun, "write", "/srv/a", false, back, "dashboard")
+	if !errors.Is(err, ErrNoPlaneClock) || err.Error() != liveblock.ErrNoPlaneClock.Error() ||
+		!strings.Contains(liveblock.RunWords(err), liveRun+": the kernel keeps time on a clock this run's launcher cannot read") {
+		t.Fatalf("an unblock for a while without the plane clock: %v, want ErrNoPlaneClock in its words", err)
+	}
+	if o, err := liveblock.Read(dir, liveRun); err != nil || len(o.Blocks) != 1 || !o.Blocks[0].From.IsZero() {
+		t.Fatalf("overlay %+v, %v: want the block untouched", o, err)
+	}
+	if !slices.Contains(blockErrors, ErrNoPlaneClock) {
+		t.Error("the control process boundary does not carry ErrNoPlaneClock")
+	}
+	if _, err := BlockUntil(ctx, root, liveRun, "write", "/srv/b", true, back, "cli"); err != nil {
+		t.Errorf("a timed block (its end is the launcher's own): %v", err)
+	}
+	if err := liveblock.MarkPlaneClock(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := BlockUntil(ctx, root, liveRun, "write", "/srv/a", false, back, "dashboard"); err != nil || b.Word != "block removed" {
+		t.Fatalf("an unblock for a while with the plane clock: %+v, %v", b, err)
+	}
+	if o, err := liveblock.Read(dir, liveRun); err != nil || len(o.Blocks) != 2 {
+		t.Fatalf("overlay %+v, %v", o, err)
+	} else if e, ok := o.Find(liveblock.KindWrite, "/srv/a"); !ok || !e.From.Equal(back) {
+		t.Errorf("the block %+v (found %v): want it dormant until %s", e, ok, back)
 	}
 }

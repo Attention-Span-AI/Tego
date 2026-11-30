@@ -46,7 +46,7 @@ func TestOverlayV1Golden(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden := filepath.Join("testdata", "overlay_v1_golden.json")
-	if os.Getenv("TEGO_UPDATE_GOLDEN") == "1" {
+	if os.Getenv("TEGO_UPDATE_GOLDEN") == "1" { // pinned: record line bytes, moved by a person (scripts/regen.sh leaves them)
 		if err := os.WriteFile(golden, b, 0o644); err != nil {
 			t.Fatal(err)
 		}

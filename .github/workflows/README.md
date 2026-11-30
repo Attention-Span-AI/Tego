@@ -9,21 +9,22 @@ A Go patch release is taken by editing that line in `ci.yml`, `fuzz.yml`, `vm-ma
 
 ## ci.yml
 
-Runs on every push and pull request. A newer push to a pull request cancels the older run; a push to a branch is never
-cancelled.
+Runs on every pull request and on a push to the default branch; a push to any other branch does not run it, the pull
+request's own run does (open a draft pull request to see it). A newer push to a pull request cancels the older run; a
+push to the default branch is never cancelled.
 
 | Job | What it checks |
 |---|---|
-| `build-test` | gofmt, `go vet` (plain and with the build tags), golangci-lint, the SPDX check, `tools/rulecheck`, `govulncheck`, the shell-script self-tests, the unit tests held to `test/unit-skips.txt` by `scripts/skipgate.sh`, and every package's unprivileged integration tests |
+| `build-test` | gofmt, `go vet` (plain and with the build tags), golangci-lint, the SPDX check, `tools/rulecheck`, `govulncheck`, the shell-script self-tests, the unit tests held to `test/unit-skips.txt` by `scripts/skipgate.sh`, and every package's unprivileged integration tests. Three jobs (`build-test-checks`, `build-test-unit`, `build-test-integration`) and `build-test`, which passes only when all three did; a failed unit or integration job keeps its `go test -json` stream as an artifact |
 | `build-test-arm64` | The arm64 build with its BPF objects, the unit tests, every BPF program through the verifier as root, and the first runs of the decision plane on an arm64 kernel |
 | `scripts-and-workflows` | shellcheck over every tracked shell script, actionlint over the workflows and release workflow security tests |
 | `bpf-gen` | The committed BPF objects are exactly what the pinned clang makes of `bpf/` |
 | `bpf-load` | Every BPF program loads, and the tier-2 backend decides, on the runner's kernel, as root |
 | `bench-gate` | The hot paths' benchmarks against the base commit's (`scripts/bench-gate.sh`), plus the absolute timing budgets (`scripts/timing-budgets.sh`) |
-| `root-suites` | Every privileged test suite, as root on the runner through `sudo` (`test/vm/root-suites.sh`), in the seven parallel `root-suites-shard` jobs; `root-suites` passes only when every shard passed and the root-only tests of `test/vm/root-must-pass.txt` passed in them |
-| `race` | The unit and unprivileged integration tests under the race detector, in shuffled order |
+| `root-suites` | Every privileged test suite, as root on the runner through `sudo` (`test/vm/root-suites.sh`), in the parallel `root-suites-shard` jobs; `root-suites` passes only when every shard passed and the root-only tests of `test/vm/root-must-pass.txt` passed in them |
+| `race` | The unit and unprivileged integration tests under the race detector, in shuffled order, in shards of two flavors each (the unit run, and the `-tags integration` run, which leaves out the packages the tag changes nothing in: `scripts/tag-twins.py`) |
 | `reproducible` | The release target built twice, at two paths with two build caches; the bytes of `tego` and `tego-control` for linux/amd64 must match |
-| `coverage` | Per-package coverage, uploaded as an artifact (report only) |
+| `coverage` | Per-package coverage, uploaded as an artifact (report only); its integration run leaves out the packages the tag changes nothing in |
 | `deadcode-report` | Every function the shipped binaries cannot reach is classified in `tools/deadcode-allow.txt`; an unclassified one or a stale entry fails the job |
 | `chrome-tests` | The dashboard's tests in a real headless Chrome (`go test -tags chrome`, through `scripts/chrome-tests.sh`); a skip, or a runner without the browser, fails the job |
 

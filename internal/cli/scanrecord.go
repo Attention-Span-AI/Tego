@@ -9,12 +9,42 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/scan"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/record/chaincheck"
 )
+
+// scanRecordNames is how the scan package learns the record files of the run directory path it has pinned: the
+// ledger's own listing, since only the ledger knows the layouts (one events file, or segments). A directory with no
+// record is the error a missing file gave, and one that holds both layouts is refused.
+func scanRecordNames(path string) func(sys.Lender) (scan.RecordNames, error) {
+	return func(dir sys.Lender) (scan.RecordNames, error) {
+		layout, segs, err := ledger.RecordFilesAt(dir, path)
+		if err != nil {
+			return scan.RecordNames{}, err
+		}
+		switch layout {
+		case ledger.LayoutNone:
+			return scan.RecordNames{}, &os.PathError{Op: "openat", Path: path, Err: unix.ENOENT}
+		case ledger.LayoutMixed:
+			return scan.RecordNames{}, ledger.ErrMixedLayout
+		case ledger.LayoutOneFile, ledger.LayoutSegmented:
+		}
+		out := scan.RecordNames{First: segs[0].Name, Last: segs[len(segs)-1].Name}
+		if layout == ledger.LayoutSegmented {
+			out.First = ledger.SegmentName(0) // line 0 is in segment 000000 or the record is not whole
+		}
+		for _, s := range segs {
+			out.All = append(out.All, s.Name)
+		}
+		return out, nil
+	}
+}
 
 var (
 	errScanRecordNotLive = errors.New("record is not live")
@@ -39,9 +69,10 @@ func scanRecordProbeFor(ctx context.Context, root, id string, finished time.Time
 	if err := ctx.Err(); err != nil {
 		return false, "deadline"
 	}
-	err := scan.WithRecordBytes(ctx, root, id, uid, func(dir sys.Lender, events *os.File, readStart func() ([]byte, error)) error {
+	path := filepath.Join(root, id)
+	err := scan.WithRecordBytes(ctx, root, id, uid, scanRecordNames(path), func(dir sys.Lender, events *os.File, checked []scan.CheckedFile, readStart func() ([]byte, error)) error {
 		return scan.WithRecordLock(ctx, dir, uid, func(lock *os.File) error {
-			r, err := ledger.OpenReaderFiles(events, lock, filepath.Join(root, id))
+			r, err := openProbeReader(dir, events, lock, checked, path)
 			if err != nil {
 				return err
 			}
@@ -73,8 +104,36 @@ func scanRecordProbeFor(ctx context.Context, root, id string, finished time.Time
 			return checkState()
 		})
 	})
+	return probeReason(err)
+}
+
+// openProbeReader opens the Reader the probe reads the record through, over what the trust checks passed: for a record
+// that is one file, the very descriptor they were made on (ADR 0145: read only the pinned inode); for a split one,
+// the segments on the checked list, each held to the device and inode checked, with no segment found that was made
+// since. A swap is refused as a change of the record, not read.
+func openProbeReader(dir sys.Lender, events, lock *os.File, checked []scan.CheckedFile, path string) (*ledger.Reader, error) {
+	if checked == nil {
+		return ledger.OpenReaderFiles(events, lock, path)
+	}
+	list := make([]ledger.CheckedFile, len(checked))
+	for i, c := range checked {
+		list[i] = ledger.CheckedFile{Name: c.Name, Dev: c.Dev, Ino: c.Ino}
+	}
+	return ledger.OpenReaderDirFiles(dir, lock, path, list)
+}
+
+// probeReason is the probe's answer for the error its visit and the checks around it ended with.
+func probeReason(err error) (bool, string) {
 	if err == nil {
 		return true, "none"
+	}
+	if errors.Is(err, chaincheck.ErrLedgerReplaced) {
+		// A segment that is not the file the checks saw (swapped, or gone) is a change of the record, whichever read found it.
+		return false, scan.RecordReadReason(scan.ErrRecordChanged)
+	}
+	if errors.Is(err, ledger.ErrMixedLayout) {
+		// events.jsonl beside segment files is neither layout: the record is not the kind of file a record is (reason "type").
+		return false, "type"
 	}
 	if errors.Is(err, errScanRecordNotLive) {
 		return false, "not-live"

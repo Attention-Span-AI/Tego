@@ -1,0 +1,186 @@
+{
+  "receipt_v": 1,
+  "run": "r-3f9c2a1b-0dllq06ts7400-h7rd18",
+  "agent": "retriever",
+  "tier": "landlock",
+  "capture": "forwarder",
+  "command": [
+    "python3",
+    "agent.py",
+    "--query",
+    "summarize the repo"
+  ],
+  "cwd": "/srv/proj",
+  "started": "2026-09-22T09:00:00.001Z",
+  "finished": "2026-09-22T09:00:00.028Z",
+  "ended": true,
+  "end_reason": "exit",
+  "exit_code": 1,
+  "time_taken": {
+    "seconds": 0.027
+  },
+  "files": {
+    "recorded": false,
+    "note": "not recorded: tier landlock records refused writes only, not the ones it allowed",
+    "written": [],
+    "created": [],
+    "deleted": [],
+    "renamed": []
+  },
+  "refusals": {
+    "total": 2,
+    "by_rule": [
+      {
+        "rule": "fs.deny_read[/srv/proj/**/.env.*]",
+        "reason": "read-denied",
+        "count": 1
+      },
+      {
+        "rule": "fs.deny_read[/srv/proj/out/.env]",
+        "reason": "read-denied",
+        "count": 1
+      }
+    ],
+    "list": [
+      {
+        "seq": 2,
+        "ts": "2026-09-22T09:00:00.008Z",
+        "kind": "fs",
+        "op": "open",
+        "target": "/srv/proj/out/.env",
+        "rule": "fs.deny_read[/srv/proj/out/.env]",
+        "reason": "read-denied",
+        "minute": 0
+      },
+      {
+        "seq": 5,
+        "ts": "2026-09-22T09:00:00.027Z",
+        "kind": "fs",
+        "op": "open",
+        "target": "/srv/proj/out/.env.local",
+        "rule": "fs.deny_read[/srv/proj/**/.env.*]",
+        "reason": "read-denied",
+        "minute": 0
+      }
+    ]
+  },
+  "refusals_over_time": {
+    "bucket_s": 60,
+    "counts": [
+      2
+    ]
+  },
+  "stall": {
+    "recorded": true,
+    "threshold_s": 120,
+    "minutes": 0,
+    "windows": 0
+  },
+  "tests": {
+    "recorded": false,
+    "note": "not recorded: no ledger line records a tests result yet"
+  },
+  "asks": {
+    "asked": 0,
+    "approved": 0,
+    "denied": 0,
+    "timed_out": 0,
+    "alternates": 0,
+    "unanswered": 0,
+    "wait_s": 0,
+    "list": []
+  },
+  "tokens": {
+    "recorded": true,
+    "note": "capture was on and recorded no model call",
+    "model_calls": 0,
+    "metered": 0,
+    "in": 0,
+    "out": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "est_cost_usd": 0,
+    "unpriced_responses": 0
+  },
+  "connections": [],
+  "connection_tries": 0,
+  "connections_note": "tier landlock records refused connections and programs only, not the ones it allowed",
+  "programs": [
+    {
+      "path": "/usr/bin/cat",
+      "count": 3
+    }
+  ],
+  "sensitive_reads": [
+    {
+      "path": "/srv/proj/out/.env",
+      "verdicts": {
+        "observed": 0,
+        "allowed": 0,
+        "refused": 1
+      }
+    },
+    {
+      "path": "/srv/proj/out/.env.local",
+      "verdicts": {
+        "observed": 0,
+        "allowed": 0,
+        "refused": 1
+      }
+    }
+  ],
+  "sensitive_reads_note": "this run did not record the files it was allowed to read (record: full records them); a refused read may be missing too",
+  "sensitive_reads_unknown": true,
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "field": "files",
+        "code": "record-off",
+        "level": "none",
+        "why": "not recorded: tier landlock records refused writes only, not the ones it allowed"
+      }
+    ]
+  },
+  "lines": 7,
+  "binding": {
+    "v": 2,
+    "receipt_sha256": "0e18866fdeed8275a44a48295e0a18ecbfae644dc4ba49338fae42a084877d2a",
+    "contract_hash": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+    "capabilities": {
+      "fs.deny_read": true,
+      "fs.deny_read.created_later": true,
+      "fs.deny_read.moved": false,
+      "fs.deny_read.nested": true
+    },
+    "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chain": {
+      "run": "r-3f9c2a1b-0dllq06ts7400-h7rd18",
+      "lines": 7,
+      "head": "a1cc8118f53aaceebde541a5b1df5be176dafb02474ab45535ebd06c85277b41",
+      "ended": true,
+      "bytes": 4356,
+      "sha256": "e5bd6f18fed25db367193fc287bff58d3024223c56d5bb015396cbdeea246e3c",
+      "torn_bytes": 0,
+      "newer_lines": 0
+    },
+    "receipt_by": {
+      "tego_version": "v0.2.0-test",
+      "commit": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "limits": [
+      {
+        "code": "launching-user-can-rewrite",
+        "why": "the user who started the run can rewrite this record and its receipt together, so a pair that matches can still have been made up"
+      },
+      {
+        "code": "tail-not-synced",
+        "why": "lines are not synced to disk during the run, so a crash can lose the last ones and nothing counts them"
+      },
+      {
+        "code": "no-signature",
+        "why": "This JSON carries no signature. A CI signature is a detached bundle checked separately."
+      }
+    ]
+  }
+}

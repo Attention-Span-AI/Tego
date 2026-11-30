@@ -61,7 +61,7 @@ func TestPlainBlockLinesGolden(t *testing.T) {
 	r.pollLiveBlocks(ctx, b)
 	got := gapPayloads(t, r)
 	golden := filepath.Join("testdata", "liveblock_lines_golden.jsonl")
-	if os.Getenv("TEGO_UPDATE_GOLDEN") == "1" {
+	if os.Getenv("TEGO_UPDATE_GOLDEN") == "1" { // pinned: record line bytes, moved by a person (scripts/regen.sh leaves them)
 		if err := os.WriteFile(golden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

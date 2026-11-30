@@ -223,3 +223,47 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	}
 	return b
 }
+
+// writeSegmented writes the record b into dir as segment files: events.000000.jsonl holds b up to the first cut,
+// events.000001.jsonl up to the next, and the last segment the rest. cuts are byte offsets in ascending order; a
+// repeated cut, a cut at 0 or one at len(b) makes an empty segment. dir holds no events.jsonl afterwards.
+func writeSegmented(t testing.TB, dir string, b []byte, cuts []int) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(dir, EventsFile)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	prev := 0
+	for i, cut := range append(append([]int{}, cuts...), len(b)) {
+		if cut < prev || cut > len(b) {
+			t.Fatalf("cut %d (%d) is out of order or past the record's %d bytes", i, cut, len(b))
+		}
+		if err := os.WriteFile(filepath.Join(dir, SegmentName(i)), b[prev:cut], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		prev = cut
+	}
+}
+
+// lineCuts is every offset in b that starts a line: right after a "\n", and past the last byte.
+func lineCuts(b []byte) []int {
+	var out []int
+	for i, c := range b {
+		if c == '\n' {
+			out = append(out, i+1)
+		}
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		out = append(out, len(b))
+	}
+	return out
+}
+
+// recordOf is the bytes of dir's events.jsonl.
+func recordOf(t testing.TB, dir string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

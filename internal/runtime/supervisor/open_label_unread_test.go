@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
 // TestUnreadLSMListRefusesInWordsThatAreTrue: a held open is refused whenever the active module list cannot be
@@ -17,6 +19,7 @@ import (
 // process lacks could admit what the agent's own open would not). The decision is unchanged by the words; the error says
 // what failed and why, and offers a remedy that exists: on a kernel before 6.8 there is no syscall to permit.
 func TestUnreadLSMListRefusesInWordsThatAreTrue(t *testing.T) {
+	oldKernel(t)
 	deniedFile := func(string) ([]byte, error) {
 		return nil, &os.PathError{Op: "open", Path: "/sys/kernel/security/lsm", Err: unix.EACCES}
 	}
@@ -58,4 +61,14 @@ func TestUnreadLSMListRefusesInWordsThatAreTrue(t *testing.T) {
 	if err := checkOpenLabelAuthority(1, 1, unix.O_RDONLY, absentFile, func() ([]uint64, error) { return nil, unix.ENOSYS }, nil, true); err == nil {
 		t.Fatal("fs.apparmor_assume_root_namespace admitted a held open with no module list")
 	}
+}
+
+// oldKernel makes the running kernel Debian 12's (6.1), which has no lsm_list_modules(2): the ENOSYS cases below are its words.
+func oldKernel(t *testing.T) {
+	t.Helper()
+	was := sys.RunningKernel
+	sys.RunningKernel = func() (sys.KernelVersion, error) {
+		return sys.KernelVersion{Major: 6, Minor: 1, Extra: ".0-37-amd64"}, nil
+	}
+	t.Cleanup(func() { sys.RunningKernel = was })
 }

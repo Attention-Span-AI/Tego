@@ -88,6 +88,12 @@ const (
 	GapAdoptionUnread = "adoption-descriptors-unread"
 	// GapAdoptionLeft: processes a release could not move out of the run's cgroup; they stay there, released.
 	GapAdoptionLeft = "adoption-left-in-scope"
+	// GapAdoptionExecInFlight (what=enforce for a boundary, record otherwise): a moved process whose program changed between
+	// the read just before its move and the one after the move, because an exec was in flight when it was moved. Binary is
+	// the program it runs now, which its exec line (by adoption) names too; Count is 1 for each. The kernel checks a
+	// program before it loads it, so no rule of the run judged that exec: the rules hold from the move, and the image a
+	// process runs at the move is not judged. One line for each such process.
+	GapAdoptionExecInFlight = "adoption-exec-in-flight"
 	// GapAdoptionNoFilter (what=enforce, a boundary adoption's, once after run_start): what only tier 1's seccomp
 	// filter refuses is not held on a process that was already running, whatever the contract says: System V IPC
 	// (refused unless the contract sets ipc: true), the socket families outside the network rules (AF_VSOCK, AF_PACKET,
@@ -516,6 +522,11 @@ func (a *adoption) prepareAdmission() error {
 			}
 			if _, ok := a.r.handle.(api.Armer); !ok {
 				return fmt.Errorf("%w: %s handle cannot arm the empty adoption scope", ErrAdoptDeps, a.r.deps.Enforce.Tier())
+			}
+			// A pinned slot refuses every exec the supervisor wrote no pin for, and an adoption has no supervisor: the contracts
+			// that pin (command rules, an escalating gate) are refused before this point, and this holds it if one ever got here.
+			if pinnedHandle(a.r.handle) {
+				return fmt.Errorf("%w: the prepared plane pins its slot's execs, and an adopted process has no supervisor to write their pins", ErrAdoptNoPlane)
 			}
 			return nil
 		}},
@@ -1093,7 +1104,8 @@ func (a *adoption) unwind(ctx context.Context, cause error) error {
 
 // emitAdoptionLines writes, right after run_start, what the adoption did: one exec line per process it moved (by
 // adoption, its exec id carrying its start time, its parent's when that moved too), the pre-attach gap, the processes
-// of the tree it did not move, the budgets nothing meters, and the descriptors they held open.
+// whose exec crossed the move, the processes of the tree it did not move, the budgets nothing meters, and the descriptors
+// they held open.
 func (a *adoption) emitAdoptionLines() {
 	r := a.r
 	ids := map[int]string{}
@@ -1114,6 +1126,13 @@ func (a *adoption) emitAdoptionLines() {
 		}
 	}
 	r.emitGap(source.Gap{What: record.GapRecord, Why: GapAdoptionPreAttach, Binary: a.spec.Root.Exe, Count: int64(len(a.moved.Moved))})
+	for _, c := range a.moved.ExecCrossed {
+		what := record.GapRecord
+		if a.spec.Boundary {
+			what = record.GapEnforce
+		}
+		r.emitGap(source.Gap{What: what, Why: GapAdoptionExecInFlight, Binary: c.After, Count: 1})
+	}
 	if a.spec.Boundary {
 		r.emitGap(source.Gap{What: record.GapEnforce, Why: GapAdoptionNoFilter, Count: 1})
 	}

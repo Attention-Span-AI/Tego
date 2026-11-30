@@ -51,7 +51,7 @@ func swapIn(t *testing.T, dir, path, body string) func() {
 func TestPlaneBlocksReviewSwapInEveryFill(t *testing.T) {
 	proj, secret, base, _, now := blockScene(t)
 	w := &hookWriter{fakeBlockWriter: base}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	w.hooks = []func(){swapIn(t, proj, secret, "n1"), swapIn(t, proj, secret, "n2")}
 	p.sync([]liveblock.Entry{{Kind: liveblock.KindWrite, Value: secret}}, nil, nil, nil, now)
 	if r, ok := base.rows[statKey(t, secret)]; !ok || r.Write == 0 {
@@ -63,7 +63,7 @@ func TestPlaneBlocksReviewSwapInEveryFill(t *testing.T) {
 func TestPlaneBlocksReviewSwapInFirstFillOnly(t *testing.T) {
 	proj, secret, base, _, now := blockScene(t)
 	w := &hookWriter{fakeBlockWriter: base}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	w.hooks = []func(){swapIn(t, proj, secret, "n1")}
 	p.sync([]liveblock.Entry{{Kind: liveblock.KindWrite, Value: secret}}, nil, nil, nil, now)
 	if r, ok := base.rows[statKey(t, secret)]; !ok || r.Write == 0 {
@@ -167,7 +167,7 @@ func TestPlaneBlocksReviewRoleDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &fakeBlockWriter{}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	now := liveblock.Clock{}
 	a := liveblock.Entry{Kind: liveblock.KindWrite, Value: d}
 	orig := statKey(t, d)
@@ -248,7 +248,7 @@ func TestPlaneBlocksReviewCloseReleasesPending(t *testing.T) {
 func TestPlaneBlocksReviewSwapBeyondTheBoundOverflows(t *testing.T) {
 	proj, secret, base, _, now := blockScene(t)
 	w := &hookWriter{fakeBlockWriter: base}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	for i := 0; i < 3*blockSyncPasses; i++ {
 		w.hooks = append(w.hooks, swapIn(t, proj, secret, fmt.Sprintf("s%d", i)))
 	}

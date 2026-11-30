@@ -44,3 +44,33 @@ func TestBlockNowTakesACommandsWords(t *testing.T) {
 		t.Fatalf("overlay after remove %+v, %v", o, err)
 	}
 }
+
+// TestUnblockForAWhileOfAFileBlockNeedsThePlaneClock: the dashboard's Remove with a time limit on a path, read or write
+// block is refused in the terminal's own words ("Not done: ...") on a run whose plane holds file blocks and whose
+// launcher has not made the plane clock mark, and nothing is written; with the mark it is taken.
+func TestUnblockForAWhileOfAFileBlockNeedsThePlaneClock(t *testing.T) {
+	s, c, dir := liveFenceServer(t)
+	post1 := func(path string, v url.Values) string {
+		v.Set("csrf", s.csrf)
+		return follow(t, s, c, post(s, "/runs/"+adjRun+"/"+path, v, own, "", c))
+	}
+	b := post1("block", url.Values{"kind": {"write"}, "value": {"/srv/exports/a"}})
+	mustContain(t, "a block", b, "Blocked")
+	if err := liveblock.MarkPlaneHeld(dir); err != nil {
+		t.Fatal(err)
+	}
+	before := len(overlayChanges(t, dir))
+	b = post1("unblock", url.Values{"kind": {"write"}, "value": {"/srv/exports/a"}, "for": {"1h"}})
+	mustContain(t, "no clock mark", b, "Not done:", "the kernel keeps time on a clock this run&#39;s launcher cannot read",
+		"unblock it without a time limit")
+	if got := len(overlayChanges(t, dir)); got != before {
+		t.Fatalf("a refused unblock wrote %d changes", got-before)
+	}
+	if err := liveblock.MarkPlaneClock(dir); err != nil {
+		t.Fatal(err)
+	}
+	b = post1("unblock", url.Values{"kind": {"write"}, "value": {"/srv/exports/a"}, "for": {"1h"}})
+	if strings.Contains(b, "Not done:") {
+		t.Errorf("with the clock mark: %s", b)
+	}
+}

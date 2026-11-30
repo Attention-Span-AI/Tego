@@ -234,10 +234,40 @@ func runtimeEventFD() (int, error) {
 	return found, nil
 }
 
-// installTSync installs prog on every thread of this process (SECCOMP_FILTER_FLAG_TSYNC): the Go runtime's threads
-// already exist, and a filter on one thread alone would leave the others unconfined. A thread that cannot be synced
-// fails the call with its tid.
+// installTSync is how every filter of this package reaches a process: it pins the Go runtime's GOMAXPROCS, then
+// installs prog on every thread of the process (SECCOMP_FILTER_FLAG_TSYNC): the runtime's threads already exist, and a
+// filter on one thread alone would leave the others unconfined. A thread that cannot be synced fails the call with its
+// tid. The pin comes first, in this function, so that no caller can install the filter without it: see pinRuntime.
 func installTSync(raw []bpf.RawInstruction) error {
+	pinRuntime()
+	if afterPin != nil {
+		afterPin()
+	}
+	return seccompTSync(raw)
+}
+
+// afterPin, when set (this package's tests alone), runs once the runtime is pinned and before the filter goes on: the
+// place a test stacks a filter of its own that kills the runtime's refresh, which the pin must have ended by then.
+var afterPin func()
+
+// pinRuntime fixes GOMAXPROCS at its current value, before the filter exists. Since Go 1.25 the runtime's monitor
+// thread (sysmon) re-reads the CPU count and the process's cgroup CPU limit on its first pass and then at most once a
+// second, whenever it wakes (sysmonUpdateGOMAXPROCS): sched_getaffinity, and where the process's cgroup has a cpu.max
+// file (a hosted CI runner's, or a run's own under a CPU limit) an open and pread64 of it. The filter lists
+// sched_getaffinity and not pread64, so a pass that fell after the filter was installed killed the process (public
+// issue 104: the filter test's child died with SIGSYS on a hosted runner, once in many). The runtime stops the refresh
+// once GOMAXPROCS has been set by the environment or by a call, and a call waits for a refresh in flight: calling it
+// with the current value changes nothing and stops no world. The launcher's GOMAXPROCS=2 in the deputy's environment
+// does the same for a deputy it starts, and is not what this relies on. Only installTSync calls it; a test
+// (TestFilteredGoProcessesInstallThroughThePin) fails when another path reaches the seccomp call, or another file of the
+// tree builds a filter that kills.
+func pinRuntime() {
+	runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+}
+
+// seccompTSync is the bare seccomp(SET_MODE_FILTER, TSYNC) call. It is not to be used without installTSync, except
+// by a test that stacks a second filter on a process whose runtime it has chosen to leave unpinned.
+func seccompTSync(raw []bpf.RawInstruction) error {
 	filter := make([]unix.SockFilter, len(raw))
 	for i, in := range raw {
 		filter[i] = unix.SockFilter{Code: in.Op, Jt: in.Jt, Jf: in.Jf, K: in.K}

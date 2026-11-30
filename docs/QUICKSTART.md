@@ -22,10 +22,12 @@ On **Linux**:
 curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
 ```
 
-The installer does not change your `PATH`. If `~/.local/bin` is not on it yet, its next steps start with
-`export PATH="/home/<you>/.local/bin:$PATH"`, with your own home folder: run that line, or log in again, or `tego`
-below answers `command not found`. The installer's own last line, the next command, names `tego` by its full path in that
-case, so it runs in the shell you are in.
+If `~/.local/bin` is not on your `PATH` yet, the installer asks whether to add one line for it to your shell's start-up
+file (a backup is kept, and `tego uninstall` removes the line); with no terminal it prints the line to add instead
+(`export PATH="/home/<you>/.local/bin:$PATH"`, with your own home folder). Until you log in again, `tego` below answers
+`command not found`; the installer's own last line, the next command, names `tego` by its full path, so it runs in the
+shell you are in. If something stops the install, it says in one line what to type
+([If something goes wrong](INSTALL.md#if-something-goes-wrong)).
 
 On **macOS**, the installer sets up Lima, verifies the VM template and adds the Mac `tego` command. Follow its
 printed shell restart line if needed, then use `tego start` for the guide, or `tego shell` to do the steps below inside
@@ -242,8 +244,16 @@ tego run: <run> ended (exited with code 0) · tier landlock · refused 2 (fs.ask
 This output is pinned in `internal/cli/testdata/run-421d678-pipe-stderr.golden`. Read-count limitations, missed
 actions or uncertain rules add disclosures. With terminal stderr and no `-v`, Tego prints a session start line with
 the rules path and dashboard page. It uses a short end line only for a successful, verified run with no disclosure;
-otherwise it keeps the detailed summary. This demo's default tier-1 recording does not record refused reads, so its
-end summary says so.
+otherwise it keeps the detailed summary. This demo's default tier-1 recording does not list reads of protected files
+one by one, so its end summary says so, in one line under the run's own:
+
+```text
+  record: reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse may be missing from the refusal count (--record full lists them)
+```
+
+That line is a fact about the tier, not a fault of the run: under the default `record: summary` every write, program start
+and connection is still recorded, and `--record full` lists the reads too. Where a run really lost something, the line says so in other words ("N gaps in
+the record (counts are a minimum)"), ahead of this one.
 
 Tego starts the contract's `command:` under the best tier this machine has; as a normal user that is tier 1. The exit code is the
 command's own (124 means Tego stopped the run on a limit, 125 means Tego itself failed). The detailed summary names the run
@@ -300,7 +310,7 @@ Tokens and model calls
   Not recorded: model traffic capture was off for this run.
 
 Coverage
-  record: 1 gap line: tego knows it missed some actions, so the counts are a floor.
+  record: reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse may be missing from the refusal count (--record full lists them).
 ```
 
 The receipt is the answer to "what did it do?", as far as the record can tell. It lists the time taken, the files written,

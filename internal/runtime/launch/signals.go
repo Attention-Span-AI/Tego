@@ -25,7 +25,8 @@ type Killer interface {
 	Kill() error
 }
 
-// DefaultDoubleInterrupt is the window in which a second SIGINT escalates immediately (§6).
+// DefaultDoubleInterrupt is the window in which a second press of the interrupt or quit key (SIGINT or SIGQUIT)
+// escalates immediately (§6).
 const DefaultDoubleInterrupt = 2 * time.Second
 
 // SignalPolicy configures the launcher's signal rules (ARCHITECTURE.md §6, RUN-IDENTITY.md Signals, R9).
@@ -35,7 +36,7 @@ type SignalPolicy struct {
 	// StdinIsTTY says the terminal already delivered SIGINT/SIGQUIT to the shared process group, so they
 	// are not re-sent (sys.IsTerminal(0)).
 	StdinIsTTY bool
-	// DoubleInterrupt is the second-SIGINT escalation window; 0 means DefaultDoubleInterrupt.
+	// DoubleInterrupt is the second-press (SIGINT or SIGQUIT) escalation window; 0 means DefaultDoubleInterrupt.
 	DoubleInterrupt time.Duration
 	// StopRequested reports whether a `tego stop` marker (stop.request) exists; consulted when a stop
 	// signal arrives so the run ends with reason=stopped instead of reason=signal. nil means never.
@@ -44,6 +45,11 @@ type SignalPolicy struct {
 	// none or the marker holds no valid positive duration (R9). nil
 	// means never. See Handle for when it replaces StopGrace.
 	RequestedGrace func() time.Duration
+	// OnStop is told once when a person's key (SIGINT or SIGQUIT) is the first signal that starts a stop, with the
+	// stop_grace the agent has; it is not called for a later key, a second press that forces the stop, or a stop
+	// SIGTERM or SIGHUP started. The CLI prints its one line for a terminal there. It runs on the signal goroutine
+	// with no lock held. nil means never.
+	OnStop func(sig syscall.Signal, grace time.Duration)
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -64,7 +70,7 @@ type SignalHandler struct {
 
 	mu        sync.Mutex
 	outcome   Outcome
-	lastInt   time.Time
+	lastPress time.Time // the last SIGINT or SIGQUIT that started or repeated a stop: a person's key
 	timer     *time.Timer
 	stopped   bool // Run has returned: no new stop_grace timer may be armed behind the join
 	killErr   error
@@ -207,7 +213,9 @@ func (h *SignalHandler) Run(ctx context.Context, signals <-chan os.Signal) (err 
 
 // Handle applies the rules to one delivered signal: forward when identity.Forwardable says so (SIGINT and
 // SIGQUIT only when stdin is not a terminal); a stop_grace trigger starts the timer if none runs and
-// records the first such signal; a second SIGINT within the double-interrupt window escalates at once.
+// records the first such signal; a second press of a terminal's interrupt or quit key (SIGINT or SIGQUIT, either
+// after either) within the double-interrupt window escalates at once. Ctrl-C and Ctrl-\ are one kind of request: the
+// duplicates of one press are already one signal here (Arbiter), so two arrivals are two presses.
 //
 // The timer is armed once, by the first trigger, and never restarted or extended by a later one: a
 // process that can signal the launcher could otherwise postpone the escalation for as long as it kept
@@ -215,10 +223,22 @@ func (h *SignalHandler) Run(ctx context.Context, signals <-chan os.Signal) (err 
 // `tego stop` that asked for its own --grace (a marker present, RequestedGrace positive): then it is
 // the requested grace, longer or shorter. Only SIGTERM carries it because SIGTERM is what `tego stop`
 // delivers; a SIGINT or SIGHUP that happens to find a marker is not that request. The requested grace
-// postpones nothing but this escalation — a second SIGINT still escalates at once, and the run's own
+// postpones nothing but this escalation — a second press of either key still escalates at once, and the run's own
 // limits (wall, stall_after) still end it — and stop_grace is itself a setting the same user can raise
 // in ~/.tego/config.yaml, so honouring a longer one hands the requester nothing they did not have.
+//
+// The first signal of a stop, when it is a key, is also announced once through policy.OnStop, after the lock is
+// released.
 func (h *SignalHandler) Handle(sig syscall.Signal) {
+	grace, announce := h.handle(sig)
+	if announce {
+		h.policy.OnStop(sig, grace)
+	}
+}
+
+// handle is Handle under the lock; announce says this signal is a key that started the stop, and grace is the
+// stop_grace its timer runs for.
+func (h *SignalHandler) handle(sig syscall.Signal) (grace time.Duration, announce bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if identity.Forwardable(sig, h.policy.StdinIsTTY) {
@@ -227,21 +247,23 @@ func (h *SignalHandler) Handle(sig syscall.Signal) {
 		}
 	}
 	if !identity.StartsStopGrace(sig) {
-		return
+		return 0, false
 	}
 	now := h.policy.Now()
 	if h.outcome.Signal == 0 {
+		_, key := interruptSlot(sig)
+		announce = key && h.policy.OnStop != nil
 		h.outcome.Signal = sig
 		if h.policy.StopRequested != nil && h.policy.StopRequested() {
 			h.outcome.Stopped = true
 		}
 	}
-	if sig == syscall.SIGINT {
-		if !h.lastInt.IsZero() && now.Sub(h.lastInt) <= h.policy.DoubleInterrupt {
+	if _, key := interruptSlot(sig); key {
+		if !h.lastPress.IsZero() && now.Sub(h.lastPress) <= h.policy.DoubleInterrupt {
 			h.escalateLocked()
-			return
+			return 0, false
 		}
-		h.lastInt = now
+		h.lastPress = now
 	}
 	if h.timer == nil && !h.stopped {
 		// Add pairs with escalateFromTimer's Done (or stopTimer's, when Stop wins the race), so the timer
@@ -249,6 +271,7 @@ func (h *SignalHandler) Handle(sig syscall.Signal) {
 		h.escalating.Add(1)
 		h.timer = time.AfterFunc(h.graceFor(sig), h.escalateFromTimer)
 	}
+	return h.graceFor(sig), announce
 }
 
 // graceFor is the stop_grace the timer armed by sig runs for (see Handle). Called with h.mu held.

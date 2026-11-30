@@ -87,7 +87,26 @@ fi
 [ "$vrc" = 0 ] || [ "$vrc" = 1 ] || die "tego events $run --verify could not check the record (exit $vrc)"
 
 /usr/bin/mkdir -p "$ev/run"
-/usr/bin/cp -p "$LEDGER_ROOT/$run/events.jsonl" "$ev/run/events.jsonl"
+if [ -f "$LEDGER_ROOT/$run/events.jsonl" ]; then
+  # The record kept in one file, as every run is today: the bundle holds that file as it is.
+  /usr/bin/cp -p "$LEDGER_ROOT/$run/events.jsonl" "$ev/run/events.jsonl"
+else
+  # A record split into segment files (events.000000.jsonl, ...) has no events.jsonl. The bundle holds one ordinary file
+  # that any verifier reads: the segments joined in order, as tego events --raw prints them (the stored bytes, nothing
+  # parsed, dropped or added; it refuses a record whose files' names break it). The product lists the segments, never
+  # this script. The receipt of the split record is a binding of its own (4), which the bundle's verifier does not take,
+  # so the receipt that goes in the bundle is made from the joined file, as the receipt of the record kept in one file.
+  # The guard is the run's own receipt, made above from the record in the ledger: the facts it binds (run, lines, head,
+  # end, bytes, sha256, torn bytes, newer lines) must be those of the exported file, as a receipt made from that file
+  # reads them. One byte more or less than the record, or a line dropped, and collection fails here.
+  facts='.binding.chain // empty | {run, lines, head, ended, bytes, sha256, torn_bytes, newer_lines}'
+  run_facts="$(/usr/bin/jq -c "$facts" "$ev/receipt.json")"
+  [ -n "$run_facts" ] || die "the receipt of $run binds no record, so the exported record cannot be held to it"
+  "$TEGO" events "$run" --raw >"$ev/run/events.jsonl" || die "tego events $run --raw could not export the record"
+  "$TEGO" receipt "$ev/run" --json >"$ev/receipt.json" || die "tego receipt of the exported record of $run failed"
+  export_facts="$(/usr/bin/jq -c "$facts" "$ev/receipt.json")"
+  [ "$export_facts" = "$run_facts" ] || die "the exported record of $run is not the record the run's receipt binds (the run: $run_facts; the export: $export_facts)"
+fi
 "$TEGO" receipt --check "$ev/receipt.json" "$ev/run" --json >"$ev/agent-check.json"
 "$(/usr/bin/dirname "$0")/full-match.sh" "$ev/agent-check.json"
 anchor="$(/usr/bin/jq -r .anchor "$ev/verify.json")"

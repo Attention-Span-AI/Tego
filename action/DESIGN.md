@@ -40,7 +40,7 @@ Artifact name and producing attempt are explicit outputs, so rerunning only the 
 original artifact rather than an artifact for its own attempt.
 
 The receipt workflow contains only agent and report jobs, without OIDC permission. It defaults to unsigned
-reporting and accepts binding 1 and 2 comparisons. Collection copies successful launcher teardown status
+reporting and accepts binding 1 and 2 comparisons. The bundle's record is one ordinary `run/events.jsonl`: a record Tego stored as segment files is exported joined, and the bundle's receipt is made from that file. Collection copies successful launcher teardown status
 when available; an unsigned diagnostic can lack it. Requested signing requires a complete binding-2
 ended-only comparison with status before exporting `should-sign`. The compact handoff of artifact,
 inventory and core-file digests is emitted first as unchecked transport hints, before pin and evidence checks.

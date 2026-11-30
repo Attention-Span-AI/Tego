@@ -45,6 +45,21 @@ func countingKernel(t *testing.T, err error) {
 	t.Cleanup(func() { kernelCountsSkips = old })
 }
 
+// TestKernelCountsSkipsIsTheSeededAnswer: the check a run makes before it trusts its skip counters is the one the seed
+// answers, so an adopting run parses no kernel BTF for it (about 6 MB of the launcher's heap): a seed that says yes
+// passes, a seed that says no refuses with the recursion_misses words.
+func TestKernelCountsSkipsIsTheSeededAnswer(t *testing.T) {
+	t.Cleanup(func() { ebpfbindings.SeedKernelFuncs(nil) })
+	ebpfbindings.SeedKernelFuncs(map[string]bool{ebpfbindings.FactSkipCounters: true})
+	if err := kernelCountsSkips(); err != nil {
+		t.Fatalf("a seed that says the kernel counts skips: %v", err)
+	}
+	ebpfbindings.SeedKernelFuncs(map[string]bool{ebpfbindings.FactSkipCounters: false})
+	if err := kernelCountsSkips(); err == nil || !strings.Contains(err.Error(), "recursion_misses") {
+		t.Fatalf("a seed that says it does not: %v, want the recursion_misses refusal", err)
+	}
+}
+
 // TestSkipWantIsWhatTheRunReliesOn: every run watches cgroup_mkdir; a plane run watches its mode's hooks, the exec pin
 // check only when pinned; a run with listener policy watches the listener cleanup; nothing else (ADR 0148).
 func TestSkipWantIsWhatTheRunReliesOn(t *testing.T) {

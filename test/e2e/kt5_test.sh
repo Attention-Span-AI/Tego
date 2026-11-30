@@ -138,6 +138,7 @@ doctor)
 	exit 0
 	;;
 run) ;;
+events) cat "${2:?}/events.jsonl"; exit ;; # the stored lines of the run, as tego events DIR --json prints them
 *) echo "tego stand-in: unexpected $*" >&2; exit 2 ;;
 esac
 contract="$2" tier="" plane="${STUB_PLANE:-}"

@@ -176,6 +176,26 @@ else:
         md = self.render().split('#### Refused actions')[1].split('Protected or secret')[0]
         self.assertIn('`3` commands failed with permission denied; the record of what decided them was lost', md)
 
+    def test_M8_the_declared_tier_limit_is_said_in_its_own_words(self):
+        # Public issue 97: a receipt whose coverage carries the declared tier limit (class declared-tier-limit, code
+        # missed-actions, level partial) is rendered with the receipt's sentence as the gap's bullet, and no loss is
+        # claimed for it; the report is still headed Incomplete, since coverage.complete stays false for every verifier.
+        said = ('reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse '
+                'may be missing from the refusal count (--record full lists them)')
+        loss = '1 gap in the record (counts are a minimum, 12 events lost)'
+        self.r['coverage']['complete'] = False
+        self.r['coverage']['gaps'] = [{'field': 'record', 'code': 'missed-actions', 'level': 'partial',
+                                       'class': 'declared-tier-limit', 'why': said}]
+        text = self.render()
+        self.assertIn('- `record`: `' + said + '`', text)
+        self.assertNotIn('counts are a minimum', text)
+        self.assertIn('### Incomplete: Tego receipt', text)
+        # A loss beside it keeps its words and comes first.
+        self.r['coverage']['gaps'].insert(0, {'field': 'record', 'code': 'missed-actions', 'level': 'partial', 'why': loss})
+        text = self.render()
+        self.assertIn('- `record`: `' + loss + '`', text)
+        self.assertLess(text.index(loss), text.index(said))
+
     def test_S1_refuse_setuid_after_merge(self):
         p = self.policy({'setuid': True})
         self.assertNotEqual(p.returncode, 0)

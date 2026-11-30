@@ -405,9 +405,9 @@ func TestAdoptionRecordsTheLimitsItWrote(t *testing.T) {
 	if l == nil || l.CPUMax != "50000 100000" || l.CPUWeight == nil || *l.CPUWeight != 20 || l.PidsMax == nil || *l.PidsMax != 64 {
 		t.Fatalf("applied_limits = %+v, want cpu_max 50000 100000, cpu_weight 20, pids_max 64", l)
 	}
-	// Revision 41 includes 40's meaning (ADR 0157): every adoption writes it, and the block needs at least 40.
-	if start.RecordMinor != record.MinorEveryLaunch || start.RecordMinor < record.MinorAppliedLimits {
-		t.Errorf("record_minor %d, want %d", start.RecordMinor, record.MinorEveryLaunch)
+	// Revision 42 includes 41 and 40 (ADR 0157): every adoption writes it, and the block needs at least 40.
+	if start.RecordMinor != record.MinorAttemptMarks || start.RecordMinor < record.MinorAppliedLimits {
+		t.Errorf("record_minor %d, want %d", start.RecordMinor, record.MinorAttemptMarks)
 	}
 
 	// Only the keys the table held: a pids ceiling alone is a block with one member.

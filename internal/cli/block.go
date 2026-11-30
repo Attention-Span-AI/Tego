@@ -40,6 +40,10 @@ const codeNotRunning = "not-running"
 // codeReadsUnseen is the diagnostic of a read block asked of a run whose supervisor does not see its reads.
 const codeReadsUnseen = "reads-unseen"
 
+// codePlaneClock is the diagnostic of an unblock for a while of a file block asked of a run whose launcher cannot give its
+// kernel decision plane the kernel's clock (liveblock.ErrNoPlaneClock): it would not take effect in the kernel.
+const codePlaneClock = "plane-clock"
+
 // codeOldLauncher is the diagnostic of a read or write block asked of a run whose launcher predates those kinds
 // (run_start record_minor below record.MinorLiveControl).
 const codeOldLauncher = "launcher-too-old"
@@ -225,6 +229,7 @@ func applyBlock(ctx context.Context, name string, add bool, ref string, kind liv
 	// refuse, is refused it.
 	target := liveTarget(run, held, facts)
 	target.TakesWords = liveblock.TakesWords(dir)
+	target.PlaneHeld, target.PlaneClock = liveblock.TakesPlaneHeld(dir), liveblock.TakesPlaneClock(dir)
 	if err := liveblock.CheckBlock(target, kind, add, until); err != nil {
 		return blockRefused(name, run, add, value, err, stderr)
 	}
@@ -383,6 +388,8 @@ func liveCode(err error) string {
 		return codeOldLauncher
 	case errors.Is(err, liveblock.ErrReadsUnseen):
 		return codeReadsUnseen
+	case errors.Is(err, liveblock.ErrNoPlaneClock):
+		return codePlaneClock
 	case errors.Is(err, liveblock.ErrLocked):
 		return codeLocked
 	case errors.Is(err, liveblock.ErrOutsideFence):
@@ -543,6 +550,9 @@ type blockEntryJSON struct {
 	// (ADR 0125 decision 4). Each is absent when not set. Added within version 1.
 	Until        time.Time `json:"until,omitzero"`
 	DormantUntil time.Time `json:"dormant_until,omitzero"`
+	// Held is what the run's launcher recorded the kernel keeps refusing of an unblock for a while (a gap
+	// live-unblock-held line), when it did. Added within version 1.
+	Held []string `json:"held,omitempty"`
 }
 
 func runBlockList(ref string, asJSON bool, stdout, stderr io.Writer) int {
@@ -591,7 +601,8 @@ func runBlockList(ref string, asJSON bool, stdout, stderr io.Writer) int {
 		}{blockJSONVersion, run, held, []blockEntryJSON{}}
 		for _, b := range blocks {
 			st := stateOf(b)
-			out.Blocks = append(out.Blocks, blockEntryJSON{string(b.Kind), b.Value, b.Rule(), b.By, b.At, string(st.State), st.Sentence, b.Until, b.From})
+			out.Blocks = append(out.Blocks, blockEntryJSON{string(b.Kind), b.Value, b.Rule(), b.By, b.At, string(st.State), st.Sentence, b.Until, b.From,
+				heldNotes(limits, b)})
 		}
 		if err := json.NewEncoder(stdout).Encode(out); err != nil {
 			return identity.ExitError
@@ -622,11 +633,23 @@ func runBlockList(ref string, asJSON bool, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  %s", stateOf(b).Sentence)
 		}
 		fmt.Fprintln(stdout)
+		for _, note := range heldNotes(limits, b) {
+			fmt.Fprintf(stdout, "        held: %s\n", record.Printable(note))
+		}
 	}
 	if timed && held {
 		fmt.Fprintln(stdout, timeCaveat)
 	}
 	return identity.ExitOK
+}
+
+// heldNotes are the launcher's live-unblock-held lines of block b's unblock for a while: what the kernel keeps refusing of
+// it until its time ends. Nothing for a block that is not unblocked for a while.
+func heldNotes(limits livestatus.Limits, b liveblock.Entry) []string {
+	if b.From.IsZero() {
+		return nil
+	}
+	return limits.Held(b.Value, b.From)
 }
 
 // timeCaveat follows a list holding a time limit: the times above are this machine's clock, while the launcher ends a
@@ -681,6 +704,7 @@ func liveFacts(dir string, confirmed bool) (livestatus.Facts, uint64, livestatus
 			continue
 		}
 		if !bytes.Contains(line, []byte(record.GapLiveBlockAdded)) && !bytes.Contains(line, []byte(record.GapLiveBlockRemoved)) &&
+			!bytes.Contains(line, []byte(record.GapLiveUnblockHeld)) &&
 			!bytes.Contains(line, []byte(record.GapLiveBlockExpired)) && !bytes.Contains(line, []byte(record.GapLiveUnblockExpired)) {
 			continue
 		}
@@ -689,7 +713,14 @@ func liveFacts(dir string, confirmed bool) (livestatus.Facts, uint64, livestatus
 			continue
 		}
 		var p record.GapPayload
-		if e.DecodePayload(&p) != nil || p.What != record.GapEnforce || p.LiveBlock == nil {
+		if e.DecodePayload(&p) != nil || p.What != record.GapEnforce {
+			continue
+		}
+		if p.Why == record.GapLiveUnblockHeld {
+			limits.RecordHeld(p.Binary) // it names its block by value and instant in its text, with no live_block
+			continue
+		}
+		if p.LiveBlock == nil {
 			continue
 		}
 		switch p.Why {

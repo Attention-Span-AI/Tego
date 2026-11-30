@@ -43,7 +43,8 @@ type fileID struct {
 	ctime    int64
 }
 
-func idOf(fi os.FileInfo) fileID {
+// fileIDOf is the fileID of one file's look.
+func fileIDOf(fi os.FileInfo) fileID {
 	id := fileID{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		id.dev, id.ino = uint64(st.Dev), st.Ino //nolint:unconvert // Dev's type differs between platforms
@@ -53,6 +54,15 @@ func idOf(fi os.FileInfo) fileID {
 		id = coarseStamps(id)
 	}
 	return id
+}
+
+// idOf is the ledgerID of a look at a record: the lstat of events.jsonl or an open file (a record that is one file),
+// or what lookRecord made of a split one.
+func idOf(fi os.FileInfo) ledgerID {
+	if id, ok := fi.Sys().(ledgerID); ok {
+		return id
+	}
+	return ledgerID{fileID: fileIDOf(fi)}
 }
 
 // coarseStamps, set by tests alone, stands in for a kernel whose clock ticks too slowly to tell two writes apart (before
@@ -72,21 +82,13 @@ func racyStamp(id fileID, now time.Time) bool {
 	return n-id.mtime < int64(racySlack) || n-id.ctime < int64(racySlack)
 }
 
-// rewritten reports whether now, a later look at the events file a runState read as was (its complete lines ending
-// at off), is no longer that file with lines appended: another file (device or inode), shorter than what was read, or
-// changed without growing (another mtime or ctime at the same size or less: bytes rewritten in place). Its lines are
-// then read again from the start; only an append leaves the lines read before as they were.
-func rewritten(now, was fileID, off int64) bool {
-	return now.dev != was.dev || now.ino != was.ino || now.size < off || now != was && now.size <= was.size
-}
-
 // sameFile reports whether now is the file st read, as far as its stamps can tell: not when st looked at it too soon
 // after its last change for them to tell (racy).
-func (st *runState) sameFile(now fileID) bool { return now == st.file && !st.racy }
+func (st *runState) sameFile(now ledgerID) bool { return now == st.file && !st.racy }
 
 // tailSum is the digest of the last tailStamp bytes of f's first off bytes (all of them when fewer): what a racy file
 // is held to at its next look, since an events file is only ever appended to and a rewrite shows in its end first.
-func tailSum(f *os.File, off int64) ([sha256.Size]byte, bool) {
+func tailSum(f io.ReaderAt, off int64) ([sha256.Size]byte, bool) {
 	n := min(off, tailStamp)
 	buf := make([]byte, n)
 	if m, err := f.ReadAt(buf, off-n); (err != nil && !errors.Is(err, io.EOF)) || int64(m) != n {
@@ -107,7 +109,14 @@ type runState struct {
 	reading chan struct{}
 	id      string
 	path    string
-	file    fileID // as of the last look
+	file    ledgerID // as of the last look
+	// sealed is each segment a split record had sealed at the last read (never changed in place, only replaced).
+	sealed []fileID
+	// stream is the Stream of a live split run's record, kept between reads so that a poll that finds the run grown asks it
+	// for the segments made since (Refresh: no listing of the directory, no lstat of every segment) and reads on from the
+	// offset it reached. The read that owns the run (reading) is its only user; nil for a run that is one file, one that ended,
+	// and after any read from the start. It is closed with dropStream when the run leaves the Store.
+	stream *ledger.Stream
 	// racy says file was looked at within racySlack of its last change, so an unchanged stamp does not show that the
 	// bytes are: the next look reads the run again from the start, whatever the stamps say, until one that finds the
 	// file settled. An append (a larger size) still reads only the new lines.
@@ -144,6 +153,14 @@ func newRunState(id, path string) *runState {
 	st := &runState{id: id, path: path}
 	st.reset()
 	return st
+}
+
+// dropStream closes the kept Stream. The Store's mutex is held, or the run is claimed (reading).
+func (st *runState) dropStream() {
+	if st.stream != nil {
+		_ = st.stream.Close()
+		st.stream = nil
+	}
 }
 
 func (st *runState) reset() {
@@ -261,48 +278,99 @@ func (st *runState) publish(rev uint64) {
 	p.planeMarked = st.path != "" && liveblock.TakesPlane(filepath.Dir(st.path))
 
 	p.Rev, p.st, p.memo = rev, st, &runMemo{}
-	p.lastID, p.file = st.lastID, st.file
+	p.lastID, p.file, p.sealed = st.lastID, st.file, st.sealed[:len(st.sealed):len(st.sealed)]
 	st.pub = &p
 	st.liveView, st.liveSource = nil, nil
+}
+
+// openError is the error of opening a record as the read model has always worded it: a record that is not a regular file.
+func openError(err error) error {
+	if errors.Is(err, errRecordNotRegular) {
+		return errors.New("events file is not a regular file")
+	}
+	return err
 }
 
 // read brings st up to date with its events file: nothing when the file is unchanged since the last look (seen is
 // its Lstat), the appended lines when it grew, every line when it was replaced, got shorter or was rewritten in place
 // (rewritten). It reports whether the summary changed.
 func (s *Store) read(st *runState, seen os.FileInfo) (bool, error) {
+	changed, err := s.readRecord(st, seen)
+	if st.stream != nil && (err != nil || st.b.Ended) {
+		st.dropStream() // an ended run is not appended to, and a failed read is made again from a fresh opening
+	}
+	return changed, err
+}
+
+// openRead opens st's record for a read: the Stream kept from the last read when there is one and it still describes the
+// directory, else the record whole. resumed says the first.
+func (st *runState) openRead() (rec *recordFile, resumed bool, err error) {
+	dir := filepath.Dir(st.path)
+	if st.stream != nil {
+		if rec, ok := resumeStream(dir, st.stream); ok {
+			return rec, true, nil
+		}
+		st.dropStream()
+	}
+	rec, err = openRecordBare(st.path)
+	return rec, false, err
+}
+
+func (s *Store) readRecord(st *runState, seen os.FileInfo) (bool, error) {
 	if seen != nil && st.pub != nil && st.b.ReadError == "" && st.sameFile(idOf(seen)) {
 		return false, nil // unchanged; an evicted run stays evicted until a page asks for its lines
 	}
-	f, err := os.OpenFile(st.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // read-only, no lock
+	rec, resumed, err := st.openRead() // read-only, no lock
 	if err != nil {
-		return false, ledger.WithModeAdvice(filepath.Dir(st.path), err)
+		return false, ledger.WithModeAdvice(filepath.Dir(st.path), recordReadError(openError(err)))
 	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	if !fi.Mode().IsRegular() {
-		return false, errors.New("events file is not a regular file")
-	}
-	now := idOf(fi)
+	defer func() { _ = rec.Close() }()
+	now := rec.id
 	changed := false
 	// A racy file whose stamps are unchanged is held to its tail: the same bytes there are no change (nothing moves, no
 	// new version is published), others mean a rewrite within the clock's tick, read again from the start.
 	staleStamps := st.pub != nil && st.b.ReadError == "" && st.racy && now == st.file
 	if staleStamps {
-		if sum, ok := tailSum(f, st.off); ok && st.tailOK && sum == st.tail {
-			st.racy = racyStamp(now, time.Now())
+		if sum, ok := tailSum(rec, st.off); ok && st.tailOK && sum == st.tail {
+			st.racy = racyStamp(now.fileID, time.Now())
 			return false, nil
 		}
 	}
-	if st.pub == nil || staleStamps || rewritten(now, st.file, st.off) || st.rereadErr != nil && now != st.file {
+	known := st.file
+	if st.pub == nil || st.b.ReadError != "" {
+		known = ledgerID{} // a run never read, or refused, is looked at whole: its directory is listed
+	}
+	if err := rec.stray(st.pub == nil || st.b.ReadError != "", known); err != nil {
+		return false, recordReadError(err)
+	}
+	if st.pub == nil || staleStamps || rewritten(now, st.file, st.off) || rec.broken(st.file, st.sealed) || st.rereadErr != nil && now != st.file {
+		if resumed {
+			// A read from the start lists every segment afresh: nothing the kept Stream remembers is trusted for it.
+			st.dropStream()
+			_ = rec.Close()
+			if rec, _, err = st.openRead(); err != nil {
+				return false, ledger.WithModeAdvice(filepath.Dir(st.path), recordReadError(openError(err)))
+			}
+			now = rec.id
+		}
 		st.reset()
+		st.sealed = nil
 		changed = true
 	}
-	st.file, st.racy = now, racyStamp(now, time.Now())
+	if st.off == 0 {
+		// A read from the start refuses a record whose segments do not join into lines before it takes any (the ledger's
+		// readers do the same), so the page holds the finding and no prefix of lines beside it.
+		if err := rec.checkJoins(0); err != nil {
+			return changed, err
+		}
+	}
+	if rec.stream != nil && st.stream == nil {
+		st.stream, rec.keep = rec.stream, true
+	}
+	st.file, st.racy = now, racyStamp(now.fileID, time.Now())
+	st.sealed = rec.extendSealed(st.sealed)
 	if st.racy {
-		defer func() { st.tail, st.tailOK = tailSum(f, st.off) }()
+		defer func() { st.tail, st.tailOK = tailSum(rec, st.off) }()
 	}
 	if !st.resident {
 		if err := st.loadWindow(); err != nil {
@@ -313,13 +381,11 @@ func (s *Store) read(st *runState, seen os.FileInfo) (bool, error) {
 			return changed, err
 		}
 	}
-	if now.size <= st.off {
+	if now.total() <= st.off {
 		return changed, nil
 	}
-	if _, err := f.Seek(st.off, io.SeekStart); err != nil {
-		return changed, err
-	}
-	br := bufio.NewReaderSize(io.LimitReader(f, now.size-st.off), 64<<10)
+	br := bufio.NewReaderSize(io.NewSectionReader(rec, st.off, now.total()-st.off), 64<<10)
+	join := rec.joins()
 	for {
 		line, size, err := boundedLine(br)
 		if errors.Is(err, io.EOF) {
@@ -327,6 +393,9 @@ func (s *Store) read(st *runState, seen os.FileInfo) (bool, error) {
 		}
 		if err != nil {
 			return true, err
+		}
+		if name, fused := join.crosses(st.off, size); fused {
+			return changed, errJoined(filepath.Dir(st.path), name)
 		}
 		at := st.off
 		st.off += size
@@ -338,7 +407,7 @@ func (s *Store) read(st *runState, seen os.FileInfo) (bool, error) {
 			ev, id, decodeErr = decodeLine(line[:len(line)-1])
 		}
 		if decodeErr != nil {
-			digest, err := refusedLineHash(f, at, size, line)
+			digest, err := refusedLineHash(rec, at, size, line)
 			if err != nil {
 				return true, err
 			}
@@ -410,25 +479,19 @@ func (st *runState) trim(incoming int64) {
 // loadWindow rehydrates only the retained byte interval; summary counters never
 // replay, and requests for evicted live runs cannot reallocate their whole history.
 func (st *runState) loadWindow() error {
-	f, err := os.OpenFile(st.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	rec, err := openRecordAt(st.path, st.file, false)
 	if err != nil {
-		return err
+		return recordReadError(openError(err))
 	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return errors.New("events file is not a regular file")
-	}
-	if rewritten(idOf(fi), st.file, st.off) {
+	defer func() { _ = rec.Close() }()
+	if rewritten(rec.id, st.file, st.off) || rec.broken(st.file, st.sealed) {
 		return ErrLineMoved
 	}
 	tmp := newRunState(st.id, st.path)
 	tmp.b.RecordMinor, tmp.b.LocalApprovalAuthority = st.b.RecordMinor, st.b.LocalApprovalAuthority
-	br := bufio.NewReaderSize(io.NewSectionReader(f, st.windowOff, st.off-st.windowOff), 64<<10)
+	br := bufio.NewReaderSize(io.NewSectionReader(rec, st.windowOff, st.off-st.windowOff), 64<<10)
 	at := st.windowOff
+	join := rec.joins()
 	for {
 		line, size, err := boundedLine(br)
 		if errors.Is(err, io.EOF) {
@@ -436,6 +499,9 @@ func (st *runState) loadWindow() error {
 		}
 		if err != nil {
 			return err
+		}
+		if name, fused := join.crosses(at, size); fused {
+			return errJoined(filepath.Dir(st.path), name)
 		}
 		var ev Event
 		decodeErr := fmt.Errorf("line longer than %d bytes", maxLineBytes)
@@ -445,7 +511,7 @@ func (st *runState) loadWindow() error {
 		if decodeErr != nil {
 			// Revalidate before skipping; position and reason alone cannot
 			// establish that this is the same previously counted damage.
-			digest, err := refusedLineHash(f, at, size, line)
+			digest, err := refusedLineHash(rec, at, size, line)
 			if err != nil {
 				return err
 			}

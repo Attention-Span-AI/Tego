@@ -54,7 +54,7 @@ func TestPauseResumeLifecycle(t *testing.T) {
 // controlLine is the last gap line in dir's ledger that records a pause or a resume of serial or later: its why and
 // seq. It reads the whole ledger; awaitControl reads only what was appended.
 func controlLine(dir string, serial uint64) (string, uint64) {
-	sc := controlScan{path: filepath.Join(dir, ledger.EventsFile), serial: serial}
+	sc := controlScan{dir: dir, serial: serial}
 	return sc.next()
 }
 
@@ -175,7 +175,7 @@ func TestControlScanReadsOnlyAppended(t *testing.T) {
 	if control == nil {
 		t.Fatal("no control line in the ledger")
 	}
-	sc := controlScan{path: path, off: int64(len(data)), serial: 1}
+	sc := controlScan{dir: filepath.Dir(path), off: int64(len(data)), serial: 1}
 	if why, _ := sc.next(); why != "" {
 		t.Fatalf("a line before the start was read: %q", why)
 	}
@@ -199,7 +199,7 @@ func TestControlScanReadsOnlyAppended(t *testing.T) {
 		t.Fatalf("the appended line: %q, off %d (want %d)", why, sc.off, len(data)+len(control))
 	}
 	// Started mid-file, at the byte after the control line's start, the scan skips that partial line.
-	sc = controlScan{path: path, off: int64(len(data)) + 1, serial: 1}
+	sc = controlScan{dir: filepath.Dir(path), off: int64(len(data)) + 1, serial: 1}
 	if why, _ := sc.next(); why != "" {
 		t.Fatalf("a scan from inside a line took it: %q", why)
 	}

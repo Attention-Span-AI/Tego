@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"golang.org/x/net/bpf"
 
@@ -361,9 +362,10 @@ type (
 	PlaneBlockResult = cgroupenforce.PlaneBlockResult
 )
 
-// BootOffsetZero is nil when this launcher's CLOCK_BOOTTIME is the kernel's (no time namespace offset), which a plane
-// row's instant and the open deputy's start time rest on; the plane backend's.
-func BootOffsetZero() error { return cgroupenforce.BootOffsetZero() }
+// BootOffset is how far this launcher's CLOCK_BOOTTIME runs ahead of the kernel's boot clock (negative: behind), and an
+// error whenever that cannot be said for certain (the plane backend's; its comment holds the definition and its source).
+// A plane row's instant is the pin less this offset; with an error the row is not mapped and its block stays in force.
+func BootOffset() (time.Duration, error) { return cgroupenforce.BootOffset() }
 
 // The plane backend's live-block errors.
 var (

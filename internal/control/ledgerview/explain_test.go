@@ -391,7 +391,24 @@ func TestExplainSaysWhatIsKnownOfAnExecWhoseDecisionWasLost(t *testing.T) {
 	x, _ := codexShaped(t)
 	seq := x.add(400, `"kind":"exec","source":"kernel","rule":"unmatched","verdict":"observed","authority":"rule","path":"/usr/bin/tool","argv":["tool"],"exec_id":"r/400/9","argv_from":"attempt","syscall_ret":-13,"decision_lost":["ringbuf-full"]`)
 	plain := x.add(400, `"kind":"exec","source":"kernel","rule":"unmatched","verdict":"observed","authority":"rule","path":"/usr/bin/tool","argv":["tool"],"exec_id":"r/400/10","argv_from":"attempt","syscall_ret":-13`)
+	unread := x.add(400, `"kind":"exec","source":"kernel","rule":"unmatched","verdict":"observed","authority":"rule","path":"/usr/bin/tool","argv":["tool"],"exec_id":"r/400/11","argv_from":"attempt","syscall_ret":-13,"decision_unread":["malformed-record"]`)
 	r := x.write(t)
+	uv, err := Explain(x.root, r, unread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(uv.Sentence, "the program did not start (permission denied)") || strings.Contains(uv.Sentence, "nothing was decided") {
+		t.Errorf("a line whose decision may have been a sample that could not be decoded says %q", uv.Sentence)
+	}
+	var unreadShown string
+	for _, f := range uv.Fields {
+		if f.Key == "decision_unread" {
+			unreadShown = f.Label + ": " + f.Value
+		}
+	}
+	if !strings.Contains(unreadShown, "Decision record may be unreadable to") || !strings.Contains(unreadShown, "could not read some kernel records") {
+		t.Errorf("decision_unread shown as %q", unreadShown)
+	}
 	lv, err := Explain(x.root, r, seq)
 	if err != nil {
 		t.Fatal(err)

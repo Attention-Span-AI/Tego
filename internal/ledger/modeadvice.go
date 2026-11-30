@@ -19,7 +19,7 @@ import (
 
 // ModeAdvice says what keeps the user out of run directory dir and the one command that gives them back their rights,
 // or "" when it finds no such state: a directory it cannot stat, that is not one, whose owner rights and those of
-// the three names a run is read through (events.jsonl, the lock file, blobs/) are all there, or that it cannot
+// the three names a run is read through (events.jsonl or a split run's segment files, the lock file, blobs/) are all there, or that it cannot
 // explain. The command adds the owner's bits only (chmod u+rwX), never a group or other right, so it widens nothing
 // beyond the 0700 and 0600 the run was made with. A directory of another user's names its owner and no command: only
 // they, or root, can change it.
@@ -46,6 +46,20 @@ func ModeAdvice(dir string) string {
 			var cs syscall.Stat_t
 			if err := syscall.Lstat(filepath.Join(dir, n.name), &cs); err == nil && cs.Uid == st.Uid {
 				note(filepath.Join(dir, n.name), cs.Mode, n.need)
+			}
+		}
+		// A split run's record is its segment files, in place of events.jsonl: the first few that lack the rights.
+		if ents, err := os.ReadDir(dir); err == nil {
+			shown := 0
+			for _, e := range ents {
+				if _, ok := ParseSegmentName(e.Name()); !ok || shown == 3 {
+					continue
+				}
+				var cs syscall.Stat_t
+				if err := syscall.Lstat(filepath.Join(dir, e.Name()), &cs); err == nil && cs.Uid == st.Uid && cs.Mode&0o600 != 0o600 {
+					note(filepath.Join(dir, e.Name()), cs.Mode, 0o600)
+					shown++
+				}
 			}
 		}
 	}

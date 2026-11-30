@@ -4,6 +4,7 @@ package ledgerview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -523,6 +524,13 @@ func TestLineByOffset(t *testing.T) {
 	}
 	t0 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 	writeRun(t, root, id, line(id, "x", 0, t0, "run_start", ""), line(id, "x", 1, t0, "gap", `"what":"replaced"`))
+	// The page was built from the file that was replaced: a line of the new one is not handed out under it.
+	if lf, err = Line(root, id, 1); !errors.Is(err, ErrRecordChanged) || lf != nil {
+		t.Fatalf("Line 1 of the replaced file before the page reloads: %v %v", lf, err)
+	}
+	if _, err := LoadRun(root, id); err != nil { // the page reloads
+		t.Fatal(err)
+	}
 	if lf, err = Line(root, id, 1); err != nil || !strings.Contains(lf.Raw, "replaced") {
 		t.Fatalf("Line 1 of the replaced file: %v %v", lf, err)
 	}

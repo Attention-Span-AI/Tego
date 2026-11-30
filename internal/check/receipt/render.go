@@ -243,6 +243,12 @@ func (rc *Receipt) Text(w io.Writer) error {
 			if said[g.Field] && g.Why != "" && !strings.HasPrefix(g.Why, "each list stops") {
 				continue
 			}
+			if g.DeclaredTierLimit() {
+				// What the tier does by design, in its own words: no level, since nothing of this run was lost.
+				fmt.Fprintf(&b, "  %s: %s.\n", g.Field, p(g.Why))
+				left++
+				continue
+			}
 			fmt.Fprintf(&b, "  %s (%s): %s.\n", g.Field, g.EffectiveLevel(), p(g.Why))
 			left++
 		}
@@ -426,8 +432,18 @@ func (rc *Receipt) DecisionLostWords() string {
 	if n == 0 {
 		return ""
 	}
+	if rc.startMinor < record.MinorAttemptMarks {
+		// Revision 41 (v0.2.0-rc.1 and rc.2): the mark named the run's losses, so after one loss every later start that
+		// failed with permission denied carries it, whatever the cause.
+		return fmt.Sprintf("%d %s failed with permission denied and no record of what decided %s was read, while this run lost "+
+			"records (see its gaps). The build that recorded this run marked every such start after its first loss, whatever the "+
+			"cause, so the figure may include starts that another security module or a file's mode refused. Tego cannot say "+
+			"whether its own rules or another security module refused %s, so %s counted as neither a refusal nor a program "+
+			"that ran.", n, plural(n, "exec", "execs"), plural(n, "it", "them"), plural(n, "it", "them"),
+			plural(n, "it is", "they are"))
+	}
 	return fmt.Sprintf("%d %s failed with permission denied and no record of what decided %s was read, while this run lost "+
-		"records (see its gaps). Tego cannot say whether its own rules or another security module refused %s, so %s counted "+
+		"records that may have held it (see its gaps). Tego cannot say whether its own rules or another security module refused %s, so %s counted "+
 		"as neither a refusal nor a program that ran.", n, plural(n, "exec", "execs"), plural(n, "it", "them"),
 		plural(n, "it", "them"), plural(n, "it is", "they are"))
 }

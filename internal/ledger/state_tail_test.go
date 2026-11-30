@@ -4,6 +4,7 @@ package ledger
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 
 // countingReaderAt counts the bytes State's tail read actually pulls out of the file.
 type countingReaderAt struct {
-	f *os.File
+	f io.ReaderAt
 	n int64
 }
 

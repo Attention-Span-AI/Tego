@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,28 +67,93 @@ type blockKey struct {
 }
 
 // blockRow is what one object's row asks: the blocks refusing reads and changes at or beneath it, the one whose path
-// runs through it, its flags and its instant (bpf.PlaneBlockRow's).
+// runs through it, its flags and, for each class, the instant from which that class is refused (0: in force now). A class
+// without an id carries instant 0. The kernel's row holds one instant (bpf.PlaneBlockRow's), so the writer gives it the
+// earliest of the classes (collapse); the instants per class are what the record's held lines are worked out from.
 type blockRow struct {
-	read, write, guard uint16
-	flags              uint8
-	from               uint64
+	read, write, guard             uint16
+	flags                          uint8
+	fromRead, fromWrite, fromGuard uint64
 }
 
-// merge is r and o as one row: every id (the first given kept for each class), every flag, the earlier instant.
+// withFrom is r with from as the instant of every class it holds an id for, and 0 for the others.
+func (r blockRow) withFrom(from uint64) blockRow {
+	r.fromRead, r.fromWrite, r.fromGuard = 0, 0, 0
+	if r.read != 0 {
+		r.fromRead = from
+	}
+	if r.write != 0 {
+		r.fromWrite = from
+	}
+	if r.guard != 0 {
+		r.fromGuard = from
+	}
+	return r
+}
+
+// collapse is the one instant the kernel's row takes: the earliest of the classes the row holds an id for (the kernel
+// refuses all of them from it). A row with no class gives 0, which no row built here is.
+func (r blockRow) collapse() uint64 {
+	var from uint64
+	first := true
+	for _, c := range [...]struct {
+		id   uint16
+		from uint64
+	}{{r.read, r.fromRead}, {r.write, r.fromWrite}, {r.guard, r.fromGuard}} {
+		if c.id != 0 && (first || c.from < from) {
+			from, first = c.from, false
+		}
+	}
+	return from
+}
+
+// forKernel is the ids and the one instant the kernel's row takes from r: the instant is collapse's, and a class that
+// the row holds longer than its own block asks (its instant later than that, because another class of the row, or
+// another block's, is in force sooner) is named by the block that holds the row in force, so a refusal never names a
+// block that is lifted at that instant. A class that is in force at the instant keeps its id.
+func (r blockRow) forKernel() (read, write, guard uint16, from uint64) {
+	from = r.collapse()
+	holder := uint16(0)
+	for _, c := range [...]struct {
+		id   uint16
+		from uint64
+	}{{r.write, r.fromWrite}, {r.guard, r.fromGuard}, {r.read, r.fromRead}} {
+		if c.id != 0 && c.from == from {
+			holder = c.id
+			break
+		}
+	}
+	name := func(id uint16, classFrom uint64) uint16 {
+		if id != 0 && classFrom > from {
+			return holder
+		}
+		return id
+	}
+	return name(r.read, r.fromRead), name(r.write, r.fromWrite), name(r.guard, r.fromGuard), from
+}
+
+// pickClass is the id and instant one class keeps when two rows meet: the contributor in force soonest (the smaller
+// instant), so a refusal names a block that is in force at that instant; the first given on a tie. A row without an id
+// for the class does not contribute.
+func pickClass(id uint16, from uint64, oid uint16, ofrom uint64) (uint16, uint64) {
+	switch {
+	case oid == 0:
+		return id, from
+	case id == 0:
+		return oid, ofrom
+	case ofrom < from:
+		return oid, ofrom
+	}
+	return id, from
+}
+
+// merge is r and o as one row: every flag, and for each class the contributor with the earlier instant (the first given
+// on a tie), which keeps its id with it.
 func (r blockRow) merge(o blockRow) blockRow {
-	if r.read == 0 {
-		r.read = o.read
-	}
-	if r.write == 0 {
-		r.write = o.write
-	}
-	if r.guard == 0 {
-		r.guard = o.guard
-	}
+	r.read, r.fromRead = pickClass(r.read, r.fromRead, o.read, o.fromRead)
+	r.write, r.fromWrite = pickClass(r.write, r.fromWrite, o.write, o.fromWrite)
+	r.guard, r.fromGuard = pickClass(r.guard, r.fromGuard, o.guard, o.fromGuard)
 	r.flags |= o.flags
-	if o.from < r.from {
-		r.from = o.from
-	}
 	return r
 }
 
@@ -106,6 +172,21 @@ type blockObj struct {
 	row blockRow
 }
 
+// passState is one pass's entries, each block's own rows (held), the rows it handed the fill, the pins and the clock.
+type passState struct {
+	entries []liveblock.Entry
+	held    map[string]map[blockKey]blockRow
+	rows    map[blockKey]*blockObj
+	pins    map[string]time.Duration
+	now     liveblock.Clock
+}
+
+// refreshReports works out the held reports from the last pass and the state now written: after the fill, so the classes
+// the state refuses whole (the overflow its failures and its walks set) are in it.
+func (p *planeBlocks) refreshReports() {
+	p.reports = p.heldReports(p.pass.entries, p.pass.held, p.pass.rows, p.state.Over, p.pass.pins, p.pass.now)
+}
+
 // planeBlocks is the run's live blocks in its plane slot.
 type planeBlocks struct {
 	w     enforce.PlaneBlockWriter
@@ -122,14 +203,22 @@ type planeBlocks struct {
 	// keyed until its block is removed, wherever it has moved since (ADR 0124, amendment 2026-11-21: a block follows
 	// the file): a pass's walk only adds to it.
 	held map[string]map[blockKey]blockRow
+	// pass is what the last pass walked and put, which the held reports are worked out from once its state is written
+	// (refreshReports); reports are those, the unblocks for a while the kernel keeps refusing in part.
+	pass    passState
+	reports []heldReport
 	// chased is the overflow a sync that ran out of passes set (blockSyncPasses): the classes of every block, each by
 	// its first block's id, refused whole by every pass until a sync ends with a pass that put no row.
 	chased want
 	// state is the slot's block state as last written.
 	state bpf.PlaneBlockState
-	// bootOK says this launcher's CLOCK_BOOTTIME is the kernel's (no time namespace offset), so a dormant block's pin
-	// can be its rows' instant; without it a dormant block refuses until it begins.
-	bootOK bool
+	// bootShift is how far this launcher's CLOCK_BOOTTIME runs ahead of the kernel's boot clock, the one a row's instant is
+	// compared with (enforce.BootOffset: zero outside a time namespace, positive when the namespace's clock is ahead). A
+	// dormant block's pin is read in the launcher's namespace, so its row's instant is the pin less bootShift. bootMapped
+	// says the shift is known for certain; without it (an offset that could not be read or trusted) a dormant block's rows
+	// stay in force, the block refusing until it begins, never lifted by a clock that cannot be read.
+	bootShift  time.Duration
+	bootMapped bool
 	// mounts are the mount points of the launcher's table at Prepare, for the rows at mounted roots beneath a target.
 	mounts []string
 	// failed is set once the state could not be written: the run is ended (end) and nothing more is tried.
@@ -139,9 +228,11 @@ type planeBlocks struct {
 	closed bool
 }
 
-func newPlaneBlocks(w enforce.PlaneBlockWriter, rules *liveRules, mounts []string, bootOK bool, end func(error)) *planeBlocks {
+func newPlaneBlocks(w enforce.PlaneBlockWriter, rules *liveRules, mounts []string, bootShift time.Duration, bootMapped bool,
+	end func(error)) *planeBlocks {
 	return &planeBlocks{w: w, rules: rules, ids: map[string]uint16{}, applied: map[blockKey]*blockObj{},
-		pending: map[blockKey]*blockObj{}, held: map[string]map[blockKey]blockRow{}, mounts: mounts, bootOK: bootOK, end: end}
+		pending: map[blockKey]*blockObj{}, held: map[string]map[blockKey]blockRow{}, mounts: mounts, bootShift: bootShift,
+		bootMapped: bootMapped, end: end}
 }
 
 // openPath is one element of a walk: name in the directory dir, not followed.
@@ -291,6 +382,7 @@ func (p *planeBlocks) sync(entries []liveblock.Entry, others map[string][]string
 		st.OverWrite = p.chased.overWrite
 	}
 	p.setState(st)
+	p.refreshReports()
 }
 
 // syncPass is one walk of every block and one fill; true when it put a row.
@@ -336,7 +428,7 @@ func (p *planeBlocks) syncPass(entries []liveblock.Entry, others map[string][]st
 		// instants would keep that 0 and the block in force through the whole window.
 		from := p.fromOf(e, pins, now)
 		for key, row := range p.held[k] {
-			row.from = from
+			row = row.withFrom(from)
 			if fresh, ok := cur[key]; ok {
 				cur[key] = fresh.merge(row)
 				w.add(key, w.rows[key].fd, w.rows[key].ino, row)
@@ -355,6 +447,7 @@ func (p *planeBlocks) syncPass(entries []liveblock.Entry, others map[string][]st
 		held[k] = cur
 	}
 	p.held = held
+	p.pass = passState{entries: entries, held: held, rows: w.rows, pins: pins, now: now}
 	names := false
 	for k := range w.rows {
 		names = names || k.name
@@ -479,7 +572,18 @@ func (p *planeBlocks) syncPass(entries []liveblock.Entry, others map[string][]st
 		loose.OverWrite = 0
 	}
 	p.setState(loose)
+	p.refreshReports()
 	return len(put) > 0
+}
+
+// heldNow is the unblocks for a while the kernel keeps refusing in part, as the last pass found them.
+func (p *planeBlocks) heldNow() []heldReport {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.reports)
 }
 
 // setState writes st when it differs from the state last written; false, with the run ended, when it cannot be.
@@ -512,8 +616,9 @@ func (p *planeBlocks) fill(keys []blockKey, objs []*blockObj, del bool) ([]enfor
 
 // blockFill is the fill of one object's row, or its deletion.
 func blockFill(k blockKey, o *blockObj, del bool) enforce.PlaneBlockFill {
-	return enforce.PlaneBlockFill{FD: o.fd, Ino: o.ino, Name: k.name, NameKey: k.nameKey, Delete: del, From: o.row.from,
-		Read: o.row.read, Write: o.row.write, Guard: o.row.guard, Flags: o.row.flags}
+	read, write, guard, from := o.row.forKernel()
+	return enforce.PlaneBlockFill{FD: o.fd, Ino: o.ino, Name: k.name, NameKey: k.nameKey, Delete: del, From: from,
+		Read: read, Write: write, Guard: guard, Flags: o.row.flags}
 }
 
 // wantBlock adds the rows block e asks for to w: for each of its spellings (its value, its Real and every other name the
@@ -529,14 +634,15 @@ func (p *planeBlocks) wantBlock(w *want, e liveblock.Entry, others map[string][]
 		return
 	}
 	from := p.fromOf(e, pins, now)
-	target := blockRow{flags: bpf.PlaneBlockSelf | bpf.PlaneBlockBeneath, guard: id, from: from}
+	target := blockRow{flags: bpf.PlaneBlockSelf | bpf.PlaneBlockBeneath, guard: id}
 	if c&bpf.PlaneBlockRead != 0 {
 		target.read = id
 	}
 	if c&bpf.PlaneBlockWrite != 0 {
 		target.write = id
 	}
-	guard := blockRow{guard: id, from: from}
+	target = target.withFrom(from)
+	guard := blockRow{guard: id}.withFrom(from)
 	seen := map[string]bool{}
 	var spellings []string
 	for _, v := range []string{e.Value, e.Real} {
@@ -562,18 +668,45 @@ func (p *planeBlocks) wantBlock(w *want, e liveblock.Entry, others map[string][]
 	}
 }
 
-// fromOf is the from_ns of block e's rows at now: its from's CLOCK_BOOTTIME pin while it has not begun (a dormant
-// block, ADR 0125 decision 4), else 0 (in force). Without a pin, or where the launcher's boot clock is not the kernel's,
-// a dormant block's rows refuse now.
+// fromOf is the from_ns of block e's rows at now: its from's pin in the kernel's boot clock while it has not begun (a
+// dormant block, ADR 0125 decision 4), else 0 (in force). Without a pin, or where the launcher's offset to the kernel's
+// boot clock is not known (bootMapped), a dormant block's rows refuse now.
 func (p *planeBlocks) fromOf(e liveblock.Entry, pins map[string]time.Duration, now liveblock.Clock) uint64 {
 	if e.From.IsZero() {
 		return 0
 	}
 	pin, ok := pins[liveblock.DeadlineKey(e.Key(), e.From)]
-	if !liveblock.Begun(e.From, pin, ok, now) && ok && p.bootOK && pin > 0 {
-		return uint64(pin)
+	if !ok || liveblock.Begun(e.From, pin, ok, now) {
+		return 0
 	}
-	return 0
+	return p.kernelInstant(pin, now)
+}
+
+// planeInstantSlack is how far beyond a time limit's longest span (liveblock.MaxSpan) a pin may lie ahead of the clock
+// it was read from and still be put in a row: a day, for the rounding and the lock waits the limit's own check allows.
+const planeInstantSlack = 24 * time.Hour
+
+// kernelInstant is pin, a CLOCK_BOOTTIME instant read in this launcher's time namespace, as the instant the kernel's boot
+// clock (bpf_ktime_get_boot_ns, no namespace offset) reads then: pin less bootShift, since the namespace's CLOCK_BOOTTIME
+// is the kernel's plus the offset (time_namespaces(7); enforce.BootOffset). A wrong sign here would put a block's end
+// the wrong way, so a block could be lifted longer or earlier than its record says: the test pins it with literal
+// numbers (TestPlaneBlocksDormantPinShiftedByTheOffset). Every doubt gives 0, which keeps the block in force: an
+// offset not known, a pin not ahead of the launcher's clock or further ahead than any time limit reaches, or a result
+// that is not a positive boot instant.
+func (p *planeBlocks) kernelInstant(pin time.Duration, now liveblock.Clock) uint64 {
+	if !p.bootMapped {
+		return 0
+	}
+	// pin - now.Boot is the same span in either namespace's clock, so this sanity check does not depend on the offset: it
+	// keeps the arithmetic below inside its bounds and refuses a pin that is not a limit still to come.
+	if d := pin - now.Boot; d <= 0 || d > liveblock.MaxSpan+planeInstantSlack {
+		return 0
+	}
+	k := pin - p.bootShift
+	if k <= 0 {
+		return 0
+	}
+	return uint64(k)
 }
 
 // frame is one directory a walk stands in: its path as reached (no link in it) and its descriptor.
@@ -647,6 +780,7 @@ func (p *planeBlocks) walk(w *want, value string, target, guard blockRow) error 
 				if target.read != 0 || target.write != 0 {
 					row.write = target.guard
 				}
+				row = row.withFrom(target.fromGuard) // every class of a block's rows has the block's one instant
 			}
 			w.add(blockKey{name: true, dev: uint64(st.Dev), ino: st.Ino, nameKey: nk}, dup, st.Ino, row) //nolint:unconvert // Dev's type differs by platform
 			return nil
@@ -726,7 +860,7 @@ func (p *planeBlocks) mountRoots(w *want, at string, target blockRow) {
 	}
 	row := target
 	row.flags |= bpf.PlaneBlockMountOnly
-	row.guard = 0
+	row.guard, row.fromGuard = 0, 0
 	for _, mp := range p.mounts {
 		if mp == at || !strings.HasPrefix(mp, strings.TrimSuffix(at, "/")+"/") {
 			continue

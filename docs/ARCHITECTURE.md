@@ -162,8 +162,8 @@ processes are non-dumpable, so only a root supervisor can serve their asks).
 - **Signals.** The agent shares the launcher's process group, so terminal-generated `SIGINT`/`SIGQUIT`/`SIGTSTP`/
   `SIGWINCH` reach it directly and are not re-sent (kernel-generated signals bypass Landlock signal scoping,
   verified). `tego run` forwards `SIGTERM`/`SIGHUP`/`SIGUSR1`/`SIGUSR2` always, `SIGINT`/`SIGQUIT` only when stdin is
-  not a terminal. `SIGINT`/`SIGTERM`/`SIGHUP` start `stop_grace` (default 10 s); a second `SIGINT` within 2 s or expiry
-  writes `cgroup.kill`. `run_end reason=signal signal=<n> escalated=<bool>`; the exit code stays the agent's own.
+  not a terminal. `SIGINT`/`SIGQUIT`/`SIGTERM`/`SIGHUP` start `stop_grace` (default 10 s); a second `SIGINT` or `SIGQUIT` within 2 s
+  (either key after either) or expiry writes `cgroup.kill`. `run_end reason=signal signal=<n> escalated=<bool>`; the exit code stays the agent's own.
   A `SIGHUP` the launcher inherited as ignored (`nohup`) stays ignored, for it and the agent. An agent that stops
   itself stops the launcher with it when they share a terminal, and is resumed when the launcher is continued.
 - **Supervisor death.** `PDEATHSIG` kills the agent's main process; descendants keep the inherited filter and, with
@@ -483,9 +483,11 @@ link confined to one directory).
    does scale with concurrent runs: a record ring and, with uprobe capture, a capture ring of `record.ringbuf` each
    (2 MiB default, about 4.2 MB of memlock for both), capped host-wide by `bpf.ring_budget` (256 MiB default, about
    60 such runs); a run past it is refused, or runs without capture (ADR 0026). A root-tier run's launcher also
-   holds memory of its own. Measured in one test guest, it peaks near 70 MB (57 to 73 MB resident), keeps about 14 MB at
-   rest, and a run shares about 28 MB; 32 concurrent root-tier runs used about 1.05 GB of process memory and 0.9 GB of
-   shared memory and passed in a 2,560 MB guest with under 100 MB to spare, so plan about 3 GB for 32 runs.
+   holds memory of its own. Measured in test guests (kernel 6.17, Debian 13's 6.12 and RHEL 9's 5.14), one
+   launcher alone holds about 86 MB on 6.17, about 110 MB on Debian 13's kernel and about 100 to 120 MB on RHEL 9's, and
+   with 32 running its share is about 34 MB, 38 MB and 38 MB. In 3 GB guests that held 0.9 GB of shared memory, 32
+   concurrent root-tier runs took about 1.40 GB, 1.65 GB and 1.64 GB (cgroup; 1.68 GB at bpflsm) of available memory and all
+   finished; at 2,560 MB, 32 did not fit on any of the three. Plan 3 GB for 32 runs; sizes between are not measured.
 2. **Filter in the kernel.** A hook that finds no entry for the current cgroup returns in nanoseconds; only managed
    cgroups and requested kinds cross the ring buffer.
 3. **Never block the agent for the record.** Ring buffer drops are counted into a `gap` event; enforcement decisions

@@ -50,7 +50,7 @@ const (
 
 // RunStamp is a run's events file as a cached result was computed from (StampRun). Comparable.
 type RunStamp struct {
-	events fileID
+	events ledgerID
 	tail   [sha256.Size]byte
 	// Live is the run still being written: its lock held and its last line not run_end (ledger.State's running).
 	Live bool
@@ -66,25 +66,22 @@ func StampRun(root, id string) (RunStamp, bool) {
 	// The lock is probed before the tail is read, as ledger.State does: a writer appends run_end and then releases
 	// the lock, so a lock seen free means the tail read after it is final.
 	held, herr := ledger.LockHeld(dir)
-	f, err := ledger.OpenRegular(filepath.Join(dir, ledger.EventsFile))
+	rec, err := openRecord(dir, Open(root).hintFor(id))
 	if err != nil {
 		return RunStamp{}, false
 	}
-	defer func() { _ = f.Close() }() // opened read-only
-	fi, err := f.Stat()
-	if err != nil {
-		return RunStamp{}, false
-	}
-	n := min(fi.Size(), tailStamp)
+	defer func() { _ = rec.Close() }() // opened read-only
+	size := rec.id.total()
+	n := min(size, tailStamp)
 	buf := make([]byte, n)
-	if m, err := f.ReadAt(buf, fi.Size()-n); (err != nil && !errors.Is(err, io.EOF)) || int64(m) != n {
+	if m, err := rec.ReadAt(buf, size-n); (err != nil && !errors.Is(err, io.EOF)) || int64(m) != n {
 		return RunStamp{}, false
 	}
 	ended, err := endsRun(buf)
 	if err != nil {
 		return RunStamp{}, false // the uncached result reports the decoder's reason
 	}
-	return RunStamp{events: idOf(fi), tail: sha256.Sum256(buf), Live: herr == nil && held && !ended}, true
+	return RunStamp{events: rec.id, tail: sha256.Sum256(buf), Live: herr == nil && held && !ended}, true
 }
 
 // endsRun reports whether the last terminated line in the tail b is run_end.
@@ -102,7 +99,7 @@ func endsRun(b []byte) (bool, error) {
 
 // grewFrom reports whether s is the file of old, the same or longer: a live run's file that only had lines added.
 func (s RunStamp) grewFrom(old RunStamp) bool {
-	return s.events.dev == old.events.dev && s.events.ino == old.events.ino && s.events.size >= old.events.size
+	return grewFrom(s.events, old.events)
 }
 
 // Results is a bounded cache of one kind of result per run, most recently used kept: one entry per slot (a run), so

@@ -1,0 +1,9 @@
+{
+  "kind": "gap",
+  "minor": 41,
+  "payload": {
+    "what": "enforce",
+    "why": "live-unblock-held",
+    "binary": "/srv/exports/report.csv: the kernel keeps refusing writes and moves on 3 of the block's objects until 2026-11-26T12:10:00Z: this run's launcher cannot read its time namespace's boot offset"
+  }
+}

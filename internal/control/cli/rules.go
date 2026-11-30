@@ -161,17 +161,17 @@ func rulesRunID(root, ref string, last bool) (string, error) {
 	slices.SortFunc(ids, func(a, b string) int { return ledger.CompareRunIDs(b, a) })
 	if last {
 		for _, id := range ids {
-			st, err := os.Lstat(filepath.Join(root, id, ledger.EventsFile))
+			size, err := recordSize(filepath.Join(root, id))
 			if errors.Is(err, os.ErrNotExist) {
 				continue // A launch can end before it creates or appends its first event.
 			}
 			if err != nil {
 				return "", fmt.Errorf("run %s: inspect events: %w", id, err)
 			}
-			if !st.Mode().IsRegular() {
+			if size < 0 {
 				return "", fmt.Errorf("run %s: events is not a regular file", id)
 			}
-			if st.Size() > 0 {
+			if size > 0 {
 				return id, nil // Read/verification errors must reach InForce, never select an older record.
 			}
 		}
@@ -239,3 +239,24 @@ func writeRules(w io.Writer, v *rulesview.InForceView) error {
 }
 
 func shellArg(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// recordSize is the size of run directory dir's record, -1 when events.jsonl is not a regular file. A record that is one
+// file is looked at as it always was, by one lstat of events.jsonl; when that file is not there the record may be the
+// segments of a split run (ledger.RecordStat), and it is os.ErrNotExist when there is none.
+func recordSize(dir string) (int64, error) {
+	st, err := os.Lstat(filepath.Join(dir, ledger.EventsFile))
+	if err == nil {
+		if !st.Mode().IsRegular() {
+			return -1, nil
+		}
+		return st.Size(), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	info, serr := ledger.RecordStat(dir)
+	if serr != nil {
+		return 0, serr
+	}
+	return info.Size, nil
+}

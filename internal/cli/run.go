@@ -11,10 +11,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/doctor"
@@ -344,9 +346,16 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 	// The signals are subscribed before that check and handed to the runtime, which reads them once it
 	// prepares: notifyContext releases its own handler on the first signal, so one landing between the check and
 	// the runtime's own subscription (mintRun's file I/O) would reach neither and the agent would start.
+	//
+	// A Ctrl-\ (SIGQUIT) in that window is the same interrupt: the run's own subscription, taken with the run's
+	// signals, reads it, because the context main hands every command is cancelled by INT and TERM only (QUIT keeps
+	// Go's goroutine dump for the commands and phases before this point, as it always had).
+	quit := watchQuit()
+	defer quit.stop()
 	sigCh, unnotify, _ := scopeNotify(ctx)
 	defer unnotify()
-	if interruptedBeforeStart(ctx, o, stderr) {
+	afterRunSubscribed(quit)
+	if interruptedBeforeStart(quit.context(ctx), o, stderr) {
 		for _, s := range append(sources, extra...) {
 			_ = s.Stop()
 		}
@@ -392,6 +401,7 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		// A condition the run records (a gap, or run_start's best_effort) and the user should hear of before the
 		// agent runs, under its own code: a memory cap the swap can bypass (swap-uncapped), a
 		// held completion whose deputy did not start (held-unavailable), a boundary not held (unenforced).
+		StopNotice: stopKeyNotice(o, stderr),
 		Warn: func(code, what string) {
 			// The held-label disclosure is a note, not a warning: it says how held opens are decided on this host, and the
 			// presenter's first line read like a failure as "warning: ... [unenforced]". So is the list of directories a
@@ -436,7 +446,7 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		// does what the answer vouched for (a Prepare that cannot load a program, or make its fanotify group):
 		// the answer is dropped so the next run probes afresh rather than failing the same way (R27 "What a run
 		// probes").
-		startFailed(rep)
+		startFailed(rep, err)
 		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
 		if errors.Is(err, rtcgroup.ErrBesideSubtree) {
 			// tego watch places its run where tego run does, and is refused from the same shell.
@@ -475,7 +485,7 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		if o.cmd == "" {
 			show = "tego receipt" // Pipes and -v retain the base command's bytes.
 		}
-		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.textWithMore(show)+sum.readsLine())) // Output failure never changes the run's exit.
+		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.textWithMore(show)+sum.readsLineShown())) // Output failure never changes the run's exit.
 		if res.RecordErr == nil {
 			text, command := sum.runHintWithShow(o, show)
 			writeHint(stderr, text, command)
@@ -628,9 +638,44 @@ func runExitCode(stderr io.Writer, cmd string, res tegoruntime.Result) int {
 
 // startFailed is what a run that could not start does with the report it selected from, a variable so a test
 // can see it called; doctor's own test holds DiscardCache to removing only the answer that report came from.
-var startFailed = func(rep *doctor.Report) { rep.DiscardCache() }
+var startFailed = func(rep *doctor.Report, err error) { rep.DiscardCacheAfter(err) }
 
-// interruptedBeforeStart reports, once it has said so on stderr, whether a SIGINT or SIGTERM cancelled ctx
+// quitWatch is the run's own subscription to SIGQUIT, taken beside the run's signals (scopeNotify): the context
+// every command gets from main is cancelled by SIGINT and SIGTERM only, and the plane harness relies on the other
+// commands dumping their goroutines on SIGQUIT, so the run reads the key itself.
+type quitWatch struct {
+	ch  chan os.Signal
+	hit bool
+}
+
+func watchQuit() *quitWatch {
+	q := &quitWatch{ch: make(chan os.Signal, 1)}
+	signal.Notify(q.ch, syscall.SIGQUIT)
+	return q
+}
+
+func (q *quitWatch) stop() { signal.Stop(q.ch) }
+
+// context is ctx, cancelled when a SIGQUIT has arrived: what interruptedBeforeStart reads.
+func (q *quitWatch) context(ctx context.Context) context.Context {
+	select {
+	case <-q.ch:
+		q.hit = true
+	default:
+	}
+	if !q.hit {
+		return ctx
+	}
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	return done
+}
+
+// afterRunSubscribed is a test's hook, called once the run's signals are subscribed and before the interrupt check.
+var afterRunSubscribed = func(*quitWatch) {}
+
+// interruptedBeforeStart reports, once it has said so on stderr, whether a SIGINT or SIGTERM (or, for a run, a
+// SIGQUIT: quitWatch) cancelled ctx
 // before the agent started. Such a run is refused, exit 125 [run], and nothing is launched (R29). An adoption's
 // agent was running before tego was, so its line says nothing was adopted.
 func interruptedBeforeStart(ctx context.Context, o runOptions, stderr io.Writer) bool {
@@ -643,6 +688,22 @@ func interruptedBeforeStart(ctx context.Context, o runOptions, stderr io.Writer)
 	}
 	message(stderr, "", 0, 0, o.cmdName()+": "+what, codeRun)
 	return true
+}
+
+// stopKeyNotice is the one line a person sees when their key starts a stop while the agent runs: that the run is
+// stopping, how long the agent has (the run's own stop_grace) and that a second press of either key ends it at
+// once. Only for standard error on a terminal, never into a pipe or a log, and only for Ctrl-C and Ctrl-\: the
+// runtime calls it once, for the first stop signal when that is one of them (a SIGTERM or SIGHUP from a
+// service manager or `tego stop` is not a key, and "press again" would not be true of it). The line starts on a
+// new line because the terminal has echoed the key.
+func stopKeyNotice(o runOptions, stderr io.Writer) func(syscall.Signal, time.Duration) {
+	if !stderrIsTerminal() {
+		return nil
+	}
+	return func(_ syscall.Signal, grace time.Duration) {
+		fmt.Fprintf(stderr, "\n%s: stopping: the agent has %s to finish; press Ctrl-C or Ctrl-\\ again to end it at once\n",
+			o.cmdName(), grace.Round(time.Millisecond))
+	}
 }
 
 // codeRun is the diagnostic code of a launcher failure before the agent ever ran.

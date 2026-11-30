@@ -59,3 +59,36 @@ func TestModeAdviceNamesTheStateAndTheOneCommand(t *testing.T) {
 		t.Errorf("an error that is no permission refusal got advice: %v", err)
 	}
 }
+
+// TestModeAdviceNamesASplitRunsSegments: a split run has no events.jsonl, so the advice looks at its segment files, the
+// first few that lack the owner's rights, and no further.
+func TestModeAdviceNamesASplitRunsSegments(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads through any mode")
+	}
+	dir := filepath.Join(t.TempDir(), "r-0a0a0a0a-0000000000001-aaaaaa")
+	if err := os.MkdirAll(filepath.Join(dir, BlobsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		if err := os.WriteFile(filepath.Join(dir, SegmentName(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a := ModeAdvice(dir); a != "" {
+		t.Fatalf("a split run with its owner rights has advice %q", a)
+	}
+	for _, i := range []int{1, 2, 3, 4, 5} {
+		if err := os.Chmod(filepath.Join(dir, SegmentName(i)), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := ModeAdvice(dir)
+	if !strings.Contains(a, SegmentName(1)+" has mode 0000") || !strings.Contains(a, SegmentName(3)+" has mode 0000") ||
+		strings.Contains(a, SegmentName(4)) || !strings.Contains(a, "chmod -R u+rwX '"+dir+"'") {
+		t.Errorf("advice %q: want the first three segments that lack their rights, and the one command", a)
+	}
+	if _, err := OpenReader(dir); err == nil || !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), SegmentName(1)) {
+		t.Errorf("OpenReader of a split run with a segment taken: %v, want a permission refusal that names it", err)
+	}
+}

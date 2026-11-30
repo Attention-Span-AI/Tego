@@ -45,11 +45,11 @@ func (x RunStartExtras) apply(p *record.RunStartPayload) {
 }
 
 // launchMinor is the record revision every run's run_start carries, a launch's and an adoption's, and the one its
-// RunStartExtras are checked at: record.MinorEveryLaunch (ADR 0157). A live network block can come at any time after
+// RunStartExtras are checked at: record.MinorAttemptMarks (42, which includes 41's, ADR 0157). A live network block can come at any time after
 // run_start, and the revision its line needs must be declared in run_start, which comes first, so no run waits to see
 // whether a block happens. The revision includes everything 39 (a baseline block) and 40 (applied_limits) allow.
 // A variable lets extras tests select an explicit reserved revision without changing production writers.
-var launchMinor = record.MinorEveryLaunch
+var launchMinor = record.MinorAttemptMarks
 
 // check refuses blocks that run_start at launchMinor may not carry, or that are malformed: ErrDeps naming the
 // record's code (a block whose revision is above it is [below-minor]).

@@ -732,5 +732,11 @@
       "count": 1,
       "why": "Synthetic holdability input (ADR 0025 amendment): one deny_read row over a modeled mount table with a part of its tree mounted outside it, for the plane's fallback or refusal; no contract acceptance is asserted."
     }
+  },
+  "internal/runtime/enforce/cgroup/parload_integration_test.go": {
+    "newLauncher": {
+      "count": 1,
+      "why": "Kernel mechanism fixture: the loader's equality and fault tests Prepare a run over an empty rule table and compare what the kernel holds; no contract is claimed, and contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
+    }
   }
 }

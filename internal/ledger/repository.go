@@ -222,7 +222,52 @@ func contractAgentChecked(f *os.File, err error) (string, error) {
 
 // agentOf reads the agent id from the first line; "" when the ledger is absent or empty.
 func (r *fsRunRepository) agentOf(id string) (string, error) {
-	return firstAgent(r.reader(id))
+	rd, err := r.reader(id)
+	if errors.Is(err, ErrMixedLayout) {
+		// events.jsonl beside segment files: the run's own record is the file its Writer wrote, and gc must still know
+		// the agent to kill its tree (F1).
+		return agentOfEventsFile(r.openFile(id, EventsFile))
+	}
+	return firstAgent(rd, err)
+}
+
+// firstAgentAt is firstAgent over the run directory open at d, which a mixed layout reads by the name events.jsonl.
+func firstAgentAt(d *sys.FD, dir string) (string, error) {
+	rd, err := OpenReaderAt(d, dir)
+	if errors.Is(err, ErrMixedLayout) {
+		return agentOfEventsFile(openRegularAt(d, EventsFile, filepath.Join(dir, EventsFile)))
+	}
+	return firstAgent(rd, err)
+}
+
+// agentOfEventsFile is the agent of the first line of the file f, opened with err (os.ErrNotExist: none).
+func agentOfEventsFile(f *os.File, err error) (string, error) {
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	for l, err := range scanLinesSized(f, 4<<10) {
+		if err != nil {
+			return "", err
+		}
+		return agentOfLine(l.data)
+	}
+	return "", nil
+}
+
+// agentOfLine is the agent run_start's line names, "" for a newer binary's line.
+func agentOfLine(line []byte) (string, error) {
+	e, derr := record.Decode(line)
+	if errors.Is(derr, record.ErrNewerVersion) {
+		return "", nil // a newer binary's run_start is no error: the contract copy names the agent
+	}
+	if derr != nil {
+		return "", fmt.Errorf("%w 1: at byte offset 0: %w", ErrCorruptLedger, derr)
+	}
+	return e.Agent, nil
 }
 
 // firstAgent is agentOf's answer from the ledger rd, opened with err, which it closes.
@@ -239,14 +284,7 @@ func firstAgent(rd *Reader, err error) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		e, derr := record.Decode(line)
-		if errors.Is(derr, record.ErrNewerVersion) {
-			return "", nil // a newer binary's run_start is no error: the contract copy names the agent
-		}
-		if derr != nil {
-			return "", fmt.Errorf("%w 1: at byte offset 0: %w", ErrCorruptLedger, derr)
-		}
-		return e.Agent, nil
+		return agentOfLine(line)
 	}
 	return "", nil
 }

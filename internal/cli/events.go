@@ -31,6 +31,7 @@ func init() { register(cmdEvents) }
 func cmdEvents() Command {
 	var (
 		asJSON   bool
+		raw      bool
 		cells    bool
 		limit    int
 		last     bool
@@ -45,9 +46,10 @@ func cmdEvents() Command {
 	return Command{
 		Name:    "events",
 		Summary: "the run's record",
-		Usage:   "<run> [--json] [--kind K] [--source S] [--verdict V] [--rule R] [--step N] [--limit N] [--last | --follow] | <run> --verify [--json]",
+		Usage:   "<run> [--json] [--kind K] [--source S] [--verdict V] [--rule R] [--step N] [--limit N] [--last | --follow] | <run> --verify [--json] | <run> --raw",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&asJSON, "json", false, "print the stored lines byte for byte, one per line (with --verify: one JSON object)")
+			fs.BoolVar(&raw, "raw", false, "print the record's stored bytes exactly (a split record's files joined in order), no line parsed, dropped or ended; refuses a record whose files' names break it")
 			fs.BoolVar(&cells, "cells", false, "print each event as one line of four tab-separated cells (seq, verdict, rule, detail) as the table writes them, for a script")
 			fs.IntVar(&limit, "limit", 0, "stop after this many events")
 			fs.BoolVar(&last, "last", false, "only the last refusal, gap or limit (what went wrong); read from the end, so damage before it is left to --verify")
@@ -67,6 +69,13 @@ func cmdEvents() Command {
 			if cells && (asJSON || verify || follow) {
 				message(stderr, "", 0, 0, "tego events: --cells cannot be combined with --json, --verify or --follow", codeUsage)
 				return identity.ExitUsage // R25: usage error
+			}
+			if raw {
+				if cells || asJSON || verify || follow || last || limit != 0 || len(kinds)+len(sources)+len(verdicts)+len(rules)+len(steps) > 0 {
+					message(stderr, "", 0, 0, "tego events: --raw takes no other flag", codeUsage)
+					return identity.ExitUsage // R25: usage error
+				}
+				return runEventsRaw(ctx, fs.Arg(0), stdout, stderr)
 			}
 			if verify {
 				// --verify reads every line whatever a filter would keep: a filter could only hide
@@ -126,7 +135,7 @@ func runEvents(ctx context.Context, ref string, f events.Filter, last, asJSON, c
 			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego events: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego events: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()
@@ -190,7 +199,7 @@ func runFollow(ctx context.Context, ref string, f events.Filter, asJSON bool, st
 			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego events: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego events: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = fl.Close() }()
@@ -305,8 +314,8 @@ func resolveRunRef(cmd, ref string, mustExist bool, mc *machineOnce) (string, er
 		dir := ledger.RunDirPath(ref)
 		// A directory that holds no run record (the project, /tmp, a ledger root) is the caller's
 		// mistake like a run id that names no run, a usage error: it was 125 [io] (R25).
-		if _, err := os.Lstat(filepath.Join(dir, ledger.EventsFile)); mustExist && errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("%s: %w: the directory holds no %s", ref, errRunNotFound, ledger.EventsFile)
+		if has, err := ledger.HasRecord(dir); mustExist && !has && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+			return "", fmt.Errorf("%s: %w: the directory holds no %s", ref, errRunNotFound, recordBase(dir))
 		}
 		return dir, nil
 	}
@@ -545,7 +554,7 @@ func needRunRecord(r *ledger.Reader, dir string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("%w at %s: %s holds no run_start (%w)", errNoRunRecord, dir, ledger.EventsFile, errNeverStarted)
+	return fmt.Errorf("%w at %s: %s holds no run_start (%w)", errNoRunRecord, dir, recordBase(dir), errNeverStarted)
 }
 
 // readCode is the diagnostic code of a failure to read a run's ledger: [ledger-corrupt] for a line that

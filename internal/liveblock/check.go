@@ -25,6 +25,13 @@ type Target struct {
 	ReadsSeen bool
 	// TakesWords: the run's launcher made the mark that it reads a command-word block (TakesWords of its directory).
 	TakesWords bool
+	// PlaneHeld: the run's launcher is of the build that records what its kernel decision plane keeps refusing of an
+	// unblock for a while and gives the plane the kernel's clock where it can (TakesPlaneHeld of its directory). A launcher
+	// without it (v0.1.3, the release candidates) is not judged by PlaneClock: it honours a timed unblock as it always did.
+	PlaneHeld bool
+	// PlaneClock: that launcher read its time namespace's boot offset for certain and gives the plane the kernel's clock
+	// (TakesPlaneClock of its directory), so a timed unblock of a file block is in force in the kernel for its time.
+	PlaneClock bool
 	// Adjustable: the run's fence may be lifted and restored while it runs (ADR 0125); false is a Locked run.
 	Adjustable bool
 	// Fenced: the run's fence lists the entry a lift, a grant or a restore names (livestatus.Facts.InFence).
@@ -56,6 +63,12 @@ var (
 	// overlay once it holds one and ignores every later change, and the whole-program block would refuse more than the
 	// rules the person changed do, so nothing is placed.
 	ErrNoWords = errors.New("the run's launcher does not read a block on a command's words")
+	// ErrNoPlaneClock is an unblock for a while of a path, read or write block asked of a run whose launcher is of the
+	// build that records the plane's holds (PlaneHeld) and could not read its time namespace's boot offset for certain, so it
+	// made no clock mark (PlaneClock): the kernel compares with a boot clock the launcher's may be shifted from, and it would
+	// keep refusing the block while the record says it is lifted, so nothing is placed. A launcher without PlaneHeld is not
+	// refused. An unblock with no time limit is not refused for this.
+	ErrNoPlaneClock = errors.New("the kernel keeps time on a clock this run's launcher cannot read, so an unblock for a while would not take effect at this protection level; unblock it without a time limit")
 	// ErrReadsUnseen is a read block asked of a run whose supervisor does not see its reads: placed, it would refuse
 	// nothing.
 	ErrReadsUnseen = errors.New("the run's reads are not seen, so a read block would refuse nothing")
@@ -110,6 +123,11 @@ func noTimeLimits(run string) error {
 	return &refusal{err: ErrNoTimeLimits, page: ErrNoTimeLimits.Error(), term: run + ": " + ErrNoTimeLimits.Error()}
 }
 
+// noPlaneClock is ErrNoPlaneClock as a refusal: its own words, after the run's id in RunWords.
+func noPlaneClock(run string) error {
+	return &refusal{err: ErrNoPlaneClock, page: ErrNoPlaneClock.Error(), term: run + ": " + ErrNoPlaneClock.Error()}
+}
+
 // RunWords is err's sentence naming its run by id, for the terminal, where nothing else on the line names the run:
 // the refusals of CheckBlock, CheckFence and LiftKey. Any other error is its Error.
 func RunWords(err error) string {
@@ -135,7 +153,10 @@ func RunWords(err error) string {
 //   - a time limit its launcher does not read (ErrNoTimeLimits): that launcher would refuse the whole overlay and
 //     ignore every later change;
 //   - a read or write block its launcher does not know (ErrOldLauncher), for the same reason;
-//   - a read block on a run whose reads are not seen (ErrReadsUnseen): it would refuse nothing.
+//   - a read block on a run whose reads are not seen (ErrReadsUnseen): it would refuse nothing;
+//   - an unblock for a while of a path, read or write block on a run whose launcher is of the build that records the
+//     plane's holds (PlaneHeld) and has not made the mark that it can give the plane the kernel's clock (ErrNoPlaneClock): the
+//     kernel would keep refusing it. A launcher without PlaneHeld (v0.1.3, the release candidates) is not refused.
 //
 // The bounds of the limit itself (CheckUntil) are checked where it is read: livetime.Parse for `--for` and `--until`,
 // runact for the dashboard's.
@@ -153,6 +174,8 @@ func CheckBlock(t Target, kind Kind, add bool, until time.Time) error {
 		return notKnown(t)
 	case !until.IsZero() && !t.Timed:
 		return noTimeLimits(t.Run)
+	case !add && !until.IsZero() && t.PlaneHeld && !t.PlaneClock && (kind == KindPath || kind == KindRead || kind == KindWrite):
+		return noPlaneClock(t.Run)
 	case add && (kind == KindRead || kind == KindWrite) && !t.NarrowKinds:
 		return refuse(ErrOldLauncher, t.Run, func(run string) string {
 			return run + " was started by an older tego that has no " + string(kind) + " blocks, so it would not put this one in force"

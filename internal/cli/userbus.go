@@ -145,8 +145,15 @@ func parseOSReleaseFamily(text string) (debian bool, id string) {
 }
 
 // writeUserBusProblem prints the problem as the guide does: what is wrong, the lines to type, and the foreground way.
-func writeUserBusProblem(g *walk, p userBusProblem) {
-	g.bad("The dashboard cannot start: " + p.Why + ".")
+// failed is whether the dashboard is what the person asked for (tego dashboard: it did not start, the exit says so, and
+// the mark is the red cross); in tego start's recap the run works and the dashboard is one step among them, so the
+// mark is the "something for you to do" one, never the cross that reads as "the run failed" (public issue 89).
+func writeUserBusProblem(g *walk, p userBusProblem, failed bool) {
+	say := g.todo
+	if failed {
+		say = g.bad
+	}
+	say("The dashboard cannot start: " + p.Why + ".")
 	for _, c := range p.Fix {
 		if strings.HasPrefix(c, "sudo ") {
 			g.cmd(c)

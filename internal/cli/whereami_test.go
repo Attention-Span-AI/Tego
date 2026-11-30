@@ -98,3 +98,44 @@ func TestScopeRefusalByPlace(t *testing.T) {
 		t.Errorf("the container refusal of another command: %q", got)
 	}
 }
+
+// TestRootRefusalByPlace: root's refusal of tego start and setup says the table's words (WSL, sudo) on a host and on WSL
+// byte for byte as before, and in a container says that an ordinary user inside the container is what works, how the
+// example image gets one, and names the container page. Root's line stands alone first in every place.
+func TestRootRefusalByPlace(t *testing.T) {
+	was := selfAnswer
+	selfAnswer = func() runscope.Answer { return runscope.Unproven(runscope.CauseRootCaller, nil) }
+	t.Cleanup(func() { selfAnswer = was })
+	const table = "this is root in a cgroup namespace that is not the machine's first one (a WSL distribution or a " +
+		"container), where tego does not judge root; run tego as your own user, without sudo; until then tego cannot " +
+		"show that this process is outside every tego run, so the machine was not checked; nothing was written"
+	for _, name := range []string{"start", "setup"} {
+		for _, k := range []whereami.Kind{whereami.Host, whereami.WSL, whereami.Container} {
+			t.Run(name+" "+kindNames[k], func(t *testing.T) {
+				inPlace(t, k)
+				var b bytes.Buffer
+				if !refuseSetup(name, &b) {
+					t.Fatal("no refusal: the answer is not outside")
+				}
+				got := b.String()
+				if k != whereami.Container {
+					if want := "tego " + name + ": " + table; !strings.HasPrefix(got, want) {
+						t.Errorf("a %s's refusal changed:\n got %q\nwant %q", kindNames[k], got, want)
+					}
+					return
+				}
+				for _, want := range []string{"tego " + name + ": this is root in a container", "ordinary user inside the container",
+					"entrypoint", "docs/user/container.md", "until then tego cannot show"} {
+					if !strings.Contains(got, want) {
+						t.Errorf("the container's root refusal lacks %q: %q", want, got)
+					}
+				}
+				for _, bad := range []string{"WSL", "sudo", "your own user", "cgroup namespace that is not"} {
+					if strings.Contains(got, bad) {
+						t.Errorf("the container's root refusal carries %q: %q", bad, got)
+					}
+				}
+			})
+		}
+	}
+}

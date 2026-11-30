@@ -90,6 +90,7 @@ cat >"$tmp/bin/tego" <<'EOF'
 # its first line under the machine config's ledger_root, then the command after --, as tego runs it.
 case "$1" in
 doctor) exit 0 ;;
+events) cat "${2:?}/events.jsonl" ;; # the stored lines of the run, as tego events DIR --json prints them
 compile) echo '{"fs":[{"kind":"write","path":"/kt4-test-declared"}],"exec":[],"net":[]}' ;;
 run)
 	root="$(sed -n 's/^ledger_root: //p' "$TEGO_CONFIG")"

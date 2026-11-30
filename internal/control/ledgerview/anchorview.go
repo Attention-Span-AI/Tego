@@ -123,7 +123,7 @@ func (f *anchorFlight) read(read headsReader, path string, want []string, seq ui
 	anchorReads.Add(1)
 	v = &anchorView{heads: heads, read: start, seq: seq}
 	if fi != nil {
-		v.stamp, v.known = idOf(fi), true
+		v.stamp, v.known = fileIDOf(fi), true
 	}
 }
 
@@ -149,7 +149,7 @@ func anchorStamp(path string) (fileID, bool) {
 	if err != nil {
 		return fileID{}, false
 	}
-	return idOf(fi), true
+	return fileIDOf(fi), true
 }
 
 // sameHead reports whether a and b are one answer: the same head, found or not, and the same error.

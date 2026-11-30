@@ -30,14 +30,25 @@
 # Nothing checks a piped script before it runs (docs/GAPS.md B11); the binaries it downloads are checked as above, and
 # docs/INSTALL.md shows how to check the script first.
 #
+# It works with what a minimal system has: the first of curl, GNU wget and python3 downloads (each checks the server's
+# certificate, fails on an HTTP error and follows redirects only inside https, whatever its own configuration files
+# say), sha256sum, shasum, openssl or python3
+# hashes (the comparison is the same whichever), and a download that fails the way a retry cures is tried three times.
+# What it cannot fix it says in one line with the command to type; it changes the system (a package, a line in a
+# start-up file) only after a yes. docs/INSTALL.md, "If something goes wrong", lists each case.
+#
 # Configuration is env vars, not flags, to match the one already documented in VERSIONING.md §5:
 #   TEGO_VERSION    tag to install, e.g. v0.1.0 (default: the latest published release)
 #   TEGO_PREFIX     install directory (default: $HOME/.local/bin — no root needed)
 #   TEGO_BASE_URL   release download base (default: the real GitHub releases URL; override to install from
 #                    a mirror, or to point this script at a local goreleaser snapshot's dist/ output for testing)
 #   TEGO_MAX_TIME   seconds one download may take before it is given up as a network failure (default: 300)
-#   TEGO_API_URL    GitHub API URL used only to resolve "latest" when TEGO_VERSION is unset
-#   TEGO_YES        on macOS, 1 answers yes to every question (install or upgrade Lima, create or start the VM)
+#   TEGO_API_URL    a JSON document with a tag_name, used instead of the redirect to resolve "latest" when TEGO_VERSION is unset
+#                    (the Mac setup asks GitHub's API by default; on Linux "latest" is read from the redirect of
+#                    TEGO_LATEST_URL, default the repository's releases/latest page, so no API call and no API rate limit)
+#   TEGO_YES        on macOS, 1 answers yes to every question (install or upgrade Lima, create or start the VM); on Linux, 1
+#                    answers yes to adding ~/.local/bin to the PATH (one marked line in the login shell's start-up file) and
+#                    to nothing else: a package is installed only after a yes typed at the terminal
 #   TEGO_CHECKSUMS_SHA256  expected SHA-256 of the checksums file (optional, carried from Mac verification)
 #   TEGO_VERIFY     how the release's authenticity is checked (default: auto):
 #                      auto    cosign when it is on PATH, else gh when it is on PATH and logged in, else the
@@ -743,6 +754,180 @@ shell_word() {
 	esac
 }
 
+# tty_ask QUESTION [yes|no]: asks on the terminal and nowhere else: piped into sh, stdin is the script. The answer is 0 for
+# yes, 1 for no and 2 when nobody can be asked (no terminal), so a caller can print what to type instead of guessing.
+tty_ask() {
+	ta_default=${2:-yes}
+	ta_choices='[Y/n]'
+	[ "$ta_default" != no ] || ta_choices='[y/N]'
+	(: </dev/tty) 2>/dev/null || return 2
+	printf '%s %s ' "$1" "$ta_choices" >/dev/tty
+	read -r ta_answer </dev/tty || return 1
+	case "$ta_answer" in "") [ "$ta_default" = yes ] ;; [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+# passwd_field NAME N: field N of that account's line in the account database (6 is the home folder, 7 the shell).
+passwd_field() {
+	{ getent passwd "$1" 2>/dev/null || cat /etc/passwd 2>/dev/null || :; } | awk -F: -v u="$1" -v n="$2" '$1 == u { print $n; exit }'
+}
+
+# valid_version V: V is a release version: an optional v, three numbers joined by dots and an optional pre-release part of
+# letters, digits, dots and hyphens that does not start with a hyphen. Nothing else (no build part, no space, no newline, no
+# character a shell or a URL treats specially): it goes into URLs and file names.
+valid_version() {
+	case "$1" in "" | *[!0-9A-Za-z.-]*) return 1 ;; esac
+	printf '%s\n' "$1" | LC_ALL=C grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+}
+
+# semver_older A B: 0 when version A has lower SemVer precedence than B (core numbers, then pre-release identifiers, numeric
+# before text; a release is above its pre-releases). Both are checked by valid_version before. mac_setup keeps its own copy.
+semver_older() {
+	LC_ALL=C awk -v left="$1" -v right="$2" '
+function number(a, b) {
+    sub(/^0+/, "", a); sub(/^0+/, "", b)
+    if (length(a) != length(b)) return length(a) > length(b) ? 1 : -1
+    return ("x" a) == ("x" b) ? 0 : (("x" a) > ("x" b) ? 1 : -1)
+}
+function compare(a, b, ac, bc, ap, bp, an, bn, i, c, ai, bi) {
+    sub(/^v/, "", a); sub(/^v/, "", b)
+    i=index(a, "-"); if (i) { ap=substr(a, i+1); a=substr(a, 1, i-1) }
+    i=index(b, "-"); if (i) { bp=substr(b, i+1); b=substr(b, 1, i-1) }
+    split(a, ac, /[.]/); split(b, bc, /[.]/)
+    for (i=1; i<=3; i++) { c=number(ac[i], bc[i]); if (c) return c }
+    if (ap == "" || bp == "") return ap == bp ? 0 : (ap == "" ? 1 : -1)
+    an=split(ap, ac, /[.]/); bn=split(bp, bc, /[.]/)
+    for (i=1; i<=an && i<=bn; i++) {
+        ai=ac[i] ~ /^[0-9]+$/; bi=bc[i] ~ /^[0-9]+$/
+        if (ai && bi) c=number(ac[i], bc[i])
+        else if (ai != bi) c=ai ? -1 : 1
+        else c=("x" ac[i]) == ("x" bc[i]) ? 0 : (("x" ac[i]) > ("x" bc[i]) ? 1 : -1)
+        if (c) return c
+    }
+    return an == bn ? 0 : (an > bn ? 1 : -1)
+}
+BEGIN { exit !(compare(left, right) < 0) }'
+}
+
+# root_safe_dir DIR: DIR, resolved, and every folder above it is owned by root and cannot be written by group or others, so
+# nobody else can swap what root writes or runs there. A folder that does not exist yet is judged by the nearest one that does.
+root_safe_dir() {
+	rs_d=$1
+	while [ ! -d "$rs_d" ] && [ "$rs_d" != / ] && [ "$rs_d" != . ]; do
+		rs_d=$(dirname "$rs_d")
+	done
+	rs_d=$(cd -P "$rs_d" 2>/dev/null && pwd -P) || return 1
+	while :; do
+		# shellcheck disable=SC2012 # one folder's mode and owner; ls prints them
+		rs_info=$(ls -ldn "$rs_d" 2>/dev/null | awk '{print $1, $3}') || return 1
+		case "$rs_info" in
+			?????w????\ 0 | ????????w?\ 0) return 1 ;;
+			??????????\ 0) ;;
+			*) return 1 ;;
+		esac
+		[ "$rs_d" != / ] || return 0
+		rs_d=$(dirname "$rs_d")
+	done
+}
+
+# path_line_setup puts $HOME/.local/bin on the PATH of the person's later shells with one marked line in the start-up
+# file their login shell reads, and says so on screen. It is the Linux twin of the line mac_setup adds, and the lines are the
+# exact ones `tego uninstall` removes (internal/cli/uninstall_scan.go), in files that command looks in. It returns 0 when the
+# matter is settled and said (the line added, the line already there, or a start-up file that already adds ~/.local/bin),
+# and 1 when nothing was changed and the caller prints the line for the person to add: nobody to ask (no terminal and no
+# TEGO_YES=1), a no, or a file it will not change. It never runs as root: a home is edited by its owner. A start-up file
+# that is a link is followed only when its target is a plain file inside this same home (a dotfile manager's link): the
+# target is then edited through a temp file beside it that is renamed over it, the link is kept, and the owner and mode are
+# kept; a link that leaves the home, a dangling link or anything that is not a plain writable file is refused. An existing
+# file is copied (mode 600) to FILE.tego-backup (or -1, -2, ...) first; the line is added once.
+path_line_setup() {
+	[ "${id_num:-}" != 0 ] || return 1
+	pl_shell=$(basename "${SHELL:-}")
+	[ -n "${SHELL:-}" ] || pl_shell=$(basename "$(passwd_field "${id_name:-}" 7)")
+	# shellcheck disable=SC2016 # the line is written as is, for the shell to expand when it starts
+	pl_line='export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer'
+	pl_where="log in again, or run: exec ${pl_shell} -l"
+	case "$pl_shell" in
+		zsh)
+			pl_file="$HOME/.zshrc"
+			pl_seen=".zshrc .zprofile .zshenv"
+			;;
+		fish)
+			# shellcheck disable=SC2016 # the line is written as is, for fish to expand when it starts
+			pl_line='fish_add_path "$HOME/.local/bin" # added by the Tego installer'
+			case "${XDG_CONFIG_HOME:-$HOME/.config}" in "$HOME/.config") ;; *) return 1 ;; esac
+			pl_file="$HOME/.config/fish/conf.d/tego.fish"
+			pl_seen=".config/fish/config.fish .config/fish/conf.d/tego.fish"
+			pl_where="open a new terminal"
+			;;
+		bash)
+			# the first of these a login bash reads; a new .bash_profile would hide an existing .profile
+			pl_file="$HOME/.profile"
+			for pl_f in .bash_profile .bash_login .profile; do
+				if [ -f "$HOME/$pl_f" ]; then
+					pl_file="$HOME/$pl_f"
+					break
+				fi
+			done
+			pl_seen=".bash_profile .bash_login .profile .bashrc"
+			;;
+		*)
+			pl_file="$HOME/.profile"
+			pl_seen=".profile"
+			;;
+	esac
+	# shellcheck disable=SC2088 # the file is named for a person to read, not expanded
+	case "$pl_file" in "$HOME"/*) pl_show="~/${pl_file#"$HOME"/}" ;; *) pl_show=$pl_file ;; esac
+	if grep -qxF -- "$pl_line" "$pl_file" 2>/dev/null; then
+		echo "your ${pl_show} already has the line the installer adds, so a new login shell finds tego (${pl_where})"
+		return 0
+	fi
+	for pl_f in $pl_seen; do
+		if grep -Eqs '^[^#]*\.local/bin' "$HOME/$pl_f"; then
+			# shellcheck disable=SC2088 # named for a person to read, not expanded
+			echo "~/.local/bin is not on this shell's PATH yet; your ~/${pl_f} adds it, so a new login shell finds tego (${pl_where})"
+			return 0
+		fi
+	done
+	# Which file is written. A link out of the home, or one that cannot be resolved, is never followed.
+	pl_target=$pl_file
+	if [ -L "$pl_file" ]; then
+		command -v readlink >/dev/null 2>&1 || return 1
+		pl_target=$(readlink -f "$pl_file" 2>/dev/null) || return 1
+		pl_home=$(cd -P "$HOME" 2>/dev/null && pwd -P) || return 1
+		case "$pl_target" in "$pl_home"/*) ;; *) return 1 ;; esac
+	fi
+	if [ "${TEGO_YES:-}" != 1 ]; then
+		tty_ask "Put ~/.local/bin on your PATH? This adds one line to ${pl_show} (a backup is kept, and tego uninstall removes the line)." yes && pl_rc=0 || pl_rc=$?
+		[ "$pl_rc" = 0 ] || return 1
+	fi
+	if [ -e "$pl_file" ] || [ -L "$pl_file" ]; then
+		{ [ -f "$pl_target" ] && [ -w "$pl_target" ]; } || return 1
+		pl_backup="${pl_file}.tego-backup"
+		pl_n=0
+		while [ -e "$pl_backup" ] || [ -L "$pl_backup" ]; do
+			pl_n=$((pl_n + 1))
+			pl_backup="${pl_file}.tego-backup-${pl_n}"
+		done
+		# noclobber: a name another process took in the meantime is not written through
+		(umask 077 && set -C && cat "$pl_target" >"$pl_backup") 2>/dev/null || return 1
+		if [ -L "$pl_file" ]; then
+			pl_tmp=$(mktemp "${pl_target}.tego-new.XXXXXX" 2>/dev/null) || return 1
+			if ! { cp -p "$pl_target" "$pl_tmp" && printf '\n%s\n' "$pl_line" >>"$pl_tmp" && mv -f "$pl_tmp" "$pl_target"; } 2>/dev/null; then
+				rm -f "$pl_tmp"
+				return 1
+			fi
+		else
+			printf '\n%s\n' "$pl_line" >>"$pl_file" || return 1
+		fi
+		pl_said="added one line to ${pl_show} (backup: ${pl_backup}); undo it with tego uninstall"
+	else
+		(umask 022 && mkdir -p "$(dirname "$pl_file")" && set -C && printf '%s\n' "$pl_line" >"$pl_file") 2>/dev/null || return 1
+		pl_said="made ${pl_show} with one line in it; undo it with tego uninstall"
+	fi
+	echo "$pl_said"
+	echo "A new login shell finds tego (${pl_where}). Until then, the command below names tego by its full path."
+}
+
 # Everything below runs from main, called on the script's last line. Piped into sh (`curl -fsSL .../install.sh | sh`,
 # the one-line install), the shell has then read the whole script before it runs any of it: a download cut short
 # defines main partly or not at all and installs nothing, and no command the script starts can read the rest of the
@@ -759,9 +944,14 @@ main() {
 	max_time="${TEGO_MAX_TIME:-300}"
 
 	version="${TEGO_VERSION:-}"
-	prefix="${TEGO_PREFIX:-$HOME/.local/bin}"
 	base_url="${TEGO_BASE_URL:-https://github.com/${repo_owner}/${repo_name}/releases/download}"
-	api_url="${TEGO_API_URL:-https://api.github.com/repos/${repo_owner}/${repo_name}/releases/latest}"
+	# On Linux "latest" is answered by the releases/latest page's redirect to the newest tag, which needs no API call and so
+	# no API rate limit; TEGO_API_URL, when given, names a JSON document with a tag_name instead (a mirror, or a test). The
+	# Mac setup keeps asking the API.
+	api_url="${TEGO_API_URL:-}"
+	latest_url="${TEGO_LATEST_URL:-https://github.com/${repo_owner}/${repo_name}/releases/latest}"
+	# The waits between the tries of a download that failed in a way a retry may cure (three tries in all); the tests shorten them.
+	retry_waits="${TEGO_TEST_RETRY_WAIT:-2 5}"
 
 	# die prints one line to stderr and exits with a code a caller can branch on: 2 missing dependency, 3
 	# unsupported platform, 4 unsupported architecture, 5 no such release, 6 download failed, 7 checksum
@@ -779,28 +969,6 @@ main() {
 			;;
 	esac
 
-	# ---- required tools -----------------------------------------------------------------------------------
-	# curl and a sha256 tool are not part of POSIX and some minimal images lack one or the other; everything
-	# else below (uname, mktemp, awk, sed, mv, chmod) is base POSIX utilities present on any target this
-	# script's own `os` check will accept.
-	command -v curl >/dev/null 2>&1 || die "curl is required to download the release archive; install it and re-run" 2
-
-	have_sha256sum=0
-	have_shasum=0
-	command -v sha256sum >/dev/null 2>&1 && have_sha256sum=1
-	command -v shasum >/dev/null 2>&1 && have_shasum=1
-	if [ "$have_sha256sum" -eq 0 ] && [ "$have_shasum" -eq 0 ]; then
-		die "no sha256 tool found (need sha256sum or shasum); install one and re-run" 2
-	fi
-
-	sha256_of() {
-		if [ "$have_sha256sum" -eq 1 ]; then
-			sha256sum "$1" | awk '{print $1}'
-		else
-			shasum -a 256 "$1" | awk '{print $1}'
-		fi
-	}
-
 	# ---- platform ------------------------------------------------------------------------------------------
 	# Tego enforces from Landlock, cgroups and eBPF: kernel facilities a Darwin or NT kernel does not have.
 	# On macOS, mac_setup sets up the Lima VM instead; elsewhere the answer is a Linux VM or WSL2.
@@ -817,13 +985,110 @@ main() {
 	case "$arch_raw" in
 		x86_64 | amd64) arch=amd64 ;;
 		aarch64 | arm64) arch=arm64 ;;
+		i[3-6]86 | armv[3-7]* | arm | armhf)
+			die "unsupported architecture '${arch_raw}': tego ships amd64 and arm64 only, and this is a 32-bit system" 4
+			;;
 		*) die "unsupported architecture '${arch_raw}': tego ships amd64 and arm64 only" 4 ;;
 	esac
 
-	# ---- version ---------------------------------------------------------------------------------------------
-	workdir=$(mktemp -d "${TMPDIR:-/tmp}/tego-install.XXXXXX") || die "could not create a temporary directory" 8
+	# WSL 1 has no Linux kernel (it translates calls for the NT kernel), so there is no Landlock, cgroup or eBPF for Tego to
+	# use; WSL 2's kernel release says microsoft-standard-WSL2, WSL 1's ends in -Microsoft.
+	if [ "$os" = linux ]; then
+		case "$(uname -r)" in
+			*-Microsoft)
+				die "this is WSL 1, which has no Linux kernel for Tego to use; switch the distribution to WSL 2 (in PowerShell: wsl --set-version <distribution> 2) and run this again" 3
+				;;
+		esac
+	fi
+
+	[ "$os" != darwin ] || api_url="${TEGO_API_URL:-https://api.github.com/repos/${repo_owner}/${repo_name}/releases/latest}"
+
+	# ---- who and where -------------------------------------------------------------------------------------
+	# home_of NAME: the home folder the account database gives that account, or nothing.
+	home_of() { passwd_field "$1" 6; }
+	id_name=$(id -un 2>/dev/null || :)
+	id_num=$(id -u 2>/dev/null || :)
+	# A login with no HOME (a minimal container, a service) still has a home in the account database.
+	if [ -z "${HOME:-}" ]; then
+		HOME=$(home_of "$id_name")
+		export HOME
+	fi
+	# The folder: a relative path or a leading ~ (which a quoted TEGO_PREFIX leaves unexpanded) is made absolute, so the
+	# command printed at the end works from any folder.
+	default_prefix=0
+	prefix="${TEGO_PREFIX:-}"
+	# shellcheck disable=SC2088 # a quoted ~ that was never expanded is what the "~/"* pattern matches
+	case "$prefix" in
+		"")
+			default_prefix=1
+			[ -n "${HOME:-}" ] || die "HOME is not set and the account database has no home for '${id_name}'; set TEGO_PREFIX=/folder to say where to install" 8
+			prefix="${HOME}/.local/bin"
+			;;
+		"~") prefix="${HOME:-}" ;;
+		"~/"*) prefix="${HOME:-}/${prefix#\~/}" ;;
+		/*) ;;
+		*) prefix="${PWD}/${prefix}" ;;
+	esac
+	[ "$prefix" = / ] || prefix=${prefix%/}
+
+	# ---- root ---------------------------------------------------------------------------------------------
+	# A home is written by its owner. Root, which can write anywhere, must never write, change the owner of, or run files in a
+	# folder another account controls. So:
+	#  - started with sudo for another account and no folder chosen: nothing is done; Tego installs into the person's own
+	#    home and needs no sudo, and the line to run again without it is the whole answer (exit 2: a person must act);
+	#  - root's own login with no folder chosen: installs into root's home, which must be root's own;
+	#  - a folder chosen with TEGO_PREFIX: only when it and every folder above it belong to root and nobody else can write
+	#    them (/usr/local/bin is one), and then no start-up file is edited and no doctor is run.
+	if [ "$os" = linux ] && [ "$id_num" = 0 ]; then
+		if [ "$default_prefix" = 1 ]; then
+			if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+				run_again="curl -fsSL https://github.com/${repo_owner}/${repo_name}/releases/latest/download/install.sh | sh"
+				if valid_version "${TEGO_VERSION:-}"; then
+					run_again="curl -fsSL https://github.com/${repo_owner}/${repo_name}/releases/latest/download/install.sh | TEGO_VERSION=${TEGO_VERSION} sh"
+				fi
+				echo "${prog}: Tego installs into your own home and needs no sudo; nothing was installed. For a system-wide install as root, set TEGO_PREFIX to a folder only root can write (such as /usr/local/bin). Run it again as yourself, without sudo:" >&2
+				echo "  ${run_again}" >&2
+				exit 2
+			fi
+			# shellcheck disable=SC2012 # one folder's owner; ls prints it
+			home_owner=$(ls -ldn "$HOME" 2>/dev/null | awk '{print $3}')
+			if [ "$home_owner" != 0 ]; then
+				die "running as root, but ${HOME} belongs to another account, so nothing is written there (it could be made to point anywhere). Run this as that account without sudo, or set TEGO_PREFIX to a folder only root can write (such as /usr/local/bin)" 2
+			fi
+		elif ! root_safe_dir "$prefix"; then
+			die "running as root, but ${prefix} (or a folder above it) can be written by another account, which could then change what root writes and runs there. Choose a folder only root can write (such as TEGO_PREFIX=/usr/local/bin), or run this as yourself without sudo" 2
+		fi
+	fi
+
+	# ---- a place to work -------------------------------------------------------------------------------------
+	# The downloads go to a folder of their own: TMPDIR, else /tmp, /var/tmp or the home folder, the first that takes a
+	# file. mktemp is not part of POSIX and a minimal system can lack it, so mkdir (which fails when the name is taken)
+	# makes the folder then. Nothing is run from this folder, so a noexec mount there does not matter.
+	workdir=""
+	for work_base in "${TMPDIR:-}" /tmp /var/tmp "${HOME:-}"; do
+		{ [ -n "$work_base" ] && [ -d "$work_base" ]; } || continue
+		work_base=${work_base%/}
+		work_try=0
+		while [ -z "$workdir" ] && [ "$work_try" -lt 5 ]; do
+			work_try=$((work_try + 1))
+			work_dir=$(mktemp -d "${work_base}/tego-install.XXXXXX" 2>/dev/null) ||
+				work_dir=$(umask 077 && mkdir "${work_base}/tego-install.$$.${work_try}" 2>/dev/null && echo "${work_base}/tego-install.$$.${work_try}") ||
+				work_dir=""
+			[ -n "$work_dir" ] || continue
+			if : >"${work_dir}/.write-test" 2>/dev/null; then
+				rm -f "${work_dir}/.write-test"
+				workdir=$work_dir
+			else
+				rmdir "$work_dir" 2>/dev/null || :
+				work_try=5
+			fi
+		done
+		[ -z "$workdir" ] || break
+	done
+	[ -n "$workdir" ] || die "could not make a temporary folder (TMPDIR, /tmp, /var/tmp and your home all refused one); set TMPDIR to a folder you can write" 8
 	tmp_bin=""
 	tmp_control=""
+	stage=""
 	term_state=""
 	cleanup() {
 		cleanup_status=$?
@@ -834,6 +1099,7 @@ main() {
 		fi
 		[ -n "$tmp_bin" ] && rm -f "$tmp_bin"
 		[ -n "$tmp_control" ] && rm -f "$tmp_control"
+		[ -z "${stage:-}" ] || rm -rf "$stage"
 		return 0
 	}
 	# INT and TERM end the install as well as clean up: a trap that only cleaned up let the shell carry on with the
@@ -843,51 +1109,457 @@ main() {
 	trap 'cleanup; exit 130' INT
 	trap 'cleanup; exit 143' TERM
 
-	# fetch downloads $1 to $2 and prints "<curl exit>:<HTTP status>". curl -f reports every HTTP error as exit
-	# 22, so the status is read with -w, and the callers below judge the pair: a 404 or 410 (or a missing file
-	# under a file:// mirror, exit 37) says the thing is not there, while any other status and any failure to
-	# connect say nothing about the tag, and telling the user their tag is wrong on a 403, a 500 or a 503 sends
-	# them looking in the wrong place.
-	fetch() {
+	# ---- required tools -----------------------------------------------------------------------------------
+	# A downloader and a SHA-256 tool are not part of POSIX and some minimal images lack one or the other. Each has
+	# stand-ins, and none of them weakens a check: every one verifies TLS, fails on an HTTP error status, follows
+	# redirects only within https, and a SHA-256 tool is used only after it has hashed nothing and given the digest of
+	# nothing. Everything else below (uname, awk, sed, mv, chmod) is base POSIX utilities present on any target this
+	# script's own `os` check will accept.
+
+	# pkg_install_cmd PACKAGES: the command an administrator types to install them with the package manager this system
+	# has, or nothing when none of the usual ones is here.
+	pkg_install_cmd() {
+		if command -v apt-get >/dev/null 2>&1; then
+			echo "apt-get update && apt-get install -y $1"
+		elif command -v dnf >/dev/null 2>&1; then
+			echo "dnf install -y $1"
+		elif command -v microdnf >/dev/null 2>&1; then
+			echo "microdnf install -y $1"
+		elif command -v yum >/dev/null 2>&1; then
+			echo "yum install -y $1"
+		elif command -v zypper >/dev/null 2>&1; then
+			echo "zypper --non-interactive install $1"
+		elif command -v apk >/dev/null 2>&1; then
+			echo "apk add $1"
+		elif command -v pacman >/dev/null 2>&1; then
+			echo "pacman -S --noconfirm $1"
+		fi
+	}
+	# package_line PACKAGES: what to type, in one line, to get them: as root with the command, else with sudo in front.
+	package_line() {
+		pl_cmd=$(pkg_install_cmd "$1")
+		[ -n "$pl_cmd" ] || return 1
+		if [ "$id_num" = 0 ]; then
+			echo "$pl_cmd"
+		elif command -v sudo >/dev/null 2>&1; then
+			echo "sudo sh -c '$pl_cmd'"
+		else
+			echo "(as root) $pl_cmd"
+		fi
+	}
+	# offer_packages PACKAGES WHY: installs them after a yes typed at the terminal and returns 0, or returns 1 and installs
+	# nothing. Only a typed yes counts (never TEGO_YES, never a default: this changes the system, as root), and with no
+	# terminal nobody is asked, so the caller prints the one command instead. The package manager's output goes to a log.
+	offer_packages() {
+		op_line=$(package_line "$1") || return 1
+		case "$op_line" in "(as root)"*) return 1 ;; esac
+		tty_ask "${prog}: ${2}. Install ${1} now? This runs: ${op_line}" no && op_rc=0 || op_rc=$?
+		[ "$op_rc" = 0 ] || return 1
+		op_log="${workdir}/packages.log"
+		# shellcheck disable=SC2016 # $1 is the log's name, expanded by the shell the line is given to
+		op_script="($(pkg_install_cmd "$1")) >\"\$1\" 2>&1"
+		if [ "$id_num" = 0 ]; then
+			sh -c "$op_script" sh "$op_log" </dev/null && op_rc=0 || op_rc=$?
+		else
+			sudo sh -c "$op_script" sh "$op_log" </dev/null && op_rc=0 || op_rc=$?
+		fi
+		if [ "$op_rc" != 0 ]; then
+			tail -n 3 "$op_log" | sed "s/^/${prog}: /" >&2
+			echo "${prog}: installing ${1} failed (exit ${op_rc}); the command was: ${op_line}" >&2
+			return 1
+		fi
+		echo "${prog}: installed ${1}"
+	}
+	# have_ca_bundle: the system has a set of CA certificates for TLS to check a server against.
+	have_ca_bundle() {
+		[ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] || return 0
+		for ca_file in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem \
+			/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/certs/ca-bundle.crt; do
+			[ -s "$ca_file" ] && return 0
+		done
+		return 1
+	}
+
+	# pick_downloader sets dl_tool to the first usable of curl, GNU wget and python3. A wget that is not GNU's (busybox's)
+	# does not check a server's certificate, so it is not used; a GNU wget with no --https-only could follow a redirect
+	# out of https, so that one is not used either.
+	pick_downloader() {
+		dl_tool=""
+		for pd_tool in curl wget python3; do
+			command -v "$pd_tool" >/dev/null 2>&1 || continue
+			case "$pd_tool" in
+				wget)
+					wget --version 2>/dev/null | grep -q 'GNU Wget' || continue
+					wget --help 2>&1 | grep -q -e '--https-only' || continue
+					# no tool configuration can be left out of the check without this (a wgetrc may turn certificate checks off)
+					wget --help 2>&1 | grep -q -e '--no-config' || continue
+					;;
+				python3) python3 -I -c 'import ssl, urllib.request' >/dev/null 2>&1 || continue ;;
+			esac
+			dl_tool=$pd_tool
+			return 0
+		done
+		return 1
+	}
+	pick_downloader || :
+	if [ -z "$dl_tool" ]; then
+		offer_packages "curl ca-certificates" "none of curl, GNU wget or python3 is installed, so there is nothing to download Tego with" && pick_downloader || :
+	fi
+	if [ -z "$dl_tool" ]; then
+		if pl=$(package_line "curl ca-certificates"); then
+			die "none of curl, GNU wget or python3 is installed, so there is nothing to download Tego with. Install curl, then run this again: ${pl}" 2
+		fi
+		die "none of curl, GNU wget or python3 is installed, so there is nothing to download Tego with; install curl (with its CA certificates) and re-run" 2
+	fi
+
+	# sha256_run TOOL FILE prints FILE's SHA-256 as 64 hex digits and nothing else.
+	sha256_run() {
+		case "$1" in
+			sha256sum) sha256sum "$2" | awk '{print $1}' ;;
+			shasum) shasum -a 256 "$2" | awk '{print $1}' ;;
+			openssl) openssl dgst -sha256 "$2" | awk '{print $NF}' ;;
+			python3) python3 -I -c 'import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""):
+        h.update(b)
+print(h.hexdigest())' "$2" ;;
+		esac
+	}
+	# The tool used is the first that gives the SHA-256 of nothing right: a shasum with no perl, an openssl that prints
+	# another format or a python3 with no hashlib is passed over, never trusted.
+	sha_tool=""
+	for st in sha256sum shasum openssl python3; do
+		command -v "$st" >/dev/null 2>&1 || continue
+		if [ "$(sha256_run "$st" /dev/null 2>/dev/null)" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ]; then
+			sha_tool=$st
+			break
+		fi
+	done
+	[ -n "$sha_tool" ] || die "no SHA-256 tool found (need sha256sum, shasum, openssl or python3); install one (coreutils has sha256sum) and re-run" 2
+	sha256_of() { sha256_run "$sha_tool" "$1"; }
+
+	# ---- fetching ------------------------------------------------------------------------------------------
+	# fetch_once URL DEST: one try, printing "<exit>:<HTTP status>" in curl's terms whichever tool made it. curl -f reports
+	# every HTTP error as exit 22, so the status is read with -w, and the callers below judge the pair: a 404 or 410 (or
+	# a missing file under a file:// mirror, exit 37) says the thing is not there, while any other status and any
+	# failure to connect say nothing about the tag, and telling the user their tag is wrong on a 403, a 500 or a 503
+	# sends them looking in the wrong place. 7 and 28 are a connection that did not happen or took too long, 23 a
+	# download that could not be written, 35 to 91 the TLS ones, 1 anything else.
+	fetch_curl() {
 		set +e
-		# --proto keeps a redirect (or a base URL) from leaving https; file is for the tests' local mirror.
-		protocols='=https,file'
-        if [ "${TEGO_HOST_KIND:-}" = windows ] && [ "${TEGO_TEST_HTTP:-}" = 1 ] && [ -n "${TEGO_CHECKSUMS_SHA256:-}" ]; then
-            protocols='=https,file,http'
-        fi
-        fetched_status=$(curl -fsSL --proto "$protocols" --proto-redir '=https' --connect-timeout 10 --max-time "$max_time" -o "$2" -w '%{http_code}' "$1")
+		# --proto keeps a base URL, and --proto-redir a redirect, inside https (a file:// base is the tests' local mirror, and
+		# a redirect can never reach it). -q is first so that no ~/.curlrc (which can say "insecure") is read.
+		case "$1" in file://*) protocols='=file' ;; *) protocols='=https' ;; esac
+		if [ "${TEGO_HOST_KIND:-}" = windows ] && [ "${TEGO_TEST_HTTP:-}" = 1 ] && [ -n "${TEGO_CHECKSUMS_SHA256:-}" ]; then
+			protocols='=https,http'
+		fi
+		# curl's own error line (its first line only) is kept for the last try (fetch shows it): a retry says what it is doing in one line of its own.
+		fetched_status=$(curl -q -fsSL --proto "$protocols" --proto-redir '=https' --connect-timeout 10 --max-time "$max_time" -o "$2" -w '%{http_code}' "$1" 2>"${workdir}/curl.err")
 		fetched_rc=$?
 		set -e
 		echo "${fetched_rc}:${fetched_status}"
+	}
+	# wget_run URL DEST: one request, never following a redirect (GNU wget's --https-only does not stop a redirect to http), no
+	# wgetrc read (it can say check_certificate = off). Sets wh_rc, wh_status and wh_loc (the Location header, if any).
+	# SSL_CERT_FILE, which OpenSSL builds of wget read themselves, is passed as the CA file so that every build reads it.
+	wget_run() {
+		set -- --no-config -q -S --https-only --max-redirect=0 --tries=1 --timeout=10 -O "$2" "$1"
+		[ -z "${SSL_CERT_FILE:-}" ] || set -- --ca-certificate="$SSL_CERT_FILE" "$@"
+		if command -v timeout >/dev/null 2>&1; then
+			timeout "$max_time" wget "$@" 2>"${workdir}/wget.err"
+		else
+			wget "$@" 2>"${workdir}/wget.err"
+		fi
+		wh_rc=$?
+		wh_status=$(sed -n 's/^ *HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' "${workdir}/wget.err" | tail -n 1)
+		wh_loc=$(sed -n 's/^ *[Ll]ocation: *\([^ ]*\).*/\1/p' "${workdir}/wget.err" | tail -n 1 | tr -d '\r')
+	}
+	# wget_next URL LOCATION: the https address a redirect names (an absolute https one, or a path on the same host), or
+	# nothing: a redirect to http, or to anything else, is refused.
+	wget_next() {
+		case "$2" in
+			https://*) echo "$2" ;;
+			/[!/]*) echo "$(host_of "$1")$2" ;;
+		esac
+	}
+	fetch_wget() {
+		set +e
+		fw_url=$1
+		fw_hops=0
+		while :; do
+			case "$fw_url" in https://*) ;; *) echo "1:000"; return 0 ;; esac
+			wget_run "$fw_url" "$2"
+			case "$wh_rc:$wh_status" in
+				0:30[1237] | 0:308 | 8:30[1237] | 8:308)
+					fw_hops=$((fw_hops + 1))
+					fw_next=$(wget_next "$fw_url" "$wh_loc")
+					if [ -z "$fw_next" ] || [ "$fw_hops" -gt 5 ]; then echo "1:000"; return 0; fi
+					fw_url=$fw_next
+					continue
+					;;
+			esac
+			break
+		done
+		case "$wh_rc" in
+			0) echo "0:${wh_status:-200}" ;;
+			8) echo "22:${wh_status:-000}" ;;
+			4) echo "7:000" ;;
+			5) echo "60:000" ;;
+			3) echo "23:000" ;;
+			124) echo "28:000" ;;
+			*) echo "1:000" ;;
+		esac
+	}
+	fetch_python() {
+		set +e
+		python_got=$(python3 -I -c '
+import signal, socket, ssl, sys, urllib.error, urllib.request
+
+url, dest, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+
+def done(rc, status="000"):
+    print("%d:%s" % (rc, status))
+    sys.exit(0)
+
+
+class SameScheme(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            done(1)  # a redirect out of https is refused, as curl --proto-redir =https refuses it
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+if not url.startswith(("https://", "file://")):
+    done(1)
+signal.signal(signal.SIGALRM, lambda *a: done(28))
+signal.alarm(limit)
+try:
+    with urllib.request.build_opener(SameScheme).open(url, timeout=10) as r:
+        status = getattr(r, "status", None) or 200
+        try:
+            f = open(dest, "wb")
+        except OSError:
+            done(23)
+        with f:
+            while True:
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                try:
+                    f.write(b)
+                except OSError:
+                    done(23)
+    done(0, status)
+except urllib.error.HTTPError as e:
+    done(22, e.code)
+except urllib.error.URLError as e:
+    why = e.reason
+    if isinstance(why, FileNotFoundError):
+        done(37)
+    if isinstance(why, ssl.SSLError):
+        done(60)
+    if isinstance(why, (socket.timeout, TimeoutError)):
+        done(28)
+    done(7)
+except (socket.timeout, TimeoutError):
+    done(28)
+except ssl.SSLError:
+    done(60)
+except OSError:
+    done(56)
+except Exception:
+    done(18)
+' "$1" "$2" "$max_time" 2>/dev/null)
+		set -e
+		echo "${python_got:-1:000}"
+	}
+	fetch_once() {
+		case "$dl_tool" in
+			curl) fetch_curl "$1" "$2" ;;
+			wget) fetch_wget "$1" "$2" ;;
+			python3) fetch_python "$1" "$2" ;;
+		esac
+	}
+	# fail_words ANSWER: the plain words for an answer a retry may cure.
+	fail_words() {
+		case "$1" in
+			7:*) echo "could not connect" ;;
+			6:*) echo "could not resolve the host name" ;;
+			28:*) echo "timed out" ;;
+			22:429) echo "the server said to slow down (HTTP 429)" ;;
+			22:*) echo "the server answered HTTP ${1#*:}" ;;
+			*) echo "the transfer broke off" ;;
+		esac
+	}
+	# fetch URL DEST [WHAT]: fetch_once, tried up to three times with a longer wait between tries (retry_waits), and only
+	# when a retry may cure it: no connection, a timeout, a broken transfer, a server error or HTTP 429. A 404, a TLS
+	# refusal or a full disk is the same the next time and is returned at once. Each retry says so in one line.
+	fetch() {
+		fe_url=$1
+		fe_dest=$2
+		fe_what=${3:-$(basename "$1")}
+		fe_left=$retry_waits
+		fe_try=1
+		# shellcheck disable=SC2086 # the waits are a list of words
+		set -- $retry_waits
+		fe_total=$(($# + 1))
+		while :; do
+			fe_got=$(fetch_once "$fe_url" "$fe_dest")
+			case "$fe_got" in
+				6:* | 7:* | 18:* | 28:* | 52:* | 55:* | 56:* | 22:429 | 22:5[0-9][0-9]) ;;
+				*) break ;;
+			esac
+			[ -n "$fe_left" ] || break
+			fe_wait=${fe_left%% *}
+			case "$fe_left" in *" "*) fe_left=${fe_left#* } ;; *) fe_left="" ;; esac
+			fe_try=$((fe_try + 1))
+			echo "${prog}: ${fe_what}: $(fail_words "$fe_got"); trying again in ${fe_wait}s (try ${fe_try} of ${fe_total})" >&2
+			sleep "$fe_wait"
+		done
+		case "$fe_got" in
+			0:*) ;;
+			*) [ ! -s "${workdir}/curl.err" ] || sed -n 1p "${workdir}/curl.err" >&2 ;;
+		esac
+		echo "$fe_got"
+	}
+	# redirect_of URL: where the page redirects to, which is how GitHub's releases/latest names the newest tag. Prints
+	# "<exit>:<HTTP status>" and then the Location (empty when there is none).
+	redirect_of() {
+		set +e
+		case "$dl_tool" in
+			curl)
+				ro_out=$(curl -q -sS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time "$max_time" -o /dev/null -w '%{http_code} %{redirect_url}' "$1")
+				ro_rc=$?
+				[ "$ro_rc" != 22 ] || ro_rc=0
+				echo "${ro_rc}:${ro_out%% *}"
+				case "$ro_out" in *" "*) echo "${ro_out#* }" ;; *) echo "" ;; esac
+				;;
+			wget)
+				case "$1" in https://*) ;; *) echo "1:000"; echo ""; set -e; return 0 ;; esac
+				wget_run "$1" /dev/null
+				case "$wh_rc" in
+					0 | 8) echo "0:${wh_status:-000}" ;;
+					4) echo "7:000" ;;
+					5) echo "60:000" ;;
+					*) echo "1:000" ;;
+				esac
+				echo "$wh_loc"
+				;;
+			python3)
+				python3 -I -c '
+import socket, ssl, sys, urllib.error, urllib.request
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
+
+
+try:
+    r = urllib.request.build_opener(Stay).open(sys.argv[1], timeout=10)
+    print("0:%s\n" % (getattr(r, "status", None) or 200))
+except urllib.error.HTTPError as e:
+    print("0:%d\n%s" % (e.code, e.headers.get("Location", "")))
+except urllib.error.URLError as e:
+    print("%d:000\n" % (60 if isinstance(e.reason, ssl.SSLError) else 7))
+except Exception:
+    print("1:000\n")
+' "$1" 2>/dev/null || { echo "1:000"; echo ""; }
+				;;
+		esac
+		set -e
+	}
+	# looks_html FILE: the file begins with "<", as a web page does: a login page of a network, or a proxy's error page.
+	looks_html() {
+		[ "$(od -An -tx1 -N1 "$1" 2>/dev/null | tr -d ' \n')" = 3c ]
 	}
 	# host_of is a URL's scheme and host, which is all a network failure's message needs.
 	host_of() {
 		echo "$1" | sed -E 's#(https?://[^/]+).*#\1#'
 	}
+	# via names the HTTP proxy the environment hands the downloader, without any credentials in it, for a message about a
+	# connection that did not happen.
+	via() {
+		via_proxy=${https_proxy:-${HTTPS_PROXY:-}}
+		[ -z "$via_proxy" ] || printf ' (through the proxy %s)' "$(printf '%s' "$via_proxy" | sed 's#//[^/@]*@#//#')"
+	}
 
 	# Shared release selection and verification for Linux binaries and the Mac VM template.
 	prepare_release() {
+		version_from_latest=0
+		# One strict pattern for every version that goes into a URL or a file name, whether the person typed it or an answer
+		# from the network named it.
+		if [ -n "$version" ] && ! valid_version "$version"; then
+			die "TEGO_VERSION is not a release version: write it like v0.2.0, or v0.2.0-rc.1 for a pre-release" 2
+		fi
 		if [ -z "$version" ]; then
-			meta="${workdir}/latest.json"
-			# GitHub answers /releases/latest with 404 while a repository has no release, and with 403 or 429 when
-			# its unauthenticated rate limit is spent, which is common on a shared CI address.
-			got=$(fetch "$api_url" "$meta")
-			case "$got" in
-				0:*) ;;
-				22:404 | 22:410 | 37:*)
-					die "${repo_owner}/${repo_name} has no published release yet (${api_url} names none); set TEGO_VERSION=vX.Y.Z once one exists" 5
-					;;
-				22:*)
-					die "${api_url} answered HTTP ${got#*:} when asked for the latest release (403 and 429 are GitHub's rate limit); try again later, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
-					;;
-				*)
-					die "could not reach $(host_of "$api_url") to find the latest release (curl exit ${got%%:*}); check the network, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
-					;;
-			esac
-			# No jq dependency: one field, pulled with the tools already required above.
-			version=$(grep -m1 '"tag_name"' "$meta" | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/')
-			if [ -z "$version" ]; then
-				die "${repo_owner}/${repo_name} has no published release yet (GitHub API returned no tag_name); set TEGO_VERSION=vX.Y.Z once one exists" 5
+			version_from_latest=1
+			if [ -n "$api_url" ]; then
+				meta="${workdir}/latest.json"
+				# GitHub answers /releases/latest with 404 while a repository has no release, and with 403 or 429 when
+				# its unauthenticated rate limit is spent, which is common on a shared CI address.
+				got=$(fetch "$api_url" "$meta" "the latest release")
+				case "$got" in
+					0:*) ;;
+					22:404 | 22:410 | 37:*)
+						die "${repo_owner}/${repo_name} has no published release yet (${api_url} names none); set TEGO_VERSION=vX.Y.Z once one exists" 5
+						;;
+					22:*)
+						die "${api_url} answered HTTP ${got#*:} when asked for the latest release (403 and 429 are GitHub's rate limit); try again later, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
+						;;
+					*)
+						die "could not reach $(host_of "$api_url")$(via) to find the latest release (exit ${got%%:*}); check the network, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
+						;;
+				esac
+				# No jq dependency: one field, pulled with the tools already required above.
+				version=$(grep -m1 '"tag_name"' "$meta" | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/')
+				if [ -z "$version" ]; then
+					die "${repo_owner}/${repo_name} has no published release yet (GitHub API returned no tag_name); set TEGO_VERSION=vX.Y.Z once one exists" 5
+				fi
+				valid_version "$version" || die "${api_url} named a latest release that is not a release version; set TEGO_VERSION=vX.Y.Z to skip the lookup" 5
+			else
+				# The releases/latest page answers with a redirect to the newest tag's page: no API, no rate limit.
+				lookup_try=1
+				lookup_total=$(($(echo "$retry_waits" | awk '{print NF}') + 1))
+				lookup_left=$retry_waits
+				while :; do
+					lookup=$(redirect_of "$latest_url")
+					got=$(echo "$lookup" | sed -n 1p)
+					case "$got" in 7:* | 28:* | 6:* | 0:5[0-9][0-9] | 0:429) ;; *) break ;; esac
+					[ -n "$lookup_left" ] || break
+					lookup_wait=${lookup_left%% *}
+					case "$lookup_left" in *" "*) lookup_left=${lookup_left#* } ;; *) lookup_left="" ;; esac
+					lookup_try=$((lookup_try + 1))
+					case "$got" in 0:*) lookup_why="22:${got#*:}" ;; *) lookup_why=$got ;; esac
+					echo "${prog}: the latest release: $(fail_words "$lookup_why"); trying again in ${lookup_wait}s (try ${lookup_try} of ${lookup_total})" >&2
+					sleep "$lookup_wait"
+				done
+				location=$(echo "$lookup" | sed -n 2p)
+				case "$got" in
+					0:301 | 0:302 | 0:303 | 0:307 | 0:308) ;;
+					0:404 | 0:410 | 37:*)
+						die "${repo_owner}/${repo_name} has no published release yet (${latest_url} names none); set TEGO_VERSION=vX.Y.Z once one exists" 5
+						;;
+					0:2[0-9][0-9])
+						die "${latest_url} answered with a page, not the redirect to the newest release: a login page of a network or proxy is the usual cause. Sign in to the network, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
+						;;
+					0:[1-9][0-9][0-9])
+						die "${latest_url} answered HTTP ${got#*:} when asked for the latest release; try again later, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
+						;;
+					*)
+						die "could not reach $(host_of "$latest_url")$(via) to find the latest release (exit ${got%%:*}); check the network, or set TEGO_VERSION=vX.Y.Z to skip the lookup" 6
+						;;
+				esac
+				# Only the redirect GitHub's own releases page gives is a release: exactly <releases page>/tag/<version>, with the
+				# same host, owner and repository this installer was published for, and a version of the one strict shape.
+				tag_prefix="${latest_url%/latest}/tag/"
+				case "$location" in
+					"${tag_prefix}"*) version=${location#"$tag_prefix"} ;;
+					*) version="" ;;
+				esac
+				valid_version "$version" || die "${latest_url} redirected to ${location:-nothing}, which is not a release of ${repo_owner}/${repo_name}; set TEGO_VERSION=vX.Y.Z to skip the lookup" 5
 			fi
 		fi
 		case "$version" in
@@ -895,6 +1567,16 @@ main() {
 			*) tag="v${version}" ;;
 		esac
 		version_no_v="${tag#v}"
+
+		# "Latest" older than the tego already here is not installed over it without a typed yes: whoever answers for the
+		# releases page could otherwise walk a person back to an older genuine release. A version the person names is theirs.
+		if [ "$version_from_latest" = 1 ] && [ "$os" = linux ] && [ -f "${prefix}/tego" ] && [ ! -L "${prefix}/tego" ] && [ -x "${prefix}/tego" ]; then
+			have_ver=$("${prefix}/tego" version </dev/null 2>/dev/null | sed -n 's/^tego=//p' | sed -n 1p) || have_ver=""
+			if valid_version "$have_ver" && semver_older "$tag" "$have_ver"; then
+				tty_ask "The latest release, ${tag}, is older than the tego installed in ${prefix} (${have_ver}). Install ${tag} over it?" no && older_rc=0 || older_rc=$?
+				[ "$older_rc" = 0 ] || die "the latest release, ${tag}, is older than the tego installed in ${prefix} (${have_ver}); nothing was changed. To install ${tag} anyway, run this again with TEGO_VERSION=${tag}" 2
+			fi
+		fi
 
 		# Matches the archives.name_template in .goreleaser.yaml exactly (one per binary of its tego archive): change one,
 		# change the other.
@@ -913,20 +1595,46 @@ main() {
 			url="$1"
 			dest="$2"
 			label="$3"
-			got=$(fetch "$url" "$dest")
-			case "$got" in
-				0:*) return 0 ;;
-				22:404 | 22:410 | 37:*)
-					die "no release found at ${url} — is '${tag}' a real tego release? Check TEGO_VERSION, or unset it to install the latest" 5
-					;;
-				22:*) die "the server answered HTTP ${got#*:} for ${label} at ${url}; try again later" 6 ;;
-				6:* | 7:* | 28:*) die "could not reach $(host_of "$url") to download ${label}; check the network and try again" 6 ;;
-				*) die "download of ${label} failed (curl exit ${got%%:*}): ${url}" 6 ;;
-			esac
+			ca_offered=0
+			while :; do
+				got=$(fetch "$url" "$dest" "$label")
+				case "$got" in
+					0:*) return 0 ;;
+					22:404 | 22:410 | 37:*)
+						die "no release found at ${url} — is '${tag}' a real tego release? Check TEGO_VERSION, or unset it to install the latest" 5
+						;;
+					22:*) die "the server answered HTTP ${got#*:} for ${label} at ${url}; try again later" 6 ;;
+					6:* | 7:* | 18:* | 28:* | 52:* | 55:* | 56:*) die "could not reach $(host_of "$url")$(via) to download ${label}; check the network and try again" 6 ;;
+					23:*) die "could not save ${label} in ${workdir} (is the disk full, or the folder read-only?); set TMPDIR to a folder with about 150 MB free and run this again" 8 ;;
+					35:* | 51:* | 58:* | 59:* | 60:* | 77:* | 80:* | 82:* | 83:* | 90:* | 91:*)
+						# A missing CA bundle is the one cause this can mend, and only after a yes at the terminal.
+						if [ "$ca_offered" = 0 ] && ! have_ca_bundle; then
+							ca_offered=1
+							if offer_packages ca-certificates "this system has no CA certificates, so a secure connection cannot be checked"; then
+								continue
+							fi
+						fi
+						if have_ca_bundle; then
+							die "could not make a secure connection to $(host_of "$url") for ${label} (TLS error ${got%%:*}). A wrong clock is the usual cause: this machine says $(date -u '+%Y-%m-%d %H:%M') UTC; if that is wrong, set the clock (sudo timedatectl set-ntp true) and run this again" 6
+						fi
+						pl=$(package_line ca-certificates) || pl="install your system's ca-certificates package"
+						die "could not make a secure connection to $(host_of "$url") for ${label} (TLS error ${got%%:*}): this system has no CA certificates. Install them, then run this again: ${pl}" 6
+						;;
+					*) die "download of ${label} failed (exit ${got%%:*}): ${url}" 6 ;;
+				esac
+			done
 		}
 
 		download "${base_url}/${tag}/${archive}" "$archive_path" "the ${os}/${arch} archive"
 		download "${base_url}/${tag}/${checksums}" "$checksums_path" "the checksums file"
+		# A network that answers every address with its own page (a login page, a proxy's refusal) is not a release:
+		# say that, not that the release is incomplete.
+		if ! grep -Eq '^[0-9a-f]{64}[ *]' "$checksums_path" 2>/dev/null; then
+			if looks_html "$checksums_path"; then
+				die "the answer for the checksums file at ${base_url}/${tag}/${checksums} is a web page, not a checksums file: a login page of a network, or a proxy, is in the way. Sign in to the network (or fix the proxy) and run this again" 6
+			fi
+			die "${checksums} holds no checksums; the release for ${tag} looks incomplete" 7
+		fi
 
 		# A Mac-verified checksums digest binds guest binaries even without a guest verifier.
 		# Check before interpreting any entries, including the optional control binary.
@@ -988,7 +1696,7 @@ main() {
 						die "${tag} has no signature bundle (${checksums}.sigstore.json) where its release is; every release tego's release workflow publishes carries one, and a release stripped of it cannot be told from one altered after signing. Not installing it." 9
 						;;
 					22:*) die "the server answered HTTP ${got#*:} for the signature bundle ${bundle_url}; try again later" 6 ;;
-					*) die "could not download the signature bundle ${bundle_url} (curl exit ${got%%:*}); check the network and try again" 6 ;;
+					*) die "could not download the signature bundle ${bundle_url} (exit ${got%%:*}); check the network and try again" 6 ;;
 				esac
 				if ! cosign verify-blob --bundle "$bundle_path" --certificate-identity "$signer" \
 					--certificate-oidc-issuer https://token.actions.githubusercontent.com "$checksums_path" >"$verifier_out" 2>&1; then
@@ -1012,10 +1720,26 @@ main() {
 		if [ -z "$expected" ]; then
 			die "${checksums} has no entry for ${archive}; the release for ${tag} looks incomplete" 7
 		fi
-		actual=$(sha256_of "$archive_path")
-		if [ "$expected" != "$actual" ]; then
-			die "checksum mismatch for ${archive}: expected ${expected}, got ${actual}. The download is corrupt or was tampered with — not installing it. Try again, and report it if it repeats." 7
-		fi
+		# verify_download FILE URL NAME EXPECTED: the file's SHA-256 is EXPECTED, or it is fetched again (twice at most, a
+		# cut-short download is the usual cause) and then refused. A web page in its place is said to be one.
+		verify_download() {
+			vd_try=1
+			while :; do
+				verified_sha=$(sha256_of "$1")
+				[ "$verified_sha" != "$4" ] || return 0
+				if looks_html "$1"; then
+					die "the answer for ${3} at ${2} is a web page, not the file: a login page of a network, or a proxy, is in the way. Sign in to the network (or fix the proxy) and run this again" 6
+				fi
+				if [ "$vd_try" -ge 3 ]; then
+					die "checksum mismatch for ${3}: expected ${4}, got ${verified_sha}. The download is corrupt or was tampered with — not installing it. Try again, and report it if it repeats." 7
+				fi
+				vd_try=$((vd_try + 1))
+				echo "${prog}: ${3}: the download does not match its checksum; downloading it again (try ${vd_try} of 3)" >&2
+				[ -z "$retry_waits" ] || sleep "${retry_waits%% *}"
+				download "$2" "$1" "$3"
+			done
+		}
+		verify_download "$archive_path" "${base_url}/${tag}/${archive}" "$archive" "$expected"
 
 		# tego-control, when the release has one: the checksums file, authenticated above, says whether it does (a release
 		# from before tego-control lists none). It is held to the same checks as tego: its provenance in gh mode, and its
@@ -1024,10 +1748,8 @@ main() {
 		if [ -n "$control_expected" ]; then
 			download "${base_url}/${tag}/${control}" "$control_path" "the ${os}/${arch} tego-control"
 			[ "$verify" = gh ] && attested "$control_path" "$control"
-			control_actual=$(sha256_of "$control_path")
-			if [ "$control_expected" != "$control_actual" ]; then
-				die "checksum mismatch for ${control}: expected ${control_expected}, got ${control_actual}. The download is corrupt or was tampered with — not installing it. Try again, and report it if it repeats." 7
-			fi
+			verify_download "$control_path" "${base_url}/${tag}/${control}" "$control" "$control_expected"
+			control_actual=$verified_sha
 		fi
 	}
 	if [ "$os" = darwin ]; then
@@ -1036,16 +1758,88 @@ main() {
 	prepare_release
 
 	# ---- install --------------------------------------------------------------------------------------------
-	make_folder "$prefix" || die "could not create install directory ${prefix}" 8
-	# archives.formats is [binary] in .goreleaser.yaml: the verified download already is the executable, nothing
-	# to extract. Land it in $prefix under a temp name first so the final `mv` below is a same-filesystem rename.
-	tmp_bin="${prefix}/.tego.tmp.$$"
-	cp "$archive_path" "$tmp_bin" || die "could not write to ${prefix}" 8
+	# explain_folder DIR: why that folder cannot be made or written, and what the person can type, in one line.
+	explain_folder() {
+		ef_dir=$1
+		while [ ! -e "$ef_dir" ] && [ ! -L "$ef_dir" ] && [ "$ef_dir" != / ]; do
+			ef_dir=$(dirname "$ef_dir")
+		done
+		if [ -e "$ef_dir" ] && [ ! -d "$ef_dir" ]; then
+			echo "$ef_dir is a file, not a folder, so nothing can be installed under it. Move it away (mv $(shell_word "$ef_dir") $(shell_word "${ef_dir}.old")) or choose another folder: TEGO_PREFIX=/some/folder"
+			return 0
+		fi
+		# shellcheck disable=SC2012 # one folder's owner; ls prints it
+		ef_owner=$(ls -ld "$ef_dir" 2>/dev/null | awk '{print $3}')
+		if [ -n "$ef_owner" ] && [ -n "$id_name" ] && [ "$ef_owner" != "$id_name" ]; then
+			# Taking a folder over is advised only for one inside this person's own home, resolved (a link out of it does not
+			# count): there an earlier install with sudo is the usual cause. Anywhere else the folder is the system's, and
+			# changing its owner could break the system.
+			ef_phys=$(cd -P "$ef_dir" 2>/dev/null && pwd -P) || ef_phys=""
+			ef_home=$(cd -P "${HOME:-/nonexistent}" 2>/dev/null && pwd -P) || ef_home=""
+			case "$ef_phys" in
+				"$ef_home"/*)
+					[ -z "$ef_home" ] || {
+						echo "$ef_dir belongs to ${ef_owner}, not to you (an earlier install with sudo is the usual cause). Take it back with: sudo chown -R ${id_name} $(shell_word "$ef_dir"), or choose another folder: TEGO_PREFIX=/some/folder"
+						return 0
+					}
+					;;
+			esac
+			# shellcheck disable=SC2016 # the line names the variable for a person to type
+			echo "$ef_dir belongs to ${ef_owner}, not to you. Install into your own home (leave TEGO_PREFIX unset), or choose a folder you own: TEGO_PREFIX=\$HOME/.local/bin"
+			return 0
+		fi
+		echo "$ef_dir cannot be written (a read-only file system, or no permission). Choose a folder you can write: TEGO_PREFIX=/some/folder"
+	}
+	make_folder "$prefix" 2>/dev/null || die "could not create install directory ${prefix}: $(explain_folder "$prefix")" 8
+	# What a killed install leaves is swept, but only what this installer can show it made: its stage folder of an earlier
+	# run (a folder of this name, not a link, ours, whose pid is gone: only files named tego and tego-control in it, and
+	# the folder) and the temp files an older installer named after its pid (a plain file, not a link, ours, pid gone).
+	for stale in "${prefix}"/.tego-stage.*; do
+		[ -d "$stale" ] && [ ! -L "$stale" ] || continue
+		stale_pid=${stale##*/.tego-stage.}
+		stale_pid=${stale_pid%%.*}
+		case "$stale_pid" in "" | *[!0-9]*) continue ;; esac
+		kill -0 "$stale_pid" 2>/dev/null && continue
+		# shellcheck disable=SC2012 # one folder's owner; ls prints it
+		[ "$(ls -ldn "$stale" 2>/dev/null | awk '{print $3}')" = "$id_num" ] || continue
+		for stale_file in "$stale/tego" "$stale/tego-control"; do
+			{ [ -f "$stale_file" ] && [ ! -L "$stale_file" ]; } && rm -f "$stale_file"
+		done
+		rmdir "$stale" 2>/dev/null || :
+	done
+	for stale in "${prefix}"/.tego.tmp.* "${prefix}"/.tego-control.tmp.*; do
+		{ [ -f "$stale" ] && [ ! -L "$stale" ]; } || continue
+		stale_pid=${stale##*.}
+		case "$stale_pid" in "" | *[!0-9]*) continue ;; esac
+		# shellcheck disable=SC2012 # one file's owner; ls prints it
+		[ "$(ls -ldn "$stale" 2>/dev/null | awk '{print $3}')" = "$id_num" ] || continue
+		kill -0 "$stale_pid" 2>/dev/null || rm -f "$stale"
+	done
+	# archives.formats is [binary] in .goreleaser.yaml: the verified download already is the executable, nothing to extract.
+	# It lands in a stage folder of its own inside the prefix (mktemp -d makes it mode 700 and fails rather than reuse a name,
+	# so no name that was planted can be written through; the same file system, so the final rename is atomic) and nothing
+	# else is run from or written under a name anyone could have guessed.
+	stage=$(mktemp -d "${prefix}/.tego-stage.$$.XXXXXX" 2>/dev/null) ||
+		stage=$(umask 077 && mkdir "${prefix}/.tego-stage.$$.0" 2>/dev/null && echo "${prefix}/.tego-stage.$$.0") ||
+		die "could not make a working folder in ${prefix}: $(explain_folder "$prefix")" 8
+	tmp_bin="${stage}/tego"
+	copy_in() { # copy_in FROM TO: a copy that says why it failed
+		if ! cp "$1" "$2" 2>"${workdir}/cp.err"; then
+			if grep -qi 'no space' "${workdir}/cp.err"; then
+				die "no space left on the disk holding ${prefix}; free about 150 MB there or choose another folder: TEGO_PREFIX=/some/folder" 8
+			fi
+			die "could not write to ${prefix}: $(explain_folder "$prefix")" 8
+		fi
+	}
+	copy_in "$archive_path" "$tmp_bin"
 	chmod 755 "$tmp_bin" || die "could not make ${tmp_bin} executable (existing install untouched)" 8
 	# Run the new binary where it sits (same directory, same mount options as its final place) before it replaces
 	# anything: one that will not run must not cost the user the install that works. Its version names the
 	# tego-control SHA-256 it was built with (control_sha256, or none).
-	if ! version_out=$("$tmp_bin" version 2>/dev/null); then
+	if ! version_out=$("$tmp_bin" version 2>"${workdir}/version.err"); then
+		if grep -qi 'permission denied' "${workdir}/version.err"; then
+			die "the downloaded tego is not allowed to run from ${prefix} (a file system mounted noexec, or a security policy); any existing install is untouched. Choose a folder that allows programs: TEGO_PREFIX=/some/folder" 8
+		fi
 		die "the downloaded tego would not run (an Exec format error here usually means an architecture mismatch); any existing install is untouched; please report this" 8
 	fi
 	pin=$(echo "$version_out" | sed -n 's/^control_sha256=//p')
@@ -1056,32 +1850,49 @@ main() {
 		if [ "$pin" != "$control_actual" ]; then
 			die "the release's tego is built for tego-control ${pin:-(no pin)}, but its ${control} has SHA-256 ${control_actual}; the release looks inconsistent — not installing it" 7
 		fi
-		tmp_control="${prefix}/.tego-control.tmp.$$"
-		cp "$control_path" "$tmp_control" || die "could not write to ${prefix}" 8
+		tmp_control="${stage}/tego-control"
+		copy_in "$control_path" "$tmp_control"
 		# 755: tego's handoff refuses a tego-control its group or others can write, or that the user may not execute.
 		chmod 755 "$tmp_control" || die "could not make ${tmp_control} executable (existing install untouched)" 8
 	elif [ -n "$pin" ] && [ "$pin" != none ]; then
 		die "the release's tego is built for tego-control ${pin}, but ${checksums} lists no ${control}; the release for ${tag} looks incomplete" 7
 	fi
-	# mv into a directory named tego would move the binary inside it and report success with nothing installed.
+	# mv into a directory (or a link to one) named tego would move the binary inside it and report success with nothing
+	# installed, and over a link it would follow the link. With GNU mv -T the target is always the name itself, in one atomic
+	# step. Where mv has no -T (busybox, BSD) the target is checked just before the rename: the check and the rename are
+	# then two steps, and a person who can write this folder could still swap the name between them, which is why the folder
+	# is the installer's own account's and, as root, only a folder that no other account can write.
 	for name in tego tego-control; do
 		if [ -d "${prefix}/${name}" ]; then
 			die "${prefix}/${name} is a directory, not a ${name} binary; move it away or choose another TEGO_PREFIX (nothing installed)" 8
 		fi
 	done
+	: >"${stage}/.mv-probe-a"
+	if mv -T "${stage}/.mv-probe-a" "${stage}/.mv-probe-b" 2>/dev/null; then mv_t=1; else mv_t=0; fi
+	rename_in() { # rename_in FROM NAME: FROM becomes ${prefix}/NAME
+		if [ "$mv_t" = 1 ]; then
+			mv -fT "$1" "${prefix}/$2"
+		else
+			# a link to a file is replaced by the rename, never followed; a folder, or a link to one, is refused
+			[ ! -d "${prefix}/$2" ] || return 1
+			mv -f "$1" "${prefix}/$2"
+		fi
+	}
 	control_moved=""
 	if [ -n "$tmp_control" ]; then
-		mv -f "$tmp_control" "${prefix}/tego-control" || die "could not install ${prefix}/tego-control (existing install untouched)" 8
+		rename_in "$tmp_control" tego-control || die "could not install ${prefix}/tego-control (existing install untouched)" 8
 		tmp_control=""
 		control_moved=1
 	fi
 	# The failure names what this install already replaced: tego-control, when it moved one, else nothing.
-	if ! mv -f "$tmp_bin" "${prefix}/tego"; then
+	if ! rename_in "$tmp_bin" tego; then
 		[ -n "$control_moved" ] ||
 			die "could not install ${prefix}/tego (existing install untouched)" 8
 		die "could not install ${prefix}/tego; ${prefix}/tego-control is already ${tag}'s, so the old tego refuses its control commands ([control-mismatch]) until this install is run again" 8
 	fi
 	tmp_bin="" # moved: nothing left for cleanup to remove under that name
+	rm -rf "$stage"
+	stage=""
 
 	installed="${prefix}/tego"
 
@@ -1091,12 +1902,15 @@ main() {
 		echo "installed tego ${tag} (${os}/${arch}) to ${installed}"
 		echo "note: ${tag} has no tego-control, which serve and the other commands tego hands to it need: they say [control-not-installed]"
 	fi
+	if [ "$id_num" = 0 ] && [ "$default_prefix" = 1 ]; then
+		echo "note: running as root, so tego is installed for root (${prefix}); to install it for your own account, run this as that account"
+	fi
 	echo "licence notices: ${base_url}/${tag}/tego_${version_no_v}_licenses.tar.gz"
 
-	# What comes next, short: the PATH block only when it is needed (with the line for this shell's profile), a line about
-	# the login's user service manager only when it can be seen to matter (session_notes: no manager, or no bus for the
-	# dashboard), then the one next command in tego's own hint format (a line starting "next: ", the command on the line
-	# after it, indented two spaces).
+	# What comes next, short: the PATH block only when it is needed (the line added to the login shell's start-up file after
+	# a yes, else the line to type), a line about the login's user service manager only when it can be seen to matter
+	# (session_notes: no manager, or no bus for the dashboard), what tego doctor finds when it finds a problem, then the one
+	# next command in tego's own hint format (a line starting "next: ", the command on the line after it, indented two spaces).
 	echo "Quickstart: https://github.com/${repo_owner}/${repo_name}/blob/main/docs/QUICKSTART.md"
 	# tego_cmd is how the next command names tego: by its bare name when this shell finds it there, and by the full path
 	# where it does not. The installer cannot change the PATH of the shell that started it, so a bare name printed right
@@ -1107,26 +1921,40 @@ main() {
 		*)
 			tego_cmd=$(shell_word "$installed")
 			echo ""
-			case "${SHELL:-}" in
-				*/fish)
-					echo "${prefix} is not on your PATH. Run this line; fish keeps it for later shells too:"
-					echo "  fish_add_path \"${prefix}\""
-					echo "Until you do, the command below names tego by its full path."
-					;;
-				*)
-					# shellcheck disable=SC2088 # the profile is named for a person to read, not expanded
-					case "${SHELL:-}" in
-						*/zsh) profile="~/.zshrc" ;;
-						*/bash) profile="~/.bashrc" ;;
-						*) profile="your shell's profile (~/.profile)" ;;
-					esac
-					echo "${prefix} is not on your PATH. Run this line, and add it to ${profile} too:"
-					echo "  export PATH=\"${prefix}:\$PATH\""
-					echo "Until you do, the command below names tego by its full path."
-					;;
-			esac
+			# Only the default folder, which the line `tego uninstall` knows how to remove names, gets a line of its own.
+			path_rc=1
+			if [ "$default_prefix" = 1 ] && [ -n "${HOME:-}" ] && [ "$id_num" != 0 ]; then
+				path_line_setup && path_rc=0 || path_rc=$?
+			fi
+			if [ "$path_rc" != 0 ]; then
+				case "${SHELL:-}" in
+					*/fish)
+						echo "${prefix} is not on your PATH. Run this line; fish keeps it for later shells too:"
+						echo "  fish_add_path \"${prefix}\""
+						echo "Until you do, the command below names tego by its full path."
+						;;
+					*)
+						# shellcheck disable=SC2088 # the profile is named for a person to read, not expanded
+						case "${SHELL:-}" in
+							*/zsh) profile="~/.zshrc" ;;
+							*/bash) profile="~/.bashrc" ;;
+							*) profile="your shell's profile (~/.profile)" ;;
+						esac
+						echo "${prefix} is not on your PATH. Run this line, and add it to ${profile} too:"
+						echo "  export PATH=\"${prefix}:\$PATH\""
+						echo "Until you do, the command below names tego by its full path."
+						;;
+				esac
+			fi
 			;;
 	esac
+	# Another tego earlier on the PATH than this one is the surprise "tego version" shows later: say so, and name this one by
+	# its path.
+	other_tego=$(command -v tego 2>/dev/null || :)
+	if [ -n "$other_tego" ] && [ "$other_tego" != "$installed" ] && ! [ "$other_tego" -ef "$installed" ] 2>/dev/null; then
+		echo "note: another tego is first on your PATH (${other_tego}), so typing tego runs that one; this install is ${installed}"
+		tego_cmd=$(shell_word "$installed")
+	fi
 	# A tego that lists start (or, in an older build's words, a run that opens a user scope) enters a user scope by itself
 	# when its shell is outside the user manager's cgroup, so the installer no longer says to open one (it said
 	# `systemd-run --user --scope bash` to everyone over SSH, which is untrue of this version: Public issue 88). What it
@@ -1137,6 +1965,31 @@ main() {
 	if [ "$has_start" = 1 ] || printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}run .*opens a user scope'; then
 		session_notes "$has_start"
 	fi
+	# What tego doctor finds, once, when it finds a problem (it exits non-zero): its first finding, in its own words, and doctor
+	# as the next command, since tego start would only run into the same thing. A clean doctor is not mentioned. The fixes
+	# it names change the system (root, a service manager's settings, a kernel's boot line) or need a login again: they are
+	# printed for the person, not applied here, and doctor's own logic is not repeated.
+	# Not as root in a folder chosen with TEGO_PREFIX: the install is then a system one, and doctor would write its state to
+	# root's home for no one's use.
+	doctor_failed=0
+	if { [ "$id_num" != 0 ] || [ "$default_prefix" = 1 ]; } && printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}doctor '; then
+		doctor_out="${workdir}/doctor.out"
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 120 "$installed" doctor </dev/null >"$doctor_out" 2>&1 && doctor_rc=0 || doctor_rc=$?
+		else
+			"$installed" doctor </dev/null >"$doctor_out" 2>&1 && doctor_rc=0 || doctor_rc=$?
+		fi
+		if [ "$doctor_rc" != 0 ]; then
+			doctor_failed=1
+			doctor_first=$(grep -m1 -E '^(FAIL|fail)' "$doctor_out" || :)
+			[ -n "$doctor_first" ] || doctor_first=$(grep -m1 . "$doctor_out" || :)
+			if [ "${#doctor_first}" -gt 400 ]; then
+				doctor_first="$(printf '%s' "$doctor_first" | cut -c1-400)..."
+			fi
+			echo "The check of this machine found a problem (doctor exited ${doctor_rc}); its first finding:"
+			echo "  ${doctor_first:-no details}"
+		fi
+	fi
 	# sudo replaces PATH with its own secure_path, which has no ~/.local/bin (and on AlmaLinux no /usr/local/bin):
 	# A bare Tego program name after sudo does not find this copy, and a copy in this home is closed to an account that cannot
 	# enter it. One line, before the next step, which stays last.
@@ -1146,7 +1999,10 @@ main() {
 	# release made before them lacks both, and this script installs any tag, so the installed tego's own
 	# command list decides: the line never names a command that tego lacks. Its stdin is not the script's (see the
 	# version check above).
-	if printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}start '; then
+	if [ "$doctor_failed" = 1 ]; then
+		echo "next: see everything doctor found and how to fix it:"
+		echo "  ${tego_cmd} doctor"
+	elif printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}start '; then
 		echo "next: set up Tego and connect your first agent:"
 		echo "  ${tego_cmd} start"
 	elif printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}setup '; then

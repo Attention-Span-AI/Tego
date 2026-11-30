@@ -773,3 +773,169 @@ asked again alone after every other row has closed and that second answer is kep
 alternating rounds with a control that changes nothing: its gain was inside the measurement noise. It is not part of
 the probe. The probe a run makes is as before this note, except for the stop at the selected mode (above, "Retry
 amendment"). A later release may take the design up again if a clean measurement separates it from the noise.
+
+### Run-probe cache amendment (2026-11-27): a machine half and a process half (public issue 64)
+
+The run-probe cache kept one answer per boot, build, binary and asking process, and the asking process's key held its own
+cgroup. Every terminal tab, service and new cgroup therefore paid the kernel check again: about 12.7 s of the 18.5 s cold
+start on 6.17 in a two-CPU guest, the probe's D7 loads (7.8 s) and the decision plane's probe (4.8 s). Almost none of it is
+about the asker. What the kernel's hooks do, and whether the verifier accepts the real programs and the plane's rig, is the
+same for every root process that holds every capability in the initial user namespaces; what depends on the asker's place is
+small. The answer is therefore kept in two halves for such a process. Any other process keeps one whole entry under its whole
+key, exactly as before this note.
+
+**The two halves.**
+
+- The MACHINE half, `/run/tego/machine-probe-<bpf_hash>-<sha-256 of its key>.json`, written by a fresh full probe that vouches for
+  the machine rows (a root run's probe, or a root `tego doctor` / `tego machine check`), read by any asker whose key is equal.
+  Fields: `key` (the machine projection of the asker's key, below), `nonce` (128 random bits, made with each new answer),
+  `writer` (command, uid, pid, wall time and CLOCK_BOOTTIME: for `tego doctor`'s one line, never authority), `hooks` (D7's tier-2
+  rows that are not cgroup programs: the 21 tracing and tracepoint rows, in order), `plane` and `plane_rows` (the decision
+  plane's mode probe, nil where it faulted), `btf` (D2, only when it passed) and `kernel_funcs`. The plane's known answers are kept
+  beside it under the same projection of the key.
+- The PROCESS half, `/run/tego/process-probe-<bpf_hash>-<sha-256 of the asker's privilege>-<sha-256 of the binary digest>.json`.
+  Fields: `key` (the asker's whole key), `machine` (the nonce of the machine half it completes), `hooks` (D7's 16 cgroup rows,
+  loaded and attached by this asker in a scratch cgroup under its uid's subtree), `fanotify` and `fanotify_state` (D8) and `proof`.
+  `proof` is the load proof: one tiny load of each program type the build uses that the cgroup rows do not already cover (fentry,
+  fexit, a BTF tracepoint, a syscall tracepoint, and the LSM and fmod_ret types of each plane mode that passed) and one creation
+  of each plain map type (hash, array, LRU hash, per-CPU array, ring buffer), never attached, so it costs about a millisecond each
+  and leaves no link to close. A proof that did not hold is no answer: the run probes in full.
+
+A run reads both. A hit is the machine half and a process half that names its nonce, merged in `tierHooks` order, whose combined
+rows must pass `vouches` as a whole entry always did, and whose D7 verdict is `programsVerdict` over the merged rows, the same
+function a full probe applies to the same rows. A machine half with no process half for this asker (a new cgroup, another uid, a
+confined label) leaves the asker to probe its own place alone: the cgroup rows, the proof and D8, and it keeps its own process half.
+No machine half is today's full probe, which keeps both. The coordination on a concurrent miss follows: the full probe takes the
+flight on the machine key, a process-half probe the flight on the asker's whole key.
+
+**What the key holds, and what checks each field.** The machine half is read only when every row of this table is equal for the
+asker. The asker recomputes its own key on every run (`machineRunCacheKey`), the half's file is named by the hash of the key the
+asker computed, and the file's own `key` must be deep-equal to it (`loadMachine`); a field that cannot be read leaves no key and no
+cache (the run probes in full). Process fields stay in the process half's key.
+
+| Dependency | Why the answer depends on it | Where it is read (`internal/doctor`) | Where it is compared |
+|---|---|---|---|
+| format version | a half of another build's shape | `runcache.go:242` (`runCacheVersion`) | name and `loadMachine`, `machinecache.go:292` |
+| boot | a reboot is a new machine | `runcache.go:247` | same |
+| kernel release | another kernel | D1, `runcache.go:242` | same |
+| active LSM list | fixed at boot; decides bpflsm and the plane's LSM mode | `runcache.go:254` | same |
+| lockdown mode | changes at runtime; changes which programs load | `runcache.go:257` | same |
+| build (the BPF objects' hash) | names the programs D7 loaded | `runcache.go:267` | same, and the file name |
+| binary content (sha-256) | another tego judges with other code, a copy of the same bytes judges as the same | `binarydigest.go:67`, `runcache.go:288` | same |
+| `vm.memfd_noexec` | at 2 the plane probe cannot make its exec memfd | `runcache.go:263` | same |
+| preemption mode and a test build's waiver | fmod_ret mode's precondition, root can change it without a reboot; read again on every hit | `runcache.go:271`, `forrun.go:396` (`planePreemptCurrent`) | same, and each hit |
+| `net.core.bpf_jit_enable`, `bpf_jit_harden` | kfunc calls and `bpf_loop` need the JIT; root can change both | `runcache.go:277` | same |
+| `kernel.ftrace_enabled` | trampolines attach through ftrace; root can turn it off | `runcache.go:277` | same |
+| livepatches (name, enabled, transition) | a patch on a `security_` function shares the site the trampolines attach to | `runcache.go:285` (`readLivepatches`) | same |
+| user namespace | bpf(2)'s capabilities count in the initial one only | `runcache.go:291` (`ownPrivilege`), `machinecache.go:64` | the key (`runCacheKey.machine`, `machinecache.go:97`) |
+| mount namespace | which tracefs, debugfs and fixture file system the rows and the plane probe saw | same | same |
+| cgroup namespace | which cgroupfs the probes saw | same | same |
+| effective capabilities, the kernel's full set | the verifier reads CAP_BPF, CAP_PERFMON, CAP_NET_ADMIN and CAP_SYS_ADMIN | same, `machinecache.go:57` and `:75` | the gate (`machineQualifies`) and the key |
+| no seccomp filter | what a filter refuses cannot be read back | `runcache.go:371` (`errUnderSeccomp`) | no key at all |
+| proven initial PID namespace and euid 0 in the initial user namespace | root's state is read through them | `forrun.go:292` | no cache at all |
+| this run's `bpf.plane` | the half is read under the machine's pin | `forrun.go:396` (`PlaneState.answers`) | each hit |
+| the half's own rows | each row loaded and attached, an optional row absent only where the kernel predates it | `machinecache.go:216` (`rowsVouch`) | each read, and each write |
+| the asker's LSM labels, its cgroup, its uid | what the asker may load, memory charged to its cgroup, what its uid's subtree holds | `runcache.go:354` (`readProcessPrivilege`) | the process half's key |
+| the asker may load each program type; its cgroup rows attach in its uid's subtree; D8 | the asker's place | `loadproof.go:93`, `forrun.go:462`, D7 and D8 | the process half, and `proofHolds` (`loadproof.go:125`) |
+
+What the table does not hold, and why it does not: kernel modules (a module cannot add an LSM or remove a trampoline except through
+ftrace or livepatch, and loading one needs root; modules autoload all day, so a key that held them would never be read); other tools'
+BPF programs, a Landlock domain, the asker's resource limits and its memory cgroup's room. These are the residuals an entry always
+had (`runcache.go` header): each can only make Prepare's own real loads fail, which is exit 125 before `run_start`, never a run at a
+lower tier. The asker's own cgroup used to be in the key as a cautious extra for two of them; it now belongs to the process half only,
+and the memory residual is stated like the resource limits.
+
+**Who may write and read.** Only root can plant or change an answer. `/run/tego` is root's, mode 0700, below `/run`; a user cannot
+create, replace or rename anything in it. Each read goes through `readFile`, in this order: `openat(/, O_DIRECTORY|O_PATH)` then,
+for each component, `openat(fd, name, O_DIRECTORY|O_NOFOLLOW|O_PATH)` and `fstat` (the last component `O_RDONLY`), refused unless root
+owns it (the last: the cache's owner) and neither group nor others may write it, sticky or not; `openat(dir, name,
+O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)`; `fstat` of the directory and of the file, refused unless the file is regular, root's,
+mode without any group or other access, one link, no larger than 1 MiB and on the directory's own file system (a file mounted over the
+name is another file system); a read of at most 1 MiB + 1 through that descriptor; a decode with unknown fields refused; the key
+deep-equal; the nonce well formed; every vouch of the content. No later path lookup follows a check, so a name swapped after the open
+changes nothing. A write is a temporary file made `O_EXCL|O_NOFOLLOW` with a name of its own (pid and a counter), 0600, and one
+`renameat`, so a reader meets the old answer or the new one and two writers leave one whole answer. An answer a user plants,
+whatever it says (a copy of a real one included), is refused: it is the wrong owner or mode, or is a link, or has a second link, or is
+in a directory a user may write or own, or is another file system; the tests plant each one, and race a link against the real file.
+The attack the cache must survive is a user's making a root-tier run skip a probe that would have failed; the user can neither
+write the half nor make root read a file it did not make, so there is none.
+
+**What invalidates it.** A change of any field above; a launch that fails after reading an answer (`Report.DiscardCache`, called by
+`tego run`) drops BOTH halves, each only while it is still the file that was read, and every process half built on the dropped
+machine half is out of use with it, because it names the old nonce; a fresh answer that does not vouch removes the half it would have
+replaced; and /run is a tmpfs, so a reboot empties the cache. A file of an earlier build is never read (the format version is in the
+key, and the key in the file name and the content) and is left for the next boot. A process half is written only when the run kept
+the machine half it completes.
+
+**What `tego doctor` does.** A root `tego doctor` and `tego machine check` write the machine half after probing every row, and
+never read it: doctor's own probe stays a fresh probe. It writes only what it probed itself: D7's tracing rows (not the cgroup rows,
+not capture's), the plane's rows and mode answers, and D2, and only when those rows pass; a failing row, a plane that did not run, a
+process that does not qualify or a key that cannot be read keeps nothing and, for a failing row, removes what was kept. A later
+root run reads it and probes its own place. Its output carries one line, `machine answer: kept 2m14s ago by tego run (uid 1000, pid
+4242); ...`, as root.
+
+**Measured, and not.** The cost of what a run still does in a new scope is not measured in this change: the 16 cgroup programs'
+loads and attaches, D8 and the proof are `bpf(2)` and fanotify calls that need root, so only a guest can time them (the guest row's
+`probe.process` phase). A unit benchmark (`machinecache_bench_test.go`) measured what does not need root, on a 16-thread laptop:
+hashing the binary 42 ms for 13.7 MB (about 120 ms for a tego binary of 40 MB), read back from the memo 20 microseconds; both
+halves read, validated and merged 0.6 ms; a fresh parse of the kernel's BTF 22 ms, which the process half no longer needs
+(`needsKernelSpec`); the cgroup_net object's parse and the proof's specs 0.6 ms. The design's estimate of 0.2 to 0.8 s for the
+process half is an estimate until a guest times it.
+
+**Decided in the building, beyond the design.**
+
+- The design kept the cgroup rows' load results in the machine half and re-attached them in the process half. The rows are one
+  `testHookWith` call (load, attach, detach), so the process half recomputes the whole row; the machine half holds the tracing rows
+  only, and nothing is claimed for a cgroup row that this asker did not load itself.
+- The key gains `kernel.ftrace_enabled` beside the two JIT sysctls and the livepatches: a trampoline attaches through ftrace, and root
+  can switch it off at runtime.
+- A process half names the nonce of the machine half it completes, so a dropped machine half takes every process half built on it out
+  of use. A half that completes a faulted plane answer keeps its nonce (the process halves stay valid).
+- Every component of the path must be unwritable by group and others, sticky or not; the earlier build let a sticky ancestor through
+  (/tmp's shape), which `/run/tego` never has.
+- The digest is memoised on disk by device and inode, with the size, modification time and status-change time it was taken at
+  (`bin-<dev>-<ino>.json`, read as an entry is read); an executable that is running cannot be written, so it is hashed once per
+  process, and a rewrite by any user moves the status-change time, which a user cannot set.
+- A failed proof, an unreadable half, a seccomp filter or a key that cannot be read are all the same outcome, the full probe, so no
+  doubt has a failure direction other than the probe a run made before this note.
+- A fresh probe that does not vouch drops the machine half only for a failure that is not the asker's place's (the rule below).
+
+*Amendment after the security review (2026-11-27).* Six changes, each with a test that fails without it.
+
+- **The key is read before and after the probe (F1).** A run files the machine half under the key it read at D1. A field that
+  changes while the rows load or the plane fires (root sets `kernel.ftrace_enabled` to 1 and back) leaves an answer proven under
+  another key. The run now reads the key again after D7, after the plane and before the write, and keeps nothing (no machine
+  half, no process half) unless every reading equals the first; doctor reads it at D1, between its two probes and before its
+  write, with the same rule. A change that is undone before the next reading cannot be seen by a reading, and is a residual.
+- **No adopted plane answer is filed (F2).** `writeMachine` keeps no plane whose `Source` is a pinned build's: that answer was
+  not proven by a firing test in this probe, and a pin can outlive the state it was proven in. The half then carries no plane, and
+  every reader answers the plane itself (adopting again, or probing).
+- **Which half a failure drops (F3).** The invoking user owns the desktop terminal's cgroup scope, `sudo` stays in it, and the
+  user can lower its `memory.max`: a load then fails ENOMEM for that asker alone. The rule: a failure that the asker's own place
+  explains (a failed load proof, or ENOMEM, EPERM or EACCES from a load or an attach) removes only the asker's process half and
+  writes and removes nothing of the machine half; a failure of a row the machine half vouches for, for any other reason, removes
+  both. At the probe, `writeMachine` keeps nothing and removes nothing when every row that failed names such an error
+  (`placeExplains`); a failed proof leaves the half and its nonce, and the full probe that follows keeps only the asker's own
+  half (a tracing row that failed for another reason in that probe still removes the half). At the launch,
+  `Report.DiscardCacheAfter(err)` removes the process half for such an error and both halves for any other
+  (`placeExplainedErr`). A whole entry, which is its asker's alone, goes either way. The two directions are tested at both places.
+  A real ENOMEM of the machine that fails every asker's launch is then found by the next asker's Prepare, exit 125, once per
+  asker, never as a run at a lower tier.
+- **Words (F4).** Doctor's line says a root run of this binary with every capability in these namespaces skips the machine part of
+  the kernel check on this boot. The asker still probes its cgroup rows, D8 and the proof.
+- **No fixture fallback (F5d).** A root probe whose `/run/tego` cannot be made refuses (`makeFixtureDir`): its fixtures are never
+  put under `$TMPDIR`, which survives `sudo -E`, because its answer may be kept for every asker.
+- **A completing writer is named.** A machine half completed with a plane answered afresh names its completer as the writer.
+
+*What neither half covers, and why each fails closed.* Prepare's own loads and attaches, and its fanotify group, run for every
+run and fail with exit 125 before `run_start`; nothing below turns into a run at a tier its own loads did not pass.
+
+| Not covered | Why it fails closed |
+|---|---|
+| Attach permission: `perf_event_open` for syscall tracepoints under a label that denies `perf_event`, `BPF_LINK_CREATE` or `RAW_TRACEPOINT_OPEN` under a BPF-LSM policy, pinning in bpffs. The proof loads and never attaches. | Prepare attaches the same programs; a refusal is exit 125. The exec-result tracepoints' missing link is tolerated by design (the supervisor then decides each exec). |
+| Map types beyond the five plain ones (storage maps, maps of maps, program arrays). | Prepare creates them. |
+| Reading `/sys/kernel/btf/vmlinux` under a label: D2 and the kernel's functions come from the machine half even when the proof fails. | Prepare's loads read it and fail the same way. |
+| An SELinux mode switch or a policy or profile reload under an unchanged label (a kept process half is then stale). | The next Prepare is refused, and `DiscardCacheAfter` removes the process half. |
+| Memory-cgroup room and resource limits, Landlock, other tools' BPF programs, module load and unload. | They can only make a load or an attach fail (an LSM or fmod_ret program ahead of Tego's returning non-zero refuses the call anyway). |
+| Namespace identity over time: ids are nsfs inode numbers, which are reused after a namespace dies. The network namespace is in no key; `bpf_jit_*` read empty in a child network namespace and look like "kernel has none". | The facts the half carries are the kernel's, not a namespace's; the fixture directory is `/run/tego` in the mount namespace the key names. Both fail closed. |
+| `InitialUserNamespace` is a test of an identity uid map, not of the initial namespace's inode. | The user-namespace id is in the key, and a process in a child namespace has no `CAP_BPF` in the initial one, so it cannot write a half that vouches. |

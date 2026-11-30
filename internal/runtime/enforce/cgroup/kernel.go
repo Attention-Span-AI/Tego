@@ -87,6 +87,16 @@ type bpfKernel struct {
 	released teardown
 	// phase receives the load's sub-phase timings (Options.Phase); nil means startphase.Default.
 	phase startphase.Sink
+	// loadThreads is how many threads this launcher loads an object's programs on (Options.loadThreads); 1 is the
+	// sequential load.
+	loadThreads int
+	// state and hash name the build's state directory and identity, for the loading lock; loading is that lock's file
+	// while this launcher holds it (loadlock.go).
+	state   *hoststate.Dir
+	hash    string
+	loading *os.File
+	// editSpec is Options.editSpec, a test's edit of a spec before it is loaded.
+	editSpec func(object string, spec *ebpf.CollectionSpec)
 
 	// colls holds one collection per object, in load order, so close releases them in reverse.
 	colls []*ebpf.Collection
@@ -176,8 +186,14 @@ func newBPFKernel(ctx context.Context, h *Handle) (kernel, error) {
 	}
 
 	k := &bpfKernel{pins: h.pins, phase: h.opts.Phase, maps: map[string]*ebpf.Map{}, progs: map[string]*ebpf.Program{},
-		runLinks: h.pins.runLinks(h.run.ID)}
+		runLinks: h.pins.runLinks(h.run.ID), loadThreads: h.opts.loadThreads(), editSpec: h.opts.editSpec, hash: h.hash}
+	if h.slots != nil {
+		k.state = h.slots.dir
+	}
+	defer k.unlockLoading()
+	startphase.Report(h.opts.Phase, loadMode(k.loadThreads), 0)
 	var sections []*ebpf.MapSpec // the objects' maps not pinned by name, which sharedOwns matches by shape
+	loadedNew := false           // an object was loaded here and not adopted: the mode it was loaded in is recorded
 
 	for _, obj := range []ebpfbindings.Object{
 		ebpfbindings.ObjectCgroupNet, ebpfbindings.ObjectCgroupTrack, ebpfbindings.ObjectTraceProc,
@@ -188,6 +204,10 @@ func newBPFKernel(ctx context.Context, h *Handle) (kernel, error) {
 			return k, fmt.Errorf("%w: %w", ErrProgramLoad, err)
 		}
 		coll, adopted := k.adoptObject(spec, sharedLinksOf(obj, spec))
+		if !adopted && k.lockLoading(ctx) {
+			// A launcher ahead of this one may have loaded and pinned the object while it waited.
+			coll, adopted = k.adoptObject(spec, sharedLinksOf(obj, spec))
+		}
 		if !adopted {
 			// The compact description is only for checking existing kernel
 			// objects. Creating objects always uses the complete ELF and BTF.
@@ -198,28 +218,24 @@ func newBPFKernel(ctx context.Context, h *Handle) (kernel, error) {
 				}
 			}
 			// cilium/ebpf opens a map that is pinned and creates and pins one that is not; a concurrent first
-			// launcher of the build can pin the same name between the two, and this pin then fails with EEXIST.
-			// The name is pinned by then, so the next attempt opens it (ebpfbindings.PinAttempts bounds how many
-			// it can take). A timed test build attributes the load to the object's maps and to each program
-			// (load.obj.<obj>.maps, load.prog.<obj>.<prog>.*); a product build's
-			// LoadOptions are the zero options and its trace is nil.
-			var err error
-			trace := ebpfbindings.BeginLoad(h.opts.Phase, "load.obj."+fmt.Sprint(obj)+".maps", "load.prog."+fmt.Sprint(obj))
-			for attempt, attempts := 1, ebpfbindings.PinAttempts(spec); ; attempt++ {
-				coll, err = ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
-					Maps:     ebpf.MapOptions{PinPath: h.pins.Maps},
-					Programs: ebpfbindings.LoadOptions(),
-				})
-				if err == nil || !errors.Is(err, os.ErrExist) || attempt >= attempts {
-					break
-				}
+			// launcher of the build can pin the same name between the two, and this pin then fails with EEXIST
+			// (loadCollection retries it). The maps come first, on this thread, and the programs on h.opts.loadThreads
+			// of them (parload.go). A timed test build attributes a sequential load to the object's maps and to each
+			// program (load.obj.<obj>.maps, load.prog.<obj>.<prog>.*), a parallel one to the maps, the pool and each
+			// thread (load.prog.<obj>.pool, .thread<n>).
+			if k.editSpec != nil {
+				k.editSpec(string(obj), spec)
 			}
-			trace.End(collectionPrograms(coll))
+			var err error
+			coll, err = loadCollection(ctx, objectLoad{spec: spec, threads: k.loadThreads, phase: h.opts.Phase,
+				opts:      ebpf.CollectionOptions{Maps: ebpf.MapOptions{PinPath: h.pins.Maps}, Programs: ebpfbindings.LoadOptions()},
+				mapsPhase: "load.obj." + fmt.Sprint(obj) + ".maps", progsPhase: "load.prog." + fmt.Sprint(obj)})
 			if err != nil {
 				return k, fmt.Errorf("%w: %s: %w", ErrProgramLoad, obj, verifierTail(err))
 			}
 		}
 		k.colls = append(k.colls, coll)
+		loadedNew = loadedNew || !adopted
 		for _, ms := range spec.Maps {
 			if ms.Pinning != ebpf.PinByName {
 				sections = append(sections, ms)
@@ -295,11 +311,12 @@ func newBPFKernel(ctx context.Context, h *Handle) (kernel, error) {
 			state = h.slots.dir
 		}
 		endPlane := startphase.Begin(h.opts.Phase, "load.plane")
-		p, err := newBPFPlane(k, h.hash, PlaneSetup{Mode: h.planeMode, Build: h.opts.Plane.Build,
+		p, err := newBPFPlane(ctx, k, h.hash, PlaneSetup{Mode: h.planeMode, Build: h.opts.Plane.Build,
 			PinAnswer: h.opts.Plane.PinAnswer}, state)
 		endPlane()
 		if p != nil {
 			k.planes = append(k.planes, p)
+			loadedNew = loadedNew || p.loaded
 		}
 		if err != nil {
 			return k, err
@@ -307,6 +324,10 @@ func newBPFKernel(ctx context.Context, h *Handle) (kernel, error) {
 		if p.answerErr != nil && h.run.Log != nil {
 			h.run.Log.Warn("the plane's probe answer could not be pinned; a later run probes again", "err", p.answerErr)
 		}
+	}
+	if loadedNew && h.slots != nil {
+		// Best effort: doctor says nothing of a mode it cannot read (loadmode.go).
+		_ = writeLoadMode(h.slots.dir, h.hash, k.loadThreads)
 	}
 	return k, nil
 }
@@ -1336,11 +1357,27 @@ func mapFull(name string, err error) error {
 }
 
 // verifierTail keeps a verifier rejection's message intact: cilium/ebpf already carries the log's tail on the
-// error, and the launcher prints it verbatim after "bpf program load failed:" (§7).
+// error, and the launcher prints it verbatim after "bpf program load failed:" (§7). It also keeps the words the library put
+// before the rejection, "program <name>: ", which say WHICH program the kernel refused: the rejection alone ("load program:
+// invalid argument: ...") names none, and a load failure that does not say which program failed is of little use. The
+// serial load and every thread of a parallel one carry that name (the library's loadProgram adds it), so the words are the
+// same in both modes.
 func verifierTail(err error) error {
 	var ve *ebpf.VerifierError
-	if errors.As(err, &ve) {
-		return ve
+	if !errors.As(err, &ve) {
+		return err
 	}
-	return err
+	if prefix, ok := strings.CutSuffix(err.Error(), ve.Error()); ok && prefix != "" {
+		return &namedVerifierError{prefix: prefix, err: ve}
+	}
+	return ve
 }
+
+// namedVerifierError is a verifier rejection with the name of the program the library put before it.
+type namedVerifierError struct {
+	prefix string
+	err    *ebpf.VerifierError
+}
+
+func (e *namedVerifierError) Error() string { return e.prefix + e.err.Error() }
+func (e *namedVerifierError) Unwrap() error { return e.err }

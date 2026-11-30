@@ -46,4 +46,10 @@ func TestExecSummaryNamesAFailureWhoseDecisionWasLost(t *testing.T) {
 	if got := Summary(&record.Event{Kind: record.KindExec, Verdict: record.VerdictRefused, Payload: payload}); got != "tool -x" {
 		t.Errorf("a refused line's summary = %q", got)
 	}
+	// a decision that may have been a sample the recorder could not decode says so beside the lost ones
+	unread := []byte(`{"path":"/usr/bin/tool","argv":["tool","-x"],"syscall_ret":-13,"decision_lost":["ringbuf-full"],"decision_unread":["malformed-record"]}`)
+	if got, want := Summary(&record.Event{Kind: record.KindExec, Verdict: record.VerdictObserved, Payload: unread}),
+		"tool -x [failed: permission denied; decision record may be lost: ringbuf-full, malformed-record]"; got != want {
+		t.Errorf("Summary = %q, want %q", got, want)
+	}
 }

@@ -29,7 +29,7 @@ import (
 
 // updateLiveOff rewrites testdata/live_off_golden. It is its own flag, not -update, so refreshing another golden
 // never rewrites this one: the files were written at the commit before the live: section existed (ADR 0125 R1).
-var updateLiveOff = flag.Bool("update-live-off", false, "rewrite testdata/live_off_golden (only at a commit whose compile is the reference)")
+var updateLiveOff = flag.Bool("update-live-off", false, "pinned: rewrite testdata/live_off_golden (only at a commit whose compile is the reference)")
 
 // liveOffGolden is where each contract's compiled table and diagnostics were written before ADR 0125.
 const liveOffGolden = "testdata/live_off_golden"

@@ -67,13 +67,25 @@ func (r *Recorder) rememberExecFragment(rec *Record) {
 		truncated: rec.Plane.PathTruncated, rule: rec.Plane.RuleIdx}
 	if rec.Kind == KindOpen {
 		if !rec.FS.RetOK {
-			r.gap(GapMalformedRecord, 1)
+			// An image open the kernel gave no return for: it can be the plane's refusal of the image, so it is a lost
+			// decision, placed at its own moment and in its own process like a fragment the table drops.
+			w := lostWindow{FromMonoNS: rec.MonoNS, ToMonoNS: rec.MonoNS, Count: 1}
+			if rec.PID != 0 && rec.StartNS != 0 {
+				w.PID, w.StartNS = int(rec.PID), rec.StartNS
+			}
+			r.lose(GapMalformedRecord, w)
 			return
 		}
 		f.open, f.path, f.truncated, f.ret = true, rec.FS.Path, rec.FS.PathTruncated, rec.FS.Ret
 	}
-	if r.execFragments.ring[r.execFragments.next].header.MonoNS != 0 {
-		r.gap(GapExecFragmentOverflow, 1)
+	if old := &r.execFragments.ring[r.execFragments.next]; old.header.MonoNS != 0 {
+		// The fragment lost is the one this slot held, made by its process at the moment the kernel stamped it: that is
+		// the loss's time and place (lostwindows.go).
+		w := lostWindow{FromMonoNS: old.header.MonoNS, ToMonoNS: old.header.MonoNS, Count: 1}
+		if old.header.PID != 0 && old.start != 0 {
+			w.PID, w.StartNS = int(old.header.PID), old.start
+		}
+		r.lose(GapExecFragmentOverflow, w)
 	}
 	r.execFragments.ring[r.execFragments.next] = f
 	r.execFragments.next = (r.execFragments.next + 1) % len(r.execFragments.ring)
@@ -233,7 +245,12 @@ func (r *Recorder) handleExecResult(rec *Record) {
 	p := execOutcomePayload{ExecPayload: record.ExecPayload{Path: TruncatedPath, Argv: []string{},
 		ExecID: entry.ExecID, ParentExecID: r.procs.parentExecID(int(rec.PPID), 0), SyscallRet: ret}}
 	rule, verdict, reason := RuleUnmatched, record.VerdictObserved, record.Reason("")
+	// attempt is the attempt's first evidence, the supervisor's stamp before it let the exec continue; 0 when the attempt
+	// did not join its metadata. decisionLost: no decision record of the attempt survived.
+	var attempt uint64
+	decisionLost := !joined && ret == -int64(unix.EACCES)
 	if joined {
+		attempt = naming.AttemptMonoNS
 		p.applyNaming(naming)
 		p.ArgvFrom = "attempt"
 		p.Path = naming.Path // only attempted spelling until a kernel fragment names an opened image
@@ -273,10 +290,7 @@ func (r *Recorder) handleExecResult(rec *Record) {
 				rule, verdict, reason = r.execOpenRefusal(refused, &p)
 			}
 		} else if ret == -int64(unix.EACCES) {
-			// The plane refuses an exec with EACCES, and so can another security module or the file's own mode. No
-			// decision record of this attempt survived: if this run lost records, its refusal may be among them. The
-			// line says that and no more (record.ExecPayload.DecisionLost); it is still no refusal.
-			p.DecisionLost = r.decisionLostGaps()
+			decisionLost = true
 		}
 		if naming.Path != "" && naming.Path != p.Path {
 			p.AttemptPath = naming.Path
@@ -285,27 +299,17 @@ func (r *Recorder) handleExecResult(rec *Record) {
 			r.gap(GapArgvTruncated, 1)
 		}
 	}
+	if decisionLost {
+		// The plane refuses an exec with EACCES, and so can another security module or the file's own mode. No decision
+		// record of this attempt survived: if a loss could have held it (one in the attempt's time, on this ring, or of this
+		// process's fragments), the refusal may have been it. The line says that and no more
+		// (record.ExecPayload.DecisionLost, DecisionUnread); it is still no refusal, and with no such loss it has no field.
+		p.DecisionLost, p.DecisionUnread = r.decisionMarks(rec, attempt)
+	}
 	r.execFragments.discard(rec, int(rec.TID))
 	ev := r.event(rec, record.KindExec, rule, verdict, reason)
 	r.setPayload(ev, p)
 	r.emitAction(ev)
-}
-
-// decisionLostGaps names the gaps of this run, so far, that lost records a decision of an exec may be among
-// (record.DecisionLostWhys), in that order: nil when the run has lost none. The kernel's own lost counter is read first:
-// a sample the ring refused was counted before the exec's result that follows it was reserved, so the count taken now
-// includes it, though the periodic poll has not reached it yet.
-func (r *Recorder) decisionLostGaps() []string {
-	r.pollLost()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var out []string
-	for _, why := range record.DecisionLostWhys {
-		if r.gaps[why] > 0 {
-			out = append(out, why)
-		}
-	}
-	return out
 }
 
 func (r *Recorder) execOpenRefusal(f *execFragment, p *execOutcomePayload) (string, record.Verdict, record.Reason) {

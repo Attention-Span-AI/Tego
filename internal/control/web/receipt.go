@@ -100,9 +100,23 @@ func (v *receiptView) GapWords(code, why string) string {
 	return upperFirst(why)
 }
 
-// LevelWords is the one sentence for a coverage level (receiptspec.LevelWords), which the Coverage list shows as the
-// chip's title.
-func (v *receiptView) LevelWords(level string) string { return receiptspec.LevelWords(level) }
+// LevelChip is the word of a coverage gap's chip: its level, or "this tier" for the tier's declared blind spot, which is
+// no loss of the run and so is not "partial" (public issue 97; receiptspec.CoverageGap.DeclaredTierLimit).
+func (v *receiptView) LevelChip(g receiptspec.CoverageGap) string {
+	if g.DeclaredTierLimit() {
+		return "this tier"
+	}
+	return g.EffectiveLevel()
+}
+
+// LevelTitle is the sentence a coverage gap's chip carries as its title: its class's (receiptspec.ClassWords) for the
+// tier's declared blind spot, else its level's.
+func (v *receiptView) LevelTitle(g receiptspec.CoverageGap) string {
+	if g.DeclaredTierLimit() {
+		return receiptspec.ClassWords(g.Class)
+	}
+	return receiptspec.LevelWords(g.EffectiveLevel())
+}
 
 // GapText is the Logs search text a coverage note links to, beside kind=gap: what picks the gap lines the note is about.
 // A note about model traffic tego could not read (tokens.capture) lists the lines that say so (what capture), not every

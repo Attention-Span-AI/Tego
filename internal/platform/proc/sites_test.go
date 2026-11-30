@@ -3,11 +3,14 @@
 package proc
 
 import (
+	"bytes"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,6 +26,13 @@ import (
 // modulePath is this module's import path, and moduleRoot is where its go.mod is, seen from this package's
 // directory (go test runs a package's tests in it).
 const modulePath = "github.com/attention-span-ai/tego"
+
+// updateSites rewrites what the tree decides in the startSites rows (here and in the layers' sites_*_test.go) and
+// in .golangci.yml's start-site exclusions (scripts/regen.sh): a row's n, the removal of a row whose function no
+// longer starts anything, a skeleton row for a start no row names (with the relation "unreviewed", which
+// TestEveryProcessStartSiteIsListed refuses until a person says when it runs against Arm), and the exclusion each
+// lint-named start needs. No row's relation or sentence is ever written or changed.
+var updateSites = flag.Bool("update-sites", false, "rewrite startSites' counts, stale rows and skeleton rows, and the lint exclusions")
 
 var moduleRoot = filepath.Join("..", "..", "..")
 
@@ -833,6 +843,10 @@ func TestEveryProcessStartSiteIsListed(t *testing.T) {
 	if err != nil || !strings.Contains(string(mod), "module "+modulePath+"\n") {
 		t.Fatalf("%s is not this module's go.mod (%v): the tree scan would read another project", moduleRoot, err)
 	}
+	if *updateSites {
+		updateStartSites(t)
+		return
+	}
 	for _, p := range startFuncProblems(startSites) {
 		t.Error(p)
 	}
@@ -1287,5 +1301,273 @@ func TestLintExclusionsAreTheStartSites(t *testing.T) {
 	if exempt != 1 {
 		t.Errorf(".golangci.yml has %d forbidigo exclusions with the path %s, want one: this scan skips the same files, "+
 			"so an exemption that differs is a start nobody reads", exempt, lintExemptPath)
+	}
+}
+
+// siteKey names a row by what the scan can tell: where a start is, in which function, through which call.
+type siteKey struct{ file, fn, call string }
+
+// updateStartSites is updateSites' rewrite. It follows a start one function out as the scan does, so a new
+// wrapper's row makes its callers found in the next round; it stops when a round changes nothing.
+func updateStartSites(t *testing.T) {
+	t.Helper()
+	rows := slices.Clone(startSites)
+	for round := 0; ; round++ {
+		if round > 8 {
+			t.Fatal("startSites does not settle: a row makes a start function whose callers make another, without end")
+		}
+		refs, err := scanStartRefs(moduleRoot, followedStartFuncs(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) == 0 {
+			t.Fatal("the scan found no process start in the whole tree: it reads nothing, which is not a pass")
+		}
+		counts := map[siteKey]int{}
+		for _, r := range refs {
+			counts[siteKey{r.file, r.fn, r.call}]++
+		}
+		changed := false
+		var next []startSite
+		have := map[siteKey]bool{}
+		for _, row := range rows {
+			k := siteKey{row.file, row.fn, row.call}
+			have[k] = true
+			if counts[k] == 0 {
+				changed = true
+				continue
+			}
+			if row.n != counts[k] {
+				row.n = counts[k]
+				changed = true
+			}
+			next = append(next, row)
+		}
+		for _, k := range slices.SortedFunc(maps.Keys(counts), func(a, b siteKey) int {
+			return strings.Compare(a.file+" "+a.fn+" "+a.call, b.file+" "+b.fn+" "+b.call)
+		}) {
+			if !have[k] {
+				next = append(next, startSite{file: k.file, fn: k.fn, call: k.call, n: counts[k], rel: "unreviewed",
+					when: "unreviewed: a person says when this start runs against Arm"})
+				changed = true
+			}
+		}
+		rows = next
+		if !changed {
+			break
+		}
+	}
+	rewriteStartSites(t, rows)
+	rewriteStartSiteExclusions(t, rows)
+}
+
+// siteEdit is one change to a file's bytes.
+type siteEdit struct {
+	from, to int
+	text     string
+}
+
+// rewriteStartSites edits the startSites rows in place, by the syntax tree's offsets, in sites_test.go and in the
+// layers' sites_*_test.go, so the rows that stay keep every byte but their n.
+func rewriteStartSites(t *testing.T, want []startSite) {
+	t.Helper()
+	files, err := filepath.Glob("sites*_test.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no sites_test.go to rewrite: %v", err)
+	}
+	wantRow := map[siteKey]startSite{}
+	for _, row := range want {
+		wantRow[siteKey{row.file, row.fn, row.call}] = row
+	}
+	seen := map[siteKey]bool{}
+	sources := map[string][]byte{}
+	edits := map[string][]siteEdit{}
+	var mainEnd int // where sites_test.go's own startSites literal ends: new rows go there
+	for _, name := range files {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = src
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offset := func(p token.Pos) int { return fset.Position(p).Offset }
+		// the rows are the elements of the startSites literal and the rows a layer appends to it in an init
+		var rowLits []*ast.CompositeLit
+		rowsOf := func(lit *ast.CompositeLit) {
+			if _, ok := lit.Type.(*ast.ArrayType); ok || lit.Type == nil {
+				for _, elt := range lit.Elts {
+					if row, ok := elt.(*ast.CompositeLit); ok {
+						rowLits = append(rowLits, row)
+					}
+				}
+			} else {
+				rowLits = append(rowLits, lit)
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.ValueSpec:
+				if len(x.Names) == 1 && x.Names[0].Name == "startSites" && len(x.Values) == 1 {
+					if lit, ok := x.Values[0].(*ast.CompositeLit); ok {
+						mainEnd = offset(lit.Rbrace)
+						rowsOf(lit)
+					}
+				}
+			case *ast.CallExpr:
+				if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "append" && len(x.Args) > 1 {
+					if first, ok := x.Args[0].(*ast.Ident); ok && first.Name == "startSites" {
+						for _, arg := range x.Args[1:] {
+							if lit, ok := arg.(*ast.CompositeLit); ok {
+								rowsOf(lit)
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+		for _, x := range rowLits {
+			{
+				k, nLit, isRow := siteRowLiteral(x)
+				if !isRow {
+					continue
+				}
+				seen[k] = true
+				w, keep := wantRow[k]
+				if !keep {
+					// the whole row: from its line's start through its closing line's end
+					from := offset(x.Pos())
+					for from > 0 && src[from-1] != '\n' {
+						from--
+					}
+					to := offset(x.End())
+					for to < len(src) && src[to] != '\n' {
+						to++
+					}
+					edits[name] = append(edits[name], siteEdit{from, to + 1, ""})
+					t.Logf("REGEN: start-site row removed (the tree no longer has the start): %s %s %s", k.file, k.fn, k.call)
+					continue
+				}
+				if nLit != nil && nLit.Value != strconv.Itoa(w.n) {
+					t.Logf("REGEN: start-site count %s -> %d: %s %s %s", nLit.Value, w.n, k.file, k.fn, k.call)
+					edits[name] = append(edits[name], siteEdit{offset(nLit.Pos()), offset(nLit.End()), strconv.Itoa(w.n)})
+				}
+			}
+		}
+	}
+	var added bytes.Buffer
+	for _, row := range want {
+		if k := (siteKey{row.file, row.fn, row.call}); !seen[k] {
+			fmt.Fprintf(&added, "\t{file: %q, fn: %q, call: %q, n: %d, rel: %q, when: %q},\n", row.file, row.fn, row.call, row.n, string(row.rel), row.when)
+			t.Logf("REGEN: NEEDS A PERSON: new start-site row with no relation or sentence yet: %s %s %s (n=%d)", row.file, row.fn, row.call, row.n)
+		}
+	}
+	if added.Len() > 0 {
+		edits["sites_test.go"] = append(edits["sites_test.go"], siteEdit{mainEnd, mainEnd, added.String()})
+	}
+	for name, list := range edits {
+		slices.SortFunc(list, func(a, b siteEdit) int { return b.from - a.from })
+		out := slices.Clone(sources[name])
+		for _, e := range list {
+			out = slices.Concat(out[:e.from], []byte(e.text), out[e.to:])
+		}
+		if err := os.WriteFile(name, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// siteRowLiteral reads a composite literal as a startSites row: the file, function and call it names and the
+// literal of its n; isRow is false for any other literal.
+func siteRowLiteral(x *ast.CompositeLit) (k siteKey, n *ast.BasicLit, isRow bool) {
+	for _, field := range x.Elts {
+		kv, ok := field.(*ast.KeyValueExpr)
+		if !ok {
+			return k, nil, false
+		}
+		key, ok := kv.Key.(*ast.Ident)
+		if !ok {
+			return k, nil, false
+		}
+		value, _ := kv.Value.(*ast.BasicLit)
+		text := ""
+		if value != nil {
+			text, _ = strconv.Unquote(value.Value)
+		}
+		switch key.Name {
+		case "file":
+			isRow = true
+			k.file = text
+		case "fn":
+			k.fn = text
+		case "call":
+			k.call = text
+		case "n":
+			n = value
+		}
+	}
+	return k, n, isRow
+}
+
+// rewriteStartSiteExclusions keeps .golangci.yml's start-site exclusions equal to the files of the rows whose
+// call lint names: one is added after the last such exclusion, and one for a file of this tree that no row asks
+// for is removed (its comment, if it has one, stays for a person). An exclusion for a file this tree does not
+// carry is left alone, as the test leaves it.
+func rewriteStartSiteExclusions(t *testing.T, rows []startSite) {
+	t.Helper()
+	config := filepath.Join(moduleRoot, ".golangci.yml")
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	entry := regexp.MustCompile(`(?m)^      - path: (\^[^\n]*\$)\n        linters: \[forbidigo\]\n        text: ` + regexp.QuoteMeta(siteRuleText) + `\n`)
+	want := map[string]bool{}
+	for _, row := range rows {
+		if lintCall(row.call) {
+			want["^"+regexp.QuoteMeta(row.file)+"$"] = true
+		}
+	}
+	have := map[string]bool{}
+	matches := entry.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		t.Fatal("no start-site exclusion in .golangci.yml to place a new one after")
+	}
+	var out strings.Builder
+	last := 0
+	for _, m := range matches {
+		path := text[m[2]:m[3]]
+		have[path] = true
+		if !want[path] && exclusionFileInTree(path) {
+			t.Logf("REGEN: start-site exclusion removed (no row asks for it): %s", path)
+			out.WriteString(text[last:m[0]])
+			last = m[1]
+		}
+	}
+	out.WriteString(text[last:])
+	text = out.String()
+	var add strings.Builder
+	for _, path := range slices.Sorted(maps.Keys(want)) {
+		if !have[path] {
+			fmt.Fprintf(&add, "      - path: %s\n        linters: [forbidigo]\n        text: %s\n", path, siteRuleText)
+			t.Logf("REGEN: start-site exclusion added: %s", path)
+		}
+	}
+	if add.Len() > 0 {
+		all := entry.FindAllStringIndex(text, -1)
+		if len(all) == 0 {
+			t.Fatal("no start-site exclusion left in .golangci.yml to place a new one after")
+		}
+		at := all[len(all)-1][1]
+		text = text[:at] + add.String() + text[at:]
+	}
+	if text != string(data) {
+		if err := os.WriteFile(config, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

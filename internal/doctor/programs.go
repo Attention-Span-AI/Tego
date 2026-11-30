@@ -28,6 +28,14 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
+// ftraceOff and attachTracing are seams: the first answers whether kernel.ftrace_enabled is off (bpf.FtraceOff), the
+// second makes a tracing attach (link.AttachTracing), so that a test can fake the sysctl and count the attaches.
+var (
+	ftraceOff     = bpfobj.FtraceOff
+	attachTracing = link.AttachTracing
+	attachLSM     = link.AttachLSM
+)
+
 // ErrPrograms is a D7 load test that could not be performed at all (no BTF, no privilege).
 var ErrPrograms = errors.New("doctor: program load test unavailable")
 
@@ -249,6 +257,9 @@ type HookResult struct {
 	// point, or an unavailable optional exec-outcome perf link. Its tier runs
 	// without it; Loaded and Attached retain the actual probe facts.
 	Absent bool `json:"absent,omitempty"`
+	// FtraceOff marks a row not attempted because kernel.ftrace_enabled is 0: a fentry or fexit program is attached
+	// through a trampoline that the kernel then leaves unpatched. Nothing was loaded or attached for it.
+	FtraceOff bool `json:"ftrace_off,omitempty"`
 	// Reader is the build of the hook's object that D7 loaded, for an object compiled once per reader
 	// (bpf.HasReaders: trace_proc): "rdonly" or "probe", the build a run loads on this kernel (bpf.KernelReader).
 	// ReaderWhy says what chose it. Both are absent for an object with one build.
@@ -324,10 +335,15 @@ func probeHooks(root bool, uid int, kernel Version, tier, capture []hook) (Resul
 			Detail: "requires root to test (bpf(BPF_PROG_LOAD) needs CAP_BPF; this kernel disables unprivileged BPF)",
 			Fix:    "re-run as root: " + sudoDoctor(), Skipped: true}, nil
 	}
-	spec, err := loadKernelSpec()
-	if err != nil {
-		return Result{ID: CheckPrograms, Detail: fmt.Sprintf("%v: %v", ErrPrograms, err),
-			Fix: "boot a kernel built with CONFIG_DEBUG_INFO_BTF=y"}, nil
+	// The kernel's BTF is parsed only for rows that read it: a probe of the cgroup programs alone (the process half
+	// of a run that reads the machine half) resolves no attach point, and Prepare loads them without it as well.
+	var spec *btf.Spec
+	if needsKernelSpec(tier, capture) {
+		var err error
+		if spec, err = loadKernelSpec(); err != nil {
+			return Result{ID: CheckPrograms, Detail: fmt.Sprintf("%v: %v", ErrPrograms, err),
+				Fix: "boot a kernel built with CONFIG_DEBUG_INFO_BTF=y"}, nil
+		}
 	}
 	memlockOnce.Do(raiseMemlock)
 
@@ -360,6 +376,20 @@ func probeHooks(root bool, uid int, kernel Version, tier, capture []hook) (Resul
 		}
 	}
 	return programsVerdict(results), results
+}
+
+// needsKernelSpec reports whether probing these rows reads the kernel's BTF: any capture row, or any row that is not
+// a cgroup program.
+func needsKernelSpec(tier, capture []hook) bool {
+	if len(capture) > 0 {
+		return true
+	}
+	for _, h := range tier {
+		if !isCgroupKind(h.kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // programsVerdict is D7's Result over its hook results. It is pure so the wording can be held to what
@@ -445,11 +475,19 @@ func programsVerdict(results []HookResult) Result {
 		return Result{ID: CheckPrograms, OK: true, Detail: detail}
 	}
 	fix := "boot a kernel with the listed hooks, or pin a lower tier in the machine config"
-	if lockdown {
+	ftraceOffRows := false
+	for _, r := range results {
+		ftraceOffRows = ftraceOffRows || (r.FtraceOff && !r.Capture && r.Plane == "" && !r.CapabilityOnly)
+	}
+	switch {
+	case ftraceOffRows:
+		detail += "; " + bpfobj.ErrFtraceOff.Error()
+		fix = bpfobj.FtraceFix
+	case lockdown:
 		fix = "lockdown=confidentiality refuses the probe reads tier 2's record makes on a kernel without " +
 			"bpf_rdonly_cast and bpf_loop in its BTF: boot without lockdown=confidentiality (integrity keeps the " +
 			"tier), or a kernel with both (6.2+, RHEL 9.8), or pin a lower tier in the machine config"
-	} else if !kernelGap {
+	case !kernelGap:
 		fix = "this kernel's verifier refuses the listed programs of this build: boot a kernel that accepts " +
 			"them or report the verifier's lines as a tego bug, or pin a lower tier in the machine config"
 	}
@@ -611,6 +649,14 @@ func testHookWith(h hook, spec *btf.Spec, cg *scratchCgroup, cgErr error, kernel
 		return out
 	}
 
+	// A fentry or fexit program is attached through a trampoline, which kernel.ftrace_enabled=0 leaves unpatched: the
+	// kernel would take the attach and the program would never run. No attach is made, and nothing is loaded for it.
+	if (h.kind == hookFEntry || h.kind == hookFExit) && ftraceOff() {
+		out.FtraceOff = true
+		out.Detail = bpfobj.ErrFtraceOff.Error()
+		return out
+	}
+
 	// A timed test build reports the hook's load, attach and detach as probe.hook.<hook>.* and the program's verifier
 	// statistics (cold attribution); a product build times nothing.
 	phase := "probe.hook." + h.Name
@@ -630,7 +676,7 @@ func testHookWith(h hook, spec *btf.Spec, cg *scratchCgroup, cgErr error, kernel
 	var l link.Link
 	switch h.kind {
 	case hookFEntry, hookFExit, hookRawTP:
-		l, err = link.AttachTracing(link.TracingOptions{Program: prog, AttachType: h.attachType})
+		l, err = attachTracing(link.TracingOptions{Program: prog, AttachType: h.attachType})
 	case hookTracepoint:
 		l, err = link.Tracepoint("syscalls", strings.TrimPrefix(h.attachTo, "syscalls/"), prog, nil)
 	case hookCgroupAddr, hookCgroupSKB, hookSockOps, hookCgroupSock, hookCgroupSockopt:
@@ -1006,6 +1052,9 @@ func (c *scratchCgroup) remove() { _ = os.Remove(c.path) }
 // the question. It creates no inode-storage map, which on kernels below 7.1.4 would corrupt
 // inode->i_security while BPF LSM is inactive.
 func bpfLSMRuns() (bool, error) {
+	if ftraceOff() {
+		return false, bpfobj.ErrFtraceOff // an LSM program is attached through a trampoline: none is attached
+	}
 	memlockOnce.Do(raiseMemlock)
 	counter, err := ebpf.NewMap(&ebpf.MapSpec{Name: "tego_probe", Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1})
 	if err != nil {

@@ -1,6 +1,6 @@
 # ADR 0170: Live ledger segments and a rebuildable history index
 
-Status: **proposed 2026-11-24**; designed, not built. Record revision stays 41: nothing here adds a kind or a field.
+Status: **proposed 2026-11-24**; amended 2026-11-26 (the layout, below). The read path is built; no writer splits a run and the index is not built. Record revision stays 41: nothing here adds a kind or a field.
 
 ## Context
 
@@ -13,8 +13,9 @@ an earlier sketch did, would turn every v0.1.3 verification red.
 
 ## Decision
 
-1. **A segment boundary is a plain line boundary.** `events.jsonl` stays segment 0. Later segments are
-   `events.NNNNNN.jsonl` (six digits, 1 to 999999, consecutive). The next segment's first line continues the chain: `seq` plus one,
+1. **A segment boundary is a plain line boundary.** ~~`events.jsonl` stays segment 0. Later segments are
+   `events.NNNNNN.jsonl` (six digits, 1 to 999999, consecutive).~~ Amended 2026-11-26, below: segment 0 is
+   `events.000000.jsonl`, and a split run has no `events.jsonl`. The next segment's first line continues the chain: `seq` plus one,
    `prev` the last id. There is no marker line and no new kind. The concatenation of the segments is byte-identical to the file a
    never-rotating writer would write. `verify(run directory)` is defined as `verify(concatenation)` under the v0.1.3 rules and
    reason codes, plus the naming rules: a hole is `chain-broken` at the first line after it, a non-last segment without its
@@ -45,3 +46,30 @@ an earlier sketch did, would turn every v0.1.3 verification red.
   integrity boundary and the control process cannot write there).
 - C66 is not reproduced as worded: the dashboard's Signal is folded incrementally (`BenchmarkSignalLiveAppend` 0.58 ms for ten lines
   against 18.4 ms for a full pass of 100,000).
+
+## Amendment 2026-11-26: a split run has no `events.jsonl`
+
+**The layout.** A run that is split has the segments `events.000000.jsonl`, `events.000001.jsonl`, and so on, consecutive
+from 000000, and no `events.jsonl`. Whether a run is split is decided when its Writer opens, before `run_start`, and
+never changes; a run that is not split keeps `events.jsonl` exactly as before. `events.jsonl` beside any segment is
+`ledger-replaced`. There is still no manifest or index file in the run directory: the order is the names, and the chain
+carries everything else. Everything else in the Decision stands: a boundary is a line boundary, the first line of a
+segment continues the chain, there is no new line, kind, field, record revision or reason code, and the writer ships last
+and off.
+
+**Why.** With `events.jsonl` as segment 0, a build that predates segments reads a split run that has ended as a run that
+was lost: it reads segment 0's tail, finds no `run_end` and a free lock. Its `tego gc` sweeps every lost run whatever its
+age: it opens a Writer, which resumes by walking `events.jsonl` (segment 0 here) and accepts it, and `Close` then appends a
+`gap` and a `run_end` there. Those lines carry the `seq` and `prev` that segment 1's first line already carries, so the
+chain forks, and the sweep adds a second `<run> <head>` line to `chain.log`, which a verifier reads as two heads for
+one run (`anchor-malformed`). A split run that is still live reads to such a build as a valid prefix. Both break the rule
+that an older reader fails clearly and never misreads. With no `events.jsonl`, an older build finds no record to read, and
+nothing in it can be mistaken for the whole of one or written into. That follows from reading its code; it has not yet
+been shown with the old binaries on a split run.
+
+**Built so far.** The read path: `ledger.Segments`, `ledger.Stream`, the reader, the verifier, the state probe, the
+backward reader and the follower read both layouts, and the pure chain check (`chaincheck`) checks the naming rules
+([`spec/record/v1/CHAIN.md`](../../spec/record/v1/CHAIN.md) §1a; shared vectors 134 to 156). The Writer never splits a run
+and, under the run's lock, refuses to open a run directory that holds segment files, so it can neither append to a split
+run nor write `events.jsonl` beside it. The other readers that open the file by name, the dashboard, the receipt, the CI
+receipt and the Rust twin are not yet moved.

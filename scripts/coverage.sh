@@ -53,9 +53,12 @@
 # other than the caller asked (`coverage.sh /tmp/cov`, the positional form this replaced, or
 # `coverage.sh --vm launch -o DIR`), and quietly.
 #
-# Usage: scripts/coverage.sh [--vm] [--kill-tests ROW] [-o DIR] [package-substring...]
+# Usage: scripts/coverage.sh [--vm] [--kill-tests ROW] [--skip-twins] [-o DIR] [package-substring...]
 #   --vm                 also run the privileged suites in KVM guests (see test/vm/README.md)
 #   --kill-tests ROW     also run the kill tests of one kernel-matrix row with a -cover tego
+#   --skip-twins         the integration run leaves out the packages scripts/tag-twins.py names twins (the tag changes
+#                        nothing in them or what they link: the unit run already ran their test binaries, so a second
+#                        run adds the same statements to the merged profile); the run is shorter by their time
 #   -o DIR               where the output goes (default bin/coverage in the repository)
 #   package-substring    with --vm only: the privileged packages whose path contains one of these
 # Environment: GO (go); TEGO_VM_LOCK, a file every suite's guest boot takes `flock` on, for a machine where
@@ -74,12 +77,14 @@ usage() {
 	exit 2
 }
 vm=0
+skip_twins=0
 kill_row=""
 out="$repo/bin/coverage"
 filters=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--vm) vm=1; shift ;;
+	--skip-twins) skip_twins=1; shift ;;
 	--kill-tests) [ $# -ge 2 ] || usage; kill_row="$2"; shift 2 ;;
 	--kill-tests=*) kill_row="${1#--kill-tests=}"; [ -n "$kill_row" ] || usage; shift ;;
 	-o) [ $# -ge 2 ] || usage; out="$2"; shift 2 ;;
@@ -177,7 +182,19 @@ echo "== unit"
 GOCOVERDIR="$out/unit" "$GO" test -p 4 "${cover[@]}" ./... -args -test.gocoverdir="$out/unit" ||
 	{ echo "coverage: a unit test failed under instrumentation (above); collection goes on" >&2; failed=1; }
 echo "== integration (unprivileged)"
-GOCOVERDIR="$out/integration" "$GO" test -p 4 -tags integration "${cover[@]}" ./... -args -test.gocoverdir="$out/integration" ||
+itargets=(./...)
+if [ "$skip_twins" = 1 ]; then
+	# The packages the tag changes something in, from the same listing CI's raced job uses. A listing that fails keeps
+	# every package: this run is report-only, and a longer run is the safe answer.
+	if plan=$(GO="$GO" "${TEGO_TAG_TWINS:-$here/tag-twins.py}" integration ./... 2>/dev/null) && [ -n "$plan" ]; then
+		mapfile -t itargets < <(sed -n 's/^run //p' <<<"$plan")
+		echo "coverage: --skip-twins: $(grep -c '^twin ' <<<"$plan" || true) packages are twins and are left out; ${#itargets[@]} stay"
+		[ "${#itargets[@]}" -gt 0 ] || itargets=(./...)
+	else
+		echo "coverage: --skip-twins: the listing failed; every package stays" >&2
+	fi
+fi
+GOCOVERDIR="$out/integration" "$GO" test -p 4 -tags integration "${cover[@]}" "${itargets[@]}" -args -test.gocoverdir="$out/integration" ||
 	{ echo "coverage: an integration test failed under instrumentation (above); collection goes on" >&2; failed=1; }
 
 # harvest DIR CONSOLE...: decodes every "TEGO-COVFILE <name> <base64>" line of the consoles into DIR and

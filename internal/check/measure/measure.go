@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -125,7 +124,7 @@ func ComputeAt(ctx context.Context, r *ledger.Reader, p Prices, nowMonoNS uint64
 	)
 	for e, err := range r.Iter() {
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(r.Dir(), ledger.EventsFile), err)
+			return nil, fmt.Errorf("%s: %w", ledger.RecordDescription(r.Dir()), err)
 		}
 		rep.Events++
 		if rep.Events%ctxEvery == 0 && ctx.Err() != nil {

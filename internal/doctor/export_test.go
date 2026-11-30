@@ -5,6 +5,8 @@ package doctor
 import (
 	"context"
 	"io"
+
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 // What this file exports, only this package's tests (and its external test package) call.
@@ -21,7 +23,8 @@ func WriteResults(w io.Writer, rs []Result) error { return writeResults(w, rs, n
 //
 // Use Run for the derived report; this function is the flat result list.
 func Probe(ctx context.Context, uid int) []Result {
-	return runProbes(ctx, uid, "", nil).results
+	// every check, as doctor reports it, and never through the run-probe cache
+	return scope{uid: uid, root: config.InitNSRoot(), checks: machineChecks, planePin: ""}.run(ctx).results
 }
 
 // probePrograms is D7 over every tier's rows and capture's, as a test drives it.
@@ -71,4 +74,12 @@ func (st probeState) hookOK(name string) bool {
 		}
 	}
 	return false
+}
+
+// dropAll removes whatever the cache keeps for the asker k names: its whole entry (a process that shares no machine
+// half), its process half and the machine half.
+func (c *runCache) dropAll(k runCacheKey) {
+	c.drop(k)
+	c.dropNameIf(c.processName(k), nil)
+	c.dropMachine(k.machine())
 }

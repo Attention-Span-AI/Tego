@@ -10,10 +10,12 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// LimitGate says whether the run's budget has been crossed and the run is being ended: closed is true from the moment
-// the limit line is written until the run is gone, and rule and reason name the budget (rule "limits.repeats", reason
-// limit-repeats). The runtime builds it from the budget watcher (limits.Watcher.Closed), whose answer is one atomic
-// load, so asking costs a request nothing it would notice. A listener with no gate admits every request, as before.
+// LimitGate says whether the run's budget has been crossed and the run is being ended. closed is true from the moment the
+// budget watcher closes the gate until the run is gone, and the watcher closes it before it hands the limit line to the
+// record: no request is admitted after the limit line is recorded, and a refusal may be recorded just before the limit line.
+// Rule and reason name the budget (rule "limits.repeats", reason limit-repeats) and come with closed in one answer, never
+// apart from it. The runtime builds it from the budget watcher (limits.Watcher.Closed), whose answer is one atomic load, so
+// asking costs a request nothing it would notice. A listener with no gate admits every request, as before.
 //
 // This package never imports limits (TestCaptureLinksNoEngine); the gate is the whole of what it learns about a budget.
 type LimitGate func() (rule string, reason record.Reason, closed bool)
@@ -32,7 +34,8 @@ type LimitGate func() (rule string, reason record.Reason, closed bool)
 //
 // The gate is asked twice: here, at the top of ServeHTTP, and once more in forward() at the one place every hold (an ask, a
 // route, a credential, the body) ends and the request is about to go upstream, so a request held when the budget was crossed is
-// refused when it is released, not sent. A request already past that point, and one whose upstream connection is being made,
+// refused when it is released, not sent; the watcher closes the gate before it records the limit line, so a request released
+// between the budget being crossed and the line reaching the record is refused too. A request already past that point, and one whose upstream connection is being made,
 // is in flight and finishes.
 //
 // A request admitted before the gate closed is not touched: it is in flight, bounded by the client's own concurrency,

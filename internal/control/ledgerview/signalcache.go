@@ -32,7 +32,7 @@ type signalKey struct {
 	live        bool
 	pending     int
 	rev         uint64
-	file        fileID // Store revisions and line marks alone do not identify the source ledger.
+	file        ledgerID // Store revisions and line marks alone do not identify the source ledger.
 }
 
 // signalSlot is one run's cache entry. mu is held while its Signal is computed, so concurrent requests for the same
@@ -86,7 +86,7 @@ func Signal(r *Run, s Sensitive) *RunSignal {
 		// fold from the first line: the newer version that comes next extends that fold again, so a race costs one
 		// whole pass, never a wrong Signal.
 		f := slot.fold
-		if f != nil && !rewritten(k.file, slot.key.file, slot.key.file.size) && f.sens.key == k.sens && f.extends(evs) {
+		if f != nil && !rewritten(k.file, slot.key.file, slot.key.file.total()) && f.sens.key == k.sens && f.extends(evs) {
 			signalFolds.Add(1)
 			f.add(evs[f.n:])
 		} else {

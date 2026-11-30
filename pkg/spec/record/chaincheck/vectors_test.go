@@ -17,8 +17,8 @@ func TestSharedChainVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(vs) < 30 {
-		t.Fatalf("%d vectors, want 30 or more", len(vs))
+	if len(vs) < 156 {
+		t.Fatalf("%d vectors, want 156 or more", len(vs))
 	}
 	for _, v := range vs {
 		t.Run(v.Name, func(t *testing.T) {
@@ -30,8 +30,16 @@ func TestSharedChainVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rep, cerr := chaincheck.Check(chaincheck.Input{Dir: v.Dir, Events: events, NoEvents: !hasEvents,
-				AnchorGiven: given, Anchor: anchor, NoAnchorFile: absent})
+			files, err := v.Files()
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := chaincheck.Input{Dir: v.Dir, Events: events, NoEvents: !hasEvents, AnchorGiven: given, Anchor: anchor,
+				NoAnchorFile: absent}
+			for _, f := range files {
+				in.Files = append(in.Files, chaincheck.File{Name: f.Name, Data: f.Data, NotRegular: f.Link})
+			}
+			rep, cerr := chaincheck.Check(in)
 			if v.Finding != nil {
 				t.Logf("%s: known finding %s: %s", v.File, v.Finding.Label, v.Finding.Why)
 			}

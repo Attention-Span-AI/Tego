@@ -70,6 +70,15 @@ func Means(code string) string {
 	return ""
 }
 
+// ClassWords is the one sentence for a gap's class, "" for a class this version does not know: what the class means for the
+// reader, shared by every view (the dashboard shows it as the title of the class's chip).
+func ClassWords(class string) string {
+	if class == ClassDeclaredTierLimit {
+		return "by design this tier does not list reads of protected or watched files one by one; it is no loss of this run"
+	}
+	return ""
+}
+
 // LevelWords is the one sentence for a level.
 func LevelWords(level string) string {
 	switch level {

@@ -50,6 +50,8 @@ type Walk struct {
 	rep     Report
 	dirName string
 	offset  int64 // where the next line starts
+	// naming is what CheckNames found about a segmented run directory's names; the zero value finds nothing.
+	naming Naming
 }
 
 // NewWalk starts the check of the run whose directory is named dirName (the last component of the path that names
@@ -62,6 +64,10 @@ func NewWalk(dirName string, validate bool) *Walk {
 	}
 	return w
 }
+
+// UseNaming gives the walk the findings CheckNames made about a segmented run directory's names (CHAIN.md §1a), which
+// it reports when the lines it reads reach them. A walk over one file is never given any.
+func (w *Walk) UseNaming(n Naming) { w.naming = n }
 
 // Report is what the walk found so far: Lines and Head as far as the chain held, Run as the check had settled it.
 func (w *Walk) Report() Report {
@@ -77,12 +83,21 @@ func (w *Walk) Report() Report {
 // ends the walk, and a finding (wrapping ErrUnverified) or the framing's read error otherwise.
 func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
 	if scanErr != nil {
+		if errors.Is(scanErr, ErrLedgerReplaced) {
+			// A file that was not the one the run directory listed: the record changed under the read, a finding
+			// about the files and no line's.
+			return true, fmt.Errorf("%w: %w", ErrUnverified, scanErr)
+		}
 		if errors.Is(scanErr, ErrCorruptLedger) {
 			// A line past the bound is the ledger's content, not a read failure.
 			w.rep.AtLine, w.rep.BrokenLine = true, w.check.Chain.Len()
 			return true, fmt.Errorf("%w: %w", ErrUnverified, scanErr)
 		}
 		return true, scanErr
+	}
+	if nerr := w.naming.line(w.offset, len(l.Data)); nerr != nil {
+		w.rep.AtLine, w.rep.BrokenLine = true, w.check.Chain.Len()
+		return true, nerr
 	}
 	if !l.Terminated && !WholeLine(l.Data) {
 		w.rep.TornBytes = len(l.Data)
@@ -111,6 +126,13 @@ func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
 // run_end last and fsyncs). It settles Run: the check's, else the directory's name.
 func (w *Walk) Finish() error {
 	w.rep.Run = w.check.Run
+	if nerr := w.naming.end(); nerr != nil {
+		if w.rep.Run == "" {
+			w.rep.Run = w.dirName
+		}
+		w.rep.AtLine, w.rep.BrokenLine = true, w.check.Chain.Len()
+		return nerr
+	}
 	if w.rep.Ended && w.rep.TornBytes > 0 {
 		return fmt.Errorf("%w: %w", ErrUnverified, coded(ErrAfterRunEnd,
 			fmt.Errorf("%d bytes at byte offset %d after run_end", w.rep.TornBytes, w.offset)))

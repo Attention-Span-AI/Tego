@@ -86,7 +86,7 @@ func runVerify(ctx context.Context, ref string, asJSON bool, stdout, stderr io.W
 			// A ledger with no run_start that no anchor line names (an empty events.jsonl, a torn line alone)
 			// verified as "0 lines": a check of nothing, where events, drift and measure answer no run record
 			// (R25). An anchored run whose lines are gone is still the finding Verify returns.
-			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s: %s holds no run_start", dir, ledger.EventsFile), codeIO)
+			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s: %s holds no run_start", dir, recordBase(dir)), codeIO)
 		}
 		return identity.ExitError
 	}

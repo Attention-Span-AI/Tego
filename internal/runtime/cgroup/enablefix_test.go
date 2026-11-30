@@ -16,7 +16,7 @@ import (
 // write ("add "+cpu" to cgroup.subtree_control of ..."), which this user cannot do (GAPS B15). Where root's
 // cgroup.controllers does not list every missing controller, the fix now starts with the administrator's steps
 // and says why the user cannot add it; where it does, the fix is the one it was. A root launcher's fix is
-// unchanged either way.
+// unchanged either way. (Public issue 110: where it is offered the fix no longer leads with the hand write either.)
 func TestEnableFixLeadsWithTheRootStepsWhenTheParentOffersNothing(t *testing.T) {
 	const root = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
 	cpu := []string{ControllerCPU}
@@ -38,10 +38,11 @@ func TestEnableFixLeadsWithTheRootStepsWhenTheParentOffersNothing(t *testing.T) 
 		!strings.Contains(fix, "does not offer cpu") || strings.Contains(fix, "offer cpu pids") {
 		t.Errorf("cpu not offered, pids offered: %s", fix)
 	}
-	// Offered: this user can write it, so the fix is the one it was.
-	want := `add "+cpu" to cgroup.subtree_control of ` + root + ` (as root: Delegate=cpu memory pids in ` +
-		`/etc/systemd/system/user@.service.d/, and CPUWeight=100 under [Slice] in /etc/systemd/user/app.slice.d/ so the ` +
-		`user manager enables cpu; then reboot)`
+	// Offered: this user could write it by hand, but that does not last, so the fix is the lasting setting, and the
+	// hand write is named only as what lasts until the reboot (public issue 110).
+	want := `as root: Delegate=cpu memory pids in /etc/systemd/system/user@.service.d/, and CPUWeight=100 under [Slice] in ` +
+		`/etc/systemd/user/app.slice.d/ so the user manager enables cpu; then reboot (a hand-written "+cpu" in ` +
+		root + `/cgroup.subtree_control lasts only until the reboot)`
 	if got := EnableFix(cpu, root, false, map[string]bool{ControllerCPU: true}); got != want {
 		t.Errorf("offered cpu:\n got %s\nwant %s", got, want)
 	}
@@ -74,7 +75,7 @@ func TestMissingControllerFixReadsTheRootsControllers(t *testing.T) {
 		if err := fs.SetLimits(c, Limits{PidsMax: 5}); !errors.As(err, &mc) {
 			t.Fatalf("want *MissingControllerError, got %v", err)
 		}
-		if got := strings.HasPrefix(mc.Fix(), `add "+pids"`); got != tc.direct || mc.Offered[ControllerPids] != tc.direct {
+		if got := strings.Contains(mc.Fix(), `a hand-written "+pids"`); got != tc.direct || mc.Offered[ControllerPids] != tc.direct {
 			t.Errorf("cgroup.controllers %q: direct write first = %v (Offered %v), want %v: %s", tc.controllers, got,
 				mc.Offered, tc.direct, mc.Fix())
 		}

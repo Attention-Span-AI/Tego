@@ -150,13 +150,14 @@ func (e *Event) PID() int { return e.pid }
 func (e *Event) ByteOffset() int64 { return e.off }
 
 // DecisionLost reports whether the line is an exec that failed with permission denied (EACCES) and whose decision record the
-// run may have lost (decision_lost): not a refusal, and not a program that ran.
+// run may have lost (decision_lost) or could not read (decision_unread): not a refusal, and not a program that ran.
 func (e *Event) DecisionLost() bool {
-	if e.Kind != string(record.KindExec) || e.Verdict != string(record.VerdictObserved) || !strings.Contains(e.Raw, `"decision_lost"`) {
+	if e.Kind != string(record.KindExec) || e.Verdict != string(record.VerdictObserved) ||
+		!strings.Contains(e.Raw, `"decision_lost"`) && !strings.Contains(e.Raw, `"decision_unread"`) {
 		return false
 	}
 	var p payload
-	return json.Unmarshal([]byte(e.Raw), &p) == nil && p.SyscallRet == -13 && len(p.DecisionLost) > 0
+	return json.Unmarshal([]byte(e.Raw), &p) == nil && p.SyscallRet == -13 && len(p.DecisionLost)+len(p.DecisionUnread) > 0
 }
 
 // Refused reports whether the line records a refusal: a refused line, or an action whose verdict is refused.
@@ -260,10 +261,16 @@ type Run struct {
 	// lastID is the newest line's id (its hash) and file the events file as read, for this version: what the chain
 	// verdict cache and Line's offset read take, so neither looks at a runState another request may be reading.
 	lastID string
-	file   fileID
+	file   ledgerID
+	// sealed is each sealed segment of a split record as it was read (record.go: broken).
+	sealed []fileID
 	// planeMarked is the run directory's liveblock.PlaneName mark as of this version (LiveFacts.PlaneBlocks).
 	planeMarked bool
 }
+
+// SegmentCount is how many segment files the run's record is split into: 0 for a record that is one file, which is every
+// run a build before the split writer made and every run that is not split.
+func (r *Run) SegmentCount() int { return r.file.segments() }
 
 // LineRefusal retains a rejected line's position and decoder reason without treating it as an event.
 type LineRefusal struct {
@@ -549,6 +556,8 @@ type payload struct {
 	CommandBlob string `json:"command_blob"`
 	// DecisionLost is an exec line's decision_lost (record revision 41).
 	DecisionLost []string `json:"decision_lost"`
+	// DecisionUnread is its decision_unread: the same line, whose decision may have been a sample the recorder could not decode.
+	DecisionUnread []string `json:"decision_unread"`
 }
 
 // DisplayDst names a destination for people: family(16) is a netlink socket.

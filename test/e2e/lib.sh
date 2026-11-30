@@ -343,10 +343,27 @@ kt_pydeps() {
 # (TMPDIR=/tmp). The account's name counts wherever it occurs, inside a longer word too, since here it is
 # the recording account's own; test/fixtures' TestFixturesNameNoAccount, which runs as whoever runs the
 # tests, matches a name only where it stands alone.
+# kt_record_json DIR prints the record of the run directory DIR as the product reads it (tego events DIR --json: every
+# stored line, byte for byte), whether the run's record is one events.jsonl or split into segments
+# (events.NNNNNN.jsonl, spec/record/v1/CHAIN.md section 1a). It never names a record file: a script that did would read a
+# split run as missing, or worse as its first segment. It fails, with the product's words on stderr, when the record
+# cannot be read, is not whole, or the run has none; callers say so and never take that for an empty record.
+kt_record_json() {
+	local dir="${1:?kt_record_json: a run directory}" bin="${KT_TEGO_BIN:-${tego:-}}"
+	[ -n "$bin" ] || bin="$(kt_ensure_tego)" || return 1
+	"$bin" events "$dir" --json
+}
+
 kt_save_fixture() {
-	local name="$1" run="$2" dest who id anchor uid pats=()
+	local name="$1" run="$2" dest who id anchor uid pats=() record
 	[ -n "${KT_FIXTURE_DIR:-}" ] || return 0
-	[ -s "$run/events.jsonl" ] || return 0
+	# The record as the product prints it, in a file of its own: the one place the privacy scan below and the copy read.
+	record="$(mktemp "$KT_ROOT/.kt-record-XXXXXX")" || return 0
+	if ! kt_record_json "$run" >"$record" || [ ! -s "$record" ]; then
+		kt_note "fixture $name not saved: the record of $run could not be read through tego events --json"
+		rm -f "$record"
+		return 0
+	fi
 	pats+=(-e "/home/" -e "/-home-")
 	for who in "${SUDO_USER:-}" "$(id -un 2>/dev/null)"; do
 		[ -n "$who" ] && [ "$who" != root ] && pats+=(-e "$who")
@@ -354,14 +371,16 @@ kt_save_fixture() {
 	for uid in "${SUDO_UID:-}" "$(id -u)"; do
 		[ -n "$uid" ] && [ "$uid" != 0 ] && pats+=(-e "/run/user/$uid")
 	done
-	if grep -rqF "${pats[@]}" "$run/events.jsonl" "$run/contract.yaml" "$run/blobs" 2>/dev/null; then
-		kt_note "fixture $name not saved: the ledger names the account or a home directory ($(grep -rhoF "${pats[@]}" "$run/events.jsonl" "$run/contract.yaml" "$run/blobs" 2>/dev/null | sort -u | paste -sd, -))"
+	if grep -rqF "${pats[@]}" "$record" "$run/contract.yaml" "$run/blobs" 2>/dev/null; then
+		kt_note "fixture $name not saved: the ledger names the account or a home directory ($(grep -rhoF "${pats[@]}" "$record" "$run/contract.yaml" "$run/blobs" 2>/dev/null | sort -u | paste -sd, -))"
+		rm -f "$record"
 		return 0
 	fi
 	dest="$KT_FIXTURE_DIR/$name"
 	rm -rf "$dest"
 	mkdir -p "$dest"
-	cp "$run/events.jsonl" "$dest/events.jsonl"
+	cp "$record" "$dest/events.jsonl"
+	rm -f "$record"
 	[ ! -f "$run/contract.yaml" ] || cp "$run/contract.yaml" "$dest/contract.yaml"
 	[ ! -d "$run/blobs" ] || [ -z "$(ls -A "$run/blobs" 2>/dev/null)" ] || cp -r "$run/blobs" "$dest/blobs"
 	id="$(basename "$run")"

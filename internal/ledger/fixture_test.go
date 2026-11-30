@@ -17,7 +17,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-var updateFixtures = flag.Bool("update", false, "rewrite spec/record/v1/fixtures from the generator")
+var updateFixtures = flag.Bool("update", false, "pinned: rewrite spec/record/v1/fixtures from the generator")
 
 // fixturesDir is spec/record/v1/fixtures relative to this package.
 const fixturesDir = "../../spec/record/v1/fixtures"

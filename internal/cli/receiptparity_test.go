@@ -114,6 +114,15 @@ func receiptRuns() []receiptRun {
 			add(record.KindGap, "", "", "", record.GapPayload{What: "record", Why: "channel-full", Count: 3})
 			add(record.KindGap, "", "", "", record.GapPayload{What: "capture", Why: "no-openssl", Binary: "/usr/bin/gh", Count: 1})
 		}},
+		// Public issue 97: the tier's declared blind spot is a gap line all the same, worded apart in every reader, and
+		// a real loss beside it keeps its own words and comes first.
+		{name: "the tier's blind spot", start: record.RunStartPayload{Tier: "landlock"}, body: func(add adder) {
+			add(record.KindGap, "", "", "", record.GapPayload{What: record.GapRecord, Why: record.GapUnprivilegedTier})
+		}},
+		{name: "the tier's blind spot beside a loss", start: record.RunStartPayload{Tier: "landlock"}, body: func(add adder) {
+			add(record.KindGap, "", "", "", record.GapPayload{What: record.GapRecord, Why: record.GapUnprivilegedTier})
+			add(record.KindGap, "", "", "", record.GapPayload{What: record.GapRecord, Why: "channel-full", Count: 3})
+		}},
 		{name: "an ask unanswered at the end", start: record.RunStartPayload{Tier: "landlock"}, end: &record.RunEndPayload{Reason: record.RunEndStopped}, body: func(add adder) {
 			add(record.KindAsk, "", "", "", map[string]any{"ask_id": "q-9", "hold": "open", "op": "open", "target": "/w/y", "ask_rule": "fs.ask_read[/w/]"})
 		}},
@@ -362,8 +371,13 @@ func checkMalformedAsks(t *testing.T, root, id string, m *malformedAsks, rc *led
 func checkOneVocabulary(t *testing.T, rc *ledgerview.Receipt, st statusJSON, captureLines int) {
 	t.Helper()
 	said := map[string]string{}
+	const tierBlind = "tier-blind" // the declared class of the missed-actions code has its own sentence
 	for _, g := range rc.Coverage.Gaps {
-		said[g.Code] = g.Why
+		key := g.Code
+		if g.DeclaredTierLimit() {
+			key = tierBlind
+		}
+		said[key] = g.Why
 		if g.Level != receiptspec.LevelOf(g.Code) || receiptspec.Means(g.Code) == "" {
 			t.Errorf("coverage gap %s/%s: level %q (the specification says %q), sentence %q", g.Field, g.Code, g.Level, receiptspec.LevelOf(g.Code), receiptspec.Means(g.Code))
 		}
@@ -376,6 +390,16 @@ func checkOneVocabulary(t *testing.T, rc *ledgerview.Receipt, st statusJSON, cap
 	for _, code := range []string{receiptspec.CodeCaptureGap, receiptspec.CodeMissedActions} {
 		if why := said[code]; why != "" && !strings.Contains(st.GapWords, why) {
 			t.Errorf("the receipt says %q (%s) and tego status says %q", why, code, st.GapWords)
+		}
+	}
+	// The tier's declared blind spot: one sentence, in the receipt, in status and on the dashboard, and in status's JSON the
+	// class beside what and why.
+	if (said[tierBlind] != "") != strings.Contains(st.GapWords, gaps.TierBlindWordsFor(false)) || (said[tierBlind] != "" && said[tierBlind] != gaps.TierBlindWordsFor(false)) {
+		t.Errorf("the tier's blind spot: the receipt says %q and tego status says %q", said[tierBlind], st.GapWords)
+	}
+	for _, g := range st.Gaps {
+		if (g.Class == gaps.TierBlindClass) != (g.What == "record" && g.Why == record.GapUnprivilegedTier) {
+			t.Errorf("status --json gap %s/%s has class %q", g.What, g.Why, g.Class)
 		}
 	}
 	if said[receiptspec.CodeMissedActions] == "" && strings.Contains(st.GapWords, "in the record (counts are a minimum") {

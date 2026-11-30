@@ -50,6 +50,8 @@
 //	go run ./tools/fdcheck -list [root]         print every raw site, the listed packages' included
 //	go run ./tools/fdcheck -edges -w [root]     regenerate edges.txt
 //	go run ./tools/fdcheck -producers -w [root] regenerate producers.txt
+//	go run ./tools/fdcheck -regen [root]        regenerate them all, lower baseline.txt and the F4 lists to the code
+//	                                            (exit 3 when a kind's raw sites rose, which only a person may accept)
 //
 // -base REV also holds each kind's total, each package's count of each kind (a rise only by sites moved from
 // another package), and the F4 lists', to REV's (A9's total check; precommit passes the merge base with main,
@@ -88,6 +90,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	edges := fl.Bool("edges", false, "with -w, regenerate edges.txt")
 	producers := fl.Bool("producers", false, "with -w, regenerate producers.txt")
 	write := fl.Bool("w", false, "write the generated file -edges or -producers names")
+	regenerate := fl.Bool("regen", false, "rewrite producers.txt, edges.txt, baseline.txt (never raising a kind) and lower the F4 lists to the code (scripts/regen.sh)")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
@@ -100,6 +103,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch {
+	case *regenerate:
+		status, err := regen(root, stdout)
+		if err != nil {
+			return fail(err)
+		}
+		return status
 	case *producers || *edges:
 		if !*write {
 			return fail(fmt.Errorf("-producers and -edges write their file: add -w"))

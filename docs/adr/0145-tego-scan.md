@@ -1754,3 +1754,32 @@ and writes the replacement through the store's own atomic save. A busy or unsafe
 unknown ID changes nothing. It never reads or changes a run record, a saved scan or a contract. Forgetting does not
 suppress the program: while the latest saved scan still lists it, the next page load remembers it again, and the
 confirmation says so. The new POST is a new input in ADR 0153's inventory.
+
+## Amendment 2026-11-27: the record the probe reads may be split into segments (public issue 71)
+
+A run's record is `events.jsonl`, or, for a run a later release splits, the segment files `events.000000.jsonl`,
+`events.000001.jsonl` and so on with no `events.jsonl` (spec/record/v1/CHAIN.md section 1a). The rule above, read only
+the pinned inode that passed the checks, holds for both layouts; what is pinned, compared and read is as follows, in
+this order.
+
+1. The run directory is pinned and checked as before. Then the caller (the scan package knows no file name of the ledger)
+   names the record's files: the one that holds line 0 (`events.jsonl`, or segment 000000), the newest one, and every
+   file the reader will open.
+2. The first file is pinned (O_PATH, no link following) and the newest is pinned too. For a split record each listed file
+   is fstat-ed and meets the checks of the first (regular, one link, owned by the user or root, no group or other write)
+   before any data is opened; the device and inode of each is kept as the checked list. A listing that cannot be read
+   falls back to `events.jsonl` by name, as a reader does.
+3. A record that is one file is read through the descriptor of the pinned inode, opened once and handed to the Reader
+   (`ledger.OpenReaderFiles`): byte for byte the path before this amendment. A split record is read by
+   `ledger.OpenReaderDirFiles` over the checked list: the Reader lists nothing, opens exactly the listed names under the
+   pinned directory, and refuses a file whose device and inode are not the checked ones before a byte is read; a segment
+   made after the checks is not discovered, so the probe covers the record as it was checked.
+4. When the visit is done, whatever it returned, the pinned and listed files are compared with what each name holds now,
+   before the directory's own timestamps are compared and before the visit's error is returned: the newest file may have
+   grown (device, inode, mode, owner, links and a size no smaller), every other file must compare exactly (including
+   its times), and any difference is the fixed `changed` reason, told before the reason the visit would have given.
+   A record with both layouts side by side is refused with the reason `type`, and one with a segment missing or a
+   segment without its final newline is refused as unreadable (`syntax`).
+
+The compare of names with the pins stays the check that matters: directory times alone cannot establish that nothing was
+swapped within one filesystem clock tick. Same-user forgery of the whole record remains possible, as before.

@@ -19,9 +19,9 @@ type WaitResult struct {
 
 // Outcome is what the signal handler decided for the run; the zero value means no stop signal arrived.
 type Outcome struct {
-	// Signal is the first signal that started stop_grace (SIGINT, SIGTERM or SIGHUP), or 0.
+	// Signal is the first signal that started stop_grace (SIGINT, SIGQUIT, SIGTERM or SIGHUP), or 0.
 	Signal syscall.Signal
-	// Escalated is true when cgroup.kill was written: a second SIGINT within 2s or stop_grace expiry (R9).
+	// Escalated is true when cgroup.kill was written: a second SIGINT or SIGQUIT within 2s or stop_grace expiry (R9).
 	// A write that failed leaves it false -- run_end must not claim an escalation that did not happen; the
 	// error travels out through SignalHandler.Run instead.
 	Escalated bool

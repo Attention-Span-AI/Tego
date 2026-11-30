@@ -408,3 +408,75 @@ left none out in twenty, its second read finding what the first missed in up to 
 first read leaves out the held build's lock and an older tego's timer lock: the old pass started both timers),
 `TestTheLockTableIsReadAPageAtATime`, `TestRearmTimersStartsTheTimerOfEveryBuildWithout` (the real table, read twice),
 `TestRearmTimersStartsATimerWhenTheLockTableCannotBeRead` (read once).
+
+*Implementation note 2026-11-27 (parallel Prepare, public issue 64):* a launcher that finds nothing of the build in the
+kernel can load an object's programs on up to `min(4, GOMAXPROCS)` threads (`internal/runtime/enforce/cgroup/parload.go`;
+`loadCollection`, used for `trace_proc`, `cgroup_net`, `cgroup_track` and the plane's object, which loads in its own
+pool after `trace_proc`'s and after the host-wide links, as it always loaded). This is the setting `bpf.load: parallel`
+and it is NOT the default: the default is `serial`, today's one-call load, until the guest rows have shown the gain, the
+equality and the memory use. Everything this ADR says of pins, links and the last launcher out is unchanged: the loader
+pins nothing and attaches nothing, and what Prepare pins and attaches afterwards it pins and attaches on the calling
+thread in the order it always had. The argument, in the order a reviewer has to believe it:
+
+*The same kernel state as a sequential load.* A sequential load is one `NewCollectionWithOptions` call: it creates every
+map (reusing a pinned one, retrying EEXIST up to `PinAttempts`), then loads each program over those maps, in the order
+of a Go map. The parallel load makes the same call with the programs left out, so the maps, their pins, their data
+sections and their freezing are made by the same code on one thread; then each program is loaded by a call over a spec
+of that one program whose maps are the ones its instructions name, all `MapReplacements`: the objects the first call
+returned. `loadMap` clones a replacement (a descriptor) and creates, pins and opens nothing, so every program reads the
+one kernel map object and its used-map ids are the sequential load's; the clones are closed with the call's collection
+and only the program is kept (`DetachProgram`). An object whose maps hold programs or maps by name with static contents
+is not loaded this way (`parallelSafe`). A program's BTF handle was one per program in a sequential load as well; the
+kernel BTF cache is one for all of them (`btf.Cache` is safe for concurrent use). Each thread has its own copy of the
+spec (`bpf.CopySpec`). Pinning of programs, `attachShared`, the plane's links and the fill come after, as before. Tests:
+`TestLoadParallelMapsFirstThenEveryProgramOverThoseMaps`, `TestLoadParallelEachProgramIsHandedOnlyTheMapsItNames`,
+`TestLoadParallelEachThreadHasItsOwnSpec`; as root, `TestIntegrationParallelLoadEqualsSequential` (pin names, each
+map's type, sizes and flags, each program's type and tag, and for each program that every map it reads is the map pinned
+under this build or the collection's own, so that no private copy exists, compared with the sequential build by pin path,
+the read-only sections' bytes, the order of the host-wide and plane links, in every plane mode the kernel runs) and
+`TestIntegrationParallelBuildIsAdoptedBothWays`.
+
+*A failure is undone, and the same every time.* Programs are handed to the threads in sorted order; a failure at index
+`i` stops any index at or past it from starting, and a started load is never abandoned (a `BPF_PROG_LOAD` cannot be
+cancelled), so every index below the lowest failure is loaded or fails lower still, and the error returned is the lowest
+failing index's whichever thread meets it first: the error a sequential load in sorted order gives (a sequential load
+has no order of its own). When every load has ended, and not before (a link close waits an RCU tasks grace period that a
+verifying thread holds up, as the cold-start measurement of 2026-11-27 in `docs/CHANGELOG.md` found), each program that
+did load is closed and the maps' descriptors are closed. Nothing was pinned, so what a failed load leaves in the kernel is
+what a sequential failure leaves: the object's maps, pinned by name, and never a program; the caller's undo
+(`attachKernel`'s `releaseKernel`, under the last-out question of R14) is unchanged, and the maps are not unpinned by the
+loader because other launchers of the build may hold them. A cancelled context fails the next index to start. Tests:
+`TestRunOrderedReportsTheLowestFailingIndexWhicheverEndsFirst`, `TestRunOrderedFailureIsDeterministicUnderAnySchedule`
+(300 random schedules), `TestRunOrderedACancelledContextFailsTheNextIndex`,
+`TestLoadParallelFailureClosesEverythingAndNamesTheLowestProgram`, `TestLoadParallelAFailedMapsCallLoadsNoProgram`; as root
+`TestIntegrationParallelLoadUndo` (each program of `trace_proc` broken alone, each neighbouring pair, the first with the
+last, and a pinned map of the wrong shape, each with the descriptor-leak check) and `TestIntegrationParallelPrepareUndo`
+(the same through Prepare for each object, the build removed).
+
+*Bounded: the loading lock.* At most `loadThreads()` loader goroutines per object (`TestRunOrderedNeverRunsMoreThanItsThreads`).
+Prepare holds the build lock shared, so launchers of one build do not wait for each other on it, and without more N cold
+launchers would each hold up to four verifier working sets. A launcher that loads on several threads therefore takes the
+build's LOADING lock before it loads anything (`loadlock.go`: an exclusive flock on `bpf-<hash>.loading` in `/run/tego`,
+taken at its first object that is not whole in the kernel, polled with a bound of 90 seconds so that a stuck holder delays
+and never refuses a run, and held until `newBPFKernel` returns), looks again for what a launcher ahead of it has pinned,
+and adopts it: the first cold launcher loads, on up to four threads, and the others wait and adopt, which is also less
+total verification than N launchers each loading their own. The lock is taken only with `parallel`; a serial launcher
+takes none and behaves exactly as before, and a warm launcher (everything adopted) takes none. It is per build, not per
+host: two builds loading at once (an upgrade in flight) each use their own four threads. Tests: `TestLoadingLock*`,
+`TestLockLoadingIsForParallelLaunchersAndOnce`; as root `TestIntegrationTwoColdLaunchersOfOneBuild`. Launcher memory: four
+copies of `trace_proc`'s spec are about 4 MiB of heap (`TestParallelLoadMemory`); the kernel's side is not visible to the
+process, and the guest row records it (MemAvailable's low point and the launchers' `memory.peak`, serial against parallel,
+for 1, 8 and 32 cold launchers in a 3 GB guest).
+
+*The seam.* `bpf.load` in `/etc/tego/config.yaml` (only there, like `bpf.linger`): `serial` (the default) or `parallel`.
+Serial makes `loadThreads()` 1, which takes `loadSequential`, the former code unchanged, including its attribution in a
+test build; `TEGO_TEST_SERIAL_LOAD=1` and `TEGO_TEST_PARALLEL_LOAD=1` set it in a `tegotesthooks` build, and a process with
+one usable CPU loads sequentially. The mode a launcher loaded in is written to `bpf-<hash>.load` in `/run/tego` (one
+16-byte record written whole at offset 0, so two launchers cannot tear it; removed with the build's other state) and
+`tego doctor` says it, to root, on the build's line.
+
+*Not done.* The plane's programs do not overlap `trace_proc`'s last round, and the kernel's side is an assumption until the
+guest rows have measured it on 5.14, 6.17 and 7.0 (`bpf_check` takes the global verifier lock only for an unprivileged load,
+as remembered; the BPF_PROG_LOAD paths' other short locks, the trampoline table's among them, are held for microseconds):
+the benchmark's ratio, the 12-launch medians and the memory figures decide whether the stage stays and whether the default
+ever changes.

@@ -31,6 +31,15 @@ func Kernel() (KernelVersion, error) {
 	return ParseKernelRelease(unix.ByteSliceToString(u.Release[:]))
 }
 
+// RunningKernel is Kernel; a variable so a test describes the machine it needs (the words of LSMListUnreadVia depend
+// on which kernel this is).
+var RunningKernel = Kernel
+
+// AtLeast reports whether v is major.minor or newer, ignoring patch and suffix.
+func (v KernelVersion) AtLeast(major, minor int) bool {
+	return v.Major > major || (v.Major == major && v.Minor >= minor)
+}
+
 // ParseKernelRelease parses a uname release string: "6.17.0-41-generic", "5.14.0", "7.0-rc3", "6.1".
 // Minor and patch default to 0; the first byte that is not part of "<n>.<n>.<n>" starts Extra.
 func ParseKernelRelease(release string) (KernelVersion, error) {

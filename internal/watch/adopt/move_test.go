@@ -4,6 +4,7 @@ package adopt
 
 import (
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -631,5 +632,120 @@ func TestMoveRechecksTheCgroupOfAProcessWhoseLeaderExited(t *testing.T) {
 	}
 	if !slices.ContainsFunc(res.Skipped, func(s Skip) bool { return s.PID == 203 && strings.HasPrefix(s.Why, SkipOtherCgroup) }) {
 		t.Errorf("skipped %+v, want 203 in another cgroup", res.Skipped)
+	}
+}
+
+// settleSwap makes pid run another program, as an exec that ends while the member is being moved does.
+func settleSwap(m *machine, pid int, exe string, ino uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.procs[pid]
+	p.exe, p.argv, p.exeFile, p.comm = exe, []string{exe, "-c"}, FileID{Dev: 1, Ino: ino}, filepath.Base(exe)
+}
+
+func exeOf(res MoveResult, pid int) string {
+	for _, p := range res.Moved {
+		if p.PID == pid {
+			return p.Exe
+		}
+	}
+	return "?"
+}
+
+func TestMoveRecordsNoExecCrossedWhenNothingChanged(t *testing.T) {
+	m := terminal()
+	res, err := Move(m.env(), dest, mustIdentify(m, 200), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ExecCrossed) != 0 {
+		t.Fatalf("ExecCrossed = %+v, want none", res.ExecCrossed)
+	}
+	if exeOf(res, 201) != "/usr/bin/bash" {
+		t.Errorf("201 runs %s", exeOf(res, 201))
+	}
+}
+
+func TestMoveNamesTheProgramAnExecInFlightEnded(t *testing.T) {
+	// The member's exec ends after the identity and program were read for its write: its entry names the program it
+	// runs now, and the crossing is listed once, with the program it was moved from.
+	m := terminal()
+	m.onAdd = func(m *machine, dir string, pid int) {
+		if pid == 201 {
+			settleSwap(m, 201, "/usr/bin/python3", 777)
+		}
+	}
+	res, err := Move(m.env(), dest, mustIdentify(m, 200), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ExecCrossed) != 1 {
+		t.Fatalf("ExecCrossed = %+v, want one", res.ExecCrossed)
+	}
+	c := res.ExecCrossed[0]
+	if c.PID != 201 || c.Before != "/usr/bin/bash" || c.After != "/usr/bin/python3" {
+		t.Errorf("ExecCrossed[0] = %+v, want 201 from bash to python3", c)
+	}
+	if exeOf(res, 201) != "/usr/bin/python3" || exeOf(res, 200) != "/usr/bin/node" {
+		t.Errorf("entries name %s and %s, want python3 and node", exeOf(res, 201), exeOf(res, 200))
+	}
+	for _, p := range res.Moved {
+		if p.PID == 201 && (len(p.Argv) == 0 || p.Argv[0] != "/usr/bin/python3" || p.ExeFile.Ino != 777) {
+			t.Errorf("201's argv %v and file %+v are the old program's", p.Argv, p.ExeFile)
+		}
+	}
+}
+
+func TestMoveTakesAProgramChangedBeforeTheWriteAsTheMembers(t *testing.T) {
+	// The walk's snapshot is older than the member's last exec: the read just before the write catches it, so the entry
+	// is right and nothing crossed the move.
+	m := terminal()
+	root := mustIdentify(m, 200)
+	m.statHook = nil
+	settleSwap(m, 202, "/usr/bin/make", 555)
+	res, err := Move(m.env(), dest, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ExecCrossed) != 0 || exeOf(res, 202) != "/usr/bin/make" {
+		t.Errorf("ExecCrossed %+v, 202 runs %s: a change before the write is the member's image, not a crossing", res.ExecCrossed, exeOf(res, 202))
+	}
+}
+
+func TestMoveIsNotAnErrorWhenAMemberIsGoneAtTheSecondRead(t *testing.T) {
+	m := terminal()
+	m.onAdd = func(m *machine, dir string, pid int) {
+		if pid == 201 {
+			m.mu.Lock()
+			delete(m.procs, 201)
+			m.mu.Unlock()
+		}
+	}
+	res, err := Move(m.env(), dest, mustIdentify(m, 200), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ExecCrossed) != 0 || exeOf(res, 201) != "/usr/bin/bash" {
+		t.Errorf("ExecCrossed %+v, 201 = %s: a member that exited leaves its entry as it was", res.ExecCrossed, exeOf(res, 201))
+	}
+}
+
+func TestMoveDoesNotTakeAReusedPidForACrossedExec(t *testing.T) {
+	// The member exits and its pid names a new process by the second read: that process's program is not the member's.
+	m := terminal()
+	m.onAdd = func(m *machine, dir string, pid int) {
+		if pid == 201 {
+			m.mu.Lock()
+			m.procs[201].start += 5000
+			m.procs[201].exe, m.procs[201].exeFile = "/usr/bin/other", FileID{Dev: 1, Ino: 4242}
+			m.mu.Unlock()
+		}
+	}
+	res, err := Move(m.env(), dest, mustIdentify(m, 200), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ExecCrossed) != 0 || exeOf(res, 201) != "/usr/bin/bash" {
+		t.Errorf("ExecCrossed %+v, 201 = %s: a reused pid is not the member", res.ExecCrossed, exeOf(res, 201))
 	}
 }

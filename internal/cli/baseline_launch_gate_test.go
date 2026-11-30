@@ -116,7 +116,7 @@ func TestBaselineObservePassesEarlyGate(t *testing.T) {
 	captureFor = func(*agent.RuleTable, *config.Machine, enforce.Backend) ([]source.Source, []source.Gap) {
 		return nil, nil
 	}
-	startFailed = func(*doctor.Report) {}
+	startFailed = func(*doctor.Report, error) {}
 	starts := 0
 	startRun = func(_ context.Context, rt *agent.RuleTable, _ []string, _ tegoruntime.Deps) (tegoruntime.Result, error) {
 		starts++

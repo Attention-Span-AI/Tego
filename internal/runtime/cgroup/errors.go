@@ -132,12 +132,13 @@ func (e *MissingControllerError) Fix() string {
 //
 // offered is root's cgroup.controllers (Offered): what root's parent lets it enable, nil when it could not be read.
 // A non-root launcher can write "+<controller>" to root's cgroup.subtree_control only for a controller listed
-// there; the kernel refuses any other. So when one missing controller is not offered, the fix starts with the
-// administrator's steps and says which controllers the user cannot add alone and why. When the file could not be
-// read the fix also starts with the administrator's steps, and says it could not tell, rather than claim what the
-// kernel offers. The fix always led with that write, and on AlmaLinux 9.8 a new user's
-// user@<uid>.service is offered memory and pids only, so doctor's first lever for cpu was one the user could not
-// pull. A root launcher's fix does not read offered: the mount root lists every controller the kernel has.
+// there; the kernel refuses any other. So when one missing controller is not offered, the fix says which controllers
+// the user cannot add alone and why. When the file could not be read the fix says it could not tell, rather than claim
+// what the kernel offers. Where every missing controller is offered, the user could write it by hand, but a write to a
+// kernel file does not survive a reboot (and the user manager turns a controller on for its children only for a unit of
+// its own that uses it), so the fix is always the administrator's lasting setting first, and names the hand write only
+// as what lasts until the reboot. A root launcher's fix does not read offered: the mount root lists every controller
+// the kernel has.
 func EnableFix(missing []string, root string, privileged bool, offered map[string]bool) string {
 	plus := make([]string, len(missing))
 	for i, c := range missing {
@@ -172,7 +173,8 @@ func EnableFix(missing []string, root string, privileged bool, offered map[strin
 			"%s/cgroup.controllers does not offer %s)", how, "+"+strings.Join(absent, " +"), root, root,
 			strings.Join(absent, " "))
 	}
-	return fmt.Sprintf("add %q to cgroup.subtree_control of %s (%s; then reboot)", add, root, how)
+	return fmt.Sprintf("%s; then reboot (a hand-written %q in %s/cgroup.subtree_control lasts only until the reboot)",
+		how, add, root)
 }
 
 // Unwrap exposes both the class sentinel and the errno.

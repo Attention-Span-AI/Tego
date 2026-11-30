@@ -13,7 +13,7 @@ import (
 
 // GapUnprivilegedTier is the gap a run writes when the reads SEMANTICS §7 promises as individual events —
 // every read of a deny_read or fs.watch path — cannot reach its record (FEATURES E56).
-const GapUnprivilegedTier = "unprivileged-tier"
+const GapUnprivilegedTier = record.GapUnprivilegedTier
 
 // capabilityLine is run_start.capabilities: what this run could do, one entry per row of
 // spec/backend/CAPABILITIES.md in pkg/spec/backend's spelling, false included.

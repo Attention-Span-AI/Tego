@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,10 +16,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/handoff"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/runlock"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
@@ -352,5 +355,43 @@ func TestServeHoldsTheDashboardLockWhileItServes(t *testing.T) {
 	}
 	if pid, ok := runlock.DashboardPID(m.Home); ok {
 		t.Fatalf("after serve stopped DashboardPID = %d, true; want none", pid)
+	}
+}
+
+// TestDashboardLockWordsSayWhatFollows (public issue 89): where the state folder is read-only (the container example
+// mounts it so on purpose) the dashboard's line says it holds no lock there, that nothing needs fixing, that it serves as
+// usual and what follows for a scan; any other cause keeps the sentence it always had.
+func TestDashboardLockWordsSayWhatFollows(t *testing.T) {
+	cause := func(errno syscall.Errno) error {
+		return fmt.Errorf("runtime: dashboard lock folder: %w", &os.PathError{Op: "mkdir", Path: "/home/tego/.tego/dashboard", Err: errno})
+	}
+	at := func(kind whereami.Kind) {
+		prev := whereami.Here
+		whereami.Here = func() whereami.Kind { return kind }
+		t.Cleanup(func() { whereami.Here = prev })
+	}
+	at(whereami.Container)
+	got := dashboardLockWords(cause(syscall.EROFS))
+	for _, want := range []string{"the state folder is read-only", "holds no lock there", "nothing needs fixing", "serves as usual",
+		"a scan of your processes will count this dashboard among the programs it cannot read",
+		"mkdir /home/tego/.tego/dashboard: read-only file system"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("read-only in a container: %q lacks %q", got, want)
+		}
+	}
+	const was = "a scan of your processes will count this dashboard among the programs it cannot read: "
+	if got := dashboardLockWords(cause(syscall.EACCES)); got != was+"runtime: dashboard lock folder: mkdir /home/tego/.tego/dashboard: permission denied" {
+		t.Errorf("another cause changed its words: %q", got)
+	}
+	if got := dashboardLockWords(runlock.ErrDashboardHeld); !strings.HasSuffix(got, runlock.ErrDashboardHeld.Error()) || strings.Contains(got, "read-only") {
+		t.Errorf("another dashboard holding the lock: %q", got)
+	}
+	// Outside a container a read-only state folder is a real problem the person must fix: the earlier words, no "nothing needs fixing".
+	for _, kind := range []whereami.Kind{whereami.Host, whereami.WSL} {
+		at(kind)
+		got := dashboardLockWords(cause(syscall.EROFS))
+		if want := was + "runtime: dashboard lock folder: mkdir /home/tego/.tego/dashboard: read-only file system"; got != want {
+			t.Errorf("read-only outside a container (kind %d): %q, want the earlier words %q", kind, got, want)
+		}
 	}
 }

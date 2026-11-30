@@ -75,7 +75,7 @@ func TestRunCacheKeyHoldsMemfdNoexec(t *testing.T) {
 		t.Skip("no vm.memfd_noexec on this kernel")
 	}
 	rel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
-	k, ok := machineRunCacheKey(string(rel[:len(rel)-1]), os.Getuid())
+	k, ok := machineRunCacheKey(defaultRunCache(), string(rel[:len(rel)-1]), os.Getuid())
 	if ok && k.MemfdNoexec == "" {
 		t.Errorf("key %+v holds no memfd_noexec", k)
 	}

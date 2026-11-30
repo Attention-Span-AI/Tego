@@ -11,6 +11,11 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
+// oneFileNames names a record that is the one file events.jsonl, as ledger.RecordFilesAt does for it.
+func oneFileNames(sys.Lender) (RecordNames, error) {
+	return RecordNames{First: "events.jsonl", Last: "events.jsonl", All: []string{"events.jsonl"}}, nil
+}
+
 func TestNonDiscoveryGroupWriteRefused(t *testing.T) {
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
 	ctx := fixtureModePolicy(t, uid, gid, false, false)
@@ -56,7 +61,7 @@ func TestNonDiscoveryGroupWriteRefused(t *testing.T) {
 				defer func() { _ = pin.Close() }()
 				err = WithRecordLock(ctx, pin, uid, func(*os.File) error { visited = true; return nil })
 			default:
-				err = WithRecordBytes(ctx, root, id, uid, func(sys.Lender, *os.File, func() ([]byte, error)) error { visited = true; return nil })
+				err = WithRecordBytes(ctx, root, id, uid, oneFileNames, func(sys.Lender, *os.File, []CheckedFile, func() ([]byte, error)) error { visited = true; return nil })
 			}
 			if !errors.Is(err, errOwner) || visited {
 				t.Fatalf("%s group write accepted or wrong base refusal: visited=%v err=%v", name, visited, err)

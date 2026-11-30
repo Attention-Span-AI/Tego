@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -85,25 +86,78 @@ func assertStoppedBy(t *testing.T, code int, out string, evs []*record.Event, wh
 }
 
 // assertTheGateTurnedAwayTheLoop is for a run the test made lag its own kill (limitKillLag): the agent, which calls
-// without pausing, was still calling when the limit line was written, so some of its requests were turned away at the door and
-// the model answered only a handful after the limit line, the calls in flight when it closed, where it answered all 200
-// when nothing closed it.
+// without pausing, was still calling when the limit line was written, so some of its requests were turned away at the door.
+// Together with assertNothingAdmittedAfterTheGateClosed (none admitted after the first refusal, none arrived after the limit
+// line's time) that is what the design promises. How many answers stand after the limit line is not asserted: it is the
+// calls the agent made in the time the record trailed it, and a stand-in model that answers instantly makes many of them in
+// a short time on a loaded host (0 to 4 on a quiet one, 30 once, 118 of 200 once, in about half a second). It is logged,
+// with that time (logTheRecordTrail).
 func assertTheGateTurnedAwayTheLoop(t *testing.T, evs []*record.Event) {
 	t.Helper()
 	if len(limitRefusals(evs)) == 0 {
 		t.Fatalf("no request was turned away in the %s between the limit line and the kill; %d responses after the limit line", limitKillLag, responsesAfterLimit(evs))
 	}
-	if n := responsesAfterLimit(evs); n > inFlightAllowance {
-		t.Fatalf("%d responses recorded after the limit line, want only the calls in flight when the gate closed (at most %d)", n, inFlightAllowance)
-	}
+	logTheRecordTrail(t, evs)
 }
 
-// inFlightAllowance is how many responses may stand after the limit line: the calls in flight when the gate closed, and the
-// exchanges the agent made that the pipeline had not yet counted (the watcher counts from the record, which trails an agent
-// that does not pause: 0 to 4 on a quiet host, 30 once, while the host was loaded). Half the calls the agent makes is far from
-// the 197 to 199 an open gate lets through, which is the number that matters; that no request was admitted after the first
-// refusal, and that some were refused, are the exact assertions.
-const inFlightAllowance = loopCalls / 2
+// recordTrail is how long the record trailed the agent: from the arrival (mono_ns of its ssl_request line) of the oldest
+// exchange whose answer stands after the limit line, to the limit line's own time, and from the last request admitted to
+// the limit line's time. Both are zero when no answer stands after the limit line. Nothing in the pipeline bounds the first
+// by a clock (its queues are bounded in events, 4096 a lane), so it is observed, not asserted.
+func recordTrail(evs []*record.Event) (trail, lastAdmittedBefore time.Duration, answers int) {
+	var limit uint64
+	arrival := map[uint64]uint64{}
+	var lastReq uint64
+	for _, e := range evs {
+		switch e.Kind {
+		case record.KindLimit:
+			limit = e.MonoNS
+		case record.KindSSLRequest:
+			arrival[e.Seq] = e.MonoNS
+			lastReq = max(lastReq, e.MonoNS)
+		}
+	}
+	oldest, seen := uint64(0), false
+	for _, e := range afterLimit(evs, record.KindSSLResponse) {
+		answers++
+		var p record.SSLResponsePayload
+		if e.DecodePayload(&p) != nil || p.RequestSeq == nil {
+			continue
+		}
+		if at, ok := arrival[*p.RequestSeq]; ok && (!seen || at < oldest) {
+			oldest, seen = at, true
+		}
+	}
+	if limit > 0 && lastReq > 0 && limit >= lastReq {
+		lastAdmittedBefore = time.Duration(limit - lastReq)
+	}
+	if seen && limit >= oldest {
+		trail = time.Duration(limit - oldest)
+	}
+	return trail, lastAdmittedBefore, answers
+}
+
+// afterLimit are the lines of a kind that stand after the limit line.
+func afterLimit(evs []*record.Event, kind record.Kind) []*record.Event {
+	var out []*record.Event
+	seen := false
+	for _, e := range evs {
+		switch {
+		case e.Kind == record.KindLimit:
+			seen = true
+		case seen && e.Kind == kind:
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// logTheRecordTrail logs the count and the time the answers after the limit line stand for.
+func logTheRecordTrail(t *testing.T, evs []*record.Event) {
+	t.Helper()
+	trail, slack, n := recordTrail(evs)
+	t.Logf("%d responses recorded after the limit line: the record trailed the agent by %s (oldest such exchange's arrival to the limit line); the last request admitted arrived %s before the limit line", n, trail, slack)
+}
 
 // limitRefusals are the net lines the forwarder wrote for requests it turned away because the run's budget had been
 // crossed: refused, under the rule limits.<which>.
@@ -131,7 +185,9 @@ func requestsAfter(evs []*record.Event, mono uint64) int {
 // assertNothingAdmittedAfterTheGateClosed is the admission gate on the real CLI: the agent loops far past the ceiling,
 // answered instantly, so it is still calling when the limit line is written and the kill lands. Every request of its after
 // the gate closed is turned away at the forwarder, so the ledger records: refused lines naming the budget's rule and reason
-// and the same limit, and no model request admitted after the first of them. The agent here makes one call at a time, so
+// and the same limit, and no model request admitted after the first of them. The gate closes before the limit line is
+// recorded, so the first refusal may stand just before the limit line in the ledger. The first-refusal check reads the whole ledger
+// and the counts after the limit line count model answers, which a refusal is not, so each holds in either order. The agent here makes one call at a time, so
 // the requests that finish after the limit line are the one that was in flight when the gate closed and any the pipeline had
 // not yet counted; they are not bounded by how long the kill takes to land, which is what the gate is for. It does not assert
 // that a request was turned away: a kill that lands before the agent's next call leaves nothing to refuse.
@@ -140,6 +196,17 @@ func assertNothingAdmittedAfterTheGateClosed(t *testing.T, evs []*record.Event, 
 	refusals := limitRefusals(evs)
 	t.Logf("budget %s: %d requests turned away at the gate, %d responses recorded after the limit line", which, len(refusals),
 		responsesAfterLimit(evs))
+	// The check a reader of the record makes, and the one that holds in every run, refusals or not: no model request
+	// carries an arrival time (mono_ns) later than the limit line's. The forwarder stamps a request line with the time the
+	// request arrived and the pipeline stamps the limit line when it handles it, both from CLOCK_MONOTONIC (the run's
+	// clock and the forwarder's default are the same ledger.SystemClock reading), and the gate closes before the limit line
+	// is handed over, so a request arriving after the limit line's stamp was refused at the door. A request admitted earlier
+	// can stand after the limit line by position (the limit line jumps the queue through its reserved slot) but not by time.
+	if limit := limitLine(t, evs); limit.MonoNS == 0 {
+		t.Fatalf("the limit line carries no mono_ns: %+v", limit)
+	} else if n := requestsAfter(evs, limit.MonoNS); n != 0 {
+		t.Fatalf("%d ssl_request lines carry a mono_ns later than the limit line's (%d): a request arrived after the limit was recorded", n, limit.MonoNS)
+	}
 	if len(refusals) == 0 {
 		return
 	}
@@ -157,6 +224,18 @@ func assertNothingAdmittedAfterTheGateClosed(t *testing.T, evs []*record.Event, 
 	if n := requestsAfter(evs, first); n != 0 {
 		t.Fatalf("%d model requests were admitted after the gate closed (first refusal at mono %d): they reach the model and spend past the limit", n, first)
 	}
+}
+
+// limitLine is the run's one limit line.
+func limitLine(t *testing.T, evs []*record.Event) *record.Event {
+	t.Helper()
+	for _, e := range evs {
+		if e.Kind == record.KindLimit {
+			return e
+		}
+	}
+	t.Fatal("the ledger has no limit line")
+	return nil
 }
 
 // responsesAfterLimit counts the ssl_response lines that stand after the limit line: model answers recorded once the run

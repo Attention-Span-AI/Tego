@@ -123,10 +123,13 @@ func (b *builder) countConn(dst, rule string, verdict record.Verdict, send bool)
 
 // program counts one exec that ran: a refused exec never ran (Refusals lists it), and a failed one ran nothing.
 func (b *builder) program(e *record.Event, p *payload) {
-	// An exec that failed with EACCES and whose decision record the run lost (decision_lost) is neither: the record cannot
-	// say whether Tego's rules or another module refused it, and it ran nothing. It has a count of its own, and only on the
-	// line's own terms: observed, EACCES, from the revision that has the field.
-	if e.Verdict == record.VerdictObserved && p.SyscallRet == -13 && len(p.DecisionLost) > 0 && b.runStart.RecordMinor >= record.MinorEveryLaunch {
+	// An exec that failed with EACCES and whose decision record the run lost (decision_lost) or could not read
+	// (decision_unread) is neither: the record cannot say whether Tego's rules or another module refused it, and it ran
+	// nothing. It has a count of its own, and only on the line's own terms: observed, EACCES, from the revision that has
+	// the fields. A run recorded before the lines were narrowed to losses of their own time (v0.2.0-rc.2 and earlier) marks
+	// every later such start after one loss, and reads the same here: the figure then counts starts that failed for another
+	// cause too.
+	if e.Verdict == record.VerdictObserved && p.SyscallRet == -13 && len(p.DecisionLost)+len(p.DecisionUnread) > 0 && b.runStart.RecordMinor >= record.MinorEveryLaunch {
 		b.rc.ExecsDecisionLost++
 		return
 	}

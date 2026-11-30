@@ -333,7 +333,7 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 			message(stderr, "", 0, 0, fmt.Sprintf("tego learn: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego learn: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego learn: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()

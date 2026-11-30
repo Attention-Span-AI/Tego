@@ -128,7 +128,15 @@ grep -q "refused as expected" "$work/run1.out" || fail "the agent did not see it
 # walks. Those candidates are recorded against the entry being searched for as `observed`, never as
 # refusals: an exec-not-allowed here would be the ledger blaming the agent
 # for how execvp works. Only run 1's ledger exists at this point.
-execrefusals="$(cat "$work"/runs/r-*/events.jsonl 2>/dev/null | grep -c '"reason":"exec-not-allowed"' || true)"
+# Read through the product, which reads a run's record whatever its layout; a record it cannot read is a failure here,
+# never a count of zero.
+execrefusals=0
+for rundir in "$work"/runs/r-*; do
+  [ -d "$rundir" ] || fail "no run directory under $work/runs"
+  record="$("$tego" events "$rundir" --json)" || fail "the record of $rundir could not be read through tego events --json"
+  n="$(printf '%s\n' "$record" | grep -c '"reason":"exec-not-allowed"' || true)"
+  execrefusals=$((execrefusals + n))
+done
 [ "$execrefusals" = 0 ] || fail "$execrefusals exec-not-allowed refusals for a granted python3"
 
 note "run 2 and run 3: two agents at once"

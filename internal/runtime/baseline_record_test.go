@@ -63,7 +63,7 @@ func TestRunStartRecordsBaselineAndEffectiveCopy(t *testing.T) {
 	if err := e.DecodePayload(&p); err != nil {
 		t.Fatal(err)
 	}
-	if p.RecordMinor != record.MinorEveryLaunch || p.Baseline == nil || p.Baseline.Mode != "not-applied" {
+	if p.RecordMinor != record.MinorAttemptMarks || p.Baseline == nil || p.Baseline.Mode != "not-applied" {
 		t.Fatalf("missing baseline record: %+v", p)
 	}
 	effective, err := os.ReadFile(filepath.Join(dir, "effective.yaml"))

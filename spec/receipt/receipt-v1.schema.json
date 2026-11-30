@@ -422,7 +422,8 @@
           "enum": [
             1,
             2,
-            3
+            3,
+            4
           ]
         }
       },
@@ -454,6 +455,10 @@
         },
         "run": {
           "type": "string"
+        },
+        "segments": {
+          "minimum": 1,
+          "type": "integer"
         },
         "sha256": {
           "type": "string"
@@ -529,6 +534,11 @@
     "CoverageGap": {
       "additionalProperties": false,
       "properties": {
+        "class": {
+          "enum": [
+            "declared-tier-limit"
+          ]
+        },
         "code": {
           "enum": [
             "no-capabilities-line",

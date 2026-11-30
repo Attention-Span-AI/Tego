@@ -115,7 +115,13 @@ internal/runtime/enforce/cgroup TestUnixHelper # helper process only
 # Root only, or needs CAP_BPF/CAP_SYS_ADMIN, a writable bpffs or the root cgroup: root-suites runs them.
 internal/doctor TestIntegrationAsRoot # D6's functional probe, D7's program loads and D8's fanotify round trip need root (CAP_BPF, CAP_SYS_ADMIN)
 internal/doctor TestD7NamesALegacyExclusiveAttachAbove # D7's cgroup attach and a legacy BPF_PROG_ATTACH need root (CAP_BPF, CAP_NET_ADMIN)
+internal/doctor TestOnlyTheFilesOwnerIsWrong # handing a file to another uid needs root; root-suites runs it
+internal/doctor TestMachineKeyReadsTheSysctlsAndTheBinaryContent # the key holds /proc/sys/net/core/bpf_jit_harden, which only root can read (mode 0600), so an unprivileged process has no key to check; root-suites runs it
 internal/doctor TestIntegrationForRunAsRoot # a run's probe differs from doctor's only as root, where D6, D7 and D8 load programs (CAP_BPF, CAP_SYS_ADMIN)
+internal/doctor TestIntegrationSecondScopeReadsMachineHalf # the run-probe cache's two halves are root's (/run/tego is root's, and the halves are made by a run's or doctor's program loads: CAP_BPF, CAP_SYS_ADMIN)
+internal/doctor TestIntegrationMachineCheckHalfIsReadByALaterRun # the run-probe cache's two halves are root's (/run/tego is root's, and the halves are made by a run's or doctor's program loads: CAP_BPF, CAP_SYS_ADMIN)
+internal/doctor TestIntegrationTamperedMachineHalfIsRefused # the run-probe cache's two halves are root's (/run/tego is root's, and the halves are made by a run's or doctor's program loads: CAP_BPF, CAP_SYS_ADMIN)
+internal/doctor TestIntegrationFailedLaunchDropsBothHalvesOnARealKernel # the run-probe cache's two halves are root's (/run/tego is root's, and the halves are made by a run's or doctor's program loads: CAP_BPF, CAP_SYS_ADMIN)
 internal/doctor TestIntegrationCancelledDuringProgramsAndFanotifyLeavesNothing # D7 and D8 make kernel state only as root (CAP_BPF, CAP_SYS_ADMIN)
 internal/doctor TestIntegrationPlaneProbeOnThisKernel # the plane probe loads and attaches programs as root (CAP_BPF, CAP_SYS_ADMIN)
 internal/doctor TestIntegrationPlaneProbeCleansUpWhenTheChildFails # the plane probe loads and attaches programs as root (CAP_BPF, CAP_SYS_ADMIN)
@@ -396,6 +402,9 @@ internal/runtime TestRootLiveBlockIdentityMismatch # needs root: a root launcher
 internal/runtime TestRootLiveBlockPathUnresolved # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map (ADR 0124's amendment); the root suites run it
 internal/runtime TestRootLiveBlockDormantBlockWaitsForItsInstant # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment); the root suites run it
 internal/runtime TestRootLiveBlockNameKeys # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map and a row changed in it (ADR 0124's amendment); the root suites run it
+internal/runtime TestRootLiveBlockDormantInATimeNamespace # needs root and util-linux's unshare --time --boottime: a root launcher in a time namespace at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment of 2026-11-26); the root suites run it
+internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock # needs root and util-linux's unshare --time: a root launcher with its children in another time namespace at tiers cgroup and bpflsm with the kernel plane's live-block map (ADR 0124's amendment of 2026-11-26); the root suites run it
+internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment of 2026-11-26); the root suites run it
 internal/runtime TestRootLiveBlockOnCommandWords # needs root: a root launcher at tiers landlock, cgroup and bpflsm with a live block on a command's words (ADR 0171); the root suites run it
 internal/runtime TestRootOlderLauncherRefusesACommandBlock # needs root, and a tego built from the revision before command blocks that only a row stages (ADR 0171); the row runs it
 internal/runtime TestIntegrationDenyReadSnapshotAtRootTiers # needs root: a root launcher at tiers cgroup and bpflsm with the agent dropped to the invoking user (ADR 0069 amendment, C45); the root suites run it

@@ -33,13 +33,26 @@ func LSMListModules() ([]uint64, error) {
 // none is set) and listErr why it was not believed (its error already names the file). Tego refuses a held file open
 // while the list is unread (the supervisor's held-label-unavailable): without the list it cannot tell which module labels
 // the agent's task, and a label the completing process lacks could let the open succeed where the agent's own would
-// not. A nil error means that way was not tried and is left out. The text says only what the errors show: ENOSYS is
-// either a kernel older than 6.8 or a filter that hides the call, so it says both. When a file is named, what is wrong
-// with it comes first in the remedy; when none is, the remedy says that a list can be handed in and how.
+// not. A nil error means that way was not tried and is left out. ENOSYS is either a kernel older than 6.8, which has no
+// such call, or a filter outside Tego that hides it from a kernel that has it: the running kernel's release says which
+// (RunningKernel), and the words say only that one; when the release cannot be read they say both. When a file is named,
+// what is wrong with it comes first in the remedy; when none is, the remedy says that a list can be handed in and how.
 func LSMListUnreadVia(syscallErr, fileErr error, listFile string, listErr error) (why, remedy string) {
+	k, err := RunningKernel()
+	return LSMListUnreadOn(k, err == nil, syscallErr, fileErr, listFile, listErr)
+}
+
+// LSMListUnreadOn is LSMListUnreadVia for the kernel k, a release that was read (known) or not.
+func LSMListUnreadOn(k KernelVersion, known bool, syscallErr, fileErr error, listFile string, listErr error) (why, remedy string) {
+	const since = "Linux 6.8"
+	hasCall, noCall := known && k.AtLeast(6, 8), known && !k.AtLeast(6, 8)
 	var parts []string
 	if syscallErr != nil {
 		switch {
+		case errors.Is(syscallErr, unix.ENOSYS) && hasCall:
+			parts = append(parts, fmt.Sprintf("lsm_list_modules(2) answered ENOSYS, but this kernel (%s) has the call (%s added it): something outside Tego hides it, such as a container runtime's seccomp filter", k, since))
+		case errors.Is(syscallErr, unix.ENOSYS) && noCall:
+			parts = append(parts, fmt.Sprintf("lsm_list_modules(2) answered ENOSYS: this kernel (%s) is older than %s, which added it", k, since))
 		case errors.Is(syscallErr, unix.ENOSYS):
 			parts = append(parts, "lsm_list_modules(2) answered ENOSYS: this kernel is older than Linux 6.8, which added it, or a seccomp filter outside Tego hides it")
 		case errors.Is(syscallErr, unix.EPERM), errors.Is(syscallErr, unix.EACCES):
@@ -65,7 +78,7 @@ func LSMListUnreadVia(syscallErr, fileErr error, listFile string, listErr error)
 	}
 	why = strings.Join(parts, "; ")
 	switch {
-	case syscallErr != nil && errors.Is(syscallErr, unix.ENOSYS):
+	case syscallErr != nil && errors.Is(syscallErr, unix.ENOSYS) && !hasCall:
 		remedy = "on a kernel older than 6.8 only the file can answer: expose a readable /sys/kernel/security/lsm in the container, or run on a host kernel 6.8 or later and permit lsm_list_modules in the outer seccomp filter"
 	default:
 		remedy = "permit lsm_list_modules in the outer seccomp filter (Linux 6.8 and later) or expose a readable /sys/kernel/security/lsm in the container"

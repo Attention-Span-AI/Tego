@@ -984,7 +984,7 @@ func (g *walk) guideRecap(ctx context.Context, home string, host guideHost, o gu
 	}
 	if busProblem.found() {
 		g.line("")
-		writeUserBusProblem(g, busProblem)
+		writeUserBusProblem(g, busProblem, false)
 	}
 	g.line("")
 	g.line("%s%s%s%s", colTop, g.dim, strings.Repeat("─", 62), g.offEsc)

@@ -365,7 +365,7 @@ func stubRun(t *testing.T, id string) {
 		return nil, nil
 	}
 	recorderFor = func(*agent.RuleTable, *slog.Logger) func(string) (source.Source, error) { return nil }
-	startFailed = func(*doctor.Report) {}
+	startFailed = func(*doctor.Report, error) {}
 	startRun = func(context.Context, *agent.RuleTable, []string, tegoruntime.Deps) (tegoruntime.Result, error) {
 		return tegoruntime.Result{RunID: id, Reason: record.RunEndExit}, nil
 	}

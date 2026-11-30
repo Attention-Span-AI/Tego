@@ -40,7 +40,7 @@ func writeRunAt41(t *testing.T, evs ...*record.Event) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorEveryLaunch}); err != nil {
+	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorAttemptMarks}); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range evs {
@@ -121,7 +121,7 @@ func TestWriterRefusesALostDecisionLineThatIsAnotherLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorEveryLaunch}); err != nil {
+		if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorAttemptMarks}); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.Append(e); record.FieldCode(err) != "decision-lost" {
@@ -139,7 +139,7 @@ func decisionLostSeed(t testing.TB) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorEveryLaunch}); err != nil {
+	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "off", Command: []string{"x"}, RecordMinor: record.MinorAttemptMarks}); err != nil {
 		t.Fatal(err)
 	}
 	e := &record.Event{Kind: record.KindExec, Source: record.SourceKernel, PID: 9, TID: 9, MonoNS: 2, Rule: "unmatched",

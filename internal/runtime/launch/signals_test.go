@@ -89,8 +89,8 @@ func TestSignalForwardingRules(t *testing.T) {
 		{"SIGUSR2 no tty", false, syscall.SIGUSR2, true, false},
 		{"SIGINT tty: terminal already delivered it", true, syscall.SIGINT, false, true},
 		{"SIGINT no tty", false, syscall.SIGINT, true, true},
-		{"SIGQUIT tty", true, syscall.SIGQUIT, false, false},
-		{"SIGQUIT no tty", false, syscall.SIGQUIT, true, false},
+		{"SIGQUIT tty: terminal already delivered it", true, syscall.SIGQUIT, false, true},
+		{"SIGQUIT no tty", false, syscall.SIGQUIT, true, true},
 		{"SIGWINCH never", false, syscall.SIGWINCH, false, false},
 	}
 	for _, tc := range tests {
@@ -137,6 +137,21 @@ func TestStopGraceExpiryEscalates(t *testing.T) {
 	}
 	if h.KillError() != nil {
 		t.Fatal(h.KillError())
+	}
+}
+
+// A stop that one quit key started runs out its stop_grace like any other, so an agent that ignores the key is still
+// ended by Tego; the stop is recorded as the key that asked for it.
+func TestQuitKeyStartsStopGrace(t *testing.T) {
+	h, _, k := newHandler(t, true, 30*time.Millisecond, nil)
+	h.Handle(syscall.SIGQUIT)
+	select {
+	case <-k.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cgroup.kill never written after stop_grace for a stop the quit key started")
+	}
+	if o := h.Outcome(); !o.Escalated || o.Signal != syscall.SIGQUIT || o.Stopped {
+		t.Fatalf("outcome %+v, want escalated, signal SIGQUIT", o)
 	}
 }
 
@@ -202,6 +217,65 @@ func TestDoubleInterruptEscalates(t *testing.T) {
 	}
 	if len(s.received()) != 0 {
 		t.Fatalf("SIGINT re-sent on a tty: %v", s.received())
+	}
+}
+
+// A person's two keys are one kind of press: the first starts the stop whichever key it is, and a second press of
+// either key within the window forces it, in every mix (public issue 107: the quit key recorded no stop and never forced).
+func TestSecondPressOfEitherKeyEscalates(t *testing.T) {
+	keys := []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT}
+	for _, first := range keys {
+		for _, second := range keys {
+			t.Run(first.String()+" then "+second.String(), func(t *testing.T) {
+				h, s, k := newHandler(t, true, time.Hour, nil)
+				defer h.stopTimer()
+				now := time.Unix(1000, 0)
+				h.policy.Now = func() time.Time { return now }
+				h.Handle(first)
+				if o := h.Outcome(); o.Signal != first || o.Escalated || k.count() != 0 {
+					t.Fatalf("after one %v: outcome %+v kills=%d, want the stop recorded as %v and no kill", first, o, k.count(), first)
+				}
+				now = now.Add(5 * time.Millisecond)
+				h.Handle(second)
+				if o := h.Outcome(); !o.Escalated || o.Signal != first || k.count() != 1 {
+					t.Fatalf("%v then %v: outcome %+v kills=%d, want one kill and the first key as the stop", first, second, o, k.count())
+				}
+				if len(s.received()) != 0 {
+					t.Fatalf("a key the terminal already delivered was re-sent on a tty: %v", s.received())
+				}
+			})
+		}
+	}
+}
+
+// Presses further apart than the window are two stops, not a repeat, whichever keys they are; and a stop signal that
+// is not a key (SIGTERM) is not a press the next key repeats.
+func TestPressesOutsideTheWindowAndOtherSignalsDoNotEscalate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seq  []syscall.Signal
+		gap  time.Duration
+	}{
+		{"QUIT, a long gap, QUIT", []syscall.Signal{syscall.SIGQUIT, syscall.SIGQUIT}, 2500 * time.Millisecond},
+		{"INT, a long gap, QUIT", []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT}, 2500 * time.Millisecond},
+		{"QUIT, a long gap, INT", []syscall.Signal{syscall.SIGQUIT, syscall.SIGINT}, 2500 * time.Millisecond},
+		{"TERM then QUIT", []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT}, time.Millisecond},
+		{"TERM then INT", []syscall.Signal{syscall.SIGTERM, syscall.SIGINT}, time.Millisecond},
+		{"QUIT then TERM", []syscall.Signal{syscall.SIGQUIT, syscall.SIGTERM}, time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, k := newHandler(t, true, time.Hour, nil)
+			defer h.stopTimer()
+			now := time.Unix(1000, 0)
+			h.policy.Now = func() time.Time { return now }
+			for _, sig := range tc.seq {
+				h.Handle(sig)
+				now = now.Add(tc.gap)
+			}
+			if k.count() != 0 || h.Outcome().Escalated {
+				t.Fatalf("%s escalated: kills=%d outcome=%+v", tc.name, k.count(), h.Outcome())
+			}
+		})
 	}
 }
 
@@ -462,5 +536,51 @@ func TestNoteStopKillMarksOnlyAStop(t *testing.T) {
 	h.Escalate()
 	if n := killer.count(); n != 0 {
 		t.Fatalf("the handler wrote cgroup.kill %d times after the escalation was recorded, want none", n)
+	}
+}
+
+type stopNote struct {
+	sig   syscall.Signal
+	grace time.Duration
+}
+
+// The stop notice (OnStop) is told once, for a person's key that starts the stop, with the stop_grace the agent has:
+// not for a second press, not for a key after another signal started the stop, and not for SIGTERM or SIGHUP.
+func TestOnStopIsToldOnceForTheKeyThatStartsTheStop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seq  []syscall.Signal
+		want []stopNote
+	}{
+		{"INT", []syscall.Signal{syscall.SIGINT}, []stopNote{{syscall.SIGINT, time.Hour}}},
+		{"QUIT", []syscall.Signal{syscall.SIGQUIT}, []stopNote{{syscall.SIGQUIT, time.Hour}}},
+		{"QUIT then INT forces: told once", []syscall.Signal{syscall.SIGQUIT, syscall.SIGINT}, []stopNote{{syscall.SIGQUIT, time.Hour}}},
+		{"TERM", []syscall.Signal{syscall.SIGTERM}, nil},
+		{"HUP", []syscall.Signal{syscall.SIGHUP}, nil},
+		{"TERM then QUIT: the stop was already under way", []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT}, nil},
+		{"USR1 starts no stop", []syscall.Signal{syscall.SIGUSR1}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []stopNote
+			h, err := NewSignalHandler(&fakeSignaler{}, newFakeKiller(), SignalPolicy{StopGrace: time.Hour, StdinIsTTY: true,
+				OnStop: func(sig syscall.Signal, grace time.Duration) {
+					mu.Lock()
+					defer mu.Unlock()
+					got = append(got, stopNote{sig, grace})
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.stopTimer()
+			for _, sig := range tc.seq {
+				h.Handle(sig)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Fatalf("told %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

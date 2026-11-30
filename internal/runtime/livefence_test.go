@@ -273,9 +273,39 @@ func TestFenceRestore(t *testing.T) {
 	}
 }
 
-// TestFenceTimedLiftEndsAtTheInstant: on the real clocks, a lift for 2 s loosens its entry, the Set refuses it again
+// fenceLiftSlack is how far past its instant a look may still find a lift loosened: the clock's own granularity and the
+// time between reading it and the Set reading it, never a poll.
+const fenceLiftSlack = 100 * time.Millisecond
+
+// TestFenceTimedLiftEndsAtTheInstant: on the real clocks, a timed lift loosens its entry, the Set refuses it again
 // at the instant with no poll in between, and the next poll writes one live-lift-expired carrying the until.
+//
+// The lift's instant is fixed before the steps that put it in force (the write of the overlay, the poll), and on a
+// machine that stalls them for longer than the window the lift has legitimately ended before anything could see it
+// loosened: that is the clock, not the product. So the window is not a number the test relies on being long enough:
+// when the first look finds the entry refused and the instant already behind, the scenario is run again with a window
+// twice as long (a stall is never the reason to fail), and only an entry that is refused with the instant still ahead
+// is a failure. The end is waited for as an event (the Set refusing again, looked at without any poll in between,
+// within a bound that only catches a hang), never as a sleep, and each look is judged by the clock read before it: the
+// Set must not refuse before the instant, and must not still be loosened more than fenceLiftSlack after it (a lift that
+// ends late is loosened longer than its record says), which a stall of the test goroutine cannot cause.
 func TestFenceTimedLiftEndsAtTheInstant(t *testing.T) {
+	const maxAttempts, hang = 6, 3 * time.Minute
+	for attempt, window := 0, 2*time.Second; ; attempt, window = attempt+1, window*2 {
+		if attempt == maxAttempts {
+			t.Fatalf("the lift was over before the Set was first looked at in each of %d attempts (the last for %s): the machine is too slow to test a timed lift", maxAttempts, window/2)
+		}
+		if fenceTimedLiftScenario(t, window, hang) {
+			return
+		}
+	}
+}
+
+// fenceTimedLiftScenario is one run of TestFenceTimedLiftEndsAtTheInstant with a lift of window; false when the lift's
+// instant had already passed when the Set was first looked at (the caller tries a longer window), after the test was
+// failed for anything else.
+func fenceTimedLiftScenario(t *testing.T, window, hang time.Duration) (done bool) {
+	t.Helper()
 	r := fenceRunner(t)
 	ctx := context.Background()
 	b, err := r.startLiveBlocks(ctx)
@@ -283,15 +313,42 @@ func TestFenceTimedLiftEndsAtTheInstant(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Round(time.Millisecond)
-	until := at.Add(2 * time.Second)
+	until := at.Add(window)
 	liftRead(t, r, b.fence.(*liveFence).key, "uid:1 pid:2 cli", at, until)
 	r.pollLiveBlocks(ctx, b)
-	if _, ok := b.Load().MatchPath(fenceRead, liveblock.AccessRead); ok {
-		t.Fatal("a lift for 2 s did not loosen")
+	_, refused := b.Load().MatchPath(fenceRead, liveblock.AccessRead)
+	looked := time.Now()
+	if refused {
+		if !looked.Before(until) {
+			return false // the steps above took longer than the window: the lift has ended already
+		}
+		t.Fatalf("a lift for %s did not loosen (looked at %s before its instant)", window, until.Sub(looked))
 	}
-	time.Sleep(time.Until(until) + 20*time.Millisecond)
-	if e, ok := b.Load().MatchPath(fenceRead, liveblock.AccessRead); !ok || e.Rule() != "live.fence[read:"+fenceRead+"]" {
-		t.Fatal("the Set did not refuse again at the lift's until")
+	// The end is waited for as an event, and judged by the clock read BEFORE each look: the Set must never refuse before the
+	// instant (a loosening that ended early), and must never still be loosened a little after it (a lift that ends late is
+	// the unsafe direction: it is loosened longer than its record says). The slack is the clock's own: a look is a few
+	// microseconds, not a poll, since the Set judges the limit on every match. A test goroutine that is not scheduled for a
+	// while delays its next look, which this does not count as the Set's lateness.
+	deadline := time.Now().Add(hang)
+	for {
+		before := time.Now()
+		e, ok := b.Load().MatchPath(fenceRead, liveblock.AccessRead)
+		switch {
+		case ok && before.Before(until):
+			t.Fatalf("the Set refused again %s before the lift's until", until.Sub(before))
+		case ok:
+			if e.Rule() != "live.fence[read:"+fenceRead+"]" {
+				t.Fatalf("the Set refuses again under %s", e.Rule())
+			}
+		case !before.Before(until.Add(fenceLiftSlack)):
+			t.Fatalf("a look at %s after the lift's until still found the entry loosened: it ends late (slack %s)", before.Sub(until), fenceLiftSlack)
+		case before.After(deadline):
+			t.Fatalf("the Set did not refuse again within %s of a lift for %s", hang, window)
+		}
+		if ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	r.pollLiveBlocks(ctx, b)
 	r.pollLiveBlocks(ctx, b)
@@ -302,6 +359,7 @@ func TestFenceTimedLiftEndsAtTheInstant(t *testing.T) {
 	if c := lines[1].LiveBlock; c.Op != record.LiveOpExpire || !c.Until.Equal(until) || c.Serial != 1 {
 		t.Fatalf("expired line %+v", c)
 	}
+	return true
 }
 
 // TestFenceLiftEndsOnEitherClock: with an injected clock, a lift ends as soon as either clock reaches its until. A

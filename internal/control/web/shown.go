@@ -406,6 +406,10 @@ func gapWords(what, why string) string {
 		return "Live block ended: its time ran out"
 	case record.GapLiveUnblockExpired:
 		return "Live block back: its time off ran out"
+	case record.GapLiveUnblockHeld:
+		return "Live block's time off is only partly in force: the kernel refuses some of what it lifts, for the interval the line gives"
+	case record.GapLiveUnblockHeldEnded:
+		return "Live block's time off is no longer held: the kernel stopped refusing what an earlier line said it kept refusing"
 	case record.GapLiveRuleLifted:
 		return "Rule in the fence allowed"
 	case record.GapLiveRuleRestored:
@@ -414,6 +418,10 @@ func gapWords(what, why string) string {
 		return "Allowed rule ended: its time ran out"
 	case record.GapLiveLiftRefused:
 		return "Request to allow a rule refused: nothing was loosened"
+	// The tier's declared blind spot (gaps.TierBlind): no action of this run was lost, its reads of protected files are not
+	// lines of the record.
+	case record.GapUnprivilegedTier:
+		return upperFirst(record.UnprivilegedTierLineWords)
 	// No action was lost (gaps.Restored): the line names the file whose owner's rights tego gave back.
 	case record.GapOwnStateModeRestored:
 		return "Tego gave its owner back the rights on one of its own files, which something had taken"

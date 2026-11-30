@@ -49,6 +49,36 @@ func TestCheckBlock(t *testing.T) {
 			time.Time{}, nil, ""},
 		{"removing a read block on an older launcher", Target{Run: checkRun, Running: true}, KindRead, false, time.Time{}, nil, ""},
 		{"a timed read block on a full run", full, KindRead, true, soon, nil, ""},
+		// An unblock for a while of a file block where the plane holds file blocks and its launcher gives the kernel no clock:
+		// the kernel would keep refusing it while the record says it is lifted.
+		{"a timed unblock of a write block without the plane clock", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true,
+			PlaneHeld: true}, KindWrite, false, soon, ErrNoPlaneClock,
+			checkRun + ": the kernel keeps time on a clock this run's launcher cannot read, so an unblock for a while would not take " +
+				"effect at this protection level; unblock it without a time limit"},
+		{"a timed unblock of a path block without the plane clock", Target{Run: checkRun, Running: true, Timed: true, PlaneHeld: true},
+			KindPath, false, soon, ErrNoPlaneClock,
+			checkRun + ": the kernel keeps time on a clock this run's launcher cannot read, so an unblock for a while would not take " +
+				"effect at this protection level; unblock it without a time limit"},
+		{"a timed unblock of a read block without the plane clock", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true,
+			PlaneHeld: true}, KindRead, false, soon, ErrNoPlaneClock,
+			checkRun + ": the kernel keeps time on a clock this run's launcher cannot read, so an unblock for a while would not take " +
+				"effect at this protection level; unblock it without a time limit"},
+		{"a timed unblock with the plane clock", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true, PlaneHeld: true,
+			PlaneClock: true}, KindWrite, false, soon, nil, ""},
+		{"an unblock with no limit without the plane clock", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true,
+			PlaneHeld: true}, KindWrite, false, time.Time{}, nil, ""},
+		{"a timed block (not an unblock) without the plane clock: its end is the launcher's own", Target{Run: checkRun, Running: true,
+			Timed: true, NarrowKinds: true, PlaneHeld: true}, KindWrite, true, soon, nil, ""},
+		{"a timed unblock of an exec block without the plane clock: no plane row", Target{Run: checkRun, Running: true, Timed: true,
+			PlaneHeld: true}, KindExec, false, soon, nil, ""},
+		{"a timed unblock on a run with no plane blocks", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true}, KindWrite,
+			false, soon, nil, ""},
+		// The four combinations of the launcher's marks: only a launcher of this build (held mark) that made no clock mark is
+		// refused; one without the held mark (v0.1.3, the release candidates) is treated as it always was, clock mark or not.
+		{"no held mark, no clock mark (an earlier build's launcher)", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true},
+			KindWrite, false, soon, nil, ""},
+		{"no held mark, a clock mark", Target{Run: checkRun, Running: true, Timed: true, NarrowKinds: true, PlaneClock: true},
+			KindWrite, false, soon, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := CheckBlock(tc.t, tc.kind, tc.add, tc.until)
@@ -61,9 +91,9 @@ func TestCheckBlock(t *testing.T) {
 			if !errors.Is(err, tc.want) || RunWords(err) != tc.words {
 				t.Fatalf("CheckBlock = %v (%q), want %v in the words %q", err, RunWords(err), tc.want, tc.words)
 			}
-			if page := strings.Replace(tc.words, checkRun, "the run", 1); tc.want == ErrNoTimeLimits {
-				if err.Error() != ErrNoTimeLimits.Error() {
-					t.Errorf("Error = %q, want ErrNoTimeLimits' own words", err)
+			if page := strings.Replace(tc.words, checkRun, "the run", 1); tc.want == ErrNoTimeLimits || tc.want == ErrNoPlaneClock {
+				if err.Error() != tc.want.Error() {
+					t.Errorf("Error = %q, want %v's own words", err, tc.want)
 				}
 			} else if err.Error() != page {
 				t.Errorf("Error = %q, want %q", err, page)

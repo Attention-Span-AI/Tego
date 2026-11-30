@@ -36,16 +36,21 @@ type Binding struct {
 // BoundChain is the record a receipt was computed from: the run every line names, how many complete lines chained,
 // the last one's id (head) and whether it is run_end, as `tego events --verify` counts them; and the size and sha256
 // of every byte read (each complete line with its "\n" when it has one, then a torn tail), so for a record at rest
-// sha256 is what sha256sum prints for events.jsonl.
+// sha256 is what sha256sum prints for events.jsonl. For a run whose record is split into segment files (binding v 4)
+// the bytes are those of the segments joined in index order, so sha256 is what
+// `cat events.000000.jsonl events.000001.jsonl ... | sha256sum` prints, and Segments says how many files that was.
 type BoundChain struct {
-	Run        string `json:"run"`
-	Lines      uint64 `json:"lines"`
-	Head       string `json:"head"`
-	Ended      bool   `json:"ended"`
-	Bytes      int64  `json:"bytes"`
-	SHA256     string `json:"sha256"`
-	TornBytes  int    `json:"torn_bytes"`
-	NewerLines int    `json:"newer_lines"`
+	Run    string `json:"run"`
+	Lines  uint64 `json:"lines"`
+	Head   string `json:"head"`
+	Ended  bool   `json:"ended"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+	// Segments is how many segment files the joined bytes came from: written only by binding v 4 (a split record, so at
+	// least 1), absent from every other binding.
+	Segments   int `json:"segments,omitempty"`
+	TornBytes  int `json:"torn_bytes"`
+	NewerLines int `json:"newer_lines"`
 }
 
 // Limit is one thing a bound receipt and its check rest on, as a code a program can match and words a person reads.
@@ -60,6 +65,13 @@ const BindingVersion = 2
 
 // BaselineBindingVersion adds dual hashes and machine evidence without changing older bindings.
 const BaselineBindingVersion = 3
+
+// SegmentedBindingVersion is the binding of a receipt of a run whose record is split into segment files (CHAIN.md §1a):
+// chain.bytes and chain.sha256 are over the segments joined in index order, and chain.segments says how many there were.
+// It is written for such a run only; a run kept in one file, which is every run today, keeps binding 2 or 3 byte for
+// byte. A run that also has a machine baseline carries binding 3's baseline fields in it. A tego that reads bindings 1
+// to 3 answers it with the words of a form it does not read (exit 125), never a match.
+const SegmentedBindingVersion = 4
 
 // The limit codes. A code never changes; its words may.
 const (

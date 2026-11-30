@@ -569,5 +569,42 @@ missing folder above it.
 - A dormant block whose `from` the wall clock reaches before CLOCK_BOOTTIME does (a wall clock stepped forward) comes
   back in the plane at the next poll, at most half a second after the supervisor's.
 - A launcher in a time namespace with a boot-time offset cannot give the kernel a dormant block's instant: its dormant
-  blocks keep refusing in the plane until they begin (fail closed).
+  blocks keep refusing in the plane until they begin (fail closed). Amended 2026-11-26 (below): a launcher that reads the
+  offset for certain maps the instant; one that cannot is refused a timed unblock of a file block in words.
 - Plane runs whose launcher predates this keep the 2026-11-20 words.
+
+### Note 2026-11-26: an unblock for a while in the plane's rows (public issue 79; stages 1 and 2, userspace only)
+
+Item 6 said a dormant block's `from` is its rows' instant. Two things follow from what the kernel compares with and from
+how many instants a row holds, and this note amends the item and the residual above that named them.
+
+1. **The kernel's clock.** The row's `from_ns` is compared with `bpf_ktime_get_boot_ns()`, the initial time namespace's boot
+   clock. A launcher in a time namespace reads CLOCK_BOOTTIME shifted by the namespace's boottime offset: time_namespaces(7)
+   gives the offsets "with respect to the initial time namespace" of "the monotonic and boot-time clocks in that namespace"
+   (`/proc/pid/timens_offsets`, `boottime <secs> <nsecs>`, nsecs unsigned), so the namespace's clock is the initial one plus
+   the offset and a pin read by the launcher is the kernel's instant plus the offset. The plane's instant is therefore
+   `pin - offset` (`planeBlocks.kernelInstant`), a positive instant that lies ahead of the launcher's clock by no more than a
+   limit's longest span. Any doubt (the offset file unreadable or malformed, a field out of range, two boottime lines, children
+   in another time namespace than the launcher's, a result that is not a positive instant) gives 0 and the block stays in
+   force. The launcher makes the run directory's `live-plane-clock` mark only when it read the offset for certain; the writers
+   (`tego unblock`, the dashboard) refuse an unblock with a time limit of a path, read or write block where the run has the
+   `live-plane` mark and not this one (`ErrNoPlaneClock`, `[plane-clock]`), since the kernel would go on refusing the block
+   while the overlay and the record say it is lifted. A timed unblock an older writer placed is still refused in the kernel
+   (the offset is not known), and a `live-unblock-held` line says so.
+2. **One instant per row.** The kernel's row keeps one `from_ns` for the three classes (read, write, guard). The launcher now
+   keeps an id and an instant per class, merges per class (the contributor in force sooner wins, so a refusal names a block in
+   force), and gives the row the earliest instant of its classes, which is what the one-instant merge gave; a class held
+   longer than its own block asks is named by the block that holds the row in force. Where that refuses more than an unblock
+   lifts the launcher writes one gap `live-unblock-held` per time limit (the block's value, what is still refused, on how many
+   of its objects, until when, why), once, and again only for a class the line did not name. The kernel never refuses less
+   than the overlay says. An instant per class in the row is stage 3 (a BPF change) and is not built.
+
+3. **What the record says and who is judged (review round, 2026-11-27).** A class refused whole for the run (the state's
+   overflow bits) holds every lifted block that asks it, so the held reports are worked out from the state the pass ended
+   in; a hold that starts later than now says `from <instant> until <instant>`; a hold that ends before its limit has a
+   `live-unblock-held-ended` line, and a launcher that starts again rebuilds what was said from the record. A missing
+   `/proc/self/timens_offsets` means offset 0 only where `/proc/self` resolves and has no `ns/time` either. The writers
+   refuse a timed unblock only for a run whose launcher made the `live-plane-held` mark (this build) and not the
+   `live-plane-clock` mark; a run of an earlier build is judged as before.
+
+A differential oracle holds the userspace rows to the supervisor's matcher (`liveblock_plane_oracle_test.go`).

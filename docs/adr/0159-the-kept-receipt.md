@@ -96,3 +96,33 @@ collect step. Owed in a guest and built as one script: a root launcher placing t
 handover is `placeNewFileAt`'s, proved for the stop marker by `TestPlaceNewFileAsRootRefusesALinkedRunDirectory`), the
 upgrade with a second exact build, the forge, an agent that plants the file in a record-only run, and the same write
 refused under an enforcing tier.
+
+## Note, 2026-11-27: a record split into segments is binding version 4
+
+A run whose record is segment files (`events.000000.jsonl`, `events.000001.jsonl`, ... and no `events.jsonl`: ADR 0170,
+CHAIN.md section 1a) keeps a receipt of **binding version 4**, written for such a run only. It is the binding of version 2
+(or of version 3 when the run has a machine baseline, whose fields it then carries) plus `binding.chain.segments`, the
+number of segment files the record was, an empty one counted. `chain.bytes` and `chain.sha256` are over the segments joined
+in index order, what `cat events.*.jsonl | sha256sum` prints, so they are the bytes and hash the same lines would have
+had in one file. Everything this ADR says of the kept copy holds for it unchanged: when it is placed, how, when not,
+and what `--verify` and `--check` compare. The record's bytes are read through the record library's one `Stream`, so
+the receipt does not list a run directory a second way.
+
+- **The two layouts and the version agree.** Binding 4 against a record kept in one file, and binding 2 or 3 against a
+  split record, fail the `bytes` check, in words that say which is which; `chain.segments` must be the count of files
+  held, from 1 to 1,000,000, and belongs to binding 4 alone. A run kept in one file, which is every run today, writes binding
+  2 or 3 exactly as before: not one byte of an existing receipt moved (`TestOneFileReceiptsAreUnchanged`, goldens made by
+  the tree before this change).
+- **An older tego reads it as a form it does not.** Section 4's rule is the gate: a tego that reads bindings 1 to 3 says
+  `binding v 4, which another release of tego made: this tego reads binding v 1, 2 and 3`, which `--check` and `--verify`
+  turn into exit 125 and "made in a form this tego does not read", never a match and never a mismatch (v0.2.0-rc.2 has the
+  same gate, in `internal/check/receipt/check.go`). It reaches that sentence by `--check` of the receipt against the
+  record exported as one file; `--verify` of the split run itself never gets so far in an older tego, which looks for
+  `events.jsonl`, finds none and can read no record at all.
+- **A known limit of a downgrade.** In v0.1.3 and v0.2.0-rc.2, `tego receipt` with no run named (or `--last`) chooses the
+  newest run that has an `events.jsonl` (`newestRunDir`), so it skips a split newest run silently and prints an older run's
+  receipt. Naming the run is refused ("no run record" by id, "the directory holds no events.jsonl" by path). This build
+  chooses by the record of either layout.
+- **The CI receipt is unchanged** (ADR 0143). A split run's bundle holds one ordinary `run/events.jsonl`, the joined
+  record, and the receipt made from that file, which is binding 2 or 3: the bundle's verifier reads those two and nothing
+  else, and the signed bytes of a bundle do not depend on how the record was stored.

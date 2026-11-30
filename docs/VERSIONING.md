@@ -36,6 +36,10 @@ contract alone does not link the core, and external modules cannot import `inter
 - Removing or re-meaning a field bumps `v` and creates `spec/record/v<N>/` with its own README and fixtures. The
   binary keeps a reader for every `v` it has ever shipped; dropping one is a MAJOR bump. There is no migration or
   rewrite command: rewriting would change every `id` and break the `chain.log` anchor.
+- A narrowing of what an optional field says, where every value written under the new meaning is still true under the old,
+  takes a new record revision (the next free number) and not a new `v` (2026-11-27, revision 42: `exec.decision_lost` names the
+  attempt's losses where 41 named the run's). A build keeps reading the older revision with its older meaning and says so
+  where it words the figure; an older build that holds a table of revisions refuses the new one as unsupported.
 - CI runs every view in `internal/check` against every readable `spec/record/v<N>/fixtures/`.
 - `run_start` records `tego_version`, `commit`, `contract_hash`, `bpf_hash`, `tier`, `kernel`, `parsers`; a live run
   keeps writing with the binary that started it, and a newer `status`/`drift` reads it.

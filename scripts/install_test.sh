@@ -17,7 +17,7 @@
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-installer="${here}/install.sh"
+installer="${TEGO_TEST_INSTALLER:-${here}/install.sh}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tego-install-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -48,7 +48,7 @@ esac
 # The tools install.sh itself runs, linked into one directory that becomes the whole system PATH.
 sysbin="$tmp/sysbin"
 mkdir -p "$sysbin"
-for t in sh curl sha256sum awk sed grep uname mktemp rm mkdir cp chmod mv basename cat id; do
+for t in sh curl sha256sum awk sed grep uname mktemp rm rmdir mkdir cp chmod mv basename dirname cat id ls tr od sleep tail cut date; do
 	p=$(command -v "$t") || { echo "install_test: needs $t" >&2; exit 2; }
 	ln -s "$p" "$sysbin/$t"
 done
@@ -138,6 +138,7 @@ esac
 case "$answer" in
 	"") exec "$REAL_CURL" "$@" ;;
 	net) [ "$w" = 0 ] || printf '000'; echo "curl: (7) Failed to connect" >&2; exit 7 ;;
+	tls) [ "$w" = 0 ] || printf '000'; echo "curl: (60) SSL certificate problem: certificate is not yet valid" >&2; exit 60 ;;
 	*) [ "$w" = 0 ] || printf '%s' "$answer"; echo "curl: (22) The requested URL returned error: $answer" >&2; exit 22 ;;
 esac
 EOF
@@ -149,7 +150,7 @@ run() {
 	shift
 	rm -rf "$tmp/prefix" "$tmp/log" && : >"$tmp/log"
 	set +e
-	env -i HOME="$tmp" TMPDIR="$tmp" PATH="${extra:+$extra:}$sysbin" FAKE_LOG="$tmp/log" \
+	env -i HOME="$tmp" TMPDIR="$tmp" PATH="${extra:+$extra:}$sysbin" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" \
 		TEGO_VERSION="$version" TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" \
 		"$@" "$sysbin/sh" "$installer" >"$tmp/out" 2>&1
 	code=$?
@@ -161,7 +162,7 @@ installed_any() { [ -e "$tmp/prefix/tego" ] || [ -e "$tmp/prefix/tego-control" ]
 # run_into [VAR=VALUE...]: install.sh in sha256 mode into the prefix as the case left it.
 run_into() {
 	set +e
-	env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_VERSION="$version" \
+	env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
 		TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" TEGO_VERIFY=sha256 \
 		"$@" "$sysbin/sh" "$installer" >"$tmp/out" 2>&1
 	code=$?
@@ -381,7 +382,7 @@ rm -rf "$tmp/prefix" "$tmp/log" && mkdir -p "$tmp/prefix"
 printf '#!/bin/sh\necho old\n' >"$tmp/prefix/tego"
 chmod 755 "$tmp/prefix/tego"
 set +e
-env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_VERSION="$version" \
+env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
 	TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" TEGO_VERIFY=sha256 \
 	"$sysbin/sh" "$installer" >"$tmp/out" 2>&1
 code=$?
@@ -396,7 +397,7 @@ release
 # A directory where the binary belongs is refused, not installed into.
 rm -rf "$tmp/prefix" "$tmp/log" && mkdir -p "$tmp/prefix/tego"
 set +e
-env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_VERSION="$version" \
+env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
 	TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" TEGO_VERIFY=sha256 \
 	"$sysbin/sh" "$installer" >"$tmp/out" 2>&1
 code=$?
@@ -419,7 +420,7 @@ release
 : >"$tmp/curl.log"
 run "$fake/curl" REAL_CURL="$sysbin/curl" FAKE_CURL_LOG="$tmp/curl.log" TEGO_VERIFY=sha256 && code=0 || code=$?
 check "the install still succeeds with the protocol limits" 0 "$code"
-if ! grep -q -- "--proto =https,file" "$tmp/curl.log" || ! grep -q -- "--proto-redir =https" "$tmp/curl.log"; then
+if ! grep -q -- "^-q .*--proto =file" "$tmp/curl.log" || ! grep -q -- "--proto-redir =https" "$tmp/curl.log"; then
 	echo "FAIL curl was run without --proto/--proto-redir limits: $(cat "$tmp/curl.log")" >&2
 	fail=1
 fi
@@ -542,7 +543,7 @@ piped() {
 	rm -rf "$tmp/prefix" "$tmp/log" && : >"$tmp/log"
 	set +e
 	# shellcheck disable=SC2002 # the pipe is the point: it is how curl ... | sh hands the shell its script
-	cat "$script" | env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" \
+	cat "$script" | env -i HOME="$tmp" TMPDIR="$tmp" PATH="$sysbin" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" \
 		TEGO_VERSION="$version" TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" TEGO_VERIFY=sha256 \
 		"$@" "${pipe_sh:-$sysbin/sh}" >"$tmp/out" 2>&1
 	code=$?
@@ -830,4 +831,940 @@ else
 fi
 release
 
+# ---- The installer on systems that lack what it used to require, and on faults it now repairs or explains ----------------
+# Each case names the system or the fault. The PATH of each run holds only the tools the case wants (mkpath), so a curl,
+# wget or python3 on the machine running the suite changes nothing.
+base_tools="sh awk sed grep uname mktemp rm rmdir mkdir cp chmod mv basename dirname cat id ls tr od sleep tail cut date"
+mkpath() { # mkpath NAME [TOOL...]: a folder of the base tools plus the named ones; a tool this machine lacks is left out
+	d="$tmp/path-$1"
+	shift
+	rm -rf "$d"
+	mkdir -p "$d"
+	for t in $base_tools "$@"; do
+		p=$(command -v "$t") && ln -s "$p" "$d/$t"
+	done
+	echo "$d"
+}
+refute() { # refute NAME PATTERN FILE
+	if grep -q -- "$2" "$3"; then
+		echo "FAIL $1: $3 has '$2'" >&2
+		sed 's/^/     /' "$3" >&2
+		fail=1
+	fi
+}
+runp() { # runp PATHDIR [VAR=VALUE...]: install.sh into a fresh prefix with exactly PATHDIR as PATH, the checksum alone as the check
+	pdir=$1
+	shift
+	rm -rf "$tmp/prefix" "$tmp/log" && : >"$tmp/log"
+	set +e
+	env -i HOME="$tmp" TMPDIR="$tmp" PATH="$pdir" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
+		TEGO_BASE_URL="file://$tmp/releases" TEGO_PREFIX="$tmp/prefix" TEGO_VERIFY=sha256 "$@" "$sysbin/sh" "$installer" >"$tmp/out" 2>&1
+	code=$?
+	set -e
+	return "$code"
+}
+count_lines() { grep -c -- "$1" "$2" || :; }
+
+# SHA-256 without sha256sum: each stand-in is used only after it hashes nothing right, and the comparison is unchanged.
+for tool in shasum openssl python3; do
+	command -v "$tool" >/dev/null 2>&1 || { echo "skip SHA-256 through $tool: not on this machine"; continue; }
+	pd=$(mkpath "sha-$tool" curl "$tool")
+	runp "$pd" && code=0 || code=$?
+	check "a system with only $tool for SHA-256 installs" 0 "$code"
+	installed || { echo "FAIL a system with only $tool for SHA-256 installed nothing" >&2; fail=1; }
+	printf '\n# changed\n' >>"$rel/$archive"
+	runp "$pd" && code=0 || code=$?
+	check "a system with only $tool for SHA-256 still refuses a changed archive" 7 "$code"
+	if installed_any; then echo "FAIL $tool: a changed archive was installed" >&2; fail=1; fi
+	release
+done
+mkdir -p "$fake/badsha"
+printf '#!/bin/sh\necho not-a-digest\n' >"$fake/badsha/sha256sum"
+chmod +x "$fake/badsha/sha256sum"
+pd=$(mkpath sha-none curl)
+ln -s "$fake/badsha/sha256sum" "$pd/sha256sum"
+runp "$pd" && code=0 || code=$?
+check "a sha256sum that does not hash right is not trusted, and with no other tool the install stops" 2 "$code"
+expect "no usable SHA-256 tool is named" "no SHA-256 tool found" "$tmp/out"
+if installed_any; then echo "FAIL an install went ahead with no usable SHA-256 tool" >&2; fail=1; fi
+
+# No mktemp, an unusable TMPDIR: the installer makes its own folder, and removes it.
+pd=$(mkpath no-mktemp curl sha256sum)
+rm -f "$pd/mktemp"
+runp "$pd" && code=0 || code=$?
+check "a system with no mktemp installs" 0 "$code"
+for left in "$tmp"/tego-install.*; do
+	[ -e "$left" ] && { echo "FAIL a folder of the installer's was left behind: $left" >&2; fail=1; }
+done
+pd=$(mkpath tmpdir curl sha256sum)
+runp "$pd" TMPDIR="$tmp/no-such-folder" && code=0 || code=$?
+check "a TMPDIR that does not exist falls back to /tmp" 0 "$code"
+mkdir -p "$tmp/ro-tmp" && chmod 555 "$tmp/ro-tmp"
+if [ "$(id -u)" != 0 ]; then
+	runp "$pd" TMPDIR="$tmp/ro-tmp" && code=0 || code=$?
+	check "a TMPDIR that cannot be written falls back to /tmp" 0 "$code"
+fi
+chmod 755 "$tmp/ro-tmp"
+
+# A disk that fills while the download is written: one line, exit 8, the way out named.
+runp "$fake/curl:$pd" REAL_CURL="$sysbin/curl" FAKE_CURL_ARCHIVE=net && code=0 || code=$?
+check "a connection that never happens is a download failure (retries are bounded)" 6 "$code"
+expect "each retry says what it is doing" "trying again in 0s (try 2 of 3)" "$tmp/out"
+expect "the third try is the last" "trying again in 0s (try 3 of 3)" "$tmp/out"
+refute "no fourth try" "try 4 of" "$tmp/out"
+runp "$fake/curl:$pd" REAL_CURL="$sysbin/curl" FAKE_CURL_ARCHIVE=tls && code=0 || code=$?
+check "a TLS failure is a download failure" 6 "$code"
+expect "a TLS failure names the clock first" "A wrong clock is the usual cause: this machine says " "$tmp/out"
+refute "a TLS failure is not retried" "trying again" "$tmp/out"
+runp "$fake/curl:$pd" REAL_CURL="$sysbin/curl" FAKE_CURL_ARCHIVE=404 && code=0 || code=$?
+refute "a missing file is not retried" "trying again" "$tmp/out"
+runp "$pd" https_proxy="http://user:secret@127.0.0.1:9" TEGO_BASE_URL="https://example.invalid/r" && code=0 || code=$?
+check "an HTTP proxy that refuses is a download failure" 6 "$code"
+expect "the proxy is named" "through the proxy http://127.0.0.1:9" "$tmp/out"
+refute "the proxy's password is not shown" "secret" "$tmp/out"
+
+# Where the install goes: HOME, ~/.local, a folder that is not the person's, a mount that will not run programs.
+mkdir -p "$fake/passwd"
+cat >"$fake/passwd/getent" <<'EOF'
+#!/bin/sh
+# passwd NAME: the account database, as the case's FAKE_PASSWD_HOME and FAKE_PASSWD_USER say.
+[ "$1" = passwd ] || exit 2
+if [ "$2" = "${FAKE_PASSWD_USER:-nobody-here}" ]; then
+	echo "$2:x:4242:4343::${FAKE_PASSWD_HOME}:/bin/sh"
+else
+	echo "$2:x:1:1::${FAKE_PASSWD_HOME}:/bin/sh"
+fi
+EOF
+chmod +x "$fake/passwd/getent"
+pd=$(mkpath home curl sha256sum)
+ln -s "$fake/passwd/getent" "$pd/getent"
+rm -rf "$tmp/derived"
+mkdir -p "$tmp/derived"
+set +e
+env -i TMPDIR="$tmp" PATH="$pd" FAKE_PASSWD_HOME="$tmp/derived" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
+	TEGO_BASE_URL="file://$tmp/releases" TEGO_VERIFY=sha256 "$pd/sh" "$installer" >"$tmp/out" 2>&1
+code=$?
+set -e
+check "a login with no HOME takes its home from the account database" 0 "$code"
+[ -x "$tmp/derived/.local/bin/tego" ] || { echo "FAIL a login with no HOME did not install into the home the account database names" >&2; fail=1; }
+pd2=$(mkpath nohome curl sha256sum)
+ln -s "$fake/passwd/getent" "$pd2/getent"
+set +e
+env -i TMPDIR="$tmp" PATH="$pd2" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" HOME= FAKE_PASSWD_HOME= \
+	TEGO_BASE_URL="file://$tmp/releases" TEGO_VERIFY=sha256 TEGO_PREFIX= "$pd2/sh" "$installer" >"$tmp/out" 2>&1 </dev/null
+code=$?
+set -e
+check "a login with no HOME and no home in the account database says where to look" 8 "$code"
+expect "that message names TEGO_PREFIX" "set TEGO_PREFIX=/folder" "$tmp/out"
+rm -rf "${tmp:?}/home"
+mkdir -p "$tmp/home"
+: >"$tmp/home/.local"
+runp "$pd" HOME="$tmp/home" TEGO_PREFIX= FAKE_PASSWD_HOME="$tmp/home" && code=0 || code=$?
+check "a file named ~/.local is refused, not installed around" 8 "$code"
+expect "a file where a folder belongs is named, with the command to move it" "is a file, not a folder, so nothing can be installed under it. Move it away (mv " "$tmp/out"
+rm -f "$tmp/home/.local"
+if [ "$(id -u)" != 0 ]; then
+	mkdir -p "$tmp/ro-prefix" && chmod 555 "$tmp/ro-prefix"
+	runp "$pd" TEGO_PREFIX="$tmp/ro-prefix/bin" && code=0 || code=$?
+	check "a folder that cannot be written is refused with the way out" 8 "$code"
+	expect "an unwritable folder says so and names TEGO_PREFIX" "TEGO_PREFIX=/some/folder" "$tmp/out"
+	chmod 755 "$tmp/ro-prefix"
+	mkdir -p "$tmp/ro-prefix/bin" && chmod 555 "$tmp/ro-prefix/bin"
+	runp "$pd" TEGO_PREFIX="$tmp/ro-prefix/bin" && code=0 || code=$?
+	check "an existing folder that cannot be written is refused with the way out" 8 "$code"
+	chmod 755 "$tmp/ro-prefix/bin"
+fi
+# A mount that will not run programs: the new tego is tried where it sits, and the refusal says why.
+printf '#!/bin/sh\necho "sh: 1: tego: Permission denied" >&2\nexit 126\n' >"$rel/$archive"
+resum
+runp "$pd" && code=0 || code=$?
+check "a folder on a noexec mount is refused" 8 "$code"
+expect "a noexec mount is named, with TEGO_PREFIX" "not allowed to run from .*noexec.*TEGO_PREFIX=/some/folder" "$tmp/out"
+release
+# A relative TEGO_PREFIX and a leading ~ are made absolute: the next command works from any folder.
+mkdir -p "$tmp/cwd"
+set +e
+(cd "$tmp/cwd" && env -i HOME="$tmp" TMPDIR="$tmp" PATH="$pd" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" \
+	TEGO_BASE_URL="file://$tmp/releases" TEGO_VERIFY=sha256 TEGO_PREFIX=rel/bin "$pd/sh" "$installer") >"$tmp/out" 2>&1
+code=$?
+set -e
+check "a relative TEGO_PREFIX installs" 0 "$code"
+[ -x "$tmp/cwd/rel/bin/tego" ] || { echo "FAIL a relative TEGO_PREFIX did not install under the working folder" >&2; fail=1; }
+expect "a relative TEGO_PREFIX is shown as an absolute path" "^  $tmp/cwd/rel/bin/tego " "$tmp/out"
+# Interrupted installs and old ones: a dead process's temporary file goes, a live one's stays, a broken tego is replaced.
+rm -rf "$tmp/prefix" "$tmp/log" && mkdir -p "$tmp/prefix"
+printf 'half' >"$tmp/prefix/.tego.tmp.999999"
+printf 'live' >"$tmp/prefix/.tego-control.tmp.$$"
+: >"$tmp/prefix/tego"
+chmod 755 "$tmp/prefix/tego"
+run_into && code=0 || code=$?
+check "an install over an interrupted one and a broken tego installs" 0 "$code"
+[ ! -e "$tmp/prefix/.tego.tmp.999999" ] || { echo "FAIL a dead install's temporary file was left" >&2; fail=1; }
+[ -e "$tmp/prefix/.tego-control.tmp.$$" ] || { echo "FAIL a live process's temporary file was removed" >&2; fail=1; }
+[ -s "$tmp/prefix/tego" ] || { echo "FAIL a broken tego was not replaced" >&2; fail=1; }
+run_into && code=0 || code=$?
+check "a second run is a clean repair, not an error" 0 "$code"
+# Platforms the installer can name: WSL 1, 32-bit.
+mkdir -p "$fake/wsl1" "$fake/i686"
+# shellcheck disable=SC2016 # $1 is the fake's own argument, expanded when it runs
+printf '#!/bin/sh\ncase "$1" in -r) echo 4.4.0-19041-Microsoft ;; *) exec "$REAL_UNAME" "$@" ;; esac\n' >"$fake/wsl1/uname"
+# shellcheck disable=SC2016 # $1 is the fake's own argument, expanded when it runs
+printf '#!/bin/sh\ncase "$1" in -m) echo i686 ;; *) exec "$REAL_UNAME" "$@" ;; esac\n' >"$fake/i686/uname"
+chmod +x "$fake/wsl1/uname" "$fake/i686/uname"
+pd3=$(mkpath uname curl sha256sum)
+rm -f "$pd3/uname"
+ln -s "$fake/wsl1/uname" "$pd3/uname"
+runp "$pd3" REAL_UNAME="$(command -v uname)" && code=0 || code=$?
+check "WSL 1 is refused with the way to WSL 2" 3 "$code"
+expect "WSL 1 names the command" "wsl --set-version <distribution> 2" "$tmp/out"
+rm -f "$pd3/uname"
+ln -s "$fake/i686/uname" "$pd3/uname"
+runp "$pd3" REAL_UNAME="$(command -v uname)" && code=0 || code=$?
+check "a 32-bit system is refused as unsupported" 4 "$code"
+expect "a 32-bit system is named as one" "this is a 32-bit system" "$tmp/out"
+
+# A shell that is not bash in the environment, and a home with a space and a letter outside ASCII: nothing breaks.
+rm -rf "$tmp/ho me é"
+mkdir -p "$tmp/ho me é"
+runp "$pd" HOME="$tmp/ho me é" TEGO_PREFIX= && code=0 || code=$?
+check "a home with a space and a letter outside ASCII installs" 0 "$code"
+[ -x "$tmp/ho me é/.local/bin/tego" ] || { echo "FAIL a home with a space and non-ASCII letters did not get the install" >&2; fail=1; }
+
+# ---- Run as root, and under sudo: root never writes, changes the owner of or runs files in a folder another account controls ----
+# Stand-ins: id says root; ls says who owns what (everything is root's, but a path with "unsafe" in it belongs to another
+# account and can be written by its group); getent is the account database; chown must never be called.
+mkdir -p "$fake/root-id"
+cat >"$fake/root-id/id" <<'EOF'
+#!/bin/sh
+case "$*" in
+	-u) echo 0 ;;
+	-un) echo root ;;
+	"-u habit") echo 4242 ;;
+	"-g habit") echo 4343 ;;
+	*) exec "$REAL_ID" "$@" ;;
+esac
+EOF
+cat >"$fake/root-id/ls" <<'EOF'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+	*unsafe*) echo "drwxrwxr-x 2 4242 4343 4096 Jan  1 00:00 $last" ;;
+	*) echo "drwxr-xr-x 2 0 0 4096 Jan  1 00:00 $last" ;;
+esac
+EOF
+cat >"$fake/root-id/chown" <<'EOF'
+#!/bin/sh
+echo "chown $*" >>"$FAKE_LOG"
+EOF
+chmod +x "$fake/root-id/id" "$fake/root-id/ls" "$fake/root-id/chown"
+pd4=$(mkpath root curl sha256sum)
+rm -f "$pd4/id" "$pd4/ls"
+ln -s "$fake/root-id/id" "$pd4/id"
+ln -s "$fake/root-id/ls" "$pd4/ls"
+ln -s "$fake/root-id/chown" "$pd4/chown"
+ln -s "$fake/passwd/getent" "$pd4/getent"
+# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+printf '#!/bin/sh\ncase "$1" in help) printf "commands:\\n   start     set up\\n   doctor    check\\n" ;; doctor) echo "the doctor was run" >>"$FAKE_LOG"; exit 0 ;; *) echo "tego %s"; echo "control_sha256=%s" ;; esac\n' \
+	"$version" "$pin" >"$rel/$archive"
+resum
+rm -rf "${tmp:?}/habit-home" "${tmp:?}/rootish" "${tmp:?}/unsafe-home"
+mkdir -p "$tmp/habit-home" "$tmp/rootish" "$tmp/unsafe-home"
+rootrun() { runp "$pd4" REAL_ID="$(command -v id)" "$@"; }
+# a real root login: root's own home, nothing chosen
+rootrun HOME="$tmp/rootish" TEGO_PREFIX= && code=0 || code=$?
+check "root's own login installs into root's own home" 0 "$code"
+[ -x "$tmp/rootish/.local/bin/tego" ] || { echo "FAIL root with no folder chosen did not install under its own home" >&2; fail=1; }
+expect "root is told it installed for root" "^note: running as root, so tego is installed for root " "$tmp/out"
+refute "root is not asked to edit a start-up file" "Put ~/.local/bin" "$tmp/out"
+rootrun HOME="$tmp/rootish" TEGO_PREFIX= TEGO_YES=1 SHELL=/bin/bash && code=0 || code=$?
+[ ! -e "$tmp/rootish/.profile" ] || { echo "FAIL root edited a start-up file" >&2; fail=1; }
+expect "root's own install runs doctor" "the doctor was run" "$tmp/log"
+refute "root never changes an owner" "^chown" "$tmp/log"
+rootrun HOME="$tmp/unsafe-home" TEGO_PREFIX= && code=0 || code=$?
+check "root with a home that belongs to another account stops" 2 "$code"
+expect "that stop says whose home it is and what to do" "belongs to another account, so nothing is written there" "$tmp/out"
+[ ! -e "$tmp/unsafe-home/.local" ] || { echo "FAIL root wrote into a home that belongs to another account" >&2; fail=1; }
+# sudo sh for another account, no folder chosen: nothing is done, and the line to run again is the answer, from a file and piped
+for form in file piped; do
+	if [ "$form" = file ]; then
+		rootrun HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit FAKE_PASSWD_USER=habit FAKE_PASSWD_HOME="$tmp/habit-home" && code=0 || code=$?
+	else
+		piped "$installer" PATH="$pd4" REAL_ID="$(command -v id)" HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit FAKE_PASSWD_USER=habit FAKE_PASSWD_HOME="$tmp/habit-home" && code=0 || code=$?
+	fi
+	check "sudo sh for another account, $form: nothing installed, exit 2" 2 "$code"
+	expect "sudo sh, $form: the reason" "Tego installs into your own home and needs no sudo; nothing was installed" "$tmp/out"
+	expect "sudo sh, $form: the line to run again, for the version asked" "^  curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_VERSION=$version sh\$" "$tmp/out"
+	[ ! -e "$tmp/habit-home/.local" ] || { echo "FAIL sudo sh ($form) wrote into the home of the account that typed it" >&2; fail=1; }
+	[ ! -s "$tmp/log" ] || { echo "FAIL sudo sh ($form) ran something as root" >&2; sed 's/^/     /' "$tmp/log" >&2; fail=1; }
+done
+rootrun HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit TEGO_VERSION= && code=0 || code=$?
+expect "sudo sh with no version asked gives the plain line" "^  curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh\$" "$tmp/out"
+rootrun HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit 'TEGO_VERSION=v1;touch /x' && code=0 || code=$?
+refute "a hostile version is never put in the line to run" "touch" "$tmp/out"
+# a folder chosen with TEGO_PREFIX: root may use one only root can write, with nothing else done
+rootrun HOME="$tmp/habit-home" SUDO_USER=habit TEGO_PREFIX="$tmp/rootsafe/bin" && code=0 || code=$?
+check "root with a folder only root can write installs there, even under sudo" 0 "$code"
+[ -x "$tmp/rootsafe/bin/tego" ] || { echo "FAIL root did not install into a root-owned folder" >&2; fail=1; }
+refute "root with a chosen folder runs no doctor" "the doctor was run" "$tmp/log"
+refute "root with a chosen folder changes no owner" "^chown" "$tmp/log"
+rm -rf "${tmp:?}/rootsafe"
+mkdir -p "$tmp/unsafe"
+rootrun HOME="$tmp/habit-home" TEGO_PREFIX="$tmp/unsafe/bin" && code=0 || code=$?
+check "root with a folder other accounts can write stops" 2 "$code"
+expect "that stop says why and what to choose" "can be written by another account.*TEGO_PREFIX=/usr/local/bin" "$tmp/out"
+[ ! -e "$tmp/unsafe/bin" ] || { echo "FAIL root made a folder inside one other accounts can write" >&2; fail=1; }
+release
+
+# ---- A real HTTPS server on this machine: the fallback downloaders, redirects, the latest lookup, flaky and broken bodies --
+# The same server answers every downloader. It needs python3 and openssl; without them these cases are skipped.
+have_tls=0
+if command -v python3 >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+	cat >"$tmp/srv.py" <<'EOF'
+import http.server, os, ssl, sys, threading
+
+root, crt, key, portfile = sys.argv[1:5]
+seen = {}
+lock = threading.Lock()
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        me = "https://localhost:%d" % self.server.server_address[1]
+        if path == "/latest":
+            return self.reply(302, headers=[("Location", me + "/tag/v0.0.1")])
+        if path == "/latest-other":
+            return self.reply(302, headers=[("Location", "https://evil.example/Attention-Span-AI/Tego/releases/tag/v0.0.1")])
+        if path == "/latest-shell":
+            return self.reply(302, headers=[("Location", me + "/tag/v0.0.1;touch")])
+        if path == "/latest-hyphen":
+            return self.reply(302, headers=[("Location", me + "/tag/-v0.0.1")])
+        if path == "/latest-old":
+            return self.reply(302, headers=[("Location", me + "/tag/v0.0.1")])
+        if path == "/latest-503":
+            return self.reply(503)
+        if path == "/latest-404":
+            return self.reply(404)
+        if path == "/latest-page":
+            return self.reply(200, b"<html>sign in to the network</html>", [("Content-Type", "text/html")])
+        if path == "/latest-junk":
+            return self.reply(302, headers=[("Location", me + "/somewhere/else")])
+        if path.startswith("/redir/"):
+            return self.reply(302, headers=[("Location", me + "/" + path[len("/redir/"):])])
+        if path.startswith("/redir-http/"):
+            return self.reply(302, headers=[("Location", "http://localhost:%d/" % plain_port + path[len("/redir-http/"):])])
+        if path.startswith("/redir-rel/"):
+            return self.reply(302, headers=[("Location", path[len("/redir-rel"):])])
+        if path.startswith("/m/"):
+            mode, _, rest = path[3:].partition("/")
+            kind = mode.split(".")[0]
+            name = rest.rsplit("/", 1)[-1]
+            real = os.path.join(root, "releases", rest)
+            with lock:
+                seen[(mode, name)] = seen.get((mode, name), 0) + 1
+                first = seen[(mode, name)] == 1
+            sums = name.endswith("_checksums.txt")
+            arch = name.startswith("tego_") and not sums
+            if kind == "html-sums" and sums or kind == "html-archive" and arch:
+                return self.reply(200, b"<!doctype html><html>log in</html>", [("Content-Type", "text/html")])
+            if kind == "flaky503" and arch and first:
+                return self.reply(503)
+            if kind == "e500" and arch:
+                return self.reply(500)
+            if kind == "cut" and arch and first:
+                data = open(real, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data) + 50))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if os.path.isfile(real):
+                return self.reply(200, open(real, "rb").read())
+            return self.reply(404)
+        real = os.path.join(root, path.lstrip("/"))
+        if os.path.isfile(real):
+            return self.reply(200, open(real, "rb").read())
+        return self.reply(404)
+
+    do_HEAD = do_GET
+
+
+class Plain(http.server.BaseHTTPRequestHandler):
+    # a plain-http server that serves the same files and records every request: nothing may ever reach it
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        with open(os.path.join(root, "plain-hits"), "a") as f:
+            f.write(self.path + "\n")
+        real = os.path.join(root, self.path.lstrip("/"))
+        body = open(real, "rb").read() if os.path.isfile(real) else b""
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+plain_port = plain.server_address[1]
+threading.Thread(target=plain.serve_forever, daemon=True).start()
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(crt, key)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+with open(portfile, "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+EOF
+	if openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key.pem" -out "$tmp/crt.pem" -days 2 -subj /CN=localhost \
+		-addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1; then
+		rm -f "$tmp/port"
+		python3 -I "$tmp/srv.py" "$tmp" "$tmp/crt.pem" "$tmp/key.pem" "$tmp/port" >/dev/null 2>&1 &
+		srv_pid=$!
+		trap 'kill "$srv_pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT INT TERM
+		w=0
+		while [ ! -s "$tmp/port" ] && [ "$w" -lt 50 ]; do
+			sleep 0.2
+			w=$((w + 1))
+		done
+		[ -s "$tmp/port" ] && have_tls=1
+	fi
+fi
+if [ "$have_tls" != 1 ]; then
+	echo "skip the cases against a local HTTPS server: python3 and openssl are needed"
+else
+	port=$(cat "$tmp/port")
+	https="https://localhost:$port"
+	printf 'ca_certificate = %s\n' "$tmp/crt.pem" >"$tmp/wgetrc"
+	for tool in curl wget python3; do
+		command -v "$tool" >/dev/null 2>&1 || { echo "skip the cases through $tool: not on this machine"; continue; }
+		pt=$(mkpath "dl-$tool" "$tool" sha256sum)
+		tls_run() { # tls_run PATH-OF-THE-BASE [VAR=VALUE...]: the install through this downloader against the local server
+
+			t_base=$1
+			shift
+			runp "$pt" SSL_CERT_FILE="$tmp/crt.pem" WGETRC="$tmp/wgetrc" TEGO_BASE_URL="$https/$t_base" "$@"
+		}
+		tls_run releases && code=0 || code=$?
+		check "$tool alone installs from an HTTPS server" 0 "$code"
+		installed || { echo "FAIL $tool alone installed nothing" >&2; fail=1; }
+		tls_run redir/releases && code=0 || code=$?
+		check "$tool follows a redirect inside https" 0 "$code"
+		tls_run redir-http/releases && code=0 || code=$?
+		check "$tool refuses a redirect out of https" 6 "$code"
+		if installed_any; then echo "FAIL $tool installed through a redirect out of https" >&2; fail=1; fi
+		tls_run releases TEGO_VERSION=v9.9.9 && code=0 || code=$?
+		check "$tool: a tag the server has no files for is a missing release" 5 "$code"
+		tls_run "m/e500.$tool" && code=0 || code=$?
+		check "$tool: an HTTP error is a download failure, retried, never installed" 6 "$code"
+		expect "$tool: the status is named" "HTTP 500" "$tmp/out"
+		expect "$tool: the retries are said" "trying again in 0s (try 3 of 3)" "$tmp/out"
+		if installed_any; then echo "FAIL $tool installed after an HTTP error" >&2; fail=1; fi
+		tls_run "m/flaky503.$tool" && code=0 || code=$?
+		check "$tool: a server error that passes is retried and the install succeeds" 0 "$code"
+		if [ "$(count_lines 'trying again' "$tmp/out")" != 1 ]; then echo "FAIL $tool: a flaky download did not say its retry once" >&2; sed 's/^/     /' "$tmp/out" >&2; fail=1; fi
+		[ "$tool" != curl ] || refute "curl: a retry is one line of the installer's own, not curl's too" "^curl: (" "$tmp/out"
+		tls_run "m/cut.$tool" && code=0 || code=$?
+		check "$tool: a body cut short is fetched again and the install succeeds" 0 "$code"
+		tls_run "m/html-sums.$tool" && code=0 || code=$?
+		check "$tool: a web page in place of the checksums file is named, not mistaken for a release" 6 "$code"
+		expect "$tool: the page is named" "is a web page, not a checksums file" "$tmp/out"
+		tls_run "m/html-archive.$tool" && code=0 || code=$?
+		check "$tool: a web page in place of the archive is named" 6 "$code"
+		expect "$tool: the page in place of the archive is named" "is a web page, not the file" "$tmp/out"
+		if installed_any; then echo "FAIL $tool installed a web page" >&2; fail=1; fi
+		# the latest release, from the redirect, with no API
+		tls_run releases TEGO_VERSION= TEGO_LATEST_URL="$https/latest" && code=0 || code=$?
+		check "$tool: the latest release is read from the redirect" 0 "$code"
+		expect "$tool: the tag the redirect names is the one installed" "installed tego ${version}" "$tmp/out"
+		tls_run releases TEGO_VERSION= TEGO_LATEST_URL="$https/latest-404" && code=0 || code=$?
+		check "$tool: no release yet is said as such" 5 "$code"
+		tls_run releases TEGO_VERSION= TEGO_LATEST_URL="$https/latest-503" && code=0 || code=$?
+		check "$tool: a server error on the lookup is a download failure" 6 "$code"
+		tls_run releases TEGO_VERSION= TEGO_LATEST_URL="$https/latest-page" && code=0 || code=$?
+		check "$tool: a web page for the lookup is said to be one" 6 "$code"
+		expect "$tool: a web page for the lookup names a login page" "login page of a network or proxy" "$tmp/out"
+		tls_run releases TEGO_VERSION= TEGO_LATEST_URL="$https/latest-junk" && code=0 || code=$?
+		check "$tool: a redirect that names no release is refused" 5 "$code"
+		# an untrusted certificate is never accepted
+		printf '# no CA file named\n' >"$tmp/none-wgetrc"
+		runp "$pt" TEGO_BASE_URL="$https/releases" SSL_CERT_FILE="$tmp/none.pem" WGETRC="$tmp/none-wgetrc" && code=0 || code=$?
+		check "$tool: a server whose certificate it does not trust is refused" 6 "$code"
+		if installed_any; then echo "FAIL $tool installed from a server it does not trust" >&2; fail=1; fi
+	done
+fi
+# busybox's wget does not check a server's certificate: it is not used, and without another downloader the install stops.
+if command -v busybox >/dev/null 2>&1 && busybox wget --help >/dev/null 2>&1; then
+	pb=$(mkpath busybox-wget sha256sum)
+	ln -s "$(command -v busybox)" "$pb/wget"
+	runp "$pb" && code=0 || code=$?
+	check "a system with only busybox wget is not trusted to check a certificate: the install stops" 2 "$code"
+	expect "busybox wget alone says what to install" "none of curl, GNU wget or python3 is installed" "$tmp/out"
+else
+	echo "skip busybox wget: no busybox here"
+fi
+
+# No downloader at all: the one command is printed; a package manager runs only after a yes typed at a terminal.
+mkdir -p "$fake/pm" "$fake/late"
+cat >"$fake/pm/apt-get" <<'EOF'
+#!/bin/sh
+echo "apt-get $*" >>"$FAKE_LOG"
+case "$*" in *"install -y curl"*) cp "$REAL_CURL" "$FAKE_LATE/curl" ;; esac
+exit 0
+EOF
+cat >"$fake/pm/sudo" <<'EOF'
+#!/bin/sh
+echo "sudo $*" >>"$FAKE_LOG"
+exec "$@"
+EOF
+chmod +x "$fake/pm/apt-get" "$fake/pm/sudo"
+pn=$(mkpath no-downloader sha256sum)
+ln -s "$fake/pm/apt-get" "$pn/apt-get"
+ln -s "$fake/pm/sudo" "$pn/sudo"
+runp "$pn:$fake/late" REAL_CURL="$sysbin/curl" FAKE_LATE="$fake/late" && code=0 || code=$?
+check "with no downloader and no terminal the install stops with the one command" 2 "$code"
+expect "the command to type, with sudo, is printed" "sudo sh -c 'apt-get update && apt-get install -y curl ca-certificates'" "$tmp/out"
+if [ -s "$tmp/log" ]; then echo "FAIL a package manager or sudo ran with no terminal to answer" >&2; sed 's/^/     /' "$tmp/log" >&2; fail=1; fi
+runp "$pn:$fake/late" REAL_CURL="$sysbin/curl" FAKE_LATE="$fake/late" TEGO_YES=1 && code=0 || code=$?
+check "TEGO_YES does not stand in for a yes to a package install" 2 "$code"
+if [ -s "$tmp/log" ]; then echo "FAIL TEGO_YES ran a package manager" >&2; fail=1; fi
+rm -f "$pn/sudo"
+runp "$pn" && code=0 || code=$?
+expect "with no sudo the line says it is for root" "(as root) apt-get update && apt-get install -y curl ca-certificates" "$tmp/out"
+ln -s "$fake/pm/sudo" "$pn/sudo"
+
+# The terminal cases: python3 gives install.sh a real /dev/tty while its stdin is the pipe the script arrives on.
+tty_install() { # tty_install ANSWER PATHDIR [VAR=VALUE...]: the script piped into sh, /dev/tty a terminal that answers ANSWER once asked
+	t_answer=$1
+	t_path=$2
+	shift 2
+	rm -rf "$tmp/log" && : >"$tmp/log"
+	[ -n "${keep_prefix:-}" ] || rm -rf "$tmp/prefix"
+	code=0
+	python3 -I - "$t_answer" "$t_path" "$installer" "$tmp" "$version" "$sysbin" "$@" <<'PYTTY' >"$tmp/out" 2>&1 || code=$?
+import os, pty, select, signal, sys, time
+answer, pdir, script, tmp, version, sysbin = sys.argv[1:7]
+pid, fd = pty.fork()
+if pid == 0:
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT):
+        signal.signal(signum, signal.SIG_DFL)
+    env = dict(HOME=tmp + "/home", TMPDIR=tmp, PATH=pdir, FAKE_LOG=tmp + "/log", TEGO_TEST_RETRY_WAIT="0 0",
+               TEGO_VERSION=version, TEGO_BASE_URL="file://" + tmp + "/releases", TEGO_VERIFY="sha256")
+    env.update(x.split("=", 1) for x in sys.argv[7:])
+    os.execve("/bin/sh", ["sh", "-c", 'cat "$1" | "$2"', "sh", script, sysbin + "/sh"], env)
+output = b""
+sent = False
+end = time.monotonic() + 20
+while time.monotonic() < end:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        output += data
+        if not sent and (b"[Y/n]" in output or b"[y/N]" in output):
+            os.write(fd, answer.encode() + b"\n")
+            sent = True
+else:
+    os.kill(pid, 9)
+    print("FAIL terminal test timed out")
+_, status = os.waitpid(pid, 0)
+os.close(fd)
+sys.stdout.buffer.write(output.replace(b"\r", b""))
+sys.exit(os.waitstatus_to_exitcode(status))
+PYTTY
+}
+if command -v python3 >/dev/null 2>&1; then
+	pk="$pn"
+	rm -f "$fake/late/curl"
+	tty_install y "$pk:$fake/late" REAL_CURL="$sysbin/curl" FAKE_LATE="$fake/late" TEGO_PREFIX="$tmp/prefix"
+	check "a yes typed at the terminal installs curl through sudo and the install goes on" 0 "$code"
+	expect "the question shows the command" "This runs: sudo sh -c 'apt-get update && apt-get install -y curl ca-certificates' \[y/N\]" "$tmp/out"
+	expect "sudo was the way in" "^sudo sh -c " "$tmp/log"
+	expect "apt-get installed curl" "^apt-get install -y curl ca-certificates" "$tmp/log"
+	installed || { echo "FAIL the install did not finish after the packages" >&2; fail=1; }
+	rm -f "$fake/late/curl"
+	tty_install "" "$pk:$fake/late" REAL_CURL="$sysbin/curl" FAKE_LATE="$fake/late" TEGO_PREFIX="$tmp/prefix"
+	check "Enter is not a yes to a package install" 2 "$code"
+	if [ -s "$tmp/log" ]; then echo "FAIL Enter ran a package manager" >&2; fail=1; fi
+	rm -f "$fake/late/curl"
+	# As root there is no sudo in the way.
+	pr=$(mkpath root-pm sha256sum)
+	rm -f "$pr/id"
+	rm -f "$pr/ls"
+	ln -s "$fake/root-id/id" "$pr/id"
+	ln -s "$fake/root-id/ls" "$pr/ls"
+	ln -s "$fake/pm/apt-get" "$pr/apt-get"
+	rm -f "$fake/late/curl"
+	tty_install y "$pr:$fake/late" REAL_CURL="$sysbin/curl" FAKE_LATE="$fake/late" TEGO_PREFIX="$tmp/rootsafe2/bin" REAL_ID="$(command -v id)"
+	check "as root a yes installs curl without sudo" 0 "$code"
+	refute "as root sudo is not used" "^sudo" "$tmp/log"
+	expect "as root apt-get ran" "^apt-get install -y curl ca-certificates" "$tmp/log"
+else
+	echo "skip the terminal cases: no python3 to give the installer a terminal"
+fi
+
+# ---- ~/.local/bin on the PATH: one marked line in the login shell's start-up file, after a yes, with a backup ----------
+# These lines are the ones `tego uninstall` removes (internal/cli/uninstall_scan.go): the suite holds the two together.
+# shellcheck disable=SC2016 # the lines are literal text, as they are written to the file
+path_line='export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer'
+# shellcheck disable=SC2016 # literal text
+fish_line='fish_add_path "$HOME/.local/bin" # added by the Tego installer'
+go_src="$here/../internal/cli/uninstall_scan.go"
+if [ -f "$go_src" ]; then
+	grep -qF "installerPathLine = \`$path_line\`" "$go_src" || { echo "FAIL the PATH line is not the one tego uninstall removes" >&2; fail=1; }
+	grep -qF "installerFishLine = \`$fish_line\`" "$go_src" || { echo "FAIL the fish line is not the one tego uninstall removes" >&2; fail=1; }
+fi
+pp=$(mkpath pathline curl sha256sum)
+fresh_home() {
+	rm -rf "${tmp:?}/home"
+	mkdir -p "$tmp/home"
+}
+if command -v python3 >/dev/null 2>&1; then
+	fresh_home
+	tty_install "" "$pp" SHELL=/bin/bash
+	check "an install with the prefix off PATH, asked at a terminal, installs" 0 "$code"
+	expect "the question names the file and the backup" "Put ~/.local/bin on your PATH? This adds one line to ~/.profile (a backup is kept, and tego uninstall removes the line)." "$tmp/out"
+	expect "a new file is said to be made" "made ~/.profile with one line in it; undo it with tego uninstall" "$tmp/out"
+	expect "the new file holds the line" "^$(printf '%s' "$path_line" | sed 's/[][\\.*^$/]/\\&/g')\$" "$tmp/home/.profile"
+	expect "the login shell is told how to find tego" "A new login shell finds tego (log in again, or run: exec bash -l)" "$tmp/out"
+	expect "the next command still names tego by its full path for this shell" "^  $tmp/home/.local/bin/tego " "$tmp/out"
+	refute "no export line is printed once it is added" "^  export PATH=" "$tmp/out"
+	# A second run adds nothing.
+	tty_install "" "$pp" SHELL=/bin/bash
+	check "a second install with the line there installs" 0 "$code"
+	expect "a second run says the line is there" "already has the line the installer adds" "$tmp/out"
+	if [ "$(count_lines 'added by the Tego installer' "$tmp/home/.profile")" != 1 ]; then echo "FAIL the PATH line was added twice" >&2; fail=1; fi
+	# An existing file with no newline at its end: kept as it was, with a backup beside it; the line starts on a line of its own.
+	fresh_home
+	printf '# my profile\nalias ll="ls -l"' >"$tmp/home/.profile"
+	tty_install y "$pp" SHELL=/bin/bash
+	check "an install into an existing profile installs" 0 "$code"
+	[ "$(cat "$tmp/home/.profile.tego-backup")" = "$(printf '# my profile\nalias ll="ls -l"')" ] || { echo "FAIL the backup is not the original file" >&2; fail=1; }
+	expect "an existing file is said to be backed up" "added one line to ~/.profile (backup: $tmp/home/.profile.tego-backup); undo it with tego uninstall" "$tmp/out"
+	expect "the line is on a line of its own" "^alias ll=\"ls -l\"\$" "$tmp/home/.profile"
+	# bash reads .bash_profile before .profile
+	fresh_home
+	: >"$tmp/home/.bash_profile"
+	: >"$tmp/home/.profile"
+	tty_install y "$pp" SHELL=/bin/bash
+	[ "$(count_lines 'added by the Tego installer' "$tmp/home/.bash_profile")" = 1 ] || { echo "FAIL bash's .bash_profile did not get the line" >&2; fail=1; }
+	[ "$(count_lines 'added by the Tego installer' "$tmp/home/.profile")" = 0 ] || { echo "FAIL .profile got the line though .bash_profile comes first" >&2; fail=1; }
+	# zsh, fish and a plain sh
+	fresh_home
+	tty_install y "$pp" SHELL=/usr/bin/zsh
+	[ "$(count_lines 'added by the Tego installer' "$tmp/home/.zshrc")" = 1 ] || { echo "FAIL zsh's .zshrc did not get the line" >&2; fail=1; }
+	fresh_home
+	tty_install y "$pp" SHELL=/usr/bin/fish
+	expect "fish gets its own file and its own line" "^$(printf '%s' "$fish_line" | sed 's/[][\\.*^$/]/\\&/g')\$" "$tmp/home/.config/fish/conf.d/tego.fish"
+	expect "fish is told to open a new terminal" "A new login shell finds tego (open a new terminal)" "$tmp/out"
+	fresh_home
+	tty_install y "$pp" SHELL=/bin/ash
+	[ "$(count_lines 'added by the Tego installer' "$tmp/home/.profile")" = 1 ] || { echo "FAIL a plain sh's .profile did not get the line" >&2; fail=1; }
+	# a shell the environment does not name: the account database's shell decides
+	fresh_home
+	pq=$(mkpath pathline-getent curl sha256sum)
+	ln -s "$fake/passwd/getent" "$pq/getent"
+	tty_install y "$pq" FAKE_PASSWD_HOME="$tmp/home" FAKE_PASSWD_USER="$(id -un)"
+	[ "$(count_lines 'added by the Tego installer' "$tmp/home/.profile")" = 1 ] || { echo "FAIL a login with no SHELL did not get a .profile line" >&2; fail=1; }
+	# no
+	fresh_home
+	tty_install n "$pp" SHELL=/bin/bash
+	check "a no installs and changes no file" 0 "$code"
+	[ ! -e "$tmp/home/.profile" ] || { echo "FAIL a no still wrote a start-up file" >&2; fail=1; }
+	expect "a no prints the line to type" "^  export PATH=\"$tmp/home/.local/bin:\\\$PATH\"\$" "$tmp/out"
+	# a profile that already adds ~/.local/bin (Ubuntu's does, once the folder exists)
+	fresh_home
+	# shellcheck disable=SC2016 # literal profile text
+	printf 'if [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n' >"$tmp/home/.profile"
+	tty_install "" "$pp" SHELL=/bin/bash
+	check "an install with a profile that adds ~/.local/bin installs" 0 "$code"
+	expect "a profile that already adds it is said so, and nothing is asked" "your ~/.profile adds it, so a new login shell finds tego" "$tmp/out"
+	refute "nothing is asked when the profile already adds it" "Put ~/.local/bin on your PATH" "$tmp/out"
+	[ ! -e "$tmp/home/.profile.tego-backup" ] || { echo "FAIL a profile that already adds the folder was backed up and changed" >&2; fail=1; }
+	# a folder of the person's choosing and a folder already on the PATH get no line and no question
+	fresh_home
+	tty_install "" "$pp" SHELL=/bin/bash TEGO_PREFIX="$tmp/chosen"
+	refute "a chosen folder is not asked about" "Put ~/.local/bin" "$tmp/out"
+	[ ! -e "$tmp/home/.profile" ] || { echo "FAIL a chosen folder changed a start-up file" >&2; fail=1; }
+	fresh_home
+	tty_install "" "$pp:$tmp/home/.local/bin" SHELL=/bin/bash
+	refute "a folder already on the PATH is not asked about" "Put ~/.local/bin" "$tmp/out"
+	[ ! -e "$tmp/home/.profile" ] || { echo "FAIL a folder already on the PATH changed a start-up file" >&2; fail=1; }
+else
+	echo "skip the PATH-line cases that need a terminal: no python3"
+fi
+# no terminal: nothing is asked and nothing is written, the line is printed as before; TEGO_YES=1 is the opt-in
+fresh_home
+runp "$pp" HOME="$tmp/home" TEGO_PREFIX= SHELL=/bin/bash </dev/null && code=0 || code=$?
+check "an install with no terminal installs" 0 "$code"
+[ ! -e "$tmp/home/.profile" ] || { echo "FAIL an install with no terminal wrote a start-up file" >&2; fail=1; }
+expect "with no terminal the line is printed" "^  export PATH=\"$tmp/home/.local/bin:\\\$PATH\"\$" "$tmp/out"
+runp "$pp" HOME="$tmp/home" TEGO_PREFIX= SHELL=/bin/bash TEGO_YES=1 </dev/null && code=0 || code=$?
+check "TEGO_YES=1 adds the line with no terminal" 0 "$code"
+expect "TEGO_YES=1 leaves the line in the profile" "added by the Tego installer" "$tmp/home/.profile"
+# the home with a space and a letter outside ASCII gets the same line, and uninstall's line matches it
+rm -rf "$tmp/ho me é"
+mkdir -p "$tmp/ho me é"
+runp "$pp" HOME="$tmp/ho me é" TEGO_PREFIX= SHELL=/bin/bash TEGO_YES=1 </dev/null && code=0 || code=$?
+check "a home with a space and a letter outside ASCII takes the line" 0 "$code"
+expect "that profile holds the line" "added by the Tego installer" "$tmp/ho me é/.profile"
+
+# ---- what tego doctor finds ----------------------------------------------------------------------------------------------
+# A tego that lists doctor is asked once; a clean doctor adds nothing, a failing one gives its first finding and becomes the next command.
+# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+printf '#!/bin/sh\ncase "$1" in help) printf "commands:\\n   start     set up\\n   doctor    check\\n" ;; doctor) echo "ok kernel: fine"; echo "FAIL cgroupv2: no delegated subtree; fix: do the thing"; echo "summary: tier none"; exit 1 ;; *) echo "tego %s"; echo "control_sha256=%s" ;; esac\n' \
+	"$version" "$pin" >"$rel/$archive"
+resum
+run "" TEGO_VERIFY=sha256 && code=0 || code=$?
+check "an install whose doctor finds a problem installs" 0 "$code"
+expect "the first finding of doctor is shown" "^  FAIL cgroupv2: no delegated subtree; fix: do the thing\$" "$tmp/out"
+expect "doctor says it exited" "The check of this machine found a problem (doctor exited 1); its first finding:" "$tmp/out"
+ending=$(tail -n 2 "$tmp/out")
+check "a failing doctor is the one next command" "$(printf 'next: see everything doctor found and how to fix it:\n  %s/tego doctor' "$tmp/prefix")" "$ending"
+# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+printf '#!/bin/sh\ncase "$1" in help) printf "commands:\\n   start     set up\\n   doctor    check\\n" ;; doctor) echo "ok kernel: fine"; echo "summary: tier landlock"; exit 0 ;; *) echo "tego %s"; echo "control_sha256=%s" ;; esac\n' \
+	"$version" "$pin" >"$rel/$archive"
+resum
+run "" TEGO_VERIFY=sha256 && code=0 || code=$?
+refute "a clean doctor adds nothing" "The check of this machine found" "$tmp/out"
+ending=$(tail -n 2 "$tmp/out")
+check "a clean doctor leaves tego start as the next command" "$(printf 'next: set up Tego and connect your first agent:\n  %s/tego start' "$tmp/prefix")" "$ending"
+# Another tego first on the PATH is named, and the next command uses this one's path.
+mkdir -p "$fake/other"
+printf '#!/bin/sh\necho other\n' >"$fake/other/tego"
+chmod +x "$fake/other/tego"
+run "$fake/other:$tmp/prefix" TEGO_VERIFY=sha256 && code=0 || code=$?
+expect "another tego first on the PATH is named" "^note: another tego is first on your PATH ($fake/other/tego)" "$tmp/out"
+release
+
+# Clean runs stay short: the lines a normal install prints.
+run "" TEGO_VERIFY=sha256 && code=0 || code=$?
+echo "info clean install prints $(wc -l <"$tmp/out") lines"
+
+# ---- Hardening of the ordinary install: no guessable temp name, a rename that cannot be steered, honest advice -------------
+# A fake cp and mv in front of the real ones log where the installer writes and how it renames.
+mkdir -p "$fake/spy"
+cat >"$fake/spy/cp" <<'EOF'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+echo "cp $last mode=$(ls -ld "$(dirname "$last")" | cut -c1-10)" >>"$FAKE_LOG"
+exec "$REAL_CP" "$@"
+EOF
+cat >"$fake/spy/mv" <<'EOF'
+#!/bin/sh
+echo "mv $*" >>"$FAKE_LOG"
+exec "$REAL_MV" "$@"
+EOF
+chmod +x "$fake/spy/cp" "$fake/spy/mv"
+pd5=$(mkpath spy curl sha256sum)
+rm -f "$pd5/cp" "$pd5/mv"
+ln -s "$fake/spy/cp" "$pd5/cp"
+ln -s "$fake/spy/mv" "$pd5/mv"
+ln -s "$(command -v ls)" "$pd5/ls" 2>/dev/null || :
+runp "$pd5" REAL_CP="$(command -v cp)" REAL_MV="$(command -v mv)" && code=0 || code=$?
+check "an install with spies on cp and mv installs" 0 "$code"
+if grep -q '^cp .*/\.tego\.tmp\.' "$tmp/log" || ! grep -q '^cp .*/\.tego-stage\.[0-9]*\.[A-Za-z0-9]*/tego mode=drwx------$' "$tmp/log"; then
+	echo "FAIL the programs were not copied into a stage folder of mode 700 with an unguessable name" >&2
+	sed 's/^/     /' "$tmp/log" >&2
+	fail=1
+fi
+if mv -T --help >/dev/null 2>&1 || mv --version 2>/dev/null | grep -q GNU; then
+	grep -q '^mv -fT .*/tego$' "$tmp/log" || { echo "FAIL the final rename did not use mv -T where mv has it" >&2; sed 's/^/     /' "$tmp/log" >&2; fail=1; }
+fi
+for left in "$tmp"/prefix/.tego-stage.*; do
+	[ -e "$left" ] && { echo "FAIL the stage folder was left in the prefix: $left" >&2; fail=1; }
+done
+# planted links: a link at the old temp names, and a link at a name the sweep must not remove or follow
+rm -rf "$tmp/prefix" && mkdir -p "$tmp/prefix"
+printf 'victim\n' >"$tmp/victim"
+ln -s "$tmp/victim" "$tmp/prefix/.tego.tmp.999999"
+mkdir -p "$tmp/prefix/.tego-stage.999999.AAAAAA"
+printf 'old\n' >"$tmp/prefix/.tego-stage.999999.AAAAAA/tego"
+printf 'keep\n' >"$tmp/prefix/.tego-stage.999999.AAAAAA/other"
+ln -s "$tmp/victim" "$tmp/prefix/tego-control"
+run_into && code=0 || code=$?
+check "an install over planted links installs" 0 "$code"
+[ "$(cat "$tmp/victim")" = victim ] || { echo "FAIL a planted link was written through" >&2; fail=1; }
+[ -L "$tmp/prefix/.tego.tmp.999999" ] || { echo "FAIL the sweep removed a link, which it cannot show it made" >&2; fail=1; }
+[ ! -e "$tmp/prefix/.tego-stage.999999.AAAAAA/tego" ] || { echo "FAIL the sweep left a dead stage folder's tego" >&2; fail=1; }
+[ -f "$tmp/prefix/.tego-stage.999999.AAAAAA/other" ] || { echo "FAIL the sweep removed a file it did not make" >&2; fail=1; }
+[ ! -L "$tmp/prefix/tego-control" ] || { echo "FAIL tego-control is still a link: the rename followed it" >&2; fail=1; }
+# a link to a folder at the name of a program is refused, and nothing goes into the folder
+rm -rf "$tmp/prefix" "$tmp/victimdir" && mkdir -p "$tmp/prefix" "$tmp/victimdir"
+ln -s "$tmp/victimdir" "$tmp/prefix/tego"
+run_into && code=0 || code=$?
+check "a link to a folder where tego belongs is refused" 8 "$code"
+[ -z "$(ls -A "$tmp/victimdir")" ] || { echo "FAIL a program was moved into the folder a link pointed at" >&2; fail=1; }
+
+# advice that changes an owner is given only for a folder inside the person's own home
+if [ "$(id -u)" != 0 ]; then
+	mkdir -p "$fake/ls-owner"
+	cat >"$fake/ls-owner/ls" <<'EOF'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+	*rootowned*) echo "drwxr-xr-x 2 root root 4096 Jan  1 00:00 $last" ;;
+	*) exec "$REAL_LS" "$@" ;;
+esac
+EOF
+	chmod +x "$fake/ls-owner/ls"
+	pd6=$(mkpath advice curl sha256sum)
+	rm -f "$pd6/ls"
+	ln -s "$fake/ls-owner/ls" "$pd6/ls"
+	rm -rf "${tmp:?}/home" "${tmp:?}/sysish"
+	mkdir -p "$tmp/home/.local-rootowned/bin" "$tmp/sysish-rootowned/bin"
+	chmod 555 "$tmp/home/.local-rootowned/bin" "$tmp/sysish-rootowned/bin"
+	runp "$pd6" REAL_LS="$(command -v ls)" HOME="$tmp/home" TEGO_PREFIX="$tmp/sysish-rootowned/bin" && code=0 || code=$?
+	check "a folder that is the system's is refused" 8 "$code"
+	refute "no chown advice for a folder outside the home" "chown" "$tmp/out"
+	expect "a folder outside the home is told to go home or choose one's own" "Install into your own home (leave TEGO_PREFIX unset), or choose a folder you own" "$tmp/out"
+	runp "$pd6" REAL_LS="$(command -v ls)" HOME="$tmp/home" TEGO_PREFIX="$tmp/home/.local-rootowned/bin" && code=0 || code=$?
+	expect "a root-owned folder inside the home is told how to take it back" "Take it back with: sudo chown -R $(id -un) $tmp/home/.local-rootowned/bin" "$tmp/out"
+	chmod 755 "$tmp/home/.local-rootowned/bin" "$tmp/sysish-rootowned/bin"
+	# a link out of the home does not count as inside it
+	rm -rf "${tmp:?}/home" && mkdir -p "$tmp/home" "$tmp/outside-rootowned/bin"
+	chmod 555 "$tmp/outside-rootowned/bin"
+	ln -s "$tmp/outside-rootowned" "$tmp/home/linked"
+	runp "$pd6" REAL_LS="$(command -v ls)" HOME="$tmp/home" TEGO_PREFIX="$tmp/home/linked/bin" && code=0 || code=$?
+	refute "a link out of the home gets no chown advice" "chown" "$tmp/out"
+	chmod 755 "$tmp/outside-rootowned/bin"
+fi
+
+# ---- The start-up file edit: never as root; a link out of the home is refused; a link inside is kept; the backup is private ----
+if command -v python3 >/dev/null 2>&1; then
+	pp2=$(mkpath pathline2 curl sha256sum readlink)
+	fresh_home
+	mkdir -p "$tmp/outside"
+	printf 'secret\n' >"$tmp/outside/target"
+	ln -s "$tmp/outside/target" "$tmp/home/.profile"
+	tty_install y "$pp2" SHELL=/bin/bash
+	check "an install with a start-up file that links out of the home installs" 0 "$code"
+	[ "$(cat "$tmp/outside/target")" = secret ] || { echo "FAIL a start-up file that links out of the home was written through" >&2; fail=1; }
+	# shellcheck disable=SC2016 # the pattern's \$PATH is literal
+	expect "the line to add is printed instead" '^  export PATH="'"$tmp"'/home/.local/bin:\$PATH"$' "$tmp/out"
+	fresh_home
+	mkdir -p "$tmp/home/dotfiles"
+	printf '# my profile\n' >"$tmp/home/dotfiles/profile"
+	chmod 640 "$tmp/home/dotfiles/profile"
+	ln -s dotfiles/profile "$tmp/home/.profile"
+	tty_install y "$pp2" SHELL=/bin/bash
+	check "an install with a start-up file that is a link inside the home installs" 0 "$code"
+	[ -L "$tmp/home/.profile" ] || { echo "FAIL the link to the dotfile manager's file was replaced" >&2; fail=1; }
+	expect "the line went into the target of the link" "added by the Tego installer" "$tmp/home/dotfiles/profile"
+	[ "$(stat -c %a "$tmp/home/dotfiles/profile")" = 640 ] || { echo "FAIL the target's mode was changed" >&2; fail=1; }
+	[ "$(stat -c %a "$tmp/home/.profile.tego-backup")" = 600 ] || { echo "FAIL the backup is not private (mode 600)" >&2; fail=1; }
+	fresh_home
+	printf '# mine\n' >"$tmp/home/.profile"
+	chmod 644 "$tmp/home/.profile"
+	tty_install y "$pp2" SHELL=/bin/bash
+	[ "$(stat -c %a "$tmp/home/.profile.tego-backup")" = 600 ] || { echo "FAIL the backup of an ordinary file is not private (mode 600)" >&2; fail=1; }
+	# as root (stand-ins) a start-up file is never edited, even when asked for
+	fresh_home
+	ppr=$(mkpath pathline-root curl sha256sum readlink)
+	rm -f "$ppr/id" "$ppr/ls"
+	ln -s "$fake/root-id/id" "$ppr/id"
+	ln -s "$fake/root-id/ls" "$ppr/ls"
+	tty_install y "$ppr" SHELL=/bin/bash REAL_ID="$(command -v id)"
+	[ ! -e "$tmp/home/.profile" ] || { echo "FAIL root edited a start-up file" >&2; fail=1; }
+fi
+
+# ---- The downloaders and a hostile environment: a redirect to http and a tool's own configuration -------------------------
+if [ "$have_tls" = 1 ]; then
+	printf 'insecure\n' >"$tmp/.curlrc"
+	printf 'check_certificate = off\n' >"$tmp/.wgetrc"
+	printf 'check_certificate = off\n' >"$tmp/wgetrc-off"
+	for tool in curl wget python3; do
+		command -v "$tool" >/dev/null 2>&1 || continue
+		pt=$(mkpath "hostile-$tool" "$tool" sha256sum)
+		: >"$tmp/plain-hits"
+		runp "$pt" SSL_CERT_FILE="$tmp/crt.pem" WGETRC="$tmp/wgetrc" TEGO_BASE_URL="$https/redir-http/releases" && code=0 || code=$?
+		check "$tool: a redirect to plain http is refused" 6 "$code"
+		if installed_any; then echo "FAIL $tool installed through a redirect to plain http" >&2; fail=1; fi
+		[ ! -s "$tmp/plain-hits" ] || { echo "FAIL $tool connected to the plain-http address a redirect named: $(cat "$tmp/plain-hits")" >&2; fail=1; }
+		# a configuration file that switches certificate checks off is not read: a server it does not trust is still refused
+		runp "$pt" HOME="$tmp" WGETRC="$tmp/wgetrc-off" CURL_HOME="$tmp" PYTHONHTTPSVERIFY=0 TEGO_BASE_URL="$https/releases" && code=0 || code=$?
+		check "$tool: a configuration that turns certificate checks off is ignored" 6 "$code"
+		if installed_any; then echo "FAIL $tool installed from a server it does not trust, with checks configured off" >&2; fail=1; fi
+	done
+	# a redirect to a path on the same host (relative) is followed by every downloader
+	for tool in curl wget python3; do
+		command -v "$tool" >/dev/null 2>&1 || continue
+		pt=$(mkpath "hostile-$tool" "$tool" sha256sum)
+		runp "$pt" SSL_CERT_FILE="$tmp/crt.pem" WGETRC="$tmp/wgetrc" TEGO_BASE_URL="$https/redir-rel/releases" && code=0 || code=$?
+		check "$tool: a redirect to a path on the same https host is followed" 0 "$code"
+	done
+	rm -f "$tmp/.curlrc" "$tmp/.wgetrc"
+fi
+
+# ---- Versions: one strict pattern for what is typed and what is answered; "latest" older than what is installed is asked about ----
+: >"$tmp/curl.log"
+for bad in 'v1.2.3;touch' '-v1.2.3' 'v1.2' 'v1.2.3+build' 'v1.2.3 rc' 'v../../x' 'v1.2.3-' ; do
+	run "$fake/curl" REAL_CURL="$sysbin/curl" FAKE_CURL_LOG="$tmp/curl.log" TEGO_VERIFY=sha256 "TEGO_VERSION=$bad" && code=0 || code=$?
+	check "TEGO_VERSION '$bad' is refused before anything is fetched" 2 "$code"
+done
+run "$fake/curl" REAL_CURL="$sysbin/curl" FAKE_CURL_LOG="$tmp/curl.log" TEGO_VERIFY=sha256 "TEGO_VERSION=v1.2.3
+v0.0.1" && code=0 || code=$?
+check "a TEGO_VERSION with a second line is refused" 2 "$code"
+[ ! -s "$tmp/curl.log" ] || { echo "FAIL something was fetched for a version that is not one: $(cat "$tmp/curl.log")" >&2; fail=1; }
+for good in v9.9.9 9.9.9 v1.2.3-rc.1 v1.2.3-0.beta-2; do
+	run "" TEGO_VERIFY=sha256 "TEGO_VERSION=$good" && code=0 || code=$?
+	check "TEGO_VERSION '$good' passes the pattern (and is then a release the mirror does not have)" 5 "$code"
+done
+printf '{"tag_name":"v0.0.1;touch x"}\n' >"$tmp/latest-bad"
+run "" TEGO_VERIFY=sha256 TEGO_VERSION= TEGO_API_URL="file://$tmp/latest-bad" && code=0 || code=$?
+check "a tag_name from the API that is not a version is refused" 5 "$code"
+if [ "$have_tls" = 1 ]; then
+	for tool in curl wget python3; do
+		command -v "$tool" >/dev/null 2>&1 || continue
+		pt=$(mkpath "latest-$tool" "$tool" sha256sum)
+		for hostile in latest-other latest-shell latest-hyphen; do
+			runp "$pt" SSL_CERT_FILE="$tmp/crt.pem" WGETRC="$tmp/wgetrc" TEGO_BASE_URL="$https/releases" TEGO_VERSION= TEGO_LATEST_URL="$https/$hostile" && code=0 || code=$?
+			check "$tool: a Location that is not exactly the releases page's tag address ($hostile) is refused" 5 "$code"
+			if installed_any; then echo "FAIL $tool installed after $hostile" >&2; fail=1; fi
+		done
+	done
+fi
+# the latest older than the tego installed: ask (typed yes), or stop with the line that names TEGO_VERSION; a named version is not questioned
+printf '{"tag_name":"%s"}\n' "$version" >"$tmp/latest"
+# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+installed_newer() { rm -rf "$tmp/prefix" && mkdir -p "$tmp/prefix" && printf '#!/bin/sh\necho "tego=v0.2.0"\necho "control_sha256=none"\n' >"$tmp/prefix/tego" && chmod 755 "$tmp/prefix/tego"; }
+installed_newer
+run_into TEGO_VERSION= TEGO_API_URL="file://$tmp/latest" && code=0 || code=$?
+check "latest older than the installed tego: with no terminal it stops" 2 "$code"
+expect "that stop names the version and TEGO_VERSION" "is older than the tego installed in $tmp/prefix (v0.2.0).*TEGO_VERSION=$version" "$tmp/out"
+grep -q 'tego=v0.2.0' "$tmp/prefix/tego" || { echo "FAIL the installed tego was replaced after the stop" >&2; fail=1; }
+installed_newer
+run_into TEGO_VERSION="$version" && code=0 || code=$?
+check "a version the person names is installed over a newer one without a question" 0 "$code"
+if command -v python3 >/dev/null 2>&1; then
+	installed_newer
+	keep_prefix=1 tty_install n "$pp2" TEGO_PREFIX="$tmp/prefix" TEGO_VERSION= TEGO_API_URL="file://$tmp/latest"
+	check "latest older than the installed tego: a no stops" 2 "$code"
+	grep -q 'tego=v0.2.0' "$tmp/prefix/tego" || { echo "FAIL a no still replaced the installed tego" >&2; fail=1; }
+	installed_newer
+	keep_prefix=1 tty_install y "$pp2" TEGO_PREFIX="$tmp/prefix" TEGO_VERSION= TEGO_API_URL="file://$tmp/latest"
+	check "latest older than the installed tego: a typed yes installs it" 0 "$code"
+	expect "the question names both versions" "The latest release, $version, is older than the tego installed in $tmp/prefix (v0.2.0)" "$tmp/out"
+fi
+
+[ "$have_tls" != 1 ] || kill "$srv_pid" 2>/dev/null || :
 exit "$fail"

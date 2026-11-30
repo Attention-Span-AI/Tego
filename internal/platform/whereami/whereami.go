@@ -4,6 +4,7 @@ package whereami
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 
 	"github.com/attention-span-ai/tego/internal/platform/peer"
@@ -98,11 +99,18 @@ const ContainerNotAtTop = "this is a container, and no service manager (systemd)
 	"(process 1 is not in /init.scope), so there is no user session for this command to look for; in a container " +
 	"Tego runs agents with tego run and needs " + ContainerNeeds
 
+// ContainerRoot is the sentence for "this is root where tego does not judge root" in a container: root is the
+// container's default user, there is no sudo, and what works is an ordinary user inside the container, which the example
+// image's entrypoint makes (started as root, it becomes the tego user with setpriv; docker run --user does the same).
+const ContainerRoot = "this is root in a container, where tego does not judge root; run tego as an ordinary user " +
+	"inside the container, as the example image does (its entrypoint starts as root and becomes the tego user, and " +
+	"`docker run --user` or compose's `user:` starts as one); see docs/user/container.md"
+
 // Words are the sentences of a run-membership refusal for where this process is: the container's in a container, none
 // elsewhere (WSL and a host keep runscope's own).
 func Words() runscope.Words {
 	if Here() == Container {
-		return runscope.Words{NotAtTop: ContainerNotAtTop}
+		return runscope.Words{NotAtTop: ContainerNotAtTop, RootCaller: ContainerRoot}
 	}
 	return runscope.Words{}
 }
@@ -114,4 +122,20 @@ func CgroupCure(host string) string {
 		return ContainerCgroupCure
 	}
 	return host
+}
+
+// ForeignRunsWords is tego doctor's line for n runs in the ledger that carry another host id than this process's, said
+// for where this process is: host is the line a host (and WSL) have always printed, built by the caller with the same
+// numbers, and in a container it is replaced. A container's host id is its own (the hash of its machine id, which an
+// image has none of, so of its hostname, the container's id), and every `docker compose run` is a new container, so
+// "minted on host X, not this one" read as if the person's own earlier run were somebody else's. What is true there is
+// that another container, or another machine that uses this ledger, made them, and that they may well be the person's
+// own; the cure sentence (no sweep ends or repairs them, gc removes them past retention) is unchanged.
+func ForeignRunsWords(n int, minted, this, host string) string {
+	if Here() != Container {
+		return host
+	}
+	return fmt.Sprintf("%d run(s) made by another container or machine that used this ledger (their host id %s; this "+
+		"container's is %s): no sweep here ends, repairs or kills them, and tego gc removes them past retention. Every "+
+		"new container has a host id of its own, so runs of yours from an earlier container read like this.", n, minted, this)
 }

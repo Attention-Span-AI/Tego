@@ -578,8 +578,9 @@ func (r *runner) emitGapNow(g source.Gap) {
 // gapEvent builds one gap event.
 func gapEvent(g source.Gap) *record.Event {
 	ev := &record.Event{Kind: record.KindGap, Source: record.SourceSupervisor}
+	// Windows is nil or not empty (observe.Recorder.Gaps): the payload never says an empty list.
 	if err := ev.SetPayload(record.GapPayload{What: g.What, Why: g.Why, Binary: g.Binary, Count: int(g.Count),
-		DecisionPlane: g.DecisionPlane}); err != nil {
+		DecisionPlane: g.DecisionPlane, LostWindows: g.Windows}); err != nil {
 		return nil
 	}
 	return ev

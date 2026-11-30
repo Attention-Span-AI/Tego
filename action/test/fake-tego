@@ -2,23 +2,46 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # fake-tego: a stand-in for the tego CLI in the action's offline tests. It answers the three read commands
-# collect.sh makes with files from $FAKE_TEGO_DATA, which hold real output of a governed run (testdata/README.md).
+# collect.sh makes with files from $FAKE_TEGO_DATA, which hold real output of a governed run (testdata/README.md), and,
+# for a run whose record is segment files, prints those files' lines as `tego events <run> --json` does (the real
+# command's bytes are held by TestSplitRecordExportIsTheJoinedRecord in internal/cli).
 # It runs nothing and touches no ~/.tego.
 set -euo pipefail
 d="${FAKE_TEGO_DATA:?}"
+
+# bound_receipt DIR: the receipt of the run folder DIR. With FAKE_BOUND set it carries the binding.chain of the record DIR
+# holds (events.jsonl, or its segment files joined) as the product computes it, and, for a split record, binding 4 with
+# its segments; without it, the canned receipt, as before.
+bound_receipt() {
+	[ -n "${FAKE_BOUND:-}" ] || { cat "$d/receipt.json"; return; }
+	local f=("$1"/events.jsonl) v=2 segs=0
+	[ -f "${f[0]}" ] || { f=("$1"/events.[0-9][0-9][0-9][0-9][0-9][0-9].jsonl); v=4; segs=${#f[@]}; }
+	cat "${f[@]}" | jq -R -s --arg n "$(cat "${f[@]}" | wc -c)" --arg sha "$(cat "${f[@]}" | sha256sum | cut -d' ' -f1)" \
+		--argjson v "$v" --argjson segs "$segs" --slurpfile base "$d/receipt.json" '
+		(split("\n") | map(select(. != ""))) as $l
+		| ($l | last | fromjson) as $last
+		| $base[0] | .binding = {v: $v, chain: ({run: $last.run, lines: ($l | length), head: $last.id, ended: ($last.kind == "run_end"),
+			bytes: ($n | tonumber), sha256: $sha} + (if $segs > 0 then {segments: $segs} else {} end) + {torn_bytes: 0, newer_lines: 0})}'
+}
 case "$*" in
 "receipt --check "*) cat "$d/check.json" ;;
 "receipt "*" --verify --json")
 	# FAKE_KEPT_RC stands for the exit a receipt.json kept in the run folder gives (1: it differs, 125: it cannot be read)
-	cat "$d/receipt.json"
+	bound_receipt "${LEDGER_ROOT:?}/$2"
 	exit "${FAKE_KEPT_RC:-0}"
 	;;
-"receipt "*" --json") cat "$d/receipt.json" ;;
+"receipt "*" --json") bound_receipt "$2" ;;
 "events "*" --verify --json")
 	jq --arg anchor "${FAKE_ANCHOR:-}" 'if $anchor == "" then . else .anchor = $anchor end' "$d/verify.json"
 	[ "$(jq -r .verified "$d/verify.json")" = true ] || exit 1
 	;;
 "events "*" --json --kind run_start") cat "$d/run_start.json" ;;
+"events "*" --raw")
+	# the record of a run kept as segment files: the stored bytes, in segment order (the product lists them).
+	# FAKE_RAW_EXTRA stands for an export that is not the record: one byte more.
+	cat "${LEDGER_ROOT:?}/$2"/events.[0-9][0-9][0-9][0-9][0-9][0-9].jsonl
+	[ -z "${FAKE_RAW_EXTRA:-}" ] || printf '\n'
+	;;
 *)
 	echo "fake-tego: not faked: $*" >&2
 	exit 2

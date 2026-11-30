@@ -21,8 +21,8 @@
 #   cache     the size of the Go build cache the run built, in MB
 #
 # What it holds it to (exit 1 when any fails): the gate passed; the gate said it ran JOBS jobs; wall within the
-# budget, which is the job's allotment, ci.yml's build-test timeout-minutes by default (--budget-minutes MIN states
-# another). A budget that is only a timeout is a ceiling: say the intended figure with --budget-minutes when it is
+# budget, which is the job's allotment, ci.yml's build-test timeout-minutes by default (where build-test is the check
+# of other jobs, the sum of theirs; --budget-minutes MIN states another). A budget that is only a timeout is a ceiling: say the intended figure with --budget-minutes when it is
 # lower. The full report goes to DIR/gate-cost.txt as key=value lines.
 #
 # It is a heavy run (the whole gate, built from nothing: tens of minutes, several GB of RAM and cache). It refuses to
@@ -31,7 +31,7 @@
 #
 # Usage: scripts/gate-cost.sh [--jobs N] [--budget-minutes MIN] [-o DIR]
 #   --jobs N             TEGO_PRECOMMIT_JOBS for the run (default 4)
-#   --budget-minutes MIN the wall budget (default: build-test's timeout-minutes in .github/workflows/ci.yml)
+#   --budget-minutes MIN the wall budget (default: build-test's timeout-minutes in .github/workflows/ci.yml, or its parts' sum)
 #   -o DIR               where the empty build cache, the gate's log and gate-cost.txt go (default: a new directory under
 #                        ${TEGO_SCRATCH:-${XDG_CACHE_HOME:-$HOME/.cache}/tego}/gate-cost; an existing DIR must be empty)
 # Environment: GATE_COST_CMD replaces the gate command (the self-test's stand-in; it measures nothing of the real
@@ -60,8 +60,19 @@ while [ $# -gt 0 ]; do
 done
 case "$jobs" in '' | *[!0-9]* | 0) echo "gate-cost: --jobs must be a positive integer, not '$jobs'" >&2; exit 2 ;; esac
 if [ -z "$budget" ]; then
-	# build-test's own timeout-minutes: the first one under its key in the workflow.
-	budget=$(awk '/^  build-test:/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:/ { exit } on && $1 == "timeout-minutes:" { print $2; exit }' .github/workflows/ci.yml)
+	# build-test's allotment: when build-test is the check of other jobs (its `needs: [a, b, c]`), the sum of their
+	# timeout-minutes, which is what the work it stands for is given; else its own timeout-minutes, the first one
+	# under its key in the workflow.
+	budget=$(awk '
+		function job(line) { return line ~ /^  [A-Za-z0-9_-]+:/ }
+		/^  [A-Za-z0-9_-]+:/ { cur = $1; sub(/:$/, "", cur) }
+		cur == "build-test" && $1 == "needs:" { line = $0; gsub(/[][,]|needs:/, " ", line); n = split(line, w, " "); for (i = 1; i <= n; i++) parts[w[i]] = 1 }
+		$1 == "timeout-minutes:" && !(cur in t) { t[cur] = $2 }
+		END {
+			sum = 0; any = 0
+			for (p in parts) { any = 1; sum += t[p] }
+			if (any) print sum; else print t["build-test"]
+		}' .github/workflows/ci.yml)
 fi
 case "$budget" in '' | *[!0-9]* | 0) echo "gate-cost: no budget: --budget-minutes is not a positive integer and ci.yml's build-test has no timeout-minutes ('$budget')" >&2; exit 2 ;; esac
 

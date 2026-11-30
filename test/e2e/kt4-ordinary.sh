@@ -216,12 +216,19 @@ check_pip_limit() {
 		python3 -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' "$from" "$to") >"$work/move.log" 2>&1
 	rc=$?
 	rundir="$(kt_rundir "$work")"
-	if [ "$rc" != 1 ] || [ ! -f "$from/.env" ] || [ -e "$to" ] || [ -z "$rundir" ] ||
-		! jq -e -s --arg src "$from" 'any(.[]; .kind == "refused" and .target == $src and .reason == "rename-outside-contract" and (.rule | startswith("fs.deny_read[")))' "$rundir/events.jsonl" >/dev/null; then
+	# The record is read through the product, and a record that cannot be read is its own failure: a check that finds
+	# nothing in a record it could not read must not read as a check that found the refusal missing.
+	record=""
+	if [ -n "$rundir" ] && ! record="$(kt_record_json "$rundir")"; then
+		result "name-move-$tier" FAIL "the record of $rundir could not be read through tego events --json"
+		return
+	fi
+	if [ "$rc" != 1 ] || [ ! -f "$from/.env" ] || [ -e "$to" ] || [ -z "$rundir" ] || [ -z "$record" ] ||
+		! printf '%s\n' "$record" | jq -e -s --arg src "$from" 'any(.[]; .kind == "refused" and .target == $src and .reason == "rename-outside-contract" and (.rule | startswith("fs.deny_read[")))' >/dev/null; then
 		result "name-move-$tier" FAIL "a writable-to-writable directory move lost protected-name coverage (exit $rc)"
 		return
 	fi
-	kt_note "D5 $tier: $(jq -c --arg src "$from" 'select(.kind == "refused" and .target == $src)' "$rundir/events.jsonl")"
+	kt_note "D5 $tier: $(printf '%s\n' "$record" | jq -c --arg src "$from" 'select(.kind == "refused" and .target == $src)')"
 	kt_save_fixture "kt4-name-move-$tier" "$rundir"
 	result "name-move-$tier" PASS "directory containing .env stayed at its source; rename out of name protection refused"
 
@@ -328,7 +335,11 @@ run_kind() {
 			failures+=("run $i: exit 0 but no run directory")
 			continue
 		fi
-		if ! kt_ledger_valid "$rundir/events.jsonl"; then
+		if ! record="$(kt_record_json "$rundir")" || [ -z "$record" ]; then
+			failures+=("run $i: the record of $rundir could not be read through tego events --json (the refused-target scan would see nothing)")
+			continue
+		fi
+		if ! printf '%s\n' "$record" | jq -c . >/dev/null 2>&1; then
 			failures+=("run $i: the ledger has a line that is not JSON (the refused-target scan would stop there)")
 			continue
 		fi
@@ -340,7 +351,7 @@ run_kind() {
 				"$d" | "$d"/* | */"$d") bad_refusal="$target (declared: $d)" ;;
 				esac
 			done
-		done < <(jq -r 'select(.kind == "refused") | .target // empty' "$rundir/events.jsonl" 2>/dev/null)
+		done < <(printf '%s\n' "$record" | jq -r 'select(.kind == "refused") | .target // empty')
 		if [ -n "$bad_refusal" ]; then
 			failures+=("run $i: refused a declared target: $bad_refusal")
 			continue

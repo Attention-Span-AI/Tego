@@ -70,7 +70,7 @@ func TestSignalTables(t *testing.T) {
 		{syscall.SIGUSR1, true, true, false},
 		{syscall.SIGUSR2, true, true, false},
 		{syscall.SIGINT, false, true, true},
-		{syscall.SIGQUIT, false, true, false},
+		{syscall.SIGQUIT, false, true, true},
 		{syscall.SIGTSTP, false, false, false},
 		{syscall.SIGWINCH, false, false, false},
 		{syscall.SIGKILL, false, false, false},

@@ -40,30 +40,31 @@ type (
 // The receipt's version, the bindings' versions and the codes of its coverage and limits, as the specification names
 // them.
 const (
-	Version                = receiptspec.Version
-	BindingVersion         = receiptspec.BindingVersion
-	BaselineBindingVersion = receiptspec.BaselineBindingVersion
-	CodeNoCapabilities     = receiptspec.CodeNoCapabilities
-	CodeRecordOff          = receiptspec.CodeRecordOff
-	CodeCaptureOff         = receiptspec.CodeCaptureOff
-	CodeCaptureGap         = receiptspec.CodeCaptureGap
-	CodeUnmetered          = receiptspec.CodeUnmetered
-	CodeModelTimeUnseen    = receiptspec.CodeModelTimeUnseen
-	CodeTruncated          = receiptspec.CodeTruncated
-	CodeUnpriced           = receiptspec.CodeUnpriced
-	CodeNoPriceTable       = receiptspec.CodeNoPriceTable
-	CodeMissedActions      = receiptspec.CodeMissedActions
-	CodeMessagesDropped    = receiptspec.CodeMessagesDropped
-	CodeAskRepeated        = receiptspec.CodeAskRepeated
-	CodeAnswerUnpaired     = receiptspec.CodeAnswerUnpaired
-	CodeModelRoutesKept    = receiptspec.CodeModelRoutesKept
-	CodeRecordUncertain    = receiptspec.CodeRecordUncertain
-	CodeRulesUncertain     = receiptspec.CodeRulesUncertain
-	CodeNoRunEnd           = receiptspec.CodeNoRunEnd
-	LimitLaunchingUser     = receiptspec.LimitLaunchingUser
-	LimitRecordOnly        = receiptspec.LimitRecordOnly
-	LimitTailNotSynced     = receiptspec.LimitTailNotSynced
-	LimitNoSignature       = receiptspec.LimitNoSignature
+	Version                 = receiptspec.Version
+	BindingVersion          = receiptspec.BindingVersion
+	BaselineBindingVersion  = receiptspec.BaselineBindingVersion
+	SegmentedBindingVersion = receiptspec.SegmentedBindingVersion
+	CodeNoCapabilities      = receiptspec.CodeNoCapabilities
+	CodeRecordOff           = receiptspec.CodeRecordOff
+	CodeCaptureOff          = receiptspec.CodeCaptureOff
+	CodeCaptureGap          = receiptspec.CodeCaptureGap
+	CodeUnmetered           = receiptspec.CodeUnmetered
+	CodeModelTimeUnseen     = receiptspec.CodeModelTimeUnseen
+	CodeTruncated           = receiptspec.CodeTruncated
+	CodeUnpriced            = receiptspec.CodeUnpriced
+	CodeNoPriceTable        = receiptspec.CodeNoPriceTable
+	CodeMissedActions       = receiptspec.CodeMissedActions
+	CodeMessagesDropped     = receiptspec.CodeMessagesDropped
+	CodeAskRepeated         = receiptspec.CodeAskRepeated
+	CodeAnswerUnpaired      = receiptspec.CodeAnswerUnpaired
+	CodeModelRoutesKept     = receiptspec.CodeModelRoutesKept
+	CodeRecordUncertain     = receiptspec.CodeRecordUncertain
+	CodeRulesUncertain      = receiptspec.CodeRulesUncertain
+	CodeNoRunEnd            = receiptspec.CodeNoRunEnd
+	LimitLaunchingUser      = receiptspec.LimitLaunchingUser
+	LimitRecordOnly         = receiptspec.LimitRecordOnly
+	LimitTailNotSynced      = receiptspec.LimitTailNotSynced
+	LimitNoSignature        = receiptspec.LimitNoSignature
 )
 
 // Receipt is the specification's receipt (the JSON, receiptspec.Receipt) with the state the text layout and the words

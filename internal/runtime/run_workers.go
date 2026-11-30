@@ -470,7 +470,13 @@ func (r *runner) startPlaneBlocks() *planeBlocks {
 			mounts = mt.Points()
 		}
 	}
-	p := newPlaneBlocks(w, &r.liveRules, mounts, enforce.BootOffsetZero() == nil, func(err error) {
+	// The plane compares a row's instant with the kernel's boot clock, which a time namespace's offset shifts from this
+	// launcher's: a launcher whose offset cannot be read for certain keeps every dormant block in force (not mapped).
+	shift, shiftErr := enforce.BootOffset()
+	if shiftErr != nil {
+		r.log.Warn("live blocks: the launcher's boot clock offset to the kernel's cannot be read, so an unblock for a while would not take effect in the kernel", "err", shiftErr)
+	}
+	p := newPlaneBlocks(w, &r.liveRules, mounts, shift, shiftErr == nil, func(err error) {
 		r.endRun(identity.ReasonError, "live blocks: the kernel decision plane could not be told about a block: "+err.Error(),
 			"run: a live block could not be put in force in the kernel; ending the run", "run: kill after a live-block failure",
 			"err", err)
@@ -479,6 +485,17 @@ func (r *runner) startPlaneBlocks() *planeBlocks {
 	if r.dir != "" {
 		if err := liveblock.MarkPlane(r.dir); err != nil {
 			r.log.Warn("live blocks: the run's plane mark could not be made, so writers say a file block is partly in force", "err", err)
+		}
+		// The held mark says this launcher records what its plane keeps refusing; the clock mark only where the offset was
+		// read for certain: a writer then places an unblock for a while of a file block, and refuses it in words where the
+		// held mark is there and the clock mark is not (liveblock.ErrNoPlaneClock).
+		if err := liveblock.MarkPlaneHeld(r.dir); err != nil {
+			r.log.Warn("live blocks: the run's plane held mark could not be made, so writers treat it as an older launcher", "err", err)
+		}
+		if shiftErr == nil {
+			if err := liveblock.MarkPlaneClock(r.dir); err != nil {
+				r.log.Warn("live blocks: the run's plane clock mark could not be made, so a timed unblock of a file block is refused in words", "err", err)
+			}
 		}
 	}
 	return p
@@ -688,8 +705,8 @@ func (r *runner) wireStreamActivity() {
 }
 
 // wireLimitGate gives each capture source that admits model requests the budget watcher's gate, before any source
-// starts: once a budget is crossed and its limit line is written, a request the agent makes in the time before the kill
-// lands is refused at the door instead of answered (ADR 0037, amendment). A run whose contract bounds none of tokens,
+// starts: once a budget is crossed, a request the agent makes from then on, the time before the limit line is recorded
+// included and the time before the kill lands too, is refused at the door instead of answered (ADR 0037, amendment). A run whose contract bounds none of tokens,
 // cost_usd, repeats, wall or stall_after has no budget that can cross and wires nothing, so the request path of such a run
 // is the one it always was. The limit is still counted, recorded and ended exactly as before: the gate only refuses.
 func (r *runner) wireLimitGate() {
@@ -740,9 +757,11 @@ func (r *runner) askWaiting() bool { return r.askBroker.Waiting() }
 
 // onBreach is what a crossed budget tells the facade (§4 trip): this run's terminal reason is
 // `limit`, which r.ending turns into run_end reason=limit and, by R11 of the exit table, exit 124.
-// The watcher has already appended the limit event naming the ceiling and is about to kill the
-// cgroup, so nothing is done here but the decision: the agent's own wait status, whatever SIGKILL
-// makes of it, must not stand in for a run the budget ended.
+// It is the first thing trip does, before the admission gate closes (a request refused from then on may end the agent) and
+// before the limit event naming the ceiling is appended and the cgroup killed, so nothing is done here but the decision:
+// it writes nothing to the record, takes termMu (a few field reads and writes, never held by a request handler) and writes
+// one line to Tego's own log (r.log), which is the only step that can take any time. The agent's own wait status, whatever SIGKILL makes of it, must not stand in for a
+// run the budget ended.
 func (r *runner) onBreach(b limits.Breach) {
 	if r.setTerminal(identity.ReasonLimit) {
 		r.log.Info("run: budget crossed", "breach", b.String())
@@ -793,6 +812,7 @@ func (r *runner) startWatchers(ctx context.Context) {
 		launch.SignalPolicy{
 			StopGrace: r.stopGrace, StdinIsTTY: stdinTTY,
 			StopRequested: func() bool { return StopRequested(r.dir) },
+			OnStop:        r.deps.StopNotice,
 			// `tego stop --grace` asks for its own stop_grace through the marker (R9).
 			RequestedGrace: func() time.Duration { return StopRequestGrace(r.dir) },
 		})

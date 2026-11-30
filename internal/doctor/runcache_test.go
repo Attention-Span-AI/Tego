@@ -29,7 +29,7 @@ func testKey() runCacheKey {
 // testCache is a run-probe cache under a fresh directory this test owns, laid out as /run/tego is: base
 // trusted, run/ an ordinary directory, tego/ created on the first store. It is owned by the test's own uid,
 // which stands in for root.
-func testCache(t *testing.T) (*runCache, string) {
+func testCache(t testing.TB) (*runCache, string) {
 	t.Helper()
 	base := t.TempDir()
 	if err := os.Chmod(base, 0o755); err != nil {
@@ -288,15 +288,15 @@ func TestRunCacheRefusesAnEntryItCannotTrust(t *testing.T) {
 			}
 		})
 	}
-	// A sticky parent that others may write is /tmp's shape: others can add entries to it but not replace the
-	// cache's own directory, so it is walked through.
+	// A sticky parent that others may write is /tmp's shape: others can add entries to it, and a component a user
+	// may add to is one a user may race, so no component of the path may be one (an earlier build walked through it).
 	t.Run("a sticky parent others may write", func(t *testing.T) {
 		c, path := fresh(t)
 		if err := os.Chmod(filepath.Dir(filepath.Dir(path)), 0o777|os.ModeSticky); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := c.load(k); !ok {
-			t.Error("a sticky parent refused the entry")
+		if _, ok := c.load(k); ok {
+			t.Error("a sticky parent others may write was walked through")
 		}
 	})
 }

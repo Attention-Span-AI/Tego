@@ -178,6 +178,12 @@ type BPFConfig struct {
 	// or fmod_ret offers that mode only. Honoured only from /etc/tego/config.yaml, like Linger: which programs
 	// decide every host process's opens is the administrator's to say.
 	Plane Setting[string]
+	// Load picks how a launcher that finds nothing of this build in the kernel loads the build's programs: serial
+	// (the default) loads them one after another, as every release did; parallel creates the maps first and then
+	// loads the programs on up to four threads, one launcher of the build at a time. Parallel is an opt-in until
+	// the guest rows have shown its gain, its equality with serial and its memory use. Honoured only from
+	// /etc/tego/config.yaml, like Linger.
+	Load Setting[string]
 }
 
 // TOMOYOConfig holds the TOMOYO settings (ADR 0041, the 2026-11-22 amendment).
@@ -209,6 +215,12 @@ const (
 	PlaneAuto    = "auto"
 	PlaneLSM     = "lsm"
 	PlaneFmodRet = "fmod_ret"
+)
+
+// The bpf.load values.
+const (
+	LoadParallel = "parallel"
+	LoadSerial   = "serial"
 )
 
 // ForwarderConfig holds the forwarder settings.

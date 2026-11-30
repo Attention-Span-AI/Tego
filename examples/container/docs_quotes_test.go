@@ -40,6 +40,37 @@ func TestContainerGuideQuotesTheRefusalTheProductPrints(t *testing.T) {
 	}
 }
 
+// TestContainerGuideQuotesTheLinesAContainerRunPrints (public issue 89): the guide says what the hello flow's lines are, in the
+// product's own words. The warning its first example prints is quoted with the write entry that raises it, the doctor
+// line of a second container and the dashboard's log line for the read-only state folder are quoted as the code
+// holds them, and compose.yaml still mounts the state folder read-only, which is why the dashboard says that.
+func TestContainerGuideQuotesTheLinesAContainerRunPrints(t *testing.T) {
+	guide := strings.Join(strings.Fields(readText(t, "../../docs/user/container.md")), " ")
+	for _, q := range []struct{ quote, file, holds string }{
+		{`fs.write "/work/out/" reaches mount /work and Tego cannot tell whether that mount shows the folders holding its protected files`,
+			"../../pkg/spec/agent/compile_own.go", `reaches mount %s and Tego cannot tell whether that mount shows the folders holding its protected files`},
+		{"[overlay-backing-unknown]", "../../pkg/spec/agent/diagnostic.go", `"overlay-backing-unknown"`},
+		{"made by another container or machine that used this ledger", "../../internal/platform/whereami/whereami.go",
+			"made by another container or machine that used this ledger"},
+		{"the state folder is read-only, so this dashboard holds no lock there", "../../internal/control/cli/serve.go",
+			"the state folder is read-only, so this dashboard holds no lock there"},
+		{"nothing needs fixing", "../../internal/control/cli/serve.go", "nothing needs fixing"},
+	} {
+		if !strings.Contains(guide, q.quote) {
+			t.Errorf("docs/user/container.md no longer quotes %q", q.quote)
+		}
+		if src := readText(t, q.file); !strings.Contains(src, q.holds) {
+			t.Errorf("the guide quotes %q but %s no longer holds %q", q.quote, q.file, q.holds)
+		}
+	}
+	if hello := readText(t, "hello.yaml"); !strings.Contains(hello, `write: ["/work/out/", "/dev/null"]`) {
+		t.Error("hello.yaml no longer writes /work/out/, the entry the guide says raises the warning")
+	}
+	if !regexp.MustCompile(`(?m)^\s+- tego-state:/home/tego/\.tego:ro$`).MatchString(readText(t, "compose.yaml")) {
+		t.Error("compose.yaml no longer mounts the state folder read-only for the dashboard, which its lock line says")
+	}
+}
+
 // TestContainerGuideOrderMatchesCompose: the quick start builds before it starts the dashboard (the dashboard service
 // never pulls the local name), names the packages that give `docker compose`, and its two `events --verify` lines run
 // as the image's own user: the published image's 10001, and the uid and gid a local build was given. The volumes the

@@ -649,10 +649,18 @@ type ExecPayload struct {
 	// DecisionLost (record_minor 41, MinorEveryLaunch) is on an exec line that says only what the exec's own result said:
 	// the call failed with EACCES (syscall_ret -13), verdict observed, rule unmatched, and no decision record of it was
 	// read (the line may carry the gate's own command_* fields and argv_facts copied_syscall, as an admitted exec's does). It
-	// names the gaps the run had lost when the line was written (DecisionLostWhys), not a loss of this attempt's, sorted,
-	// none twice. The line does not say whether the kernel decision plane or another security module refused the exec,
-	// and it is no refusal: a ledger that lost nothing and shows such a line has no field. Absent elsewhere.
+	// names the gaps (DecisionLostWhys) of the run that lost records which could have held this attempt's decision: a loss
+	// whose time (GapPayload.LostWindows) overlaps the attempt's, from its first evidence to its failure, on the one ring
+	// the run's records arrive on, and, for a fragment the recorder dropped, one of this process; a loss whose time is not
+	// known counts for every attempt it could precede. Sorted, none twice. The line does not say whether the kernel
+	// decision plane or another security module refused the exec, and it is no refusal: a start that failed with the same
+	// errno away from every loss has no field. Absent elsewhere.
 	DecisionLost []string `json:"decision_lost,omitempty"`
+	// DecisionUnread (record_minor 41, a sibling of DecisionLost that a reader of the first revision-41 builds ignores) is on
+	// the same line shape when a sample of the run's ring that the recorder could not decode (DecisionUnreadWhys) could have
+	// been the decision: its time is bounded above by the moment it was read and not below. Same rules as DecisionLost, and
+	// a line may carry both. Absent elsewhere.
+	DecisionUnread []string `json:"decision_unread,omitempty"`
 }
 
 // The gaps an exec line's decision_lost may name (ExecPayload.DecisionLost): the two ways the recorder itself loses a
@@ -665,6 +673,14 @@ const (
 
 // DecisionLostWhys is the closed set of DecisionLost values, in the order a line lists them.
 var DecisionLostWhys = [...]string{DecisionLostFragmentOverflow, DecisionLostRingbufFull}
+
+// DecisionUnreadMalformed is the one gap an exec line's decision_unread may name: a sample of the run's ring that the
+// recorder could not decode. It is a sibling field, not a third DecisionLost value, because a reader that holds the closed
+// set of DecisionLost refuses a value it does not list, and no reader may refuse a line for this.
+const DecisionUnreadMalformed = "malformed-record"
+
+// DecisionUnreadWhys is the closed set of DecisionUnread values.
+var DecisionUnreadWhys = [...]string{DecisionUnreadMalformed}
 
 // Values of ExecPayload.ArgvFacts (ADR 0048 (8)).
 const (
@@ -955,6 +971,15 @@ const GapLauncherLost = "launcher-lost"
 // contents and the record are unchanged by it, so the line loses no event and has no count.
 const GapOwnStateModeRestored = "own-state-mode-restored"
 
+// GapUnprivilegedTier is the why of the gap what=record a run writes once, right after run_start, when the reads that
+// record promises as individual lines (every read of a deny_read or fs.watch path) cannot reach it: tier landlock, or an
+// observe run, under a record mode other than full (SEMANTICS section 7). It is the tier's declared blind spot, not a
+// loss in this run: the reads of those paths are not lines, whether allowed or refused, and a refused one is not
+// counted in the refusal total; every other kind of line is recorded as the record mode keeps it. It has no count and
+// no binary. Every reader still takes it as a gap (a reader that cannot tell it apart reads it as one that may have lost
+// actions); the person-facing summaries word it apart (internal/check/gaps, TierBlind).
+const GapUnprivilegedTier = "unprivileged-tier"
+
 // The why of a gap what=enforce the kernel decision plane's counters give at run end (ADR 0025
 // (4)): one line per counter of the run's slot that is not zero, count the number of refusals the plane made for that
 // cause, decision_plane the mode. Every one is a refusal already made (fail closed); the line says the plane met a
@@ -1006,6 +1031,30 @@ type GapPayload struct {
 	// ModelRoute is the route change a why model-route-changed line records (MinorModelRoutes); absent from every
 	// other gap.
 	ModelRoute *ModelRouteChange `json:"model_route,omitempty"`
+	// LostWindows (record_minor 41, additive) is on a gap what=record why ringbuf-full, exec-fragment-overflow or
+	// malformed-record: when the records it counts could have been lost, one window per stretch of time the recorder
+	// could place them in, sorted by the start, at most MaxLostWindows. An exec line's decision_lost and decision_unread are
+	// decided against them. Absent from every other gap, and from a gap of a recorder that did not write it.
+	// A pointer, as the other optional blocks of a gap are, so GapPayload stays comparable.
+	LostWindows *[]LostWindow `json:"lost_windows,omitempty"`
+}
+
+// MaxLostWindows bounds GapPayload.LostWindows. A recorder that would exceed it joins the two nearest windows into one that
+// spans both, so a line only ever says a loss may have happened over a longer time.
+const MaxLostWindows = 32
+
+// LostWindow is a stretch of time (CLOCK_MONOTONIC nanoseconds, the clock of every line's mono_ns) in which Count records of
+// a gap were lost. The loss is somewhere in it and nowhere outside: a recorder that cannot bound a side leaves it out, and
+// the window then reaches back to the start of the run (from_mono_ns) or forward to its end (to_mono_ns). PID and StartNS
+// are on a window of dropped records of one process (exec-fragment-overflow, or malformed-record for an image open the
+// kernel gave no return for): the process (its id and start time) whose record was lost, and the window is then the
+// moment of that record.
+type LostWindow struct {
+	FromMonoNS uint64 `json:"from_mono_ns,omitempty"`
+	ToMonoNS   uint64 `json:"to_mono_ns,omitempty"`
+	Count      int    `json:"count"`
+	PID        int    `json:"pid,omitempty"`
+	StartNS    uint64 `json:"start_ns,omitempty"`
 }
 
 // GapMCPToolChanged is the why of a gap what=enforce the MCP relay writes for each live tool switch it put in force
@@ -1047,6 +1096,18 @@ const (
 	// to every other name the table did list, and no more. binary is the block's value and, after a colon and a space,
 	// the reason the table could not list them all (never a silent partial block, ADR 0011, amended 2026-11-19).
 	GapLiveBlockPartial = "live-block-partial"
+	// GapLiveUnblockHeld is one line per hold (an unblock's time limit, why and from when), written after that unblock's
+	// live-block-removed line, when the kernel keeps refusing more of the block's objects than the unblock lifts
+	// until its time ends: another block shares them (in force, or back sooner), or the launcher cannot give the
+	// kernel the instant. binary is the block's value, what the kernel keeps refusing and on how many of the block's
+	// objects (or on every file of the run), from when when that is later than the line, until when, and why. No record revision bump: it is a gap why like GapLiveBlockPartial, and a reader that
+	// does not know it reads it as a gap (never as a live_block change).
+	GapLiveUnblockHeld = "live-unblock-held"
+	// GapLiveUnblockHeldEnded is one line for a hold a live-unblock-held line said, when it ends before its time limit
+	// does (the block that shared the object is removed, or the class is no longer refused whole): binary is the line's text
+	// with "no longer keeps refusing" and "before" for "keeps refusing" and "until", for the classes released, so a reader
+	// pairs the two. No record revision bump, as for the line it ends.
+	GapLiveUnblockHeldEnded = "live-unblock-held-ended"
 )
 
 // The ops of a live change: a live block's add and remove (LiveBlockChange.Op), and a pause's and a resume's

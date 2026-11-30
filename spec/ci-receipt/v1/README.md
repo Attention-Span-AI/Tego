@@ -7,6 +7,11 @@ describe three separate byte strings:
 - [expect.schema.json](expect.schema.json): `tego.ci-expect/1`.
 - [verify.schema.json](verify.schema.json): `tego.ci-verify/1`.
 
+`run/events.jsonl` is one ordinary file: the run's record. A run whose record Tego stored as segment files
+(`events.000000.jsonl`, ... : `spec/record/v1/CHAIN.md` section 1a) is exported joined, in order, as that one file, and the
+receipt in the bundle is the receipt of that file (binding 2 or 3, never the binding 4 a split record's own receipt
+has), so the manifest, the inventory and every check below are the same for either layout.
+
 The manifest and expectation codecs require every property, reject unknown or
 duplicate keys at every depth, reject null except the non-PR head, and reject
 trailing values and invalid UTF-8. Each input is at most 64 KiB. Counts use exact

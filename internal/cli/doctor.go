@@ -15,6 +15,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/doctor"
 	"github.com/attention-span-ai/tego/internal/guide"
 	"github.com/attention-span-ai/tego/internal/platform/hostaddr"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/internal/runtime/capture/uprobe"
 	rtcgroup "github.com/attention-span-ai/tego/internal/runtime/cgroup"
@@ -48,6 +49,9 @@ type doctorReport struct {
 	// Routing is the routing tables a run's reading of this host leaves out, or a rule dump that could not be read
 	// (doctorrouting.go); absent when every table with local, broadcast or anycast routes is read.
 	Routing *routingCheck `json:"routing,omitempty"`
+	// MachineAnswer is the run-probe cache's machine half, as root: whether a root run of this binary on this boot
+	// skips the kernel check, how old the answer is and who kept it; absent unprivileged.
+	MachineAnswer *doctor.MachineAnswer `json:"machine_answer,omitempty"`
 	// Baseline carries config completeness even when the JSON consumer does not read stderr.
 	Baseline *doctorBaseline `json:"baseline,omitempty"`
 	// RunMembership is membershipLine: this process's own run-membership answer and the seccomp mode the rule
@@ -131,6 +135,13 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 	mc := checkMulticall()
 	rc := checkRouting(hostaddr.ReadLocalTable)
 	membership := membershipLine(selfAnswer())
+	// The probe above has just kept its machine answer where this process may (doctor.Run); the line reads it back.
+	var machine *doctor.MachineAnswer
+	if rep.RootStateVisible() {
+		uid, _ := config.InvokingUID()
+		a := doctor.ReadMachineAnswer(rep.Kernel, uid)
+		machine = &a
+	}
 	if asJSON {
 		baseline := &doctorBaseline{Known: m.BaselineKnown()}
 		for _, layer := range m.LayerSources() {
@@ -139,13 +150,16 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 			}
 		}
 		err = writeJSON(stdout, doctorReport{Version: buildInfo(debug.ReadBuildInfo), Report: rep, Ledger: lc, Builds: builds,
-			Rings: rings, Dashboard: dash, UserBus: ub, Multicall: mc, Routing: rc, Baseline: baseline, RunMembership: membership})
+			Rings: rings, MachineAnswer: machine, Dashboard: dash, UserBus: ub, Multicall: mc, Routing: rc, Baseline: baseline, RunMembership: membership})
 	} else {
 		if _, err = fmt.Fprintln(stdout, buildInfo(debug.ReadBuildInfo).Line()); err == nil {
 			err = rep.WriteText(stdout)
 		}
 		if err == nil && membership != "" {
 			_, err = fmt.Fprintln(stdout, membership)
+		}
+		if err == nil && machine != nil {
+			_, err = fmt.Fprintln(stdout, machine.Line())
 		}
 		if err == nil {
 			err = writeMulticallCheck(stdout, mc)
@@ -323,11 +337,23 @@ func ringUse(builds []cgroupenforce.BuildInfo, m *config.Machine) *cgroupenforce
 	return u
 }
 
+// loadModeText is what a build's line says of how its programs were loaded: in parallel on N threads (bpf.load's
+// default), or one after another (bpf.load: serial, or a machine of one CPU); nothing when no mode was recorded.
+func loadModeText(mode string) string {
+	switch {
+	case mode == "serial":
+		return ", loaded one program at a time"
+	case strings.HasPrefix(mode, "parallel"):
+		return ", loaded in parallel on " + strings.TrimPrefix(mode, "parallel") + " threads"
+	}
+	return ""
+}
+
 // writeBuilds writes the host's ring budget and its use (ADR 0026 (2)) and the memory every build's objects charge,
 // then one line per tier-2 build (ADR 0022 (8)): whether a run holds it; or how long it has lingered and, while its
 // timer runs, when that timer removes it, or that no timer does and what will; or why the sweep kept it past its
 // linger and that gc --builds does not remove it then (ADR 0022 (1), (5)); what of it is attached, its runs' rings,
-// its memlock, and where root sees and removes it.
+// its memlock, how its programs were loaded, and where root sees and removes it.
 func writeBuilds(w io.Writer, builds []cgroupenforce.BuildInfo, linger time.Duration, rings *cgroupenforce.RingUse) error {
 	head := "\ntier-2 builds (bpf.linger " + config.FormatDuration(linger)
 	if rings != nil {
@@ -385,6 +411,7 @@ func writeBuilds(w io.Writer, builds []cgroupenforce.BuildInfo, linger time.Dura
 			}
 		}
 		what += ", memlock " + memlockText(b.MemlockBytes, b.MemlockUnreported)
+		what += loadModeText(b.LoadMode)
 		lines = append(lines, fmt.Sprintf("  %s  %s; %s (%s)", b.Hash, state, what, b.Path))
 	}
 	if _, err := fmt.Fprintln(w, strings.Join(lines, "\n")); err != nil {
@@ -433,9 +460,10 @@ func writeLedgerCheck(w io.Writer, lc tegoruntime.LedgerCheck) error {
 	}
 	slices.Sort(hosts)
 	for _, h := range hosts {
-		lines = append(lines, fmt.Sprintf("  %d run(s) minted on host %s, not this one (%s): no sweep here ends, repairs "+
-			"or kills them, and tego gc removes them past retention. If this machine's id changed (a reinstall "+
-			"keeping home, a cloned image), they are this machine's own runs.", lc.Foreign[h], h, lc.Host))
+		lines = append(lines, "  "+whereami.ForeignRunsWords(lc.Foreign[h], h, lc.Host, fmt.Sprintf("%d run(s) minted on host %s, not this "+
+			"one (%s): no sweep here ends, repairs or kills them, and tego gc removes them past retention. If this "+
+			"machine's id changed (a reinstall keeping home, a cloned image), they are this machine's own runs.",
+			lc.Foreign[h], h, lc.Host)))
 	}
 	for _, id := range lc.Unfinished {
 		lines = append(lines, fmt.Sprintf("  run %s ended, its launcher is gone, and its live-index entry stays: no sweep "+

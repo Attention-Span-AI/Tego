@@ -158,6 +158,8 @@ func TestLineVerdict(t *testing.T) {
 		// Public issue 65: an exec's own EACCES result whose decision record was lost is neither a refusal nor a plain watched line.
 		{"an exec whose decision record was lost", ledgerview.Event{Kind: "exec", Verdict: "observed",
 			Raw: `{"syscall_ret":-13,"decision_lost":["ringbuf-full"]}`}, "observed i-eye Failed, no decision read"},
+		{"an exec whose decision may have been a sample the recorder could not decode", ledgerview.Event{Kind: "exec", Verdict: "observed",
+			Raw: `{"syscall_ret":-13,"decision_unread":["malformed-record"]}`}, "observed i-eye Failed, no decision read"},
 		{"the same key on another errno", ledgerview.Event{Kind: "exec", Verdict: "observed",
 			Raw: `{"syscall_ret":-8,"decision_lost":["ringbuf-full"]}`}, "observed i-eye Observed"},
 		{"a person's yes", answer(`{"approved":true}`), "allowed i-check Allowed"},

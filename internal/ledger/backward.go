@@ -12,7 +12,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// backBlock is how much of events.jsonl Backward reads per step back from the end: a few dozen lines, so a caller
+// backBlock is how much of the record Backward reads per step back from the end: a few dozen lines, so a caller
 // that wants the newest one reads about one block, whatever the ledger's length.
 const backBlock = 16 << 10
 
@@ -34,7 +34,11 @@ func (r *Reader) Backward() iter.Seq2[Entry, error] {
 	return func(yield func(Entry, error) bool) {
 		skipped := 0
 		defer func() { r.newer = max(r.newer, skipped) }()
-		st, err := r.f.Stat()
+		if err := r.refreshWhole(); err != nil {
+			yield(Entry{}, err)
+			return
+		}
+		size, err := r.src.Size()
 		if err != nil {
 			yield(Entry{}, fmt.Errorf("ledger: stat events: %w", err))
 			return
@@ -43,7 +47,7 @@ func (r *Reader) Backward() iter.Seq2[Entry, error] {
 		if r.scanSize > 0 {
 			block = r.scanSize
 		}
-		b := &backScanner{f: r.f, end: st.Size(), block: block}
+		b := &backScanner{f: r.src, end: size, block: block}
 		torn := false
 		var tornOff, tornLen int64
 		for first := true; ; first = false {
@@ -62,7 +66,7 @@ func (r *Reader) Backward() iter.Seq2[Entry, error] {
 			if torn {
 				torn = false
 				if afterRunEnd(l.data) {
-					n, nerr := lineNumberAt(r.f, tornOff)
+					n, nerr := lineNumberAt(r.src, tornOff)
 					if nerr != nil {
 						yield(Entry{}, nerr)
 						return
@@ -78,7 +82,7 @@ func (r *Reader) Backward() iter.Seq2[Entry, error] {
 				continue
 			}
 			if err != nil {
-				n, nerr := lineNumberAt(r.f, l.off)
+				n, nerr := lineNumberAt(r.src, l.off)
 				if nerr != nil {
 					yield(Entry{}, nerr)
 					return
@@ -99,7 +103,7 @@ func (r *Reader) lineError(err error) error {
 	if !errors.As(err, &long) {
 		return err
 	}
-	n, nerr := lineNumberAt(r.f, long.off)
+	n, nerr := lineNumberAt(r.src, long.off)
 	if nerr != nil {
 		return nerr
 	}

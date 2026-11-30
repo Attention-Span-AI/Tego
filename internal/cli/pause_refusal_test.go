@@ -45,7 +45,7 @@ func TestControlPollingReportsRefusal(t *testing.T) {
 			if err := os.WriteFile(path, body, 0600); err != nil {
 				t.Fatal(err)
 			}
-			sc := controlScan{path: path, serial: 1, off: int64(len(data))}
+			sc := controlScan{dir: filepath.Dir(path), serial: 1, off: int64(len(data))}
 			why, _ := sc.next()
 			if validAfter && why != record.GapRunPaused {
 				t.Fatalf("lost valid confirmation: %q", why)

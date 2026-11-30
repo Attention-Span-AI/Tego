@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package ledgerview is the dashboard's read model: a cached, read-only view of a ledger root's run directories
-// (<root>/r-*/events.jsonl) as run summaries, events, refusal groups and pending asks, for internal/control/web to
+// (<root>/r-*/events.jsonl, or the segment files of a split run) as run summaries, events, refusal groups and pending asks, for internal/control/web to
 // render. It opens files read-only, writes nothing and holds no lock: a run's lock is only probed, as the ledger's
 // readers probe it (ledger.LockHeld: it never waits, and takes nothing while a launcher holds the lock), to tell a
 // running run from a lost one (livelock.go) and for a result's stamp (results.go).

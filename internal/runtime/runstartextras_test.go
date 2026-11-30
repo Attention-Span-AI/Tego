@@ -21,7 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-var updateRunStartGolden = flag.Bool("update-runstart", false, "rewrite testdata/run_start-no-extras.golden")
+var updateRunStartGolden = flag.Bool("update-runstart", false, "pinned: rewrite testdata/run_start-no-extras.golden")
 
 // runStartLine writes the run_start of a fixed landlock run through the real writeRunStart and returns its line as
 // written. masked gives it with the values that depend on the host or the moment replaced by their key's name (the line's id, ts,

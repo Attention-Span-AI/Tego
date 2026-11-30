@@ -62,6 +62,17 @@ const (
 	// PlaneName is the launcher's mark that its run's kernel decision plane holds the run's path, read and write blocks
 	// too (MarkPlane): an empty file it makes once its live-block poll runs over a plane that decides file changes.
 	PlaneName = "live-plane"
+	// PlaneHeldName is the launcher's mark that it says what its plane keeps refusing of an unblock for a while (the gap
+	// lines live-unblock-held and live-unblock-held-ended) and gives its plane's rows the kernel's clock where it can
+	// (PlaneClockName): every launcher of this build with a plane that holds file blocks makes it with PlaneName (MarkPlaneHeld).
+	// A writer judges a timed unblock of a file block by PlaneClockName only on a run that has it (TakesPlaneHeld): a
+	// launcher without it (v0.1.3, the release candidates) is treated as it always was.
+	PlaneHeldName = "live-plane-held"
+	// PlaneClockName is the launcher's mark that it can give its plane's rows the kernel's clock: it read its time
+	// namespace's boot offset for certain (MarkPlaneClock), so an unblock for a while of a file block is in force in the
+	// kernel for its time, as the record says. A launcher with PlaneHeldName and without this one could not read the offset:
+	// a timed unblock would not take effect in the kernel there, and a writer refuses it (TakesPlaneHeld, TakesPlaneClock).
+	PlaneClockName = "live-plane-clock"
 )
 
 // lockWait bounds how long a writer waits for another writer's lock.
@@ -128,6 +139,20 @@ func MarkPlane(dir string) error { return mark(dir, PlaneName) }
 // TakesPlane reports whether the launcher of the run in dir puts file blocks in force in its plane: dir holds PlaneName
 // as MarkPlane made it.
 func TakesPlane(dir string) bool { return marked(dir, PlaneName) }
+
+// MarkPlaneHeld makes dir's PlaneHeldName, the launcher's mark that it records what its plane keeps refusing of an unblock
+// for a while and gives the plane the kernel's clock where it can.
+func MarkPlaneHeld(dir string) error { return mark(dir, PlaneHeldName) }
+
+// TakesPlaneHeld reports whether the launcher of the run in dir made PlaneHeldName (MarkPlaneHeld).
+func TakesPlaneHeld(dir string) bool { return marked(dir, PlaneHeldName) }
+
+// MarkPlaneClock makes dir's PlaneClockName, the launcher's mark that it gives its plane's rows the kernel's clock.
+func MarkPlaneClock(dir string) error { return mark(dir, PlaneClockName) }
+
+// TakesPlaneClock reports whether the launcher of the run in dir gives its plane's rows the kernel's clock: dir holds
+// PlaneClockName as MarkPlaneClock made it.
+func TakesPlaneClock(dir string) bool { return marked(dir, PlaneClockName) }
 
 // MarkNote makes dir's NoteName, the launcher's mark that it reads a lift's note (0600, no symlink followed); one
 // already there is kept.

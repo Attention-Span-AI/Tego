@@ -18,7 +18,9 @@
 // returns ErrAskLimit and no receipt before it would fill; answers release capacity.
 //
 // Bound receipts: with Options.Bind (`tego receipt --json` only) the same pass binds the receipt to the record it read
-// (Binding: run, lines, head, end, size and sha256 of events.jsonl, the tego that made it, fixed limit codes), and
+// (Binding: run, lines, head, end, size and sha256 of events.jsonl, the tego that made it, fixed limit codes; for a record
+// split into segments, binding v 4, size and sha256 are of the segment files joined in index order, with how many),
+// and
 // Check compares a bound receipt with a record from the two files alone, putting the receipt's head where chain.log's
 // would stand (`tego receipt --check`). A binding vouches for nothing: whoever can write both files can make a matching
 // pair, and the words of both say so (limits, not_shown).

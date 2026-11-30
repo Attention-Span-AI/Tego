@@ -19,6 +19,10 @@ import (
 // it elsewhere.
 var fixtureRoot = "/run/tego"
 
+// fixtureFallbackRefused reports whether this process may not use the temporary directory for a probe's fixtures: root,
+// which the probes that keep their answer machine-wide run as. A variable so a test can ask both ways.
+var fixtureFallbackRefused = func() bool { return os.Geteuid() == 0 }
+
 // fixtureBase is fixtureRoot made ready, "" (the temporary directory) when it cannot be made.
 func fixtureBase() string {
 	if err := os.MkdirAll(fixtureRoot, 0o700); err != nil {
@@ -40,6 +44,11 @@ func makeFixtureDir(prefix string) (string, error) {
 	base := fixtureBase()
 	dir := base
 	if dir == "" {
+		// A root probe's fixtures are never put under a path the invoking environment influences ($TMPDIR survives
+		// `sudo -E`): its answer may be kept for every root asker of the boot (F5d).
+		if fixtureFallbackRefused() {
+			return "", errors.New(fixtureRoot + " cannot be made, and a root probe does not fall back to $TMPDIR")
+		}
 		dir = os.TempDir()
 	}
 	sweepFixtures(dir, prefix, time.Now())

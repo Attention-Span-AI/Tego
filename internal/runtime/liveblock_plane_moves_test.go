@@ -28,7 +28,7 @@ func blockScene(t *testing.T) (proj, secret string, w *fakeBlockWriter, p *plane
 		t.Fatal(err)
 	}
 	w = &fakeBlockWriter{}
-	p = newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p = newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	return proj, secret, w, p, liveblock.Clock{Wall: time.Now(), Boot: time.Hour}
 }
 
@@ -136,19 +136,19 @@ func TestPlaneBlocksRefuseWholeWhatTheyCannotKey(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	entries := []liveblock.Entry{{Kind: liveblock.KindWrite, Value: proj}}
-	gone := newPlaneBlocks(w, &liveRules{}, []string{filepath.Join(proj, "gone", "mnt")}, true, nil)
+	gone := newPlaneBlocks(w, &liveRules{}, []string{filepath.Join(proj, "gone", "mnt")}, 0, true, nil)
 	gone.sync(entries, nil, nil, nil, now)
 	if st := gone.state; st.Over != 0 {
 		t.Errorf("a mount point gone since Prepare overflowed: %+v", st)
 	}
 	w2 := &fakeBlockWriter{}
-	unopenable := newPlaneBlocks(w2, &liveRules{}, []string{filepath.Join(locked, "mnt")}, true, nil)
+	unopenable := newPlaneBlocks(w2, &liveRules{}, []string{filepath.Join(locked, "mnt")}, 0, true, nil)
 	unopenable.sync(entries, nil, nil, nil, now)
 	if st := unopenable.state; st.Over&bpf.PlaneBlockWrite == 0 || st.OverWrite == 0 {
 		t.Errorf("a mount point beneath the target that cannot be opened left the write class in force by rows: %+v", st)
 	}
 	w3 := &fakeBlockWriter{}
-	partial := newPlaneBlocks(w3, &liveRules{}, nil, true, nil)
+	partial := newPlaneBlocks(w3, &liveRules{}, nil, 0, true, nil)
 	partial.sync([]liveblock.Entry{{Kind: liveblock.KindWrite, Value: secret}}, nil,
 		map[string]string{secret: "mountinfo unreadable"}, nil, now)
 	if st := partial.state; st.Over&bpf.PlaneBlockWrite == 0 {

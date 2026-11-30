@@ -261,7 +261,23 @@ type CoverageGap struct {
 	// code's own level (a reader reads it through EffectiveLevel, never as written, since it must not read a gap
 	// as better than it is). Additive; receipt_v stays 1.
 	Level string `json:"level,omitempty"`
+	// Class names the kind of gap when its code alone does not: ClassDeclaredTierLimit marks the gap the code
+	// missed-actions carries for a tier's declared blind spot (the reads of protected files an unprivileged tier does not
+	// list one by one), which is a gap in the record all the same (the code, the level and coverage.complete are what
+	// they were) but not a loss of this run. A reader that does not know the key reads the gap as the code says.
+	// Additive; receipt_v stays 1.
+	Class string `json:"class,omitempty"`
 	Why   string `json:"why"`
+}
+
+// ClassDeclaredTierLimit is CoverageGap.Class for the declared blind spot of an unprivileged tier (record.GapUnprivilegedTier):
+// the one class so far.
+const ClassDeclaredTierLimit = "declared-tier-limit"
+
+// DeclaredTierLimit reports whether the gap is the declared blind spot of an unprivileged tier, which the receipt and the
+// views word apart from a loss (ClassWords).
+func (g CoverageGap) DeclaredTierLimit() bool {
+	return g.Class == ClassDeclaredTierLimit && g.Code == CodeMissedActions
 }
 
 // FrozenText is the sentence the receipt's Coverage prints for DenyReadFrozen, the same in `tego receipt` and on the

@@ -13,8 +13,8 @@ import (
 // rules. A baseline block is required at 39 itself and carried at 41 when the run had one; applied_limits is allowed at 40
 // and at 41; neither is allowed below its revision.
 func TestEveryLaunchIsASupersetOfRevisions39And40(t *testing.T) {
-	if MinorEveryLaunch != MinorAppliedLimits+1 || Minor != MinorEveryLaunch || !SupportsMinor(MinorEveryLaunch) || SupportsMinor(MinorEveryLaunch+1) {
-		t.Fatalf("MinorEveryLaunch %d, Minor %d: 41 follows 40 and is the one this build writes", MinorEveryLaunch, Minor)
+	if MinorEveryLaunch != MinorAppliedLimits+1 || MinorAttemptMarks != MinorEveryLaunch+1 || Minor != MinorAttemptMarks || !SupportsMinor(MinorEveryLaunch) || !SupportsMinor(MinorAttemptMarks) || SupportsMinor(MinorAttemptMarks+1) {
+		t.Fatalf("MinorEveryLaunch %d, MinorAttemptMarks %d, Minor %d: 41 follows 40, 42 follows 41 and is the one this build writes", MinorEveryLaunch, MinorAttemptMarks, Minor)
 	}
 	e, p := baselineStartFixture(t)
 

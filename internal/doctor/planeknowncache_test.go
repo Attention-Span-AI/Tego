@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
@@ -77,5 +78,51 @@ func TestPlaneKnownCacheKeepsOnlyAFullMatch(t *testing.T) {
 	}
 	if (planeKnownCache{cache: c, key: k}).name(bpfobj.PlaneLSM, o) == "" {
 		t.Error("no name")
+	}
+}
+
+// TestKnownAnswersKeyedOnMachineHalf: the known answers are the kernel's, so a process that shares the machine half
+// keeps and reads them under the machine projection of its key: another terminal's cgroup, another uid and another
+// label read the answers the first kept; a machine field that differs, or a process that shares nothing (another
+// capability set), does not. A process that shares nothing keeps them under its whole key, as before the split.
+func TestKnownAnswersKeyedOnMachineHalf(t *testing.T) {
+	c, k := splitCache(t)
+	const o = bpfobj.ObjectPlaneRdonly
+	pin := &PlaneExecPinCell{OK: true}
+	planeKnownCacheOn(c, "6.17.0-test", 1000).store(bpfobj.PlaneLSM, o, matchedKnown(), pin)
+	for name, edit := range map[string]func(*runCacheKey){
+		"another cgroup": func(k *runCacheKey) { k.Process.Cgroup = "0::/system.slice/other.service" },
+		"another uid":    func(k *runCacheKey) { k.Process.UID = 1001 },
+		"another label":  func(k *runCacheKey) { k.Process.Labels = []string{"current=other"} },
+	} {
+		other := *k
+		edit(&other)
+		c.key = func(string, int) (runCacheKey, bool) { return other, true }
+		if _, _, ok := planeKnownCacheOn(c, "6.17.0-test", 1000).load(bpfobj.PlaneLSM, o); !ok {
+			t.Errorf("%s did not read the answers the first process kept", name)
+		}
+	}
+	for name, edit := range map[string]func(*runCacheKey){
+		"another boot":       func(k *runCacheKey) { k.BootID = "another" },
+		"another sysctl":     func(k *runCacheKey) { k.JITHarden = "2" },
+		"another binary":     func(k *runCacheKey) { k.Binary = "sha256:" + strings.Repeat("1", 64) },
+		"another namespace":  func(k *runCacheKey) { k.Process.MountNS = "4:4026532200" },
+		"another capability": func(k *runCacheKey) { k.Process.CapEff = "0000013fffdfefff" },
+	} {
+		other := *k
+		edit(&other)
+		c.key = func(string, int) (runCacheKey, bool) { return other, true }
+		if _, _, ok := planeKnownCacheOn(c, "6.17.0-test", 1000).load(bpfobj.PlaneLSM, o); ok {
+			t.Errorf("%s read the first process's answers", name)
+		}
+	}
+	// A process that shares nothing keeps them under its whole key, and a process with another cgroup does not read them.
+	weak := *k
+	weak.Process.CapEff = "0000013fffdfefff"
+	c.key = func(string, int) (runCacheKey, bool) { return weak, true }
+	planeKnownCacheOn(c, "6.17.0-test", 1000).store(bpfobj.PlaneLSM, o, matchedKnown(), pin)
+	weak.Process.Cgroup = "0::/system.slice/other.service"
+	if _, _, ok := planeKnownCacheOn(c, "6.17.0-test", 1000).load(bpfobj.PlaneLSM, o); ok {
+		t.Error("a process that shares nothing read answers kept by one in another cgroup")
 	}
 }

@@ -222,7 +222,8 @@ write_contract() {
 	} >"$file"
 }
 
-# ledger_facts DIR prints what the verdict rests on, from the run directory DIR's ledger, as one line "<tier>
+# ledger_facts DIR prints what the verdict rests on, from the run directory DIR's ledger (read through tego events --json:
+# a record that cannot be read prints nothing, and the caller says so), as one line "<tier>
 # <decision plane or -> <notifications> <held_ms> <ask and answer lines> <run_start's capability ask>", and nothing when
 # the ledger has no run_start or no run_end with a supervisor block of numbers (run_end carries
 # supervisor{notifications, held_ms}, FEATURES R7). The capability is the run's own statement that its approval
@@ -235,7 +236,7 @@ ledger_facts() {
 		if $s == null or $e == null or ($e.supervisor | type) != "object"
 			or ($e.supervisor.notifications | type) != "number" or ($e.supervisor.held_ms | type) != "number" then empty
 		else [$s.tier, ($s.decision_plane // "-"), $e.supervisor.notifications, $e.supervisor.held_ms,
-			([.[] | select(.kind == "ask" or .kind == "answer")] | length), ($s.capabilities.ask | tostring)] | join(" ") end' "$1/events.jsonl" 2>/dev/null
+			([.[] | select(.kind == "ask" or .kind == "answer")] | length), ($s.capabilities.ask | tostring)] | join(" ") end' < <(kt_record_json "$1")
 }
 
 # one_run VARIANT runs the cell's workload once under that variant's contract, timed, and reads what it left. It sets
@@ -268,8 +269,8 @@ one_run() {
 		why="the $v contract's run exited 0 but left no run directory"
 		return 1
 	fi
-	if ! kt_ledger_valid "$rundir/events.jsonl"; then
-		why="the $v contract's ledger has a line that is not JSON"
+	if ! kt_record_json "$rundir" 2>"$work/record.err" | jq -c . >/dev/null 2>&1 || [ -s "$work/record.err" ]; then
+		why="the $v contract's record could not be read through tego events --json, or has a line that is not JSON ($(head -c 300 "$work/record.err" 2>/dev/null))"
 		return 1
 	fi
 	facts="$(ledger_facts "$rundir")"

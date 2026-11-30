@@ -202,6 +202,10 @@ type checks struct {
 	// wslHeld reports whether WSL readiness is withheld here (peer.WSLGateHolds: WSL, with the rule's gate holding);
 	// nil withholds nothing.
 	wslHeld func() bool
+	// loadProof is the process half's attach-free load of each program type the build uses, given the machine
+	// half's plane answer (loadproof.go). nil is a scope that cannot prove a load, and then no answer is read from
+	// the machine half.
+	loadProof func(plane *PlaneState) []HookResult
 }
 
 // machineChecks are the real probes.
@@ -220,6 +224,7 @@ var machineChecks = checks{
 	kernelFuncs:  machineKernelFuncs,
 	unixDiag:     supervisor.UnixDiagAvailable,
 	wslHeld:      peer.WSLGateHolds,
+	loadProof:    probeLoadProof,
 }
 
 // machineKernelFuncs is bpf.KernelFuncFacts on the kernel's own BTF, through the process's kept parse (D2 has
@@ -253,6 +258,9 @@ type scope struct {
 	// seed hands the kernel's functions a cache entry kept to the process's loaders (bpf.SeedKernelFuncs), nil for
 	// none: ForRun's scope only, since what it seeds is process-wide.
 	seed func(map[string]bool)
+	// publish is the cache doctor's scope keeps the machine half in after its probe (Run), nil for none. The scope reads
+	// the cache's key at D1 and again after D7 and the plane, for publishMachine to compare; it reads no answer.
+	publish *runCache
 }
 
 // needs reports whether this scope runs checks that tier t reads.
@@ -297,7 +305,39 @@ func (s scope) run(ctx context.Context) probeState {
 		d7               Result
 		flight           *probeFlight
 		coordinationNote string
+		// The split form (machinecache.go), for a process that shares the machine half: split says it does, mkey is
+		// the machine half's key, mach and proc the halves read (nil where none was valid), partial that the
+		// machine half was read and this run probed the process half itself, proofRows what its proof found.
+		split     bool
+		mkey      runCacheKey
+		mach      *machineEntry
+		machID    halfID
+		proc      *processEntry
+		procID    halfID
+		partial   bool
+		proofRows []HookResult
+		// unstable is a key read after D1 that differed from the one the answer is filed under (F1): a field changed
+		// while the rows loaded or the plane fired, so the answer was proven under no one key and nothing is kept.
+		unstable bool
+		// proofFailed is a proof that did not hold in this run: the machine half is then neither rewritten nor removed
+		// by the full probe that follows (F3), since the asker's own place explains the failure.
+		proofFailed bool
+		// proofNote is why a machine answer read was not used because the asker's load proof did not hold.
+		proofNote string
 	)
+	// readHalves reads both halves for key, the process half only when it completes the machine half read.
+	readHalves := func() {
+		mach, proc = nil, nil
+		if m, id, ok := cache.loadMachine(mkey); ok {
+			mach, machID = &m, id
+			if m.KernelFuncs != nil && s.seed != nil {
+				s.seed(m.KernelFuncs)
+			}
+			if p, pid, ok := cache.loadProcess(key, m.Nonce); ok {
+				proc, procID = &p, pid
+			}
+		}
+	}
 	// releaseFlight ends this run's hold on its key's flight, if any: once its answer is kept or dropped (D8), or
 	// once it knows waiting gained it nothing.
 	releaseFlight := func() {
@@ -323,16 +363,195 @@ func (s scope) run(ctx context.Context) probeState {
 		r.Detail += planeSummary(plane, st.lsm.BPFActive)
 		add(r)
 	}
+	// answerPlane is the plane's answer where the cache holds none: a pinned build's, else a probe. A test
+	// build times it as "probe.plane" inside "probe.programs", beside D7's "probe.d7" (cold attribution).
+	answerPlane := func() (*PlaneState, []HookResult) {
+		defer startphase.Begin(nil, "probe.plane")()
+		if s.adopt != nil && st.root {
+			if plane, ok := s.adopt(s.planePin); ok {
+				return plane, nil
+			}
+		}
+		return s.checks.plane(st.root, s.uid, st.release, s.planePin, cache != nil)
+	}
+	// stable reads the key again and says whether it is the one read at D1; a key that cannot be read is not.
+	stable := func() bool {
+		if cache == nil {
+			return false
+		}
+		cur, ok := cache.key(st.release, s.uid)
+		return ok && reflect.DeepEqual(cur, key)
+	}
+	// programsSplit is D7 and the plane for a process that shares the machine half (machinecache.go). It reads both
+	// halves; a machine half that answers this run's bpf.plane and a process half that completes it are the whole
+	// answer. A machine half alone leaves this asker's own place to probe (the cgroup rows in this uid's subtree and
+	// the load proof, beside D8, which the next step probes). No machine half, or a proof that did not hold, is the
+	// full probe of a process that shares nothing: D7's every tier-2 row and the plane.
+	programsSplit := func() {
+		var preemptNow PlaneEnv
+		// machUsable is a machine half that answers this run's pin under the preemption reading now (the same
+		// reads as an entry's, ADR 0024 (16)); a half whose plane probe faulted is usable and its plane answered afresh.
+		machUsable := func() bool {
+			return mach != nil && (mach.Plane == nil ||
+				(mach.Plane.answers(s.planePin) && planePreemptCurrent(mach.Plane, st.release, &preemptNow)))
+		}
+		complete := func() bool { return machUsable() && mach.Plane != nil && proc != nil }
+		if !complete() {
+			// Coordinate only the expensive population: the machine half's full probe by the machine key, the process
+			// half's by the asker's. Then read both again: holding a lock is never evidence of a capability.
+			fkey := key
+			if !machUsable() {
+				fkey = mkey
+			}
+			var err error
+			flight, err = cache.acquireFlight(ctx, fkey, runProbeFlightWait)
+			if err != nil {
+				if !errors.Is(err, errCacheDir) {
+					coordinationNote = err.Error()
+				}
+				if ctx.Err() != nil {
+					return
+				}
+			}
+			if current, ok := cache.key(st.release, s.uid); !ok || !reflect.DeepEqual(current, key) {
+				releaseFlight()
+				mach, proc, cache, keyOK, split = nil, nil, nil, false, false
+			} else if flight != nil {
+				readHalves()
+				if flight.waited && !complete() {
+					releaseFlight()
+				}
+			}
+		}
+		// usePlane answers the plane from the machine half read, or afresh where its probe faulted, and completes
+		// the half then (the same nonce, so the process halves built on it stay in use).
+		usePlane := func(programs Result, merged []HookResult) {
+			if mach.Plane == nil {
+				plane, planeRows := answerPlane()
+				if plane != nil && !plane.Skipped && !plane.faulted() && cache != nil && stable() {
+					if h, _ := cache.writeMachine(key, newMachineWriter("run", s.uid), merged, plane, planeRows,
+						kernelAnswers{btf: mach.BTF, funcs: mach.KernelFuncs}, mach.Nonce); h != nil && st.cached != nil {
+						st.cached.machine = h
+					}
+				}
+				withPlane(programs, merged, plane, planeRows)
+				return
+			}
+			plane := *mach.Plane
+			plane.Env.Preempt, plane.Env.PreemptSource = preemptNow.Preempt, preemptNow.PreemptSource
+			plane.Env.PreemptWaived = preemptNow.PreemptWaived
+			plane.Pin, plane.Source = s.planePin, planeSourceRunCache
+			selectPlane(&plane)
+			withPlane(programs, merged, &plane, mach.PlaneRows)
+		}
+		if cache != nil && machUsable() && proc != nil {
+			if merged, ok := mergeRows(mach.Hooks, proc.Hooks); ok {
+				programs := programsVerdict(merged)
+				if vouches(programs, merged, proc.Fanotify, proc.FanotifyState) {
+					hit = &runCacheEntry{Key: key, Programs: programs, Hooks: merged, Plane: mach.Plane,
+						PlaneRows: mach.PlaneRows, Fanotify: proc.Fanotify, FanotifyState: proc.FanotifyState,
+						BTF: mach.BTF, KernelFuncs: mach.KernelFuncs}
+					m, p := machID, procID
+					st.cached = &cachedAnswer{cache: cache, key: key, machine: &m, process: &p}
+					usePlane(programs, merged)
+					return
+				}
+			}
+		}
+		if cache != nil && machUsable() {
+			endProcess := startphase.Begin(nil, "probe.process")
+			_, rows := s.checks.programs(st.root, s.uid, st.kernel, cgroupHooks(), nil)
+			var proof []HookResult
+			if s.checks.loadProof != nil {
+				proof = s.checks.loadProof(mach.Plane)
+			}
+			endProcess()
+			proved, why := proofHolds(proof)
+			if merged, ok := mergeRows(mach.Hooks, rows); ok && proved {
+				unstable = unstable || !stable()
+				partial, proofRows = true, proof
+				m := machID
+				st.cached = &cachedAnswer{cache: cache, key: key, machine: &m}
+				usePlane(programsVerdict(merged), merged)
+				return
+			} else if !proved {
+				// What cannot be established is no answer: the machine half is not used, and the run probes in full.
+				proofNote = "the machine's answer was not used: " + why
+				proofFailed = true
+			}
+		}
+		endD7 := startphase.Begin(nil, "probe.d7")
+		r, rows := s.checks.programs(st.root, s.uid, st.kernel, tierHooks(backend.TierCgroup), nil)
+		endD7()
+		unstable = unstable || !stable()
+		plane, planeRows := answerPlane()
+		unstable = unstable || !stable()
+		withPlane(r, rows, plane, planeRows)
+	}
+	// recordSplit keeps what this run probed after D8: the machine half when this run probed it in full, and always the
+	// process half, which completes the machine half this run read or wrote. An answer that does not vouch removes
+	// the half it would have replaced.
+	recordSplit := func(fan Result, fanState FanotifyState) {
+		var tier, planeRows []HookResult
+		for _, h := range st.hooks {
+			if h.Plane != "" {
+				planeRows = append(planeRows, h)
+			} else {
+				tier = append(tier, h)
+			}
+		}
+		if unstable || !stable() {
+			// The key changed while this run probed (F1): what it found was proven under no one key, so nothing is kept
+			// and the next run probes.
+			return
+		}
+		nonce := ""
+		switch {
+		case partial:
+			nonce = mach.Nonce
+		case proofFailed && mach != nil:
+			// The asker's proof failed and its full probe loaded the real programs: the machine half other askers read
+			// is neither rewritten (a new nonce would put every process half out of use) nor removed. Only this
+			// asker's own half is kept (F3). A machine row that failed for a reason that is not the place's is the
+			// machine's failure all the same, and removes the half.
+			if mr, _, ok := splitRows(tier); ok && !machineVouches(mr) && !placeExplains(mr) {
+				cache.dropMachine(mkey)
+				return
+			}
+			nonce = mach.Nonce
+		default:
+			var prev *runCacheEntry
+			if mach != nil {
+				prev = &runCacheEntry{KernelFuncs: mach.KernelFuncs}
+			}
+			_, nonce = cache.writeMachine(key, newMachineWriter("run", s.uid), tier, st.plane, planeRows,
+				s.kernelAnswers(st, prev), "")
+		}
+		if nonce == "" {
+			// No machine half was kept (it did not vouch, or could not be written): a process half would complete
+			// nothing, and one kept earlier is out of use with the half it completed.
+			return
+		}
+		if h := cache.writeProcess(key, nonce, tier, fan, fanState, proofRows); h != nil && partial && st.cached != nil {
+			st.cached.process = h
+		}
+	}
 	steps := []func(){
 		func() {
 			r, release, v, p := s.checks.kernel()
 			st.release, st.kernel, st.kernelProbe = release, v, p
 			add(r)
+			if s.publish != nil && s.reach == "" {
+				st.keyBefore, st.keyBeforeOK = s.publish.key(st.release, s.uid)
+			}
 			if cache == nil {
 				return
 			}
 			if key, keyOK = cache.key(st.release, s.uid); keyOK {
-				if e, id, ok := cache.loadIdentified(key); ok {
+				if split = cache.qualifies(key); split {
+					mkey = key.machine()
+					readHalves()
+				} else if e, id, ok := cache.loadIdentified(key); ok {
 					entry, entryID = &e, id
 					if e.KernelFuncs != nil && s.seed != nil {
 						s.seed(e.KernelFuncs)
@@ -348,6 +567,10 @@ func (s scope) run(ctx context.Context) probeState {
 			// D2 reads the kernel's BTF and this binary's objects alone, both of which the key pins.
 			if entry != nil && entry.BTF != nil {
 				add(*entry.BTF)
+				return
+			}
+			if mach != nil && mach.BTF != nil {
+				add(*mach.BTF)
 				return
 			}
 			add(s.checks.btf())
@@ -381,11 +604,17 @@ func (s scope) run(ctx context.Context) probeState {
 			switch {
 			case s.reach == "":
 				r, rows := s.checks.programs(st.root, s.uid, st.kernel, hooks, captureHooks)
+				s.noteDoctorKey(&st)
 				plane, planeRows := s.checks.plane(st.root, s.uid, st.release, s.planePin, cache != nil)
+				s.noteDoctorKey(&st)
 				withPlane(r, rows, plane, planeRows)
 				return
 			case !s.needs(backend.TierCgroup):
 				skip(CheckPrograms)
+				return
+			}
+			if split {
+				programsSplit()
 				return
 			}
 			// A concurrent cold run may publish after our D1 miss. Coordinate
@@ -426,17 +655,6 @@ func (s scope) run(ctx context.Context) probeState {
 						releaseFlight()
 					}
 				}
-			}
-			// answerPlane is the plane's answer where the cache holds none: a pinned build's, else a probe. A test
-			// build times it as "probe.plane" inside "probe.programs", beside D7's "probe.d7" (cold attribution).
-			answerPlane := func() (*PlaneState, []HookResult) {
-				defer startphase.Begin(nil, "probe.plane")()
-				if s.adopt != nil && st.root {
-					if plane, ok := s.adopt(s.planePin); ok {
-						return plane, nil
-					}
-				}
-				return s.checks.plane(st.root, s.uid, st.release, s.planePin, cache != nil)
 			}
 			if entry != nil && entry.Plane == nil {
 				// An entry whose plane probe faulted kept D7's tier-2 rows and D8's answer alone: the plane is the one
@@ -494,6 +712,10 @@ func (s scope) run(ctx context.Context) probeState {
 			r, state := s.checks.fanotify(st.root, st.kernel)
 			st.fanotify = state
 			add(r)
+			if cache != nil && keyOK && split {
+				recordSplit(r, state)
+				return
+			}
 			if cache != nil && keyOK {
 				var tier, planeRows []HookResult
 				for _, h := range st.hooks {
@@ -523,6 +745,9 @@ func (s scope) run(ctx context.Context) probeState {
 	if cache != nil {
 		st.cacheNote = cache.refused
 	}
+	if st.cacheNote == "" {
+		st.cacheNote = proofNote
+	}
 	if s.reach == "" && s.checks.unixDiag != nil {
 		ok := s.checks.unixDiag()
 		st.unixDiag = &ok
@@ -531,6 +756,19 @@ func (s scope) run(ctx context.Context) probeState {
 	// the cache's "unusable" one.
 	st.coordinationNote = coordinationNote
 	return st
+}
+
+// noteDoctorKey reads the publishing scope's key again, between doctor's probes, and marks the state unstable when it
+// differs from the one read at D1 or cannot be read: the rows loaded and the plane fired under one key, or under none
+// (publishMachine). It reads nothing from the cache.
+func (s scope) noteDoctorKey(st *probeState) {
+	if s.publish == nil {
+		return
+	}
+	k, ok := s.publish.key(st.release, s.uid)
+	if !ok || !st.keyBeforeOK || !reflect.DeepEqual(k, st.keyBefore) {
+		st.keyUnstable = true
+	}
 }
 
 // stepNames name run's steps for startphase: kernel, btf, cgroup, landlock, seccomp, lsm, programs (with the plane

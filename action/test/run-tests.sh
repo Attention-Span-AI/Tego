@@ -53,7 +53,7 @@ refuses() { # refuses NAME CMD...: CMD must fail
 }
 
 # 1. lint
-check "shellcheck scripts and tests (all severities)" "$SC" -x -s bash "$A"/scripts/*.sh "$A/test/run-tests.sh" "$A/test/make-sample.sh" "$A/test/fake-tego"
+check "shellcheck scripts and tests (all severities)" "$SC" -x -s bash "$A"/scripts/*.sh "$A/test/run-tests.sh" "$A/test/make-sample.sh" "$A/test/bundle-golden.sh" "$A/test/fake-tego"
 # actionlint reads a local action only inside a project, which it finds by a .git folder; an empty one is enough.
 mkdir -p "$WORK/lintrepo/.git" "$WORK/lintrepo/.github/workflows" "$WORK/lintrepo/action"
 cp "$A/action.yml" "$WORK/lintrepo/action/action.yml"
@@ -184,6 +184,17 @@ mkdir -p "$unv"
 cp "$A/testdata/"*.json "$A/testdata/"*.jsonl "$A/testdata/"*.yaml "$unv/"
 jq '.verified = false | .error = "chain broken"' "$A/testdata/verify.json" >"$unv/verify.json"
 refuses "a record that does not verify still fails collection (kept receipt exit 1)" pipeline unverified "$unv" 1
+# The bundle collect.sh leaves for the record kept in one file is the one it left before a split record could be collected
+# (testdata/bundle-golden.sha256 was made by that collect.sh). With a fake that binds each receipt to the record it is made
+# from (FAKE_BOUND), the bundle of the same record kept as three segment files is that same bundle, file for file: one
+# ordinary events.jsonl and a receipt of the joined file; and an export that is not the record (one byte more) fails
+# collection at the guard, which holds the exported file to the facts the run's own receipt binds.
+check "collect: the bundle of a record in one file is the golden" bash -c "diff -u '$A/testdata/bundle-golden.sha256' <('$A/test/bundle-golden.sh' '$A' '$WORK/golden-one')"
+check "collect: the bundle of a record in three segments is the bundle of the same record in one file" bash -c "diff -u <(FAKE_BOUND=1 '$A/test/bundle-golden.sh' '$A' '$WORK/bound-one') <(FAKE_BOUND=1 '$A/test/bundle-golden.sh' '$A' '$WORK/bound-split' split)"
+check "collect: the split record's bundle holds the joined record as one file" cmp "$A/testdata/events.jsonl" "$WORK/bound-split/dir/evidence/run/events.jsonl"
+refuses "collect: an export one byte longer than the record fails collection" env FAKE_BOUND=1 FAKE_RAW_EXTRA=1 "$A/test/bundle-golden.sh" "$A" "$WORK/bound-extra" split
+check "collect: ... and the guard is what says so" bash -c "grep -q 'is not the record the run.s receipt binds' '$WORK/bound-extra/collect.log'"
+refuses "collect: a record kept neither way fails collection" bash -c "rm -f '$WORK/bound-split/ledger/'*/events.0*.jsonl; FAKE_BOUND=1 DIR='$WORK/bound-split/dir' TEGO='$A/test/fake-tego' FAKE_TEGO_DATA='$A/testdata' FAKE_ANCHOR='$WORK/bound-split/anchor.txt' LEDGER_ROOT='$WORK/bound-split/ledger' AGENT_EXIT=0 GITHUB_OUTPUT='$WORK/bound-split/out2' '$A/scripts/collect.sh'"
 check "post: the job summary holds the receipt" cmp "$S/dir/evidence/receipt.md" "$S/summary.md"
 for want in '### Incomplete: Tego receipt' 'head `a48c6844922d6ea567be6d901561116d2b79255471b10ef3851464867443f6a8`' 'fs.deny_read[~/k2-secret.txt]' \
   '| Tier | `landlock` |' 'Wrote `k2-worker/result.json`' 'Reads: this tier records read activity' '`tokens`: `not recorded: model traffic capture was off for this run`' \
