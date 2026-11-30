@@ -112,8 +112,12 @@ for _e in "${ROOT_SPLITS[@]}"; do
 	IFS='|' read -r _name _pkg _n <<<"$_e"
 	for ((_j = 1; _j <= _n; _j++)); do ROOT_SHARDS+=("$_name-$_j|$_pkg|$_j/$_n"); done
 done
+# internal/cli's two suites are a shard of their own (2026-11-26, a hosted runner's round: rest took 26.3 minutes, 2.7 of them
+# building and 9.1 of them internal/cli's plain and tegobpf suites together, 2.6 and 6.5; without it rest is about 17, a
+# little under the cgroup parts and runtime-2, and cli is about 11 with its own build).
 ROOT_SHARDS+=(
 	"conformance|test/conformance|"
+	"cli|internal/cli|"
 	"rest|*|"
 )
 unset _e _name _pkg _n _j

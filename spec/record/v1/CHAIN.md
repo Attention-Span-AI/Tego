@@ -15,8 +15,70 @@ Each rule below that `README.md` did not state, and that was read from Go, is ma
 
 ## 1. Inputs
 
-A run directory and, optionally, an anchor file. The run directory holds `events.jsonl`; its lock file is `lock`.
-The anchor is the `chain.log` its writer appended the run's head to (`README.md`, `run_end`).
+A run directory and, optionally, an anchor file. The run directory holds `events.jsonl` (or, for a run a later release
+splits, its segment files: §1a); its lock file is `lock`. The anchor is the `chain.log` its writer appended the run's
+head to (`README.md`, `run_end`).
+
+## 1a. The segmented run directory
+
+*(added 2026-11-26)* This section defines a layout that a later release writes. No release writes it yet and no run in
+the field has it: every run directory still holds `events.jsonl`, and everything on this page about that file is
+unchanged by what follows. The pure chain check and the record library beneath the commands (the Go reader, verifier,
+state probe and follower) read the layout from this release on; the changelog says which commands do.
+
+A run whose record is split holds the files `events.000000.jsonl`, `events.000001.jsonl`, and so on, and **no
+`events.jsonl`**. A segment's name is `events.`, six ASCII digits and `.jsonl`; the indexes are consecutive from 000000.
+A name of any other shape (`events.1.jsonl`, `events.0000001.jsonl`) is not part of the record and is ignored, as any
+other file a run directory holds is. A reader that opens only `events.jsonl` finds none there: it never reads a prefix of
+the record as the whole of it.
+
+**The record is the segments' bytes joined in index order**, which are the bytes a writer that never split would have
+written. A segment boundary is a line boundary: there is no marker line, no new kind, field or reason code, and the
+first line of a segment carries `seq` one above, and `prev` the `id` of, the last line before it. The check of a
+segmented run directory is §2 to §8 over the joined bytes, with these naming rules; every byte offset a reader reports
+or accepts is an offset in the joined bytes, wherever the segments end.
+
+1. **A missing index** below the highest one present is `chain-broken`, at the line the hole falls at: the number of
+   lines the segments before it held. A hole counts even when only empty segments follow it, and a missing 000000 is
+   `chain-broken` at line 0.
+2. **A segment that has bytes and is followed by another that has, must end in `\n`.** Otherwise its last line and the
+   next segment's first would be one line: `line-malformed` at that fused line, naming the segment. A line past the
+   bound of §2 is found as it is framed, as `line-too-long`, before this rule is reached.
+3. **An empty segment contributes nothing**, wherever it is. A segment with bytes after the one that holds `run_end` is
+   a line (or bytes) after `run_end`: `after-run-end`, §6.
+4. `lines`, `head`, `torn_bytes` and `newer` are counted over the joined bytes.
+5. **Both layouts at once** are neither: `events.jsonl` beside any segment file is `ledger-replaced`, whatever the anchor
+   says. A segment that is not a regular file (a link, a FIFO, a directory) is read as an `events.jsonl` that is not one
+   is (§7): `ledger-replaced` when the anchor holds a line for the run, `cannot-check` `unreadable` otherwise.
+
+**Order of findings.** The layout findings of rule 5 (both layouts, a segment that is no regular file) are made from the
+directory before any byte is read, so they come before every finding of the bytes: with 000000 missing and 000003 a link,
+the finding is the link's, not `chain-broken` at line 0. Then, line by line, a line is held to these in this order: its
+framing (§2: a line past the bound is `line-too-long`), then the naming rules that fall on it (the hole before it, or the
+missing newline that fused it), then everything else §8 lists for a line (the digest, the chain, the run, the shape,
+`after-run-end`). A hole no line reaches, such as one only empty segments follow, is found once the lines are read.
+
+§7 is unchanged: `chain.log` gets one line for the run, its head the last complete line of the joined bytes (a last
+segment that holds only a torn tail contributes none). As with a single file, lines cut from the end of an ended run,
+whole segments among them, are `anchor-mismatch`, and cut from a run that has not ended they are not seen.
+
+**Reading while the run is written.** A reader that follows a run (`--follow`) checks the chain of the lines of the joined
+bytes as they appear, and finds a new segment by looking for the next name only, so it never lists the directory. It sees
+a hole in the listing it opened on, and ends there once the lines before it are delivered (`ledger: corrupt line`, naming
+the missing segment); a segment that goes missing after it opened, and a hole between a segment it knows and the next
+name it probes, are invisible to a probe for the next name, and the chain check ends the follow at the first line after
+one. It does not apply rule 2: a segment that lacks its newline while the next opens with it joins into the line the
+writer wrote, so such a record can be followed to its end; verification is what applies it. A segment that is not the
+file a reader first saw, or that changed after it was sealed, is found as a finding about the files (`ledger-replaced`),
+not about any line.
+
+**Reading without verifying.** A reader that hands out lines, as the commands that list, total or summarize a run do
+(`Lines`, `Entries`, `LinesFrom`, `Backward`, the state of the run), does not walk the chain, but it refuses a record whose
+names show that lines are not there or that the layout cannot be trusted: a missing segment (rule 1), a segment that lacks
+its newline while another follows (rule 2), both layouts side by side, or a segment that is no regular file. The refusal is
+`ledger: corrupt line` naming the segment and the command that reports the finding (`tego events <run> --verify`); no
+line of such a record is handed out as if it were the run. A broken chain is a different thing: it is about lines that are
+there, and a reader that does not walk the chain hands them out, as it does for one file.
 
 ## 2. Framing
 
@@ -146,12 +208,12 @@ It then links as any line does and counts in `newer`.
 | Verdict | Reason | When |
 |---|---|---|
 | `match` | `ok` | every check above held |
-| `mismatch` | `line-malformed` | §3, §4, §5 |
+| `mismatch` | `line-malformed` | §3, §4, §5, §1a |
 | | `id-mismatch` | §4 |
-| | `chain-broken` | §5 |
-| | `run-mismatch`, `run-shape`, `after-run-end` | §6 |
+| | `chain-broken` | §5, §1a |
+| | `run-mismatch`, `run-shape`, `after-run-end` | §6, §1a |
 | | `line-too-long` | §2 |
-| | `run-id-invalid`, `anchor-malformed`, `anchor-mismatch`, `anchor-missing`, `ledger-missing`, `ledger-replaced` | §7 |
+| | `run-id-invalid`, `anchor-malformed`, `anchor-mismatch`, `anchor-missing`, `ledger-missing`, `ledger-replaced` | §7, §1a |
 | `cannot-check` | `no-ledger`, `no-run-start`, `run-closing`, `unreadable`, `internal` | nothing is said about the record |
 
 The first finding in reading order is the one reported: framing and lines in order (for one line: framing, then

@@ -7,15 +7,25 @@ import (
 	"slices"
 )
 
-// validateDecisionLost checks an exec line's decision_lost (ExecPayload.DecisionLost), raw. It is added at revision 41
-// (MinorEveryLaunch), so a ledger below it is refused [below-minor]. The field says the line is the exec's own result and
+// validateDecisionLost checks an exec line's decision_lost (ExecPayload.DecisionLost) or decision_unread
+// (ExecPayload.DecisionUnread), raw, against the closed set of its own gaps. decision_lost is added at revision 41
+// (MinorEveryLaunch, where it names the run's losses) and decision_unread at 42 (MinorAttemptMarks, where decision_lost names
+// the attempt's), so a ledger below its revision is refused [below-minor]. The field says the line is the exec's own result and
 // nothing more: the call failed with EACCES, its verdict is observed, and no decision record of it was read, so the line
 // is refused [decision-lost] when it is anything else (a refused or allowed line, another errno, a mechanism or a
-// plane_reason a decision gives, or an argv_facts but the gate's own copied_syscall), or when its list is empty, names a gap outside DecisionLostWhys, is not sorted or
-// repeats a gap.
-func (e *Event) validateDecisionLost(minor int, raw []byte) error {
-	const f = "exec.decision_lost"
-	if err := belowMinor(f, true, minor, MinorEveryLaunch); err != nil {
+// plane_reason a decision gives, or an argv_facts but the gate's own copied_syscall), or when its list is empty, names a gap
+// outside its set, is not sorted or repeats a gap.
+func (e *Event) validateDecisionLost(minor int, key string, raw []byte) error {
+	f := "exec." + key
+	set := DecisionLostWhys[:]
+	if key == "decision_unread" {
+		set = DecisionUnreadWhys[:]
+	}
+	need := MinorEveryLaunch
+	if key == "decision_unread" {
+		need = MinorAttemptMarks
+	}
+	if err := belowMinor(f, true, minor, need); err != nil {
 		return err
 	}
 	var whys []string
@@ -26,7 +36,7 @@ func (e *Event) validateDecisionLost(minor int, raw []byte) error {
 		return fieldErr("decision-lost", f, "an empty list")
 	}
 	for i, w := range whys {
-		if !slices.Contains(DecisionLostWhys[:], w) {
+		if !slices.Contains(set, w) {
 			return fieldErr("decision-lost", f, "%q is no gap that loses a decision record", w)
 		}
 		if i > 0 && whys[i-1] >= w {

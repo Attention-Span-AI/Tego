@@ -5,6 +5,7 @@ package ledgerview
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,9 @@ func TestRereadRefusesChangedLine(t *testing.T) {
 					snap.Each(Filter{Run: run, Ledger: ledger}, order, func(_ *Event, raw func() ([]byte, error)) bool {
 						calls++
 						b, err := raw()
-						if err == nil || !strings.Contains(err.Error(), tc.reason) || len(b) != 0 {
+						// The record is not the one the page was built from: the read refuses in the words that say so, before it
+						// decodes anything (a record that grew, or is the same, is decoded and refused for its own reason below).
+						if err == nil || !(strings.Contains(err.Error(), tc.reason) || errors.Is(err, ErrRecordChanged)) || len(b) != 0 {
 							t.Errorf("export order=%d ledger=%t published refused line: %s, %v", order, ledger, b, err)
 						}
 						return true
@@ -71,10 +74,10 @@ func TestRereadRefusesChangedLine(t *testing.T) {
 					}
 				}
 			}
-			if view, err := Explain(root, r, r.AllEvents()[0].Seq); err == nil || !strings.Contains(err.Error(), tc.reason) || view != nil {
+			if view, err := Explain(root, r, r.AllEvents()[0].Seq); err == nil || !(strings.Contains(err.Error(), tc.reason) || errors.Is(err, ErrRecordChanged)) || view != nil {
 				t.Errorf("explain: %+v, %v", view, err)
 			}
-			if view, err := Line(root, run, r.AllEvents()[0].Seq); err == nil || !strings.Contains(err.Error(), tc.reason) || view != nil {
+			if view, err := Line(root, run, r.AllEvents()[0].Seq); err == nil || !(strings.Contains(err.Error(), tc.reason) || errors.Is(err, ErrRecordChanged)) || view != nil {
 				t.Errorf("line: %+v, %v", view, err)
 			}
 		})
@@ -195,7 +198,7 @@ func TestEvictedRereadReportsRefusal(t *testing.T) {
 			if calls != 1 {
 				t.Errorf("root export silently dropped retained refusal: %d callbacks", calls)
 			}
-			if view, err := Explain(root, r, 0); err == nil || !strings.Contains(err.Error(), "owner_known") || view != nil {
+			if view, err := Explain(root, r, 0); err == nil || !(strings.Contains(err.Error(), "owner_known") || errors.Is(err, ErrRecordChanged)) || view != nil {
 				t.Errorf("root detail lost retained refusal: %+v, %v", view, err)
 			}
 		})
@@ -226,7 +229,7 @@ func TestExplainRefusesChangedPreviousLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, head.Run, "events.jsonl"), changed, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if view, err := Explain(root, snap.Find(head.Run), 1); err == nil || !strings.Contains(err.Error(), "owner_known") || view != nil {
+	if view, err := Explain(root, snap.Find(head.Run), 1); err == nil || !(strings.Contains(err.Error(), "owner_known") || errors.Is(err, ErrRecordChanged)) || view != nil {
 		t.Fatalf("previous line refusal: %+v, %v", view, err)
 	}
 }

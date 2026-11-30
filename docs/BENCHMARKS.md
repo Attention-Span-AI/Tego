@@ -439,7 +439,7 @@ yardstick models the machine, and the code under test is not the model.
   medians of five 100 ms `testing.Benchmark` runs of each side. Nothing divides, retries or widens a figure.
   `scripts/timing-budgets.sh` builds the tests and runs them this way, and fails when a budget test fails, is skipped,
   reports no PASS or never ran in budget mode. CI's bench-gate job runs it first, on its own runner with nothing else
-  running, before the gate's builds and rounds, for every push and pull request (a new branch included), with
+  running, before the gate's builds and rounds, for every run of ci (a pull request's, and a push to the default branch), with
   `--hosted` (below); its findings go to the job summary, and a missed budget fails the job after the gate has run. On
   a developer's machine `make budgets` runs it; it is only meaningful with the machine otherwise idle, and prints the
   load average it started at. Any value of the variable other than `1`, `hosted` or unset fails the test, so a

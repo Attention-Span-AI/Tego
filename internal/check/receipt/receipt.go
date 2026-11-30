@@ -244,6 +244,8 @@ type payload struct {
 	Mechanism    string   `json:"mechanism"`
 	// DecisionLost is an exec line's decision_lost (record revision 41): the gaps its decision record may be lost to.
 	DecisionLost []string `json:"decision_lost"`
+	// DecisionUnread is its decision_unread: the gaps whose samples it may have been, that the recorder could not decode.
+	DecisionUnread []string `json:"decision_unread"`
 }
 
 // The open flags that make an open a write (Linux values; the ledger records the raw flags).
@@ -282,6 +284,7 @@ type builder struct {
 	prices        measure.Prices
 	gapLines      int             // gap lines that may have lost actions: the record's counts are a floor
 	gapLost       int             // the events those lines say their producers dropped (the lines' counts, as gaps.Tally sums them)
+	tierBlind     int             // gap lines of the tier's declared blind spot (gaps.TierBlind): no loss, but not listed either
 	sharedGaps    gaps.Tally      // shared tracing uncertainty, with its own count semantics
 	ruleGaps      gaps.Tally      // skips of shared programs the run's rules rely on (gaps.RulesUncertain)
 	captureGaps   int             // gap what=capture lines: model traffic tego could not read
@@ -317,7 +320,7 @@ func Compute(ctx context.Context, r *ledger.Reader, opt Options) (*Receipt, erro
 	first := true
 	for e, err := range r.Iter() {
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(r.Dir(), ledger.EventsFile), err)
+			return nil, fmt.Errorf("%s: %w", RecordName(r), err)
 		}
 		if first && e.Kind != record.KindRunStart {
 			return nil, fmt.Errorf("%w: the first line is %s, not run_start", ErrNoRun, e.Kind)
@@ -336,17 +339,32 @@ func Compute(ctx context.Context, r *ledger.Reader, opt Options) (*Receipt, erro
 	}
 	b.finish(opt)
 	rc.finishBaseline()
-	if binder != nil && rc.Baseline != nil && opt.BindVersion != 0 && opt.BindVersion != BaselineBindingVersion {
+	segments := 0
+	if binder != nil {
+		var err error
+		if segments, err = segmentsOf(r); err != nil {
+			return nil, fmt.Errorf("receipt: the record's segments: %w", err)
+		}
+	}
+	switch {
+	case binder == nil:
+	case segments > 0 && opt.BindVersion != 0 && opt.BindVersion != SegmentedBindingVersion:
+		return nil, fmt.Errorf("receipt: a record split into segments requires binding %d", SegmentedBindingVersion)
+	case segments == 0 && opt.BindVersion == SegmentedBindingVersion:
+		return nil, fmt.Errorf("receipt: binding %d is for a record split into segments, and this record is one file", SegmentedBindingVersion)
+	case segments == 0 && rc.Baseline != nil && opt.BindVersion != 0 && opt.BindVersion != BaselineBindingVersion:
 		return nil, fmt.Errorf("receipt: baseline records require binding 3")
 	}
 	if binder != nil {
-		rc.Binding = bindingOf(binder.Bound(), *opt.Bind, rc.Tier)
+		rc.Binding = bindingOf(binder.Bound(), *opt.Bind, rc.Tier, segments)
 		if opt.BindVersion == 1 {
 			rc.Binding.V = 1
 			rc.Binding.Limits = limitsForBinding(rc.Tier, 1)
 		} else {
-			if rc.Baseline != nil && (opt.BindVersion == 0 || opt.BindVersion == BaselineBindingVersion) {
-				rc.Binding.V = BaselineBindingVersion
+			if rc.Baseline != nil && (opt.BindVersion == 0 || opt.BindVersion == BaselineBindingVersion || segments > 0) {
+				if segments == 0 {
+					rc.Binding.V = BaselineBindingVersion
+				}
 				rc.Binding.EffectiveHash = b.runStart.EffectiveHash
 				rc.Binding.BaselineSHA256 = b.runStart.Baseline.SHA256
 				rc.Binding.BaselineEvidenceSHA256 = b.runStart.Baseline.EvidenceSHA256
@@ -876,7 +894,8 @@ func (b *builder) finish(opt Options) {
 // gap sorts one gap line by what it means (gaps.Classify, tego status's reading too). Only a gap that may have lost
 // actions makes the record's counts a floor: a person's own pause, resume or live block (the timeline shows each)
 // loses nothing, a capture gap only makes the token counts a floor, a price gap only leaves the cost unestimated, and
-// a mode tego gave back to the owner of one of its own files is a note (restoredNote). A line whose payload does not
+// a mode tego gave back to the owner of one of its own files is a note (restoredNote), and the tier's declared blind spot
+// is a gap of its own (tierBlind) that no action of the run was lost to. A line whose payload does not
 // decode counts as a lost action, the conservative reading.
 func (b *builder) gap(e *record.Event) {
 	var g record.GapPayload
@@ -890,7 +909,7 @@ func (b *builder) gap(e *record.Event) {
 	if g.LiveBlock != nil && g.What == record.GapEnforce && g.Why == record.GapLiveRuleLifted {
 		b.liftNote(g.LiveBlock)
 	}
-	switch gaps.Classify(g.What, g.Why) {
+	switch gaps.ClassifyLine(g.What, g.Why, g.Binary, g.Count, b.runStart.Tier) {
 	case gaps.Uncertain:
 		b.sharedGaps.Add(e)
 	case gaps.RulesUncertain:
@@ -908,6 +927,8 @@ func (b *builder) gap(e *record.Event) {
 		b.dropped.add(&g)
 	case gaps.RoutesKept:
 		b.routesKept++
+	case gaps.TierBlind:
+		b.tierBlind++
 	case gaps.Missed:
 		b.gapLines++
 		if g.Binary == "" && g.Count > 0 {
@@ -1024,6 +1045,12 @@ func (b *builder) coverage() {
 	}
 	if cs := b.sharedGaps.Counts(); len(cs) > 0 {
 		add("record", CodeRecordUncertain, gaps.Words(cs, false))
+	}
+	if b.tierBlind > 0 {
+		// Last of the record's gaps: the tier's declared limit is the lesser news. It is the code, the level and the
+		// field every reader of a gap line already had; the class and the words tell a person it is no loss of this run.
+		g = append(g, CoverageGap{Field: "record", Code: CodeMissedActions, Level: receiptspec.LevelOf(CodeMissedActions),
+			Class: receiptspec.ClassDeclaredTierLimit, Why: gaps.TierBlindWordsFor(b.runStart.Tier == "observe")})
 	}
 	if !rc.Ended {
 		add("time_taken", CodeNoRunEnd, "the run has no run_end line yet")

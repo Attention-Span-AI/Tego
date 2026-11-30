@@ -297,7 +297,7 @@ func TestScanPauseLinesReportsLongLineDamage(t *testing.T) {
 	if err := os.WriteFile(path, append(long, data...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if sc := scanPauseLines(path); sc.err == nil || !strings.Contains(sc.err.Error(), "byte offset") || sc.why != record.GapRunPaused || sc.confirmed != 1 || !sc.paused {
+	if sc := scanPauseLines(filepath.Dir(path)); sc.err == nil || !strings.Contains(sc.err.Error(), "byte offset") || sc.why != record.GapRunPaused || sc.confirmed != 1 || !sc.paused {
 		t.Errorf("scanPauseLines = %q %d paused %v (%v), want %q 1 paused with positioned damage", sc.why, sc.confirmed, sc.paused, sc.err, record.GapRunPaused)
 	}
 }

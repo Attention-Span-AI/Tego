@@ -2,11 +2,24 @@
 
 ## Start-up and cold kernel checks (2026-11-17)
 
-At tiers `cgroup` and `bpflsm`, a cold start can take several seconds before the command's first instruction.
-Tego loads and attaches the actual programs its capability answer requires, exercises the decision plane, and
-releases the probe's objects before starting the run. The run then loads programs against its own configured maps.
-On some kernels, releasing a tracing link also waits for a kernel grace period. These checks already shipped in
-v0.1.3. Tier `landlock`, including an explicit root launch at that tier, runs no BPF probe.
+At tiers `cgroup` and `bpflsm`, the first root-tier run when nothing of Tego is loaded in the kernel checks the kernel
+and loads Tego's programs before the command starts, and plan for ten seconds or more. Tego loads and attaches the
+actual programs its capability answer requires, exercises the decision plane, and releases the probe's objects before
+starting the run. The run then loads programs against its own configured maps. On some kernels, releasing a tracing
+link also waits for a kernel grace period. These checks already shipped in v0.1.3. The answer about the kernel's hooks is
+shared by every root process of the same binary on the same boot that holds every capability in the initial user
+namespace, whatever its cgroup: a second terminal's scope or a service no longer pays the whole check again, only the part
+that is about its own place (its cgroup programs attached in its user's subtree, the file-access check, and one small load of
+each program type). The time that part takes has not been measured on a real kernel yet. On Linux 6.17 with `bpf` in the
+security-module list this took medians of 18 to 25 seconds (single launches 14 to 34 seconds) in a two-CPU test guest on
+a busy host (2026-11-27), of which about 13 seconds was kernel CPU for checking and loading the programs, and 13.7
+seconds in an idle two-CPU guest (2026-11-17). A measurement on a quiet host is still owed, so read these as what was
+seen, not as a promise. On Fedora's 7.0 kernel it took 8 to 9 seconds. A later run in the same boot skips the kernel
+check, because its answer is kept until the next boot. While another root-tier run is alive, or within `bpf.linger` (5
+minutes by default) of the last one ending, a run also skips the program loads and starts in about 0.1 seconds; after
+that it loads the programs again, about 6 seconds of the cold start in the 6.17 guest (read from the start phases of a
+cold launch, not measured as a separate launch). Tier `landlock`, including an explicit root launch at that tier, runs no
+BPF probe and loads nothing into the kernel: the ordinary-user tier starts at once (0.03 to 0.06 seconds).
 
 Initial five-sample cold medians, measured on 2026-11-17 in idle two-vCPU, 3-GiB KVM kernel guests
 using the repository initramfs and host userland:
@@ -18,9 +31,9 @@ using the repository initramfs and host userland:
 | Fedora 7.0.14 / bpflsm | 8.846 s | 0.098 s | 1.76–2.06 |
 
 Root landlock medians were 0.032 s and 0.030 s on those kernels; non-root landlock was 0.057 s and
-0.031 s. These are measurements for those guests, not a startup bound. Actual-program verification, the
-run's configured-map load and link removal still cost several seconds. A smaller stand-in or an omitted
-decision exercise would establish less. Sharing loaded programs needs equivalent map configuration,
+0.031 s. These are measurements for those guests, not a startup bound. In the 6.17 guest of 2026-11-27 about
+13 seconds of a cold start was the kernel verifying programs, and about 5.5 seconds was waiting for the kernel to
+remove the probe's links. A smaller stand-in or an omitted decision exercise would establish less. Sharing loaded programs needs equivalent map configuration,
 resource-failure behavior and ownership; no such handoff is established by this change.
 
 A run's probe of the decision plane stops after the mode the machine's `bpf.plane` takes: under `auto` or `lsm`, once
@@ -31,22 +44,89 @@ fmod_ret, which probes. On a kernel that closes tracing links one grace period a
 mode's removal waits from a cold start.
 
 After about one second of an enforcing start, stderr prints `[startup-wait]` if preparation is still pending.
-A fast start prints no wait note, and the timer ends before the command is released. The command keeps stdout.
+A fast start prints no wait note, and the timer ends before the command is released. The note says that the first
+root-tier run after a boot checks the kernel and loads programs, which can take ten seconds or more, so it can also
+appear at tier `landlock` when something else makes the start slow. The command keeps stdout.
 Caller and contract prerequisites, the status-file directory and the chain anchor are checked before the kernel
 probe; a request that those checks already refuse does not wait for a capability answer.
 
-Successful root-tier probe answers live in root-owned `/run/tego`. They have no time expiry, but apply only to the
-same boot, kernel, binary and BPF objects, relevant kernel settings, invoking user, capabilities, security labels,
-namespaces and launcher cgroup. Reboot, upgrade or binary replacement, another user or a different service/scope
-cgroup can make another start cold. Unreadable authority facts, an untrusted cache location or a seccomp-filtered
-caller prevent reuse. A launch failure can discard an answer that it reused; capture-unavailable and
-unmetered-budget refusals keep it. A fresh successful probe can leave its new answer after a later launch
-refusal. Early caller/contract refusals neither probe nor update these answers. `tego doctor` always probes afresh.
+Successful root-tier probe answers live in root-owned `/run/tego`, in two halves for a root process that holds every
+capability in the initial user namespaces. The machine half, one file per boot, is about the kernel's hooks: it applies to
+every such process whose boot, kernel, binary content, BPF objects, kernel settings that change what loads (the security-module
+list, lockdown, the JIT and ftrace settings, livepatches), capabilities and namespaces are the same, whatever its cgroup or
+user. The process half, one file per asking process, is about its own place: its invoking user, security labels and cgroup. A
+root `tego doctor` or `tego machine check` keeps the machine half after probing the kernel, so the first run of a boot can skip
+that check too. Any other root process (a reduced capability set, another namespace) keeps one entry of its own, as before.
+Answers have no time expiry. Reboot, upgrade or binary replacement, or a change of one of those kernel settings, makes the next
+start check the kernel again; a different user or a different cgroup checks its own place. Unreadable authority facts, an
+untrusted cache location or a seccomp-filtered caller prevent reuse. A launch failure discards both halves of an answer that
+it reused; capture-unavailable and unmetered-budget refusals keep it. A fresh successful probe can leave its new answer
+after a later launch refusal. Early caller/contract refusals neither probe nor update these answers. `tego doctor` always
+probes afresh, and prints one line saying whether the machine answer is kept, how old it is and which command kept it. This is
+tested by unit tests; the real-kernel tests and the cold-launch measurement from a second cgroup are still to run.
 
 The answer cache is separate from the default five-minute loaded-build linger. After that build is unloaded,
 a cached capability answer can still be followed by the run's own program loads. A cached answer never exempts
 preparation from checking its actual loads and attachments. Increasing cache scope or substituting a smaller
 stand-in program would change what the capability answer establishes.
+
+### `bpf.linger`: how long Tego's programs stay after the last root-tier run
+
+`bpf.linger` is how long the programs, maps and host-wide links that Tego loaded for a build stay in the kernel, and
+their pins under `/sys/fs/bpf/tego`, after the last root-tier run of that build ended. A run that starts while another
+root-tier run is alive, or inside this time, adopts them and pays no program load, which is what makes it start in about
+0.1 seconds instead of the load part of a cold start (about 6 seconds in the 6.17 guest above). The default is `5m`.
+Only the machine's file sets it: `/etc/tego/config.yaml`, owned by root, for example
+
+```yaml
+bpf:
+  linger: 15m
+```
+
+A user's own config that sets it is ignored with a warning. The value is a duration; `0` removes a build when the
+last launcher leaves, so every run loads the programs again and a run's exit waits for the kernel to remove them.
+The setting applies to runs that start after the file is saved. `tego doctor` lists each lingering build with how long
+it has been idle and when it will be removed, and `tego gc --builds` removes every idle build at once.
+
+The trade: a longer value saves the program loads for a run that comes later than the default allows, and it keeps
+Tego's programs attached host-wide while no run exists, so every exec and file open on the host passes through them.
+The idle overhead of that has not been measured. The default has not been changed for that reason; size the value to
+the gaps between your runs, and prefer a shorter one on a machine where nothing of Tego should sit in the kernel between
+runs. A larger value does not help the first run of a boot, which the kernel check and the loads cannot skip.
+
+### `bpf.load`: how a run that finds nothing loaded loads Tego's programs
+
+When a run finds none of its build's programs in the kernel (the first root-tier run of a boot, or one that starts after
+`bpf.linger` has run out), it loads them before the command starts, and the kernel checking each program is most of that
+wait. By default (`serial`) it loads them one after another, as every release has. With `bpf.load: parallel` it creates
+and pins the build's maps first, on one thread, and then loads the programs on up to four threads, never more than the
+CPUs the process may use, one object at a time. What is loaded, pinned and attached is meant to be the same in both modes:
+the same maps, each program over those maps, the same pins, and the links attached in the same order afterwards. If a
+program fails to load, the other loads that are already running finish, every program that did load is closed, nothing of
+it is pinned, and the error is the one of the first failing program in sorted order.
+
+Parallel loading is available as a setting and is not yet the default: its gain, its equality with the serial load and its
+memory use are still to be measured on the supported kernels, and measured figures follow. Only the machine's file sets
+it: `/etc/tego/config.yaml`, owned by root, for example
+
+```yaml
+bpf:
+  load: parallel
+```
+
+`serial` is the default; any other value than `serial` and `parallel` is an error. A user's own config that sets it is
+ignored with a warning, and the setting applies to runs that start after the file is saved. A launcher that adopts a build
+another launcher loaded loads nothing, so the setting does not change a warm start. With `parallel`, runs of one build that
+start together on a cold machine take turns: the first loads, up to four programs at a time, and the others wait (at most
+90 seconds, then they load as before) and adopt what it pinned, so the kernel never holds several launchers' checks at
+once. `tego doctor` says how each build in the kernel was loaded (`loaded in parallel on 4 threads`, or `loaded one
+program at a time`) when run as root, and a process that may use one CPU always loads one at a time.
+
+Two things about the kernel are assumed and not yet shown on every supported kernel. As far as the kernel's source is
+known, loading a program as root takes no global lock around checking it, so two loads can be checked at once; if a
+kernel serializes them, the parallel mode is no faster there. And each load in flight holds the kernel's working memory for
+checking a program of about 335 thousand instructions, which has not been measured; four of them at once hold up to four
+times what one does.
 
 ## Machine config
 Normative: `spec/config/v0/README.md` (layers, ceilings vs settings, trust rules; an untrusted or invalid layer stops
@@ -826,12 +906,12 @@ price it has ("The price table" below; `examples/prices.example.yaml` is one to 
 
 **Limits: set each one above the worst healthy night.** The watcher checks a monotonic clock once a second and the
 model traffic as it arrives, and ends the run with a `limit` event naming the ceiling and the value, `run_end
-reason=limit`, exit 124. From the limit line to the end of the run the forwarder admits no new model request: it answers
+reason=limit`, exit 124. From the moment the budget is crossed to the end of the run the forwarder admits no new model request: it answers
 one itself with `403`, `Tego refused this request: the run reached its limit (limits.repeats) ...`, records it as a refused
 `net` line under rule `limits.<which>` and the limit's reason (`limit-repeats`), and sends nothing to the model (ADR 0037,
-2026-11-25 note); a request held for an approval, a route or a credential when the limit is recorded is refused when it is
-released. What this does not stop: requests already in flight when the limit is recorded finish and are recorded, and so can
-a few exchanges the record had not yet counted (0 to 4 responses after the limit line in the tests on a quiet host; the record trails an agent that does not pause, and one run on a loaded host saw 30); a
+2026-11-25 note and its 2026-11-26 note); a request held for an approval, a route or a credential when the limit is crossed is refused when it is
+released. No request is admitted once the limit line is recorded. In the record, a request admitted just before can be written after the limit line (its `mono_ns`, the time it arrived, is earlier), and a refusal can be written just before the limit line. If the limit line itself cannot be written, the door stays closed and the run is still ended: the record then holds the refusals, `run_end` with reason `limit`, exit 124, and no limit line. What this does not stop: requests already in flight when the limit is crossed finish and are recorded, and so can
+the answers the agent gets in the time the record trails it. A budget is counted from the record, so an agent that calls without pausing keeps being answered until the record has counted the answer that crosses the limit, and nothing is admitted once the limit line is recorded. Measured with a test model that answers instantly: 0 to 4 responses after the limit line on a quiet host, 30 in one run and 118 of 200 calls in another on loaded hosts (the whole loop took about half a second). With a real model, which takes seconds per answer, that is zero or one call. Nothing but the record pipeline's speed bounds that time: its queues are bounded in events, not in time; a
 `net.proxy` tunnel (CONNECT or WebSocket) that is already open keeps carrying traffic until the run ends, and such a tunnel is
 refused only under `tokens`, `cost_usd` and `repeats` budgets, so a run with only `wall` or `stall_after` can have one open; a
 model reached other than through the forwarder (a contract that pins `capture: uprobe`, a host the contract lets the agent
@@ -842,7 +922,7 @@ needs a delegated cgroup; a missing controller refuses the run, naming it).
 |---|---|---|
 | `wall` | the whole run is killed, 124. A hard cap on elapsed time: the agent working or you typing does not move it; for an interactive session set `stall_after` and leave `wall` off or large | `wall: 12s` ended the run at 12.000 s |
 | `stall_after` | no event for that long: killed, 124. A held ask, a streaming model response, a request Tego itself is holding on its way to the model (its own approval, route, credential, connect and TLS work: Tego's time, not the agent's silence; the clock restarts when the connection is ready, and a model that then goes silent still stalls the run) and, when the agent's stdin is your terminal, your typing count as activity (seen up to 8 s late: the kernel stamps a terminal's read time once per 8 s, so keep `stall_after` at a minute or more; tego reads no key) | a hung agent was ended 5.49 s after its last event with `stall_after: 5s` |
-| `repeats` | the same tool call from the model that many times in a row: killed, 124; new model requests are refused from the limit line on | `repeats: 6` ended a runaway loop at its sixth call; a healthy loop's longest streak was 1 |
+| `repeats` | the same tool call from the model that many times in a row: killed, 124; new model requests are refused from the moment the limit is crossed, so none is admitted once the limit line is recorded | `repeats: 6` ended a runaway loop at its sixth call; a healthy loop's longest streak was 1 |
 | `tokens` | input plus output tokens of the calls so far, cache tokens excluded: killed, 124. Counted only for the model API styles Tego reads usage from (below); an answer of another style ends the run, 125, saying why | `tokens: 300` ended at 317, the call that crossed it; the value equals the sum of the ledger's own usage |
 | `cost_usd` | the same, priced: killed, 124 (the same styles) | `cost_usd: 0.002` ended at $0.002127, equal to the ledger's tokens priced by the table |
 | `window` | not a limit of its own: with it, `tokens` and `cost_usd` are totals over the last `window` across every run of the agent, restarts included, and the run that crosses them is killed, 124 (below) | a restart after a run that spent 600 of 1000 tokens was ended at the 1000th of the two, `limit tokens 1100 over 1000` (unit proof on real ledgers; no kernel run) |
@@ -1109,7 +1189,7 @@ Exit 1 means mismatch, 2 bad usage and 125 that a required check could not run. 
 now gives `cannot-check` and exit 125 in generic `--check` too, rather than mismatch and exit 1, unless a separate
 check failed. Older binding-1 receipts still
 check with their original shape and have no receipt checksum; their totals are compared only by `facts`. The
-output's `binding_v` says which version was checked. An unknown binding version returns `cannot-check`, exit 125, never a match. A receipt with no binding cannot be checked this way.
+output's `binding_v` says which version was checked. An unknown binding version returns `cannot-check`, exit 125, never a match. A receipt with no binding cannot be checked this way. A receipt of a run whose record is split into segment files (`events.000000.jsonl` and on, a layout a later release writes) is binding 4, which binds the segments joined in order (`chain.bytes` and `chain.sha256` are what `cat events.*.jsonl | sha256sum` prints) and `chain.segments`, how many; a tego from before binding 4 gives it that same `cannot-check`. A run kept in one file is bound as it always was.
 
 **Requiring a completed run.** Keep the launcher's `run-status.json` too. Request it at launch with
 `tego run agent.yaml --status-file /absolute/protected/run-status.json`; choose a fresh directory outside the agent's
@@ -1278,7 +1358,7 @@ own code and `wait(2)` the group's: that window, a few hundred nanoseconds, is t
 
 A boundary. `tego adopt --pid <pid> --boundary agent.yaml` holds the agent to the contract's file rules and exec allow-list
 through the kernel decision plane (fs.write and the refusal of every other write, deny_read with the built-in list,
-exec.allow's programs), from the attach on. The contract compiles against the agent's owner's home from the passwd
+exec.allow's programs), from the attach on. One exec escapes the exec.allow check: a process that is in the middle of an exec at the instant it is moved into the run is not held to exec.allow for that one exec, because the kernel checks a program before it loads it and that check ran before the move (Tego does not stop a process while it moves it, and the run records it: a `gap` line `adoption-exec-in-flight` carries the program the process runs after the move, and the process's `exec` line names that program too); the next exec, and every file rule, hold from the move. The contract compiles against the agent's owner's home from the passwd
 database, so `~` and the built-in lists (`~/.ssh`, `~/.aws`, shell startup files) are that user's, whoever runs tego:
 the guard compiles one table per `--uid` when it starts, and a boundary for a uid with no home there is refused. What
 only tier 1's seccomp filter refuses is not held on an adopted process, whatever the contract says: System V IPC (even
@@ -1649,6 +1729,14 @@ to pass, see the lsm mode line`, whose detail and fix say why); editing `lsm=` f
   Amazon Linux 2023; then reboot. An Ubuntu cloud image sets that variable again in
   `/etc/default/grub.d/50-cloudimg-settings.cfg`, so there the line goes in a later file in that folder. `tego run --tier bpflsm` without LSM mode is refused with that line, never run at
   another tier.
+- **`kernel.ftrace_enabled`.** The root tiers' programs on `security_*` functions (the file-record hooks of tier cgroup,
+  the decision plane's LSM and `fmod_ret` modes) are attached through the kernel's tracing trampolines, which need
+  `kernel.ftrace_enabled=1`, the usual default. With it at 0, set by an administrator, Tego's kernel check does not
+  attempt those attaches: `tego doctor` says `kernel.ftrace_enabled is 0 on this machine: the kernel cannot attach these
+  programs; an administrator set it; Tego does not change it`, names the fix (set it to 1 if that is acceptable, or use
+  tier landlock, which needs none of this), the plane's two modes are unavailable, and tier cgroup is not offered. A run
+  then falls back or is refused as it is for any unavailable tier. Raw-tracepoint, syscall-tracepoint and cgroup
+  programs do not need it.
 - **`fmod_ret` and its residual.** Without `bpf` in `lsm=`, tier 2 runs the plane as `fmod_ret` hooks on the `security_*`
   functions. A refusal there skips the other LSMs' hooks for that access, so AppArmor's own check and its audit record
   of that access do not happen. A kernel built with Clang LTO, which can inline a `security_` function at a call site,
@@ -2370,11 +2458,29 @@ nothing until the limit, and refuses again from then on. Every run has them, Loc
 - A run started by a tego without time limits (`run_start` `record_minor` below 25) refuses a limit: exit 1,
   `[launcher-too-old]`, with nothing written. Place the block without one, or restart the run.
 - A limit stops new access only: what was already read or copied, open files and live connections stay.
-- At tiers cgroup and bpflsm, a path, read or write block is held in the kernel in rows, and a row has one start instant.
-  So with a read block in force and a write block lifted for a while on the same file, the kernel keeps refusing writes
-  through the window. In a time namespace where the launcher cannot map the boot clock, an unblock for a while has no
-  effect at these tiers while the record and the dashboard say the block is lifted. Both cases refuse more than the
-  views say, never less. A plain unblock and tier landlock are not affected.
+- At tiers cgroup and bpflsm, a path, read or write block is held in the kernel in rows, and the kernel's row of a file
+  has one start instant for reading, writing and moving it. Where another block shares the file the kernel refuses what
+  an unblock for a while lifts from the earliest instant of the row: from now when the other block is in force (a read
+  block in force with a write block lifted for a while on the same file keeps refusing writes through the window), and
+  from the other block's instant when it comes back first (a read block lifted until 12:05 and a write block lifted
+  until 12:10 let writes pass until 12:05 and refuse them from 12:05). A class can also be refused whole for the run
+  (a block whose walk gave up, a full block map, all the block ids given out), which holds every lifted block's class.
+  The run's launcher says each hold in one `live-unblock-held` gap line (the block's value, what the kernel keeps
+  refusing, on how many of its objects or on every file of the run, from when when that is later than now, until when,
+  and why), after the unblock's `live-block-removed` line, and writes one `live-unblock-held-ended` line when a hold stops
+  before its limit does (the sharing block was removed); a launcher that starts again reads the record to know what was
+  said. `tego block --list` prints the hold under the block (`held: ...`; `--json` carries `held`). A refusal in the
+  window names the block that is in force, not the one that was lifted. The kernel compares with its own boot clock,
+  which a time namespace's boottime offset shifts from the launcher's: a launcher that reads that offset for certain
+  gives the kernel the instant on the kernel's clock and makes the `live-plane-clock` mark in the run's folder. One that
+  cannot (the offsets file unreadable or malformed, or `/proc/self` not resolving) leaves the block in force, and
+  `tego unblock --for` or `--until` of a path, read or write block, like the dashboard's, is refused there in words
+  (`[plane-clock]`, exit 1, nothing written): unblock it without a time limit. The check is made only for runs started
+  by this build (the run's folder holds `live-plane-held`); a run started by an earlier build (v0.1.3 and the release
+  candidates) keeps the earlier behaviour until it is started again. All of these refuse more than the views say,
+  never less. A plain unblock, a block with a time limit of its own, and tier landlock are not affected. An older tego
+  reading a record with these lines counts them among the gaps of the run's record; this build counts them as live
+  changes.
 
 ### Adjustable runs: lift, grant, restore (ADR 0125)
 

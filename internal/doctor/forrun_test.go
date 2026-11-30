@@ -21,8 +21,10 @@ type calls struct {
 	n                map[CheckID]int
 	tierRows, capRow int
 	plane            int
-	keep             []bool // keep flag of each plane probe call (the known-answers cache on)
-	funcs            int    // kernelFuncs calls: the BTF parse a fresh answer keeps
+	keep             []bool     // keep flag of each plane probe call (the known-answers cache on)
+	funcs            int        // kernelFuncs calls: the BTF parse a fresh answer keeps
+	progCalls        [][]string // the tier rows each D7 call was handed, by name (splitChecks)
+	proof            int        // load proofs taken (splitChecks)
 }
 
 // passingChecks describes a root machine on which every check passes, and counts the calls into calls.

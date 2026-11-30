@@ -71,6 +71,7 @@ func (m *Machine) Effective() []Value {
 	settingRow("bpf.linger", FormatDuration(m.BPF.Linger.Value), m.BPF.Linger.Source)
 	settingRow("bpf.ring_budget", m.BPF.RingBudget.Value.String(), m.BPF.RingBudget.Source)
 	settingRow("bpf.plane", m.BPF.Plane.Value, m.BPF.Plane.Source)
+	settingRow("bpf.load", m.BPF.Load.Value, m.BPF.Load.Source)
 	settingRow("tomoyo.facts_dir", m.TOMOYO.FactsDir.Value, m.TOMOYO.FactsDir.Source)
 	settingRow("lsm.list_file", m.LSM.ListFile.Value, m.LSM.ListFile.Source)
 	settingRow("resolver", m.Resolver.Value.String(), m.Resolver.Source)

@@ -110,7 +110,7 @@ func TestPlaneBlocksKeyWhatThePathNames(t *testing.T) {
 	}
 	w := &fakeBlockWriter{}
 	rules := &liveRules{}
-	p := newPlaneBlocks(w, rules, nil, true, nil)
+	p := newPlaneBlocks(w, rules, nil, 0, true, nil)
 	now := liveblock.Clock{Wall: time.Now(), Boot: time.Hour}
 	entries := []liveblock.Entry{
 		{Kind: liveblock.KindWrite, Value: blk},
@@ -206,7 +206,7 @@ func TestPlaneBlocksOverflowRefusesTheClassWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &fakeBlockWriter{full: true}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	now := liveblock.Clock{Wall: time.Now(), Boot: time.Hour}
 	e := liveblock.Entry{Kind: liveblock.KindWrite, Value: filepath.Join(root, "d")}
 	p.sync([]liveblock.Entry{e}, nil, nil, nil, now)
@@ -222,7 +222,7 @@ func TestPlaneBlocksOverflowRefusesTheClassWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	w2 := &fakeBlockWriter{}
-	p2 := newPlaneBlocks(w2, &liveRules{}, nil, true, nil)
+	p2 := newPlaneBlocks(w2, &liveRules{}, nil, 0, true, nil)
 	loop := liveblock.Entry{Kind: liveblock.KindRead, Value: filepath.Join(root, "loop1", "x")}
 	p2.sync([]liveblock.Entry{loop}, nil, nil, nil, now)
 	if st := w2.states[0]; st.Over&bpf.PlaneBlockRead == 0 || st.OverRead != p2.ids[loop.Key()] {
@@ -230,7 +230,7 @@ func TestPlaneBlocksOverflowRefusesTheClassWhole(t *testing.T) {
 	}
 	var ended error
 	w3 := &fakeBlockWriter{stateErr: errors.New("map write failed")}
-	p3 := newPlaneBlocks(w3, &liveRules{}, nil, true, func(err error) { ended = err })
+	p3 := newPlaneBlocks(w3, &liveRules{}, nil, 0, true, func(err error) { ended = err })
 	p3.sync([]liveblock.Entry{e}, nil, nil, nil, now)
 	if ended == nil || w3.rows != nil {
 		t.Errorf("a state that cannot be written: ended %v, rows %v; want the run ended and no row written", ended, w3.rows)
@@ -257,8 +257,54 @@ func TestPlaneBlocksDormantBlockWaitsForItsPin(t *testing.T) {
 		{"another boot clock", false, now, 0},
 	} {
 		w := &fakeBlockWriter{}
-		p := newPlaneBlocks(w, &liveRules{}, nil, tc.bootOK, nil)
+		p := newPlaneBlocks(w, &liveRules{}, nil, 0, tc.bootOK, nil)
 		p.sync([]liveblock.Entry{e}, nil, nil, pins, tc.now)
+		if r := w.rows[statKey(t, root)]; r.From != tc.want || r.Write == 0 {
+			t.Errorf("%s: the target row %+v, want from %d", tc.name, r, tc.want)
+		}
+	}
+}
+
+// TestPlaneBlocksDormantPinShiftedByTheOffset: a dormant block's row holds the pin in the KERNEL's boot clock, which is
+// the pin less the launcher's offset (the namespace's CLOCK_BOOTTIME is the kernel's plus the offset: time_namespaces(7),
+// enforce.BootOffset). The expected values are literals, worked out by hand, never the code's own formula. The launcher
+// reads 2 h of boot time (7,200,000,000,000 ns) and the block's pin is 10 minutes after it (7,800,000,000,000 ns):
+//
+//	offset 0:      the kernel's clock is the launcher's: 7,800,000,000,000
+//	offset +1 h:   the launcher's clock is 1 h ahead, so the kernel reads 1 h less at the pin: 4,200,000,000,000
+//	offset -1 h:   the launcher's clock is 1 h behind, so the kernel reads 1 h more: 11,400,000,000,000
+//	offset +1.5 s: 7,798,500,000,000
+//
+// A flipped sign gives 11,400,000,000,000 for +1 h (two hours late: the block lifted for 2 h 10 min, not 10) and
+// 4,200,000,000,000 for -1 h (two hours early): both differ from the literals, so this fails with the sign flipped.
+// Where the offset is not known, or no positive boot instant results, or the pin is not ahead of the launcher's clock or
+// is more than a time limit can reach ahead, the rows are in force (0).
+func TestPlaneBlocksDormantPinShiftedByTheOffset(t *testing.T) {
+	root := t.TempDir()
+	now := liveblock.Clock{Wall: time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC), Boot: 7_200_000_000_000}
+	from := now.Wall.Add(10 * time.Minute)
+	e := liveblock.Entry{Kind: liveblock.KindWrite, Value: root, From: from}
+	key := liveblock.DeadlineKey(e.Key(), from)
+	for _, tc := range []struct {
+		name   string
+		shift  time.Duration
+		mapped bool
+		pin    time.Duration
+		want   uint64
+	}{
+		{"offset zero", 0, true, 7_800_000_000_000, 7_800_000_000_000},
+		{"offset +1 h", 3_600_000_000_000, true, 7_800_000_000_000, 4_200_000_000_000},
+		{"offset -1 h", -3_600_000_000_000, true, 7_800_000_000_000, 11_400_000_000_000},
+		{"offset +1.5 s", 1_500_000_000, true, 7_800_000_000_000, 7_798_500_000_000},
+		{"offset not known", 3_600_000_000_000, false, 7_800_000_000_000, 0},
+		{"offset not known, zero", 0, false, 7_800_000_000_000, 0},
+		{"no positive boot instant", 7_800_000_000_000, true, 7_800_000_000_000, 0},
+		{"a pin that is not ahead", 3_600_000_000_000, true, 7_200_000_000_000, 0},
+		{"a pin far past any limit", 3_600_000_000_000, true, 7_200_000_000_000 + 402*24*3600*1_000_000_000, 0},
+	} {
+		w := &fakeBlockWriter{}
+		p := newPlaneBlocks(w, &liveRules{}, nil, tc.shift, tc.mapped, nil)
+		p.sync([]liveblock.Entry{e}, nil, nil, map[string]time.Duration{key: tc.pin}, now)
 		if r := w.rows[statKey(t, root)]; r.From != tc.want || r.Write == 0 {
 			t.Errorf("%s: the target row %+v, want from %d", tc.name, r, tc.want)
 		}
@@ -283,7 +329,7 @@ func TestPlaneBlocksUnblockForAWhileLoosensKeyedRows(t *testing.T) {
 	dormant.From = from
 	pins := map[string]time.Duration{liveblock.DeadlineKey(dormant.Key(), from): pin}
 	w := &fakeBlockWriter{}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	p.sync([]liveblock.Entry{inForce}, nil, nil, nil, now)
 	if r := w.rows[statKey(t, f)]; r.From != 0 || r.Write == 0 {
 		t.Fatalf("the block in force: target row %+v, want a write id and from 0", r)
@@ -304,7 +350,7 @@ func TestPlaneBlocksUnblockForAWhileLoosensKeyedRows(t *testing.T) {
 	// Another block in force on the same file: the file's row stays in force while the first is dormant.
 	other := liveblock.Entry{Kind: liveblock.KindRead, Value: f}
 	w2 := &fakeBlockWriter{}
-	p2 := newPlaneBlocks(w2, &liveRules{}, nil, true, nil)
+	p2 := newPlaneBlocks(w2, &liveRules{}, nil, 0, true, nil)
 	p2.sync([]liveblock.Entry{inForce, other}, nil, nil, nil, now)
 	p2.sync([]liveblock.Entry{dormant, other}, nil, nil, pins, now)
 	if r := w2.rows[statKey(t, f)]; r.From != 0 {
@@ -326,7 +372,7 @@ func TestPlaneBlocksRunOutOfIDsRefuseTheClassWhole(t *testing.T) {
 	now := liveblock.Clock{Wall: time.Now(), Boot: time.Hour}
 	w := &fakeBlockWriter{}
 	rules := &liveRules{}
-	p := newPlaneBlocks(w, rules, nil, true, nil)
+	p := newPlaneBlocks(w, rules, nil, 0, true, nil)
 	p.next = bpf.PlaneBlockIDMax - 2 // two ids left
 	a := liveblock.Entry{Kind: liveblock.KindWrite, Value: filepath.Join(root, "a")}
 	b := liveblock.Entry{Kind: liveblock.KindRead, Value: filepath.Join(root, "b")}
@@ -399,7 +445,7 @@ func TestPlaneBlocksLiftOneOfTwoBlocksOnAKey(t *testing.T) {
 	lifted, pins, pin := x.lift(file, 10*time.Minute)
 	for _, order := range []string{"folder first", "file first"} {
 		w := &fakeBlockWriter{}
-		p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+		p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 		inForce := []liveblock.Entry{folder, file}
 		during := []liveblock.Entry{folder, lifted}
 		if order == "file first" {
@@ -431,17 +477,21 @@ func TestPlaneBlocksLiftOneOfTwoBlocksOnAKey(t *testing.T) {
 }
 
 // TestPlaneBlocksLiftedWriteBesideReadInForce: a read block in force and a write block lifted for a while on one file
-// share the file's row, which keeps from 0 and carries the read id. Known limit, stated: the row has one from for read,
-// write and guard together and merge keeps the write id the lifted block gave, so the kernel keeps refusing writes
-// there during the window; it never refuses less than the block in force asks.
+// share the file's row. The kernel's row has one instant for all its classes, so it keeps from 0 and refuses writes
+// through the window (never fewer than the block in force asks): the limit is stated, and the launcher says so, with one
+// held report for the lifted write block (its writes, on that one file, another block in force sharing it). The write
+// class is named by the block that holds the row in force, the read block, not by the lifted one.
 func TestPlaneBlocksLiftedWriteBesideReadInForce(t *testing.T) {
 	x := newLiftFixture(t)
 	read := liveblock.Entry{Kind: liveblock.KindRead, Value: x.f}
 	write := liveblock.Entry{Kind: liveblock.KindWrite, Value: x.f}
 	lifted, pins, _ := x.lift(write, 10*time.Minute)
 	w := &fakeBlockWriter{}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	p.sync([]liveblock.Entry{read, write}, nil, nil, nil, x.now)
+	if got := p.heldNow(); len(got) != 0 {
+		t.Fatalf("both blocks in force: held reports %+v, want none", got)
+	}
 	p.sync([]liveblock.Entry{read, lifted}, nil, nil, pins, x.now)
 	r := w.rows[statKey(t, x.f)]
 	if r.From != 0 {
@@ -450,8 +500,17 @@ func TestPlaneBlocksLiftedWriteBesideReadInForce(t *testing.T) {
 	if r.Read == 0 || r.Read != p.ids[read.Key()] {
 		t.Errorf("the shared row %+v, want the read block's id %d", r, p.ids[read.Key()])
 	}
-	if r.Write != p.ids[write.Key()] || r.Write == 0 {
-		t.Errorf("the shared row %+v, want the lifted write block's id %d too (writes stay refused in the window)", r, p.ids[write.Key()])
+	if r.Write != p.ids[read.Key()] {
+		t.Errorf("the shared row %+v: the write class is held by the block in force, want the read block's id %d (not the lifted write block's %d)",
+			r, p.ids[read.Key()], p.ids[write.Key()])
+	}
+	got := p.heldNow()
+	if len(got) != 1 || got[0].key != write.Key() || got[0].classes != heldWrite || got[0].objects != 1 || got[0].why != heldShared {
+		t.Fatalf("held reports %+v, want one for the write block: its writes, 1 object, another block in force", got)
+	}
+	want := x.f + ": the kernel keeps refusing writes on 1 of the block's objects until 2026-11-21T12:10:00Z: another block in force shares them"
+	if got[0].text() != want {
+		t.Errorf("the held line says\n%q\nwant\n%q", got[0].text(), want)
 	}
 }
 
@@ -462,7 +521,7 @@ func TestPlaneBlocksLiftedThenBlockedAgainBeforeTheWindowEnds(t *testing.T) {
 	file := liveblock.Entry{Kind: liveblock.KindWrite, Value: x.f}
 	lifted, pins, pin := x.lift(file, 10*time.Minute)
 	w := &fakeBlockWriter{}
-	p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+	p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 	p.sync([]liveblock.Entry{file}, nil, nil, nil, x.now)
 	p.sync([]liveblock.Entry{lifted}, nil, nil, pins, x.now)
 	if r := w.rows[statKey(t, x.f)]; r.From != pin {
@@ -498,7 +557,7 @@ func TestPlaneBlocksLiftedTwiceTakesTheLatestInstant(t *testing.T) {
 		{"earlier then later", 5 * time.Minute, 20 * time.Minute},
 	} {
 		w := &fakeBlockWriter{}
-		p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+		p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 		p.sync([]liveblock.Entry{file}, nil, nil, nil, x.now)
 		e1, pins1, pin1 := x.lift(file, tc.first)
 		p.sync([]liveblock.Entry{e1}, nil, nil, pins1, x.now)
@@ -525,7 +584,7 @@ func TestPlaneBlocksMovedObjectOfABlockInForceStaysRefused(t *testing.T) {
 		other := liveblock.Entry{Kind: liveblock.KindWrite, Value: g}
 		lifted, pins, _ := x.lift(other, 10*time.Minute)
 		w := &fakeBlockWriter{}
-		p := newPlaneBlocks(w, &liveRules{}, nil, true, nil)
+		p := newPlaneBlocks(w, &liveRules{}, nil, 0, true, nil)
 		p.sync([]liveblock.Entry{named}, nil, nil, nil, x.now)
 		ino := statKey(t, x.f)
 		if err := os.Rename(x.f, g); err != nil {

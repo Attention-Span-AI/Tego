@@ -3,6 +3,7 @@
 package launch
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -285,6 +286,114 @@ func TestProvenanceDeliberateRepeatsAreKept(t *testing.T) {
 				for i, to := range tc.sends {
 					r.send(to, sig)
 					r.interrupts(t, sig, tc.want[i])
+				}
+			})
+		}
+	}
+}
+
+// The two keys through both counts and the handler, the way a terminal sends them (each to the whole group): one press
+// of either key starts the stop and records it, and a deliberate second press of either key forces it, in every mix
+// (public issue 107). The duplicate of one press is not a second press, whichever key it is.
+func TestProvenanceKeyPressesReachTheHandlerAsPresses(t *testing.T) {
+	keys := []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT}
+	for _, first := range keys {
+		for _, second := range keys {
+			t.Run(first.String()+" then "+second.String(), func(t *testing.T) {
+				r := newProvenanceRig(t)
+				k := newFakeKiller()
+				h, err := NewSignalHandler(&fakeSignaler{}, k, SignalPolicy{StopGrace: time.Hour, StdinIsTTY: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- h.Run(ctx, r.arb.Signals()) }()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+				r.send("group", first)
+				deadline := time.Now().Add(5 * time.Second)
+				for h.Outcome().Signal == 0 {
+					if time.Now().After(deadline) {
+						t.Fatalf("the first %v never started the stop", first)
+					}
+					time.Sleep(time.Millisecond)
+				}
+				if o := h.Outcome(); o.Signal != first {
+					t.Fatalf("the stop is recorded as %v, want %v", o.Signal, first)
+				}
+				select {
+				case <-k.done:
+					t.Fatalf("one press of %v forced the stop", first)
+				case <-time.After(100 * time.Millisecond):
+				}
+				r.send("group", second)
+				select {
+				case <-k.done:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("a second press (%v after %v) did not force the stop", second, first)
+				}
+				if o := h.Outcome(); !o.Escalated || o.Signal != first {
+					t.Fatalf("outcome %+v, want escalated with the first key as the stop", o)
+				}
+			})
+		}
+	}
+}
+
+// One group send is one press however far apart its two copies are read, with the handler's own clock moved past the
+// double-interrupt window between them: the duplicate rule is counts, and no time decides it, so a starved machine that
+// reads the second copy seconds after the first (and after the handler acted on it) cannot turn it into a repeat. The
+// group's copy reaches the outer process late; nothing reaches the handler, and the stop is not forced.
+func TestProvenanceLateCopyOfOnePressNeverForcesTheStop(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT} {
+		for _, late := range []string{"outer", "launcher"} {
+			t.Run(sig.String()+", "+late+" copy late", func(t *testing.T) {
+				r := newProvenanceRig(t)
+				k := newFakeKiller()
+				var mu sync.Mutex
+				now := time.Unix(1000, 0)
+				h, err := NewSignalHandler(&fakeSignaler{}, k, SignalPolicy{StopGrace: time.Hour, StdinIsTTY: true,
+					Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- h.Run(ctx, r.arb.Signals()) }()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+				first, second := "launcher", "outer"
+				if late == "launcher" {
+					first, second = "outer", "launcher"
+				}
+				r.send(first, sig)
+				deadline := time.Now().Add(5 * time.Second)
+				for h.Outcome().Signal == 0 {
+					if time.Now().After(deadline) {
+						t.Fatalf("the first copy never started the stop")
+					}
+					time.Sleep(time.Millisecond)
+				}
+				mu.Lock()
+				now = now.Add(time.Minute) // far past the double-interrupt window
+				mu.Unlock()
+				r.send(second, sig)
+				select {
+				case <-k.done:
+					t.Fatalf("the late copy of one %v forced the stop", sig)
+				case <-time.After(150 * time.Millisecond):
+				}
+				if o := h.Outcome(); o.Escalated || o.Signal != sig {
+					t.Fatalf("outcome %+v", o)
 				}
 			})
 		}

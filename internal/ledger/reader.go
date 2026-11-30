@@ -23,12 +23,14 @@ import (
 )
 
 // Reader reads one run directory without taking its lock; any number may open a run concurrently with its
-// live Writer (§3). It owns one file descriptor, released by Close, and a second, its run directory, when it
-// was opened under a ledger root a GC or SweepLive pass holds (openReaderIn).
+// live Writer (§3). It owns one Stream over the run's record (one descriptor for a run that is one file: the
+// segments of a split run are opened as they are read), released by Close, and a further one, its run directory,
+// when it was opened under a ledger root a GC or SweepLive pass holds (openReaderIn).
 // OpenReaderFiles instead owns duplicates of the supplied events and lock files.
 type Reader struct {
 	dir string
-	f   *os.File
+	// src is the record, whole: every offset a Reader takes or gives is a byte offset into it (Stream).
+	src *Stream
 	// at is the run directory a reader opened under a held root resolves the lock through, instead of dir,
 	// which then only names the run in errors and reports; nil for a reader over a path.
 	at *sys.FD
@@ -61,15 +63,35 @@ type Entry struct {
 	Event *record.Event
 }
 
-// OpenReader opens dir/events.jsonl read-only. os.ErrNotExist when the ledger is absent; a directory without
-// run_start yet reads fine and yields nothing (E14).
+// OpenReader opens the record of the run directory dir read-only: dir/events.jsonl, or, for a split run, its
+// segments (events.000000.jsonl and on) read as one file. os.ErrNotExist when the ledger is absent; a directory
+// without run_start yet reads fine and yields nothing (E14).
 func OpenReader(dir string) (*Reader, error) {
-	f, err := openRegular(filepath.Join(dir, EventsFile))
+	r, err := openReader(dir)
+	if err != nil {
+		return nil, corruptOpen(dir, err)
+	}
+	return r, nil
+}
+
+// openReader is OpenReader with the refusals as the open gives them (Verify reads them as findings: verifyRunDir).
+func openReader(dir string) (*Reader, error) {
+	s, err := openStreamPath(dir)
 	if err != nil {
 		// A permission refusal says which owner right is missing and the one command that gives it back (ModeAdvice).
 		return nil, WithModeAdvice(dir, fmt.Errorf("ledger: open events: %w", err))
 	}
-	return &Reader{dir: dir, f: f, blobs: NewBlobRepository(dir)}, nil
+	return &Reader{dir: dir, src: s, blobs: NewBlobRepository(dir)}, nil
+}
+
+// openStreamPath is openStream over the directory dir named by path, opened as a path opens it (a link in it is
+// followed).
+func openStreamPath(dir string) (*Stream, error) {
+	d, err := openRunDirForRead(dir)
+	if err != nil {
+		return nil, err
+	}
+	return openStream(d, dir, true)
 }
 
 // OpenReaderAt is OpenReader for the run directory dir lends, which stays the caller's: the Reader reads under a
@@ -83,7 +105,11 @@ func OpenReaderAt(dir sys.Lender, path string) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ledger: open events: %w", &os.PathError{Op: "open", Path: path, Err: err})
 	}
-	return openReaderIn(d, path)
+	r, err := openReaderIn(d, path)
+	if err != nil {
+		return nil, corruptOpen(path, err)
+	}
+	return r, nil
 }
 
 // OpenReaderFiles reads already-open events and lock files. The caller retains
@@ -111,24 +137,25 @@ func OpenReaderFiles(events, lock *os.File, path string) (*Reader, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("ledger: duplicate lock: %w", err)
 	}
-	return &Reader{dir: path, f: f, lock: l, blobs: &blobStore{dir: filepath.Join(path, BlobsDir), closed: true}}, nil
+	src := &Stream{dir: path, layout: LayoutOneFile, last: f, segs: []streamSegment{{Segment: Segment{Name: EventsFile}}}}
+	return &Reader{dir: path, src: src, lock: l, blobs: &blobStore{dir: filepath.Join(path, BlobsDir), closed: true}}, nil
 }
 
 // openReaderIn is OpenReader for the run directory open at d, which the Reader then owns (Close closes it); dir
 // is what its errors and reports name. Its lock probes are made under d too. It reads no blobs: nothing a GC
 // pass asks of a run reads one, and a blob path would resolve outside the directory the pass holds.
 func openReaderIn(d *sys.FD, dir string) (*Reader, error) {
-	f, err := openRegularAt(d, EventsFile, filepath.Join(dir, EventsFile))
+	s, err := openStream(d, dir, false)
 	if err != nil {
 		_ = d.Close()
 		return nil, fmt.Errorf("ledger: open events: %w", err)
 	}
-	return &Reader{dir: dir, f: f, at: d, blobs: &blobStore{dir: filepath.Join(dir, BlobsDir), closed: true}}, nil
+	return &Reader{dir: dir, src: s, at: d, blobs: &blobStore{dir: filepath.Join(dir, BlobsDir), closed: true}}, nil
 }
 
-// Close releases the events descriptor and any held lock or run-directory descriptor.
+// Close releases the record's descriptors and any held lock or run-directory descriptor.
 func (r *Reader) Close() error {
-	err := r.f.Close()
+	err := r.src.Close()
 	if r.lock != nil {
 		err = errors.Join(err, r.lock.Close())
 	}
@@ -226,9 +253,18 @@ func scanLinesSized(f io.ReaderAt, size int) iter.Seq2[rawLine, error] {
 
 func (r *Reader) scan() iter.Seq2[rawLine, error] {
 	if r.scanSize > 0 {
-		return scanLinesSized(r.f, r.scanSize)
+		return scanLinesSized(r.src, r.scanSize)
 	}
-	return scanLines(r.f)
+	return scanLines(r.src)
+}
+
+// refresh makes the Reader see the segments a split run's Writer created since it last looked (Stream.Refresh); a
+// run that is one file has none to find, and it costs nothing.
+func (r *Reader) refresh() error {
+	if _, err := r.src.Refresh(); err != nil {
+		return fmt.Errorf("ledger: read events: %w", err)
+	}
+	return nil
 }
 
 // errLineTooLong is readLine's refusal of a line past MaxLineBytes.
@@ -248,6 +284,10 @@ func readLine(br *bufio.Reader) ([]byte, error) { return chaincheck.ReadLine(br)
 // same place already failed all four. Each call rescans from byte 0; there is no follow mode.
 func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
+		if err := r.refreshWhole(); err != nil {
+			yield(nil, err)
+			return
+		}
 		bind := r.takeBinder()    // nil unless Bind asked for this pass
 		along := r.takeVerifier() // nil unless VerifyAlong asked for this pass
 		var prev []byte           // the last complete line, decoded only when a torn tail follows it
@@ -286,13 +326,18 @@ func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 	}
 }
 
-// Size is the length of the events file now: an offset LinesFrom can later read on from.
+// Size is the length of the record now (the joined length of a split run's segments): an offset LinesFrom can later
+// read on from.
 func (r *Reader) Size() (int64, error) {
-	st, err := r.f.Stat()
+	// A Reader held across a split must not report the sealed end of the segment it opened on.
+	if err := r.refresh(); err != nil {
+		return 0, err
+	}
+	size, err := r.src.Size()
 	if err != nil {
 		return 0, fmt.Errorf("ledger: stat events: %w", err)
 	}
-	return st.Size(), nil
+	return size, nil
 }
 
 // LinesFrom is Lines for the lines that begin at byte off or later, for a caller waiting for a line appended after it
@@ -304,9 +349,13 @@ func (r *Reader) LinesFrom(off int64) iter.Seq2[[]byte, error] {
 		return r.Lines()
 	}
 	return func(yield func([]byte, error) bool) {
+		if err := r.refreshWhole(); err != nil {
+			yield(nil, err)
+			return
+		}
 		// Start one byte early: if that byte is the "\n" ending the line before off, the first line read is empty and
 		// off begins a line; otherwise the first line read is the rest of the line off cuts. Either way it is dropped.
-		br := bufio.NewReaderSize(io.NewSectionReader(r.f, off-1, math.MaxInt64), 64<<10)
+		br := bufio.NewReaderSize(io.NewSectionReader(r.src, off-1, math.MaxInt64), 64<<10)
 		for first := true; ; first = false {
 			data, err := readLine(br)
 			if errors.Is(err, errLineTooLong) {
@@ -444,7 +493,23 @@ func (r *Reader) Verify(ctx context.Context, anchor ChainAnchor) (VerifyReport, 
 // anchor and waits for a launcher inside Close, the parts that touch the host.
 func (r *Reader) verify(ctx context.Context, anchor ChainAnchor, rescanned, validate bool) (VerifyReport, error) {
 	w := chaincheck.NewWalk(runDirName(r.dir), validate)
-	for l, err := range chaincheck.ScanLines(r.f) {
+	if err := r.refresh(); err != nil {
+		return w.Report(), err
+	}
+	if r.src.segmented() {
+		// A split run is checked as its joined bytes plus the naming rules (CHAIN.md §1a), which the walk reports where
+		// the bytes reach them.
+		facts, err := r.src.nameFacts()
+		if err != nil {
+			return w.Report(), err
+		}
+		naming, err := chaincheck.CheckNames(facts)
+		if err != nil {
+			return w.Report(), err
+		}
+		w.UseNaming(naming)
+	}
+	for l, err := range chaincheck.ScanLines(r.src) {
 		if err == nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return w.Report(), fmt.Errorf("ledger: verify: %w", cerr)
@@ -530,12 +595,16 @@ func VerifyRunDir(ctx context.Context, dir string, anchor ChainAnchor) (VerifyRe
 }
 
 func verifyRunDir(ctx context.Context, dir string, anchor ChainAnchor, validate bool) (VerifyReport, error) {
-	r, err := OpenReader(dir)
+	r, err := openReader(dir)
 	if err == nil {
 		defer func() { _ = r.Close() }()
 		return r.verify(ctx, anchor, false, validate)
 	}
 	run := runDirName(dir)
+	if errors.Is(err, ErrMixedLayout) {
+		// events.jsonl beside segment files is neither layout: a finding, whatever the anchor says.
+		return chaincheck.LayoutReplaced(run)
+	}
 	missing := errors.Is(err, os.ErrNotExist)
 	// A ledger swapped for a link, a FIFO or a directory is refused by OpenReader on purpose: with an anchor line
 	// for the run that is the record's substitution, a finding, not an environment failure (E26).
@@ -544,7 +613,12 @@ func verifyRunDir(ctx context.Context, dir string, anchor ChainAnchor, validate 
 		return VerifyReport{}, err
 	}
 	head, ok, aerr := anchor.Head(run)
-	return chaincheck.MissingLedger(run, filepath.Join(dir, EventsFile), chaincheck.AnchorHead{Head: head, OK: ok, Err: aerr},
+	path := filepath.Join(dir, EventsFile)
+	var pe *os.PathError
+	if swapped && errors.As(err, &pe) {
+		path = pe.Path // the record file that is no regular file: events.jsonl or a segment
+	}
+	return chaincheck.MissingLedger(run, path, chaincheck.AnchorHead{Head: head, OK: ok, Err: aerr},
 		true, swapped, err)
 }
 
@@ -631,11 +705,15 @@ func (r *Reader) State() (RunState, error) {
 // stateWithLockFree reads the ledger after the caller established the lock's state. GC passes true while it
 // owns the removal lock: probing that lock again would mistake GC itself for a live Writer.
 func (r *Reader) stateWithLockFree(free bool) (RunState, error) {
-	st, err := r.f.Stat()
+	// After the caller's lock probe, so a lock seen free means every segment of a split run exists by now.
+	if err := r.refreshWhole(); err != nil {
+		return "", err
+	}
+	size, err := r.src.Size()
 	if err != nil {
 		return "", fmt.Errorf("ledger: stat events: %w", err)
 	}
-	line, present, err := lastLine(r.f, st.Size())
+	line, present, err := lastLine(r.src, size)
 	if err != nil {
 		return "", err
 	}

@@ -229,10 +229,23 @@ func restoreRunDirs(root string, out *[]ModeRestored) error {
 			_ = sub.Close()
 			continue
 		}
-		for _, e := range []struct {
+		// The record is events.jsonl or, for a run split into segments, every events.NNNNNN.jsonl: the ledger names
+		// whichever the folder holds (a folder that cannot be listed is the one file, as readers take it). A name that
+		// is not there is nothing to restore.
+		type entry struct {
 			name      string
 			dir, file uint32
-		}{{ledger.EventsFile, 0, needFile}, {ledger.LockFile, 0, needFile}, {ledger.BlobsDir, needDir, 0}} {
+		}
+		_, files, lerr := ledger.RecordFilesAt(sub, path)
+		if lerr != nil {
+			errs = append(errs, lerr) // the record's files could not be named: say so, and restore what is named below
+		}
+		var entries []entry
+		for _, f := range files {
+			entries = append(entries, entry{f.Name, 0, needFile})
+		}
+		entries = append(entries, entry{ledger.LockFile, 0, needFile}, entry{ledger.BlobsDir, needDir, 0})
+		for _, e := range entries {
 			if _, err := restoreAt(sub, e.name, filepath.Join(path, e.name), e.dir, e.file, out); err != nil {
 				errs = append(errs, err)
 			}

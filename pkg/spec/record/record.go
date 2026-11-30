@@ -106,8 +106,12 @@ const Version = 1
 //	   is the home directory the run resolved; a live or restored net block by name carries on its gap line the addresses
 //	   it was enforced on (live_block.addrs, addrs_more); a lift's gap line may carry the person's note (live_block.note)
 //
+//	42 an exec line's decision_lost names only a loss that could have held the attempt's own decision (it named the run's
+//	   losses at 41), a start whose decision may have been a sample the recorder could not decode carries decision_unread,
+//	   and the gap line of a loss says when, in lost_windows (public issue 65)
+//
 // A revision is the next free number in the build that merges it, whatever number a plan expected. Readers support
-// revisions 1 through 35, MinorLocalRoles, MinorBaseline, MinorAppliedLimits and MinorEveryLaunch. Revisions 36 and 38 belong to
+// revisions 1 through 35, MinorLocalRoles, MinorBaseline, MinorAppliedLimits, MinorEveryLaunch and MinorAttemptMarks. Revisions 36 and 38 belong to
 // other branches and are unsupported here, just like revisions above Minor. A revision at or above MinorBaseline carries a baseline
 // block only where the ledger is at MinorBaseline itself or its writer had a baseline to record (BaselineRecorded).
 //
@@ -115,7 +119,14 @@ const Version = 1
 // does not enable their writers. Every launch and adoption writes MinorEveryLaunch from run_start on, since a live
 // network block can come at any time after run_start and the revision it needs must be declared there (ADR 0157); the
 // revisions 31, 39 and 40 that earlier builds chose per payload stay readable and keep their meaning.
-const Minor = MinorEveryLaunch
+const Minor = MinorAttemptMarks
+
+// MinorAttemptMarks is the revision this build writes (public issue 65). It re-means exec.decision_lost: at MinorEveryLaunch
+// (v0.2.0-rc.1 and rc.2) the list named the gaps the run had lost when the line was written, so one early loss marked every
+// later start that failed with EACCES; from this revision it names only the losses whose time could have held the attempt's
+// own decision, so the absence of the mark says something. It adds exec.decision_unread and gap.lost_windows, both refused
+// below it. Older builds refuse it as an unsupported revision (v0.1.3 has no table and ignores the new keys).
+const MinorAttemptMarks = 42
 
 // MinorEveryLaunch is the revision every launch and adoption writes (ADR 0157). It is a superset of MinorBaseline and
 // MinorAppliedLimits: it allows everything they allow (a baseline block when the run had one, applied_limits when an
@@ -533,5 +544,5 @@ type Event struct {
 // SupportsMinor reports revisions whose meanings this build understands. The
 // allocation registry reserves the intervening revisions for other features.
 func SupportsMinor(minor int) bool {
-	return minor >= 0 && (minor <= MinorStoppedBy || minor == MinorLocalRoles || minor == MinorBaseline || minor == MinorAppliedLimits || minor == MinorEveryLaunch)
+	return minor >= 0 && (minor <= MinorStoppedBy || minor == MinorLocalRoles || minor == MinorBaseline || minor == MinorAppliedLimits || minor == MinorEveryLaunch || minor == MinorAttemptMarks)
 }

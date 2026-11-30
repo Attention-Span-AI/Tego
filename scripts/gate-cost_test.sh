@@ -101,9 +101,19 @@ STAND_JOBS=9 run "a gate that ran other jobs than it was asked fails" 1 --jobs 2
 expect "the job mismatch is named" "jobs: 9, not 2" "$tmp/out"
 
 # The default budget is ci.yml's build-test timeout-minutes.
-want=$(awk '/^  build-test:/ { on = 1; next } on && $1 == "timeout-minutes:" { print $2; exit }' "$here/../.github/workflows/ci.yml")
+# (build-test is the check of three jobs there, so the figure is the sum of their timeouts: 25, 25 and 30.)
+want=$(awk '/^  build-test-(checks|unit|integration):/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on && $1 == "timeout-minutes:" { s += $2 } END { print s }' "$here/../.github/workflows/ci.yml")
 run "the default budget is ci.yml's" 3 --jobs 1
 expect "the report holds ci.yml's figure ($want)" "budget_minutes=$want" "$tmp/o/gate-cost.txt"
+
+# A build-test that is the check of other jobs is held to what they are allotted together; one that has no needs, to its own.
+mkdir -p "$tmp/fz/scripts" "$tmp/fz/.github/workflows"
+cp "$script" "$tmp/fz/scripts/gate-cost.sh"
+cp "$tmp/gate.sh" "$tmp/fz/scripts/precommit.sh"
+printf 'jobs:\n  one:\n    timeout-minutes: 4\n  two:\n    timeout-minutes: 6\n  other:\n    timeout-minutes: 99\n  build-test:\n    needs: [one, two]\n    timeout-minutes: 5\n' >"$tmp/fz/.github/workflows/ci.yml"
+rm -rf "$tmp/o"
+env -u GATE_COST_CMD GATE_COST_SERVICE="" "$tmp/fz/scripts/gate-cost.sh" -o "$tmp/o" --jobs 2 >"$tmp/out" 2>&1 || true
+expect "a build-test with needs is held to the sum of theirs (4 + 6)" "budget_minutes=10" "$tmp/o/gate-cost.txt"
 
 # The real path: the same script, with no GATE_COST_CMD, runs the tree's own scripts/precommit.sh; here the fixture's is
 # the stand-in, so the figures are read and the run passes (exit 0) without the STAND-IN mark; over its budget it fails.

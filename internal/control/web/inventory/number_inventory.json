@@ -2401,7 +2401,7 @@
     {
       "id": "run.coverage-level",
       "element": "run.tmpl:172 data-number-exclude-text",
-      "reason": "A coverage level, one word of a fixed set (partial or none) the receipt gives a gap; the word none names a level, not a count."
+      "reason": "A coverage level, one word of a fixed set (partial or none, or this tier for the tier's declared blind spot) the receipt gives a gap; the word none names a level, not a count."
     },
     {
       "id": "logs.fact-1",

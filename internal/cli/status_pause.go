@@ -216,7 +216,7 @@ func writeLauncherUnknown(w io.Writer, snaps []*status.Snapshot, pauses map[stri
 // readPause is run's pause from its directory: the pause the ledger's pause lines leave (record.PausedAfter, the
 // fold the dashboard reads too) and the overlay's last pause or resume request.
 func readPause(dir, run string) pauseFact {
-	sc := scanPauseLines(filepath.Join(dir, ledger.EventsFile))
+	sc := scanPauseLines(dir)
 	confirmed := sc.confirmed
 	p := pauseFact{Paused: sc.paused}
 	if sc.err != nil {
@@ -233,13 +233,14 @@ func readPause(dir, run string) pauseFact {
 	return p
 }
 
-// scanPauseLines reads the ledger at path through its last gap line that records a pause or a resume
+// scanPauseLines reads the ledger of the run directory dir through its last gap line that records a pause or a resume
 // (record.GapPayload.LiveControl, what=enforce): the scan holds that line's why and overlay serial, whether the lines
 // leave the run paused (record.PausedAfter) and every line it could not read. Its why is "" and its serial 0 when
 // there is no such line or the file cannot be read.
-func scanPauseLines(path string) controlScan {
-	sc := controlScan{path: path}
+func scanPauseLines(dir string) controlScan {
+	sc := controlScan{dir: dir}
 	sc.next()
+	sc.close()
 	return sc
 }
 

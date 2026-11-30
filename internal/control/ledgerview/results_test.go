@@ -28,7 +28,7 @@ func newTestResults(max int, timed bool) (*Results[string, int], *fakeClock) {
 
 // stamp is a run stamp of a file of size bytes whose tail hashes as tail, live or not.
 func stamp(ino uint64, size int64, tail byte, live bool) RunStamp {
-	s := RunStamp{events: fileID{dev: 1, ino: ino, size: size, mtime: size}, Live: live}
+	s := RunStamp{events: ledgerID{fileID: fileID{dev: 1, ino: ino, size: size, mtime: size}}, Live: live}
 	s.tail[0] = tail
 	return s
 }

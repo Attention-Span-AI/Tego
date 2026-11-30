@@ -19,6 +19,7 @@ import (
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/execpin"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/runtime/cgroup"
@@ -44,9 +45,11 @@ type adoptHost struct {
 }
 
 type hostProc struct {
-	ppid   int
-	start  uint64
-	exe    string
+	ppid  int
+	start uint64
+	exe   string
+	// ino is the inode of the program's file: 0 is the pid's own.
+	ino    uint64
 	cgroup string
 	fds    []adopt.FD
 	maps   []adopt.Mapping
@@ -163,7 +166,21 @@ func (h *adoptHost) Status(pid int) (adopt.Status, error) {
 }
 
 func (h *adoptHost) ExeFile(pid int) (adopt.FileID, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, ok := h.procs[pid]; ok && p.ino != 0 {
+		return adopt.FileID{Dev: 1, Ino: p.ino}, nil
+	}
 	return adopt.FileID{Dev: 1, Ino: uint64(pid)}, nil
+}
+
+// exec makes pid run another program, as an exec that finished does.
+func (h *adoptHost) exec(pid int, exe string, ino uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, ok := h.procs[pid]; ok {
+		p.exe, p.ino = exe, ino
+	}
 }
 
 func (h *adoptHost) Namespace(pid int, kind string) (uint64, error) {
@@ -380,6 +397,8 @@ type adoptBackend struct {
 	onArm     func()
 	mounts    func() (*agent.MountTable, error)
 	admission func() error
+	// pins makes the prepared handle report a pinned slot.
+	pins bool
 }
 
 func (b *adoptBackend) Tier() backend.Tier        { return backend.TierCgroup }
@@ -393,7 +412,7 @@ func (b *adoptBackend) Prepare(_ context.Context, rt *agent.RuleTable, ref enfor
 		return nil, fmt.Errorf("table at tier %s", rt.Tier)
 	}
 	b.handle = &adoptHandle{plane: b.plane, ref: ref, keyed: b.keyed, keyedOK: b.keyedOK, onAttach: b.onAttach, onArm: b.onArm,
-		attachErr: b.attachErr, armErr: b.armErr, admission: b.admission}
+		attachErr: b.attachErr, armErr: b.armErr, admission: b.admission, pins: b.pins}
 	if b.mounts != nil {
 		b.handle.mounts, b.handle.mountErr = b.mounts()
 	}
@@ -419,7 +438,16 @@ type adoptHandle struct {
 	mounts                            *agent.MountTable
 	mountErr                          error
 	admission                         func() error
+	// pins is what ExecPins reports: a plane that pins its slot's execs.
+	pins bool
 }
+
+// ExecPins, PinExec and SweepExecPins make the handle an execPinHandle; it reports no pins unless a test says so.
+func (h *adoptHandle) ExecPins() (execpin.Key, bool) { return execpin.Key{}, h.pins }
+func (h *adoptHandle) PinExec(uint32, uint64, []byte) (uint32, error) {
+	return 0, errors.New("adoptHandle: no pins")
+}
+func (h *adoptHandle) SweepExecPins(func(uint32, uint64) bool) error { return nil }
 
 func (h *adoptHandle) RecheckAdmission() error {
 	if h.admission != nil {
@@ -1999,5 +2027,79 @@ func TestAdoptMovesUnderTheHostWideMoveLock(t *testing.T) {
 	}
 	if len(g.host.moves) != 0 {
 		t.Fatalf("moves %v while another adopter held the move lock", g.host.moves)
+	}
+}
+
+// A member whose exec was in flight when it was moved (its bprm_check ran before the move, its image changed after the
+// write) is recorded as the program it runs now, and one gap says so: the rules hold from the move, and the image a
+// process runs at the move is not judged, but the record never names the wrong image or hides that an exec crossed.
+func TestAdoptRecordsAnExecThatCrossedTheMove(t *testing.T) {
+	for _, boundary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("boundary=%t", boundary), func(t *testing.T) {
+			f := newAdoptFixture(t)
+			spec := f.spec(t)
+			if boundary {
+				f.backend.plane = record.DecisionPlaneFmodRet
+				spec.Boundary = true
+				f.rt.FS = []agent.FSRule{{Path: "/home/u/project", Kind: agent.FSWrite, Raw: "./"}}
+			}
+			f.host.onAdd = func(pid int) {
+				if pid == 201 {
+					f.host.exec(201, "/usr/bin/python3", 999) // the exec ends while the member is being moved
+				}
+			}
+			s, done := f.adoptRunning(t, context.Background(), spec)
+			f.host.end(f.host.rel(s.Scope))
+			waitResult(t, done)
+			paths := map[int]string{}
+			var gaps []record.GapPayload
+			for _, ev := range events(t, s.Dir) {
+				if err := ev.ValidateAt(launchMinor); err != nil {
+					t.Errorf("%s line does not validate: %v", ev.Kind, err)
+				}
+				switch ev.Kind {
+				case record.KindExec:
+					var p record.ExecPayload
+					if err := ev.DecodePayload(&p); err == nil && p.By == AdoptionBy {
+						paths[ev.PID] = p.Path
+						if ev.PID == 201 && (len(p.Argv) == 0 || p.Argv[0] != "/usr/bin/python3") {
+							t.Errorf("the member's line names argv %v, want the program it runs", p.Argv)
+						}
+					}
+				case record.KindGap:
+					var g record.GapPayload
+					if err := ev.DecodePayload(&g); err == nil && g.Why == GapAdoptionExecInFlight {
+						gaps = append(gaps, g)
+					}
+				}
+			}
+			if paths[200] != "/usr/bin/node" || paths[201] != "/usr/bin/python3" {
+				t.Errorf("exec lines by adoption name %v, want the agent's node and the child's python3 (the program after the move)", paths)
+			}
+			what := record.GapRecord
+			if boundary {
+				what = record.GapEnforce
+			}
+			if len(gaps) != 1 || gaps[0].What != what || gaps[0].Binary != "/usr/bin/python3" || gaps[0].Count != 1 {
+				t.Errorf("gaps adoption-exec-in-flight = %+v, want one line what=%s naming /usr/bin/python3", gaps, what)
+			}
+		})
+	}
+}
+
+// With no exec across the move there is no such line, and the lines name the programs the processes ran.
+func TestAdoptWritesNoExecInFlightGapWhenNothingChanged(t *testing.T) {
+	f := newAdoptFixture(t)
+	s, done := f.adoptRunning(t, context.Background(), f.spec(t))
+	f.host.end(f.host.rel(s.Scope))
+	waitResult(t, done)
+	for _, ev := range events(t, s.Dir) {
+		if ev.Kind != record.KindGap {
+			continue
+		}
+		var g record.GapPayload
+		if err := ev.DecodePayload(&g); err == nil && g.Why == GapAdoptionExecInFlight {
+			t.Errorf("an adoption in which no exec crossed the move wrote %+v", g)
+		}
 	}
 }

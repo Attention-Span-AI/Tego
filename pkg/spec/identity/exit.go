@@ -161,9 +161,10 @@ func ForwardWhenNotTTY() []syscall.Signal {
 	return []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT}
 }
 
-// StopGraceTriggers lists the signals that start the stop_grace countdown.
+// StopGraceTriggers lists the signals that start the stop_grace countdown: the terminal's interrupt and quit keys
+// (Ctrl-C and Ctrl-\, a person's request to stop) and the two a supervisor or `tego stop` sends.
 func StopGraceTriggers() []syscall.Signal {
-	return []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+	return []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP}
 }
 
 // Forwardable reports whether sig is forwarded by rule when stdin is (not) a terminal. It says

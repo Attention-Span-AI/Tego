@@ -171,7 +171,7 @@ func TestBackwardStopsReadingAtTheCallersLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Close() }()
-	counter := &countingReaderAt{f: r.f}
+	counter := &countingReaderAt{f: r.src}
 	b := &backScanner{f: counter, end: int64(len(big)), block: backBlock}
 	l, ok, err := b.prev()
 	if err != nil || !ok || !bytes.Contains(l.data, []byte(`"kind":"run_end"`)) {

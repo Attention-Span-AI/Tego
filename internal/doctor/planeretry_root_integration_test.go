@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,50 @@ import (
 func TestIntegrationPlaneProbeRetryOnARealKernel(t *testing.T) {
 	requirePlaneRoot(t)
 	ctx := context.Background()
+	// Each rig is closed before its probe returns (planeprobe.go), so a second rig loads after the first's close: at
+	// every "before-load" after a first rig, none of the earlier rigs' programs may be alive (the retry of a failed
+	// mode, and fmod_ret mode after a failed LSM mode, are the second rigs of case (a) and (b)).
+	var earlier []uint32
+	var secondRigs int
+	var rigErrs []string
+	planeRigWatch = func(event, phase string, progs []uint32) {
+		switch event {
+		case "loaded":
+			earlier = append(earlier, progs...)
+		case "before-load":
+			if len(earlier) == 0 {
+				return
+			}
+			secondRigs++
+			deadline := time.Now().Add(5 * time.Second) // the kernel frees a program a moment after its last reference
+			for {
+				var alive []uint32
+				for _, id := range earlier {
+					if p, err := ebpf.NewProgramFromID(ebpf.ProgramID(id)); err == nil {
+						alive = append(alive, id)
+						_ = p.Close()
+					}
+				}
+				if len(alive) == 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					rigErrs = append(rigErrs, fmt.Sprintf("%s: an earlier rig's programs %v are still alive as this rig loads", phase, alive))
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}
+	t.Cleanup(func() {
+		planeRigWatch = nil
+		for _, e := range rigErrs {
+			t.Errorf("(b) %s", e)
+		}
+		if secondRigs == 0 {
+			t.Error("(b) no second rig was loaded, so the first rig's close before it was not observed")
+		}
+	})
 	force := func(m bpfobj.PlaneMode, how PlaneRowForce) func(bpfobj.PlaneMode) int {
 		calls, restore := PlaneRowForceForTest(m, planeRetryHook, how)
 		t.Cleanup(restore)
@@ -81,8 +126,8 @@ func TestIntegrationPlaneProbeRetryOnARealKernel(t *testing.T) {
 	if !ok {
 		t.Fatal("the run-probe cache's key cannot be read")
 	}
-	cache.drop(key)
-	t.Cleanup(func() { cache.drop(key) })
+	cache.dropAll(key)
+	t.Cleanup(func() { cache.dropAll(key) })
 
 	// (a) always the same row.
 	t.Run("a_always_fails_the_same_row", func(t *testing.T) {
@@ -220,7 +265,7 @@ func TestIntegrationPlaneProbeRetryOnARealKernel(t *testing.T) {
 				t.Errorf("(b) run %d: the run-probe cache holds a plane answer %+v", run, entry.Plane)
 			}
 		}
-		cache.drop(key)
+		cache.dropAll(key)
 		checkNothingLeft(t, state)
 	})
 
@@ -270,6 +315,21 @@ func planeRetryRow(rows []HookResult) *HookResult { return planeRowOfHook(rows, 
 func readRunCacheEntry(t *testing.T, c *runCache, k runCacheKey) runCacheEntry {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("/run", "tego", c.name(k)))
+	if errors.Is(err, os.ErrNotExist) && c.qualifies(k) {
+		// A process that shares the machine half keeps the plane's answer there.
+		mb, merr := os.ReadFile(filepath.Join("/run", "tego", c.machineName(k.machine())))
+		if errors.Is(merr, os.ErrNotExist) {
+			return runCacheEntry{}
+		}
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		var m machineEntry
+		if err := json.Unmarshal(mb, &m); err != nil {
+			t.Fatalf("the run-probe cache's machine half does not parse: %v: %s", err, mb)
+		}
+		return runCacheEntry{Key: k, Hooks: m.Hooks, Plane: m.Plane, PlaneRows: m.PlaneRows, BTF: m.BTF, KernelFuncs: m.KernelFuncs}
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return runCacheEntry{}
 	}

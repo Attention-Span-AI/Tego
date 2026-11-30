@@ -38,6 +38,22 @@ func TestSharedChainVectorsOnDisk(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			files, err := v.Files()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range files {
+				path := filepath.Join(dir, f.Name)
+				if f.Link {
+					// A name that is a symbolic link, to a file that is there: the record is not the regular file the writer made.
+					err = os.Symlink(ledger.SegmentName(0), path)
+				} else {
+					err = os.WriteFile(path, f.Data, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			anchorBytes, given, absent, err := v.Anchor()
 			if err != nil {
 				t.Fatal(err)

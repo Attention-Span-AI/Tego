@@ -124,9 +124,10 @@ func TestRunPropagatesTickKillFailure(t *testing.T) {
 }
 
 // orderingKiller records, at the moment Kill is invoked, whether trip's other two effects had
-// already happened — proving trip's documented order (§4): "The event goes first so a reader of the
-// ledger always finds why the run died, even if the kill fails; the callback goes before the kill so
-// the facade's reason is set before the child's exit is observed."
+// already happened — proving what trip documents (§4): the limit event goes before the kill, so a reader of the
+// ledger finds why the run died even if the kill fails, and the callback goes before the kill, so the facade's
+// reason is set before the child's exit is observed. (The order of the steps among themselves, with the admission
+// gate between the callback and the limit event, is closed_test.go's.)
 type orderingKiller struct {
 	sink                *fakeSink
 	breached            func() bool

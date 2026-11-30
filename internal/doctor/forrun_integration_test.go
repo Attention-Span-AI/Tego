@@ -78,8 +78,27 @@ func TestIntegrationForRunAsRoot(t *testing.T) {
 		}
 		t.Skip("no bpf_hash in a build without the objects, so there is no run-probe cache to test")
 	}
+	// A root process that holds every capability in the initial user namespace keeps its answer in two halves, the
+	// machine half under the machine's key and its own process half; any other keeps one entry under its whole key.
+	// The machine half is the answer's file that a tamper below must be refused for.
 	path := filepath.Join("/run/tego", c.name(key))
-	c.drop(key)
+	shared := c.qualifies(key)
+	if shared {
+		path = filepath.Join("/run/tego", c.machineName(key.machine()))
+	}
+	gone := func(t *testing.T, what string) {
+		t.Helper()
+		for _, p := range []string{filepath.Join("/run/tego", c.name(key)), filepath.Join("/run/tego", c.machineName(key.machine())),
+			filepath.Join("/run/tego", c.processName(key))} {
+			if shared == (p == filepath.Join("/run/tego", c.name(key))) {
+				continue // the file of the form this process does not keep
+			}
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("%s left %s: %v", what, p, err)
+			}
+		}
+	}
+	c.dropAll(key)
 	// With no answer kept, a run adopts the plane's answer from this build's pin directory when the map there records
 	// the mode bpf.plane would select, and only else probes. A tier-2 run leaves its build pinned
 	// for bpf.linger after it ends (ADR 0022), so which of the two the first run after the drop gives is the
@@ -209,9 +228,7 @@ func TestIntegrationForRunAsRoot(t *testing.T) {
 		t.Errorf("DiscardCache of a report read from a replaced entry removed the fresh one at %s: %v", path, err)
 	}
 	kept.DiscardCache()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("DiscardCache left %s: %v", path, err)
-	}
+	gone(t, "DiscardCache")
 }
 
 // TestIntegrationRestrictedRootRunAfterFullRoot runs what was found as root in the KVM guest on 6.17 the way it was
@@ -295,7 +312,11 @@ func TestIntegrationRestrictedRootRunAfterFullRoot(t *testing.T) {
 	}
 	// Start from no kept answer, so the first full-root run is the one that keeps it.
 	entries := func() []string {
-		names, _ := filepath.Glob("/run/tego/doctor-probe-*.json")
+		var names []string
+		for _, pat := range []string{"doctor-probe-*.json", "machine-probe-*.json", "process-probe-*.json"} {
+			more, _ := filepath.Glob("/run/tego/" + pat)
+			names = append(names, more...)
+		}
 		return names
 	}
 	for _, name := range entries() {

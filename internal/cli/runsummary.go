@@ -303,6 +303,31 @@ func (s *endSummary) readsLine() string {
 	return ""
 }
 
+// tierBlind reports whether the summary's `record:` line is the tier's declared blind spot (gaps.TierBlindWordsFor): the run's
+// receipt lists it as a coverage gap of the record with that class.
+func (s *endSummary) tierBlind() bool {
+	if s == nil || s.rc == nil {
+		return false
+	}
+	for _, g := range s.rc.Coverage.Gaps {
+		if g.Field == "record" && g.DeclaredTierLimit() {
+			return true
+		}
+	}
+	return false
+}
+
+// readsLineShown is the reads line as the summary prints it: readsLine, except that the reads-not-recorded line is left
+// out where the `record:` line above it already says the same (the tier's blind spot says it and what lists the reads, in
+// one sentence): the two would be one fact told twice on the first screen a person reads. readsLine still decides the
+// next step.
+func (s *endSummary) readsLineShown() string {
+	if line := s.readsLine(); line != readsLineReasonOff || !s.tierBlind() {
+		return line
+	}
+	return ""
+}
+
 // runHint is the "next:" block after tego run's summary and reads line, for the run o started. A record-only run
 // (--observe) has its contract: the step is to run it enforced. Otherwise, a run that refused something leads to its
 // receipt; one whose record level left its refused reads unrecorded (reason-off), or whose record does not say

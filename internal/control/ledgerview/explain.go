@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -175,7 +174,7 @@ func Explain(root string, r *Run, seq uint64) (*LineView, error) {
 	runDir := filepath.Join(root, r.ID)
 	lv := &LineView{Run: r.ID, Seq: seq, Kind: e.Kind, Cwd: r.Cwd}
 
-	cur, prev := readLines(root, r.ID, evs, i)
+	cur, prev := readLines(root, r, evs, i)
 	if cur == nil {
 		return nil, os.ErrNotExist
 	}
@@ -314,13 +313,17 @@ type lineHead struct {
 // readLines reads line i of evs and the line before it from the run's events file at the offsets the read model
 // recorded, checking each is the seq it should be; a line not found there (a Run not read by the store, a file
 // replaced since) is looked for by Line's scan.
-func readLines(root, run string, evs []Event, i int) (cur, prev *lineHead) {
-	f, err := os.OpenFile(filepath.Join(root, run, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+func readLines(root string, r *Run, evs []Event, i int) (cur, prev *lineHead) {
+	run := r.ID
+	rec, err := openRecord(filepath.Join(root, run), Open(root).hintFor(run))
 	if err == nil {
-		defer func() { _ = f.Close() }()
-		cur = headAt(f, evs[i].off, evs[i].Seq)
+		defer func() { _ = rec.Close() }()
+		if rec.changedSince(r.file, r.sealed) {
+			return &lineHead{err: ErrRecordChanged}, nil
+		}
+		cur = headAt(rec, evs[i].off, evs[i].Seq)
 		if i > 0 {
-			prev = headAt(f, evs[i-1].off, evs[i-1].Seq)
+			prev = headAt(rec, evs[i-1].off, evs[i-1].Seq)
 		}
 	}
 	if cur == nil {
@@ -349,10 +352,14 @@ func readLines(root, run string, evs []Event, i int) (cur, prev *lineHead) {
 
 // currentLine is line e of the run's events file as readLines reads the line itself, without its neighbour: at the
 // offset the read model recorded, else by Line's scan; nil when there is no such line.
-func currentLine(root, run string, e *Event) *lineHead {
-	if f, err := os.OpenFile(filepath.Join(root, run, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
-		defer func() { _ = f.Close() }()
-		if cur := headAt(f, e.off, e.Seq); cur != nil {
+func currentLine(root string, r *Run, e *Event) *lineHead {
+	run := r.ID
+	if rec, err := openRecord(filepath.Join(root, run), Open(root).hintFor(run)); err == nil {
+		defer func() { _ = rec.Close() }()
+		if rec.changedSince(r.file, r.sealed) {
+			return &lineHead{err: ErrRecordChanged}
+		}
+		if cur := headAt(rec, e.off, e.Seq); cur != nil {
 			return cur
 		}
 	}
@@ -367,7 +374,7 @@ func currentLine(root, run string, e *Event) *lineHead {
 }
 
 // headAt is the line at off in f when it is line seq, else nil.
-func headAt(f *os.File, off int64, seq uint64) *lineHead {
+func headAt(f io.ReaderAt, off int64, seq uint64) *lineHead {
 	br := bufio.NewReaderSize(io.NewSectionReader(f, off, maxLineBytes+1), 64<<10)
 	b, err := br.ReadBytes('\n')
 	if err != nil {
@@ -830,7 +837,7 @@ func outcome(lv *LineView, e *Event) string {
 			out += ", and the agent got " + n
 		}
 		return out
-	case e.Verdict == string(record.VerdictObserved) && hasField(lv.Fields, "decision_lost"):
+	case e.Verdict == string(record.VerdictObserved) && (hasField(lv.Fields, "decision_lost") || hasField(lv.Fields, "decision_unread")):
 		// The exec's own result, whose decision record the run lost: it says what is known (the call failed, permission
 		// was denied) and what is not (which module refused it), and does not call it a refusal.
 		return "; the program did not start (permission denied), and no record of what decided that was read, while the run lost records: Tego cannot say whether its own rules or another security module refused it"

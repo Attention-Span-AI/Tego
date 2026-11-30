@@ -14,6 +14,7 @@ import (
 
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"time"
 
@@ -184,6 +185,10 @@ type Deps struct {
 	// WarnHeldLabel and WarnDenyReadFrozen with "note:", since neither weakens a rule, and prints them with or without
 	// -v; nil prints nothing.
 	Warn func(code, what string)
+	// StopNotice is told once, while the agent runs, when a person's key (Ctrl-C or Ctrl-\) is the first signal that
+	// starts the stop, with the stop_grace this run gives the agent (launch.SignalPolicy.OnStop). The CLI prints
+	// one line there when standard error is a terminal; nil says nothing.
+	StopNotice func(sig syscall.Signal, grace time.Duration)
 	// PriceGap is the `why` of the gap this run records because no price table loaded (or the one that
 	// loaded lists no model): limits.GapNoPriceTable or limits.GapVersionMismatch (E15, R32). It is empty
 	// when a table did load, even one that prices no model (refuseUncountedBudget refuses a cost_usd budget under
@@ -697,6 +702,7 @@ func (r *runner) releaseAgent(ctx context.Context, child agentGate) bool {
 		detail = "ack: " + err.Error()
 	}
 	if err == nil {
+		startphase.Mark("agent-released")
 		return true
 	}
 	r.log.Error("run: ack", "err", err)

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"encoding/hex"
+	"flag"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,10 @@ import (
 // hashGolden is the contract_hash of every contract in the repository's examples and testdata, and of a set of exec:
 // sections, recorded before ADR 0048 added exec.deny, exec.ask and command patterns.
 const hashGolden = "testdata/contract-hashes.golden"
+
+// updateHashes rewrites that golden. It is its own flag, not -update: the golden pins what every example's hash
+// was, so a person moves it (a new example adds a line), and scripts/regen.sh does not.
+var updateHashes = flag.Bool("update-hashes", false, "pinned: rewrite testdata/contract-hashes.golden (a new example adds a line; no existing line may change)")
 
 // execVariants are the exec: shapes ADR 0048 must leave byte for byte as they were.
 var execVariants = map[string]string{
@@ -32,7 +37,7 @@ var execVariants = map[string]string{
 
 // TestContractHashesUnchanged: every existing contract's canonical bytes, and so its contract_hash, are what they
 // were before ADR 0048 (its (1): "every existing contract's canonical bytes and contract_hash are unchanged"). The
-// golden was written at the commit before the exec section changed; -update rewrites it.
+// golden was written at the commit before the exec section changed; -update-hashes rewrites it.
 func TestContractHashesUnchanged(t *testing.T) {
 	got := map[string]string{}
 	root := filepath.Join("..", "..", "..")
@@ -97,7 +102,7 @@ func TestContractHashesUnchanged(t *testing.T) {
 	for _, k := range keys {
 		b.WriteString(k + " " + got[k] + "\n")
 	}
-	if *update {
+	if *updateHashes {
 		if err := os.WriteFile(hashGolden, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}

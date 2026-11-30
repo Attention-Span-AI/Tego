@@ -130,6 +130,7 @@ internal/cli TestUnstatableRunIsIONotUsage # root searches a 0000 ledger root, s
 internal/cli TestRootPredictionUnknownWhereTheDenyWriteSearchIsCutShort # root lists the mode-0311 folder the test cuts the deny-write search short with, so it is told root's own answer; the case is a non-root user's, which the unprivileged unit run covers
 internal/ledger TestGCKeepsARunWhoseStateCannotBeRead # root reads a 0000 file; this case needs an unprivileged uid
 internal/ledger TestGCRetainsUnknownStateBeforeRemoval # root reads a 0000 file; this case needs an unprivileged uid (the unit run covers it)
+internal/ledger TestRecordHelpersOnAFolderThatCannotBeListed # root lists any folder; this case needs an unprivileged uid (the unit run covers it)
 internal/ledger TestGCKeepsAnUnreadableRunWhoseLockIsHeld # root reads a 0000 file; this case needs an unprivileged uid
 internal/ledger TestGCDoesNotSweepARunWhoseStateCannotBeRead # root reads a 0000 file; this case needs an unprivileged uid
 internal/ledger TestSweepLiveLeavesUnlistedRunsAlone # root reads a mode-0 file
@@ -202,6 +203,10 @@ internal/runtime/enforce/cgroup TestBuildHashWithoutObjects # the no-objects pat
 internal/doctor TestHookTableMatchesTheObjects # untagged: no BPF objects without -tags tegobpf
 internal/doctor TestCaptureHookTableMatchesTheObject # untagged: no uprobe_ssl object without -tags tegobpf
 internal/doctor TestIntegrationForRunAsRoot # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
+internal/doctor TestIntegrationSecondScopeReadsMachineHalf # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
+internal/doctor TestIntegrationMachineCheckHalfIsReadByALaterRun # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
+internal/doctor TestIntegrationTamperedMachineHalfIsRefused # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
+internal/doctor TestIntegrationFailedLaunchDropsBothHalvesOnARealKernel # untagged: no bpf_hash in a build without the objects, so no run-probe cache to test
 internal/doctor TestIntegrationCancelledDuringProgramsAndFanotifyLeavesNothing # untagged: D7 loads the compiled objects
 internal/doctor TestD7NamesALegacyExclusiveAttachAbove # untagged: D7 loads the compiled objects
 internal/runtime/enforce/cgroup TestDoctorDuringALiveTier2RunChangesNoVerdict # untagged: the run needs the compiled objects
@@ -421,6 +426,15 @@ internal/runtime TestRootLiveBlockDormantBlockWaitsForItsInstant/cgroup/lsm # th
 internal/runtime TestRootLiveBlockNameKeys/bpflsm/lsm # tier bpflsm needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out (ADR 0124's amendment of 2026-11-21); the lsm-bpf boot runs it
 internal/runtime TestRootLiveBlockNameKeys/bpflsm/fmod_ret # tier bpflsm decides in the plane's lsm mode wherever bpf is an active LSM, so this machine never runs it in fmod_ret mode, and with bpf absent there is no tier bpflsm at all (ADR 0124's amendment of 2026-11-21)
 internal/runtime TestRootLiveBlockNameKeys/cgroup/lsm # the plane's lsm mode needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; fmod_ret mode runs either way (ADR 0124's amendment of 2026-11-21)
+internal/runtime TestRootLiveBlockDormantInATimeNamespace/bpflsm/lsm # tier bpflsm needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out (ADR 0124's amendment of 2026-11-26); the lsm-bpf boot runs it
+internal/runtime TestRootLiveBlockDormantInATimeNamespace/bpflsm/fmod_ret # tier bpflsm decides in the plane's lsm mode wherever bpf is an active LSM, so this machine never runs it in fmod_ret mode, and with bpf absent there is no tier bpflsm at all (ADR 0124's amendment of 2026-11-26)
+internal/runtime TestRootLiveBlockDormantInATimeNamespace/cgroup/lsm # the plane's lsm mode needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; fmod_ret mode runs either way (ADR 0124's amendment of 2026-11-26)
+internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock/bpflsm/lsm # tier bpflsm needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out (ADR 0124's amendment of 2026-11-26); the lsm-bpf boot runs it
+internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock/bpflsm/fmod_ret # tier bpflsm decides in the plane's lsm mode wherever bpf is an active LSM, so this machine never runs it in fmod_ret mode, and with bpf absent there is no tier bpflsm at all (ADR 0124's amendment of 2026-11-26)
+internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock/cgroup/lsm # the plane's lsm mode needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; fmod_ret mode runs either way (ADR 0124's amendment of 2026-11-26)
+internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld/bpflsm/lsm # tier bpflsm needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out (ADR 0124's amendment of 2026-11-26); the lsm-bpf boot runs it
+internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld/bpflsm/fmod_ret # tier bpflsm decides in the plane's lsm mode wherever bpf is an active LSM, so this machine never runs it in fmod_ret mode, and with bpf absent there is no tier bpflsm at all (ADR 0124's amendment of 2026-11-26)
+internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld/cgroup/lsm # the plane's lsm mode needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; fmod_ret mode runs either way (ADR 0124's amendment of 2026-11-26)
 internal/runtime TestRootLiveBlockOnCommandWords/bpflsm/lsm/* # tier bpflsm needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; the lsm-bpf boot runs it (ADR 0171)
 internal/runtime TestRootLiveBlockOnCommandWords/bpflsm/fmod_ret/* # tier bpflsm decides in the plane's lsm mode wherever bpf is an active LSM, so this machine never runs it in fmod_ret mode (ADR 0171)
 internal/runtime TestRootLiveBlockOnCommandWords/cgroup/lsm/* # the plane's lsm mode needs bpf in the active LSM list, which a hosted runner, TEGO_VM_LSM=kernel and a default-lsm boot leave out; fmod_ret mode runs either way (ADR 0171)
@@ -505,6 +519,7 @@ internal/control/web TestLocalRolesDashboardRealBrokerRefusesPolicyDrift # the w
 internal/control/web TestBuilderGovernedPreviewsCannotEvictPersonsReview/* # host load, not root: it skips, naming the times, when other work on the host leaves a person's own check slow, starves the lowest-priority checks of every CPU, or leaves the test's minute too short for its 200 governed Previews (a KVM guest on a busy host tried 180, 2026-11-24; a quiet one took 26 s for all 200). What it holds is kept for every Preview that was answered, and the same skip is allowed in test/unit-skips.txt and test/integration-skips.txt; a skip here means the run was not quiet, which the skip gate prints
 internal/platform/sys TestMakeUndumpableHelper # helper process for TestMakeUndumpable
 internal/ledger TestModeAdviceNamesTheStateAndTheOneCommand # root reads through any mode, so the mode that advice names cannot be provoked; the unprivileged steps run it
+internal/ledger TestModeAdviceNamesASplitRunsSegments # root reads through any mode, so the mode of a segment that advice names cannot be provoked; the unprivileged steps run it
 internal/runtime TestPlaneBlocksRefuseWholeWhatTheyCannotKey # root opens a mode-0 folder's child, so the class the block cannot key is not provoked; the unprivileged steps run it
 internal/doctor TestIntegrationAPlaneProbeOfARunStopsAtTheSelectedMode # untagged: the plane probe loads decide.bpf.c's builds
 internal/runtime TestIntegrationAWindowHoldsAgainstItsOwnAgent/root-cgroup # needs tier cgroup: skipped only on doctor's answer that the machine offers none (a hosted runner without a delegated cgroup)

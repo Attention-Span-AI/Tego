@@ -65,7 +65,7 @@ func cmdDashboard() Command {
 			// A dashboard that answers needs no start; one that has to be started needs the user's manager and its bus.
 			if !(u != "" && current) {
 				if p := classifyUserBus(userBusProbe()); p.found() {
-					writeUserBusProblem(g, p)
+					writeUserBusProblem(g, p, true)
 					return identity.ExitError
 				}
 			}

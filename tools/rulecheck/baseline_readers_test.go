@@ -4,17 +4,26 @@ package main
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// updateReaders rewrites baseline_readers.txt from the tree (scripts/regen.sh). It changes only what the tree
+// decides: a row's count, a row whose site is gone, and a new site in a function that already has a row, which
+// takes that function's route. A site in a function with no row names no route and is left for a person: the
+// route is the reviewed claim that an exercised test reaches the reader.
+var updateReaders = flag.Bool("update-readers", false, "rewrite baseline_readers.txt from the tree's reader sites")
 
 // This deliberately over-approximates readers: construction sites, generic byte
 // offsets and baseline summary fields are inventoried too. Parse every build tag,
@@ -35,6 +44,10 @@ func TestBaselineReaderInventory(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	if *updateReaders {
+		updateReaderInventory(t, root, sites)
+		return
+	}
 	inventory := map[string]bool{}
 	sc := bufio.NewScanner(file)
 	for sc.Scan() {
@@ -803,6 +816,97 @@ func missed(raw []byte, dst map[string]json.RawMessage) error { return unpack(ra
 		site := "probe.go:missed:" + kind
 		if old[site] != 0 || next[site] != 1 {
 			t.Errorf("unmodified inventory misses named decoder value %s: before=%d after=%d", site, old[site], next[site])
+		}
+	}
+}
+
+// updateReaderInventory is updateReaders' rewrite; every change is a "REGEN:" log line. A new site takes the route
+// of the other rows of its function; failing that, in a tool or a test tree (code that is no product reader), the
+// route of the other rows of its file or directory; in the product, none: a person names the route.
+func updateReaderInventory(t *testing.T, root string, sites map[string]int) {
+	t.Helper()
+	data, err := os.ReadFile("baseline_readers.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	scope := func(site string) (function, file, dir string) {
+		function = site[:strings.LastIndex(site, ":")+1] // "file:function:"
+		file = strings.Split(site, ":")[0]
+		return function, file, filepath.ToSlash(filepath.Dir(file))
+	}
+	toolTree := func(file string) bool {
+		for _, prefix := range []string{"tools/", "scripts/", "test/", "examples/"} {
+			if strings.HasPrefix(file, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	have := map[string]bool{}
+	type last struct {
+		at    int
+		route string
+	}
+	byFunction, byFile, byDir := map[string]last{}, map[string]last{}, map[string]last{}
+	var out []string
+	for _, line := range lines {
+		row := strings.TrimSpace(line)
+		fields := strings.Split(row, "\t")
+		if row == "" || strings.HasPrefix(row, "#") || len(fields) != 3 {
+			out = append(out, line)
+			continue
+		}
+		site, route := fields[0], fields[2]
+		have[site] = true
+		found, ok := sites[site]
+		if !ok {
+			if _, err := os.Stat(filepath.Join(root, strings.Split(site, ":")[0])); err == nil || !os.IsNotExist(err) {
+				t.Logf("REGEN: reader row removed: %s", site)
+				continue
+			}
+			// a file this tree does not carry (the public export): the row stays as it is
+		} else if n, _ := strconv.Atoi(fields[1]); n != found {
+			t.Logf("REGEN: reader count %d -> %d: %s", n, found, site)
+			line = fmt.Sprintf("%s\t%d\t%s", site, found, route)
+		}
+		out = append(out, line)
+		function, file, dir := scope(site)
+		byFunction[function] = last{len(out) - 1, route}
+		byFile[file] = last{len(out) - 1, route}
+		byDir[dir] = last{len(out) - 1, route}
+	}
+	after := map[int][]string{}
+	for _, site := range slices.Sorted(maps.Keys(sites)) {
+		if have[site] {
+			continue
+		}
+		function, file, dir := scope(site)
+		where, ok := byFunction[function]
+		how := "its function's other rows"
+		if !ok && toolTree(file) {
+			where, ok = byFile[file]
+			how = "its file's other rows"
+			if !ok {
+				where, ok = byDir[dir]
+				how = "its directory's other rows"
+			}
+		}
+		if !ok {
+			t.Logf("REGEN: NEEDS A PERSON: reader site with no row for its function, so no route to name: %s (%d)", site, sites[site])
+			continue
+		}
+		t.Logf("REGEN: reader row added with the route of %s: %s (%d)", how, site, sites[site])
+		after[where.at] = append(after[where.at], fmt.Sprintf("%s\t%d\t%s", site, sites[site], where.route))
+	}
+	var final []string
+	for i, line := range out {
+		final = append(final, line)
+		final = append(final, after[i]...)
+	}
+	if text := strings.Join(final, "\n"); text != string(data) {
+		if err := os.WriteFile("baseline_readers.txt", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

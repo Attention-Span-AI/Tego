@@ -87,8 +87,8 @@ func cmdReceipt() Command {
 			}
 			if checking {
 				if check == "" || fs.NArg() != 1 || fs.Arg(0) == "" || verify || last {
-					message(stderr, "", 0, 0, "tego receipt: --check takes a receipt file and one run folder (or its "+
-						"events.jsonl), and no --verify or --last: tego session show --check receipt.json <run folder>", codeUsage)
+					message(stderr, "", 0, 0, "tego receipt: --check takes a receipt file and one run folder (or a file of its "+
+						"record), and no --verify or --last: tego session show --check receipt.json <run folder>", codeUsage)
 					return identity.ExitUsage
 				}
 				if bundle != "" {
@@ -129,7 +129,7 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 			message(stderr, "", 0, 0, fmt.Sprintf("tego receipt: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego receipt: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego receipt: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()
@@ -142,6 +142,12 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 		// stays byte for byte what it was.
 		by := receiptStamp()
 		opt.Bind = &by
+	}
+	// With --verify the chain check rides the same pass that computes the receipt, so the chain it vouches for is the
+	// record the printed receipt was made from, not one read again by name.
+	var along *ledger.Verifier
+	if verify {
+		along = r.VerifyAlong()
 	}
 	rc, err := receipt.Compute(ctx, r, opt)
 	if err != nil {
@@ -164,7 +170,7 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 		write = rc.JSON
 		if b := rc.Binding; b != nil && b.Error != "" {
 			message(stderr, "", 0, 0, fmt.Sprintf("warning: tego receipt: %s: the receipt is not bound to its record: %s",
-				filepath.Join(dir, ledger.EventsFile), b.Error), codeUnverified)
+				receipt.RecordName(r), b.Error), codeUnverified)
 		}
 	}
 	if err := write(stdout); err != nil {
@@ -172,16 +178,16 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 		return identity.ExitError
 	}
 	if verify {
-		return verifyReceiptChain(ctx, dir, asJSON, mc, stdout, stderr)
+		return verifyReceiptChain(ctx, dir, asJSON, mc, along, stdout, stderr)
 	}
 	return identity.ExitOK
 }
 
 // verifyReceiptChain is --verify: the run's hash chain and its chain.log anchor, checked as `events --verify`
-// checks them (ledger.VerifyRunDir). The receipt is recomputed from the ledger every time, so a chain that
+// checks them, in the pass that made the receipt (ledger.Verifier). The receipt is recomputed from the ledger every time, so a chain that
 // verifies vouches for the receipt printed above it. Exit 0 when it verifies (a live run has no anchor yet and
 // says so), 1 when it does not, 125 when it could not be checked.
-func verifyReceiptChain(ctx context.Context, dir string, asJSON bool, mc *machineOnce, stdout, stderr io.Writer) int {
+func verifyReceiptChain(ctx context.Context, dir string, asJSON bool, mc *machineOnce, along *ledger.Verifier, stdout, stderr io.Writer) int {
 	m, err := mc.load()
 	if err != nil {
 		message(stderr, "", 0, 0, "tego receipt: machine config: "+err.Error(), identity.CodeConfigUntrusted)
@@ -192,7 +198,7 @@ func verifyReceiptChain(ctx context.Context, dir string, asJSON bool, mc *machin
 		message(stderr, "", 0, 0, "tego receipt: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
-	rep, verr := ledger.VerifyRunDir(ctx, dir, ledger.NewFileChainAnchor(anchor))
+	rep, verr := along.Finish(ctx, ledger.NewFileChainAnchor(anchor))
 	if verr != nil && !errors.Is(verr, ledger.ErrUnverified) {
 		message(stderr, "", 0, 0, "tego receipt: verify "+dir+": "+verr.Error(), codeIO)
 		return identity.ExitError
@@ -455,7 +461,7 @@ func readCIInput(path string, limit int64) ([]byte, error) {
 }
 
 // newestRunDir is the newest run directory under the machine's ledger root (by the mint time in its id,
-// ledger.CompareRunIDs) that holds an events file.
+// ledger.CompareRunIDs) that holds a record: events.jsonl, or the segment files of a split one.
 func newestRunDir(mc *machineOnce) (string, error) {
 	m, err := mc.load()
 	if err != nil {
@@ -471,7 +477,7 @@ func newestRunDir(mc *machineOnce) (string, error) {
 	}
 	for _, id := range ids {
 		dir := filepath.Join(root, id)
-		if st, err := os.Lstat(filepath.Join(dir, ledger.EventsFile)); err == nil && st.Size() > 0 {
+		if size, err := ledger.RecordSize(dir); err == nil && size > 0 {
 			return dir, nil
 		}
 	}

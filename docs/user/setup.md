@@ -76,6 +76,10 @@ signal number if still alive. Parent death sends the launcher SIGTERM so normal 
 There is no additional forced-kill timer if that launcher is unresponsive; existing tier-specific orphan cleanup
 and a later sweep remain the fallback. All of these complete-login behaviors are **owed in a guest**.
 
+While a run is up, Ctrl-C asks it to stop: on a terminal Tego prints one line saying the agent has its `stop_grace` to finish and that pressing again ends it at once, the record says the signal that asked (2), and a second Ctrl-C or Ctrl-\ within two seconds ends the run at once.
+While a run is up, Ctrl-\ asks it to stop: on a terminal Tego prints one line saying the agent has its `stop_grace` to finish and that pressing again ends it at once, the record says the signal that asked (3), and a second Ctrl-\ or Ctrl-C within two seconds ends the run at once.
+Ctrl-\ pressed while Tego is still preparing a run, or in `tego start` or the dashboard, keeps the terminal's default: a dump of Go's goroutines and exit status 2.
+
 ## A user with no user manager (a service account)
 
 A user whose login shell is `/usr/sbin/nologin` or `/bin/false`, reached with `sudo -u <user>` or `su -s`, often has

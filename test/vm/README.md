@@ -319,7 +319,7 @@ parity included) and `TestPlaneSecondRunAdoptsThePlane` pass everywhere; `TestPl
 skips on `rhel-9`, where `kernel.io_uring_disabled` is set. Found there and fixed: `TestTier2UnixEndToEnd` wanted
 an unlisted datagram name to pass below 6.7, which since T15 the plane refuses (EACCES) at a plane mode, and
 `TestTier2ConcurrentRunsOfOneBuild/32` was OOM-killed in 1536M guests; `VM_SUITE_MEM=internal/runtime/enforce/cgroup=2560M`
-gives that suite's guests the memory its 32 runs need, and both pass on `rhel-9`. Doctor's `TestIntegrationForRunAsRoot`
+gave that suite's guests more memory in that run, and both passed on `rhel-9` (a later measurement with 0.9 GB of shared memory in the guest found 2560M too small for 32 runs; see Concurrent cgroup guest memory). Doctor's `TestIntegrationForRunAsRoot`
 failed on both boots until a later fix.
 
 The table is the rerun with the per-link exec rows in (`VM_KT4_TOOLS=1`), host load average

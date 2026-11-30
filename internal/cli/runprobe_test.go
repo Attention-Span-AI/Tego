@@ -155,7 +155,7 @@ func TestRunDropsTheCachedAnswerItCouldNotStartFrom(t *testing.T) {
 	}
 	recorderFor = func(*agent.RuleTable, *slog.Logger) func(string) (source.Source, error) { return nil }
 	var dropped []*doctor.Report
-	startFailed = func(rep *doctor.Report) { dropped = append(dropped, rep) }
+	startFailed = func(rep *doctor.Report, _ error) { dropped = append(dropped, rep) }
 
 	for _, fail := range []bool{true, false} {
 		dropped = nil

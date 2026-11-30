@@ -2,9 +2,13 @@
 name: ci
 on:
   push:
-    # branches is what makes a branch push run this at all: with a tags filter alone GitHub starts a push run for
+    # branches is what makes a push run this at all: with a tags filter alone GitHub starts a push run for
     # tags only, so main would get no run, root-suites none anywhere, and release.yml's gate no run to find.
-    branches: ['**']
+    # Only the default branch, which is what a release is cut from: a pull request's own run (the trigger below)
+    # runs every job on the branch's head, so a push to a branch with a pull request open ran all of them a second
+    # time, and the wait for hosted runners (at most 20 jobs at once) was most of a round's time. A branch with no
+    # pull request gets no run: open one (a draft will do) to see this workflow.
+    branches: [main]
     # release.sh pushes a v* tag only after ci is green on its commit, and release.yml gates on that run.
     tags-ignore: ['v*']
   pull_request:
@@ -17,8 +21,8 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels the run still going for the older one, whose result would describe a
-# commit nobody is looking at any more. A push to a branch is never cancelled: each push's
-# run is the record of that commit on the branch, main's included, and a cancelled one leaves a hole in it. A group
+# commit nobody is looking at any more. A push to main is never cancelled: each push's
+# run is the record of that commit on the branch a release is cut from, and a cancelled one leaves a hole in it. A group
 # holds one running and one pending run, and GitHub cancels the older pending run
 # when a newer one queues whatever cancel-in-progress says, so a push run gets a group of its own, the commit's
 # SHA, and none is replaced. A pull request's group is its ref, which a push never shares.
@@ -42,12 +46,17 @@ env:
 # Every job has a timeout-minutes set well above what the job takes, so a hung test ends its job there rather
 # than at GitHub's six-hour default.
 jobs:
-  build-test:
+  # build-test is three jobs and the check that waits for them. The one job ran its checks, the unit steps and the
+  # integration step one after another, 27 minutes on a quiet hosted runner (about 10, 8 and 9.5 of them, and three
+  # minutes the steps spent starting); three runners take the longest of them plus their own setup, about 11. The
+  # check the main ruleset requires is `build-test`, the last of the four, as `race` and `root-suites` are the
+  # check of their shards.
+  build-test-checks:
+    # Everything that needs no run cgroup: the formatting, the vets, the two lint runs, the repository's own checks
+    # and the shell and Python self-tests: 10 minutes on a quiet hosted runner and about 12 on a slower one; 25 is
+    # twice that.
     runs-on: ubuntu-24.04
-    # Every step but the last took 18 minutes on a quiet hosted runner and 21.5 on a slower one, which also ran about
-    # two minutes of new tests; the last step, the integration tier, took 9 minutes on the quiet one and had run 9 when
-    # the slower one's 30 minutes ended. Expected on the slower runner: 21.5 plus 11, so 33 minutes, more if the integration tier gained tests; 50 is 1.5 times that.
-    timeout-minutes: 50
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,12 +165,16 @@ jobs:
         run: python3 -I -m unittest
       - name: fuzz workflow corpus count handles an empty cache
         run: ./scripts/fuzz-corpus_test.sh
+      # The raced job's integration step runs only the packages tag-twins.py says the tag changes something in; a wrong
+      # "twin" would leave a package's tagged tests out, so each case it must tell apart has a package here.
+      - name: tag-twins.py tells a package the tag changes from one it does not
+        run: ./scripts/tag-twins_test.sh
       # ADR 0023's churn harness: its negative control, a double close racing an open, fails under it within
       # -count=50, and the same test closing once passes. The harness races its tests, which needs cgo.
       - name: fd-churn.sh's negative control (ADR 0023)
         run: ./scripts/fd-churn_test.sh
-      - name: skipgate.sh's allowlist and must-pass reading
-        run: ./scripts/skipgate_test.sh && ./scripts/check-skiplists_test.sh
+      - name: skipgate.sh's allowlist and must-pass reading, regen.sh's steps
+        run: ./scripts/skipgate_test.sh && ./scripts/check-skiplists_test.sh && ./scripts/regen_test.sh
       - name: release.sh push and tag refusals, bpf-toolchain.sh directory guard
         run: ./scripts/release_test.sh && ./scripts/check-control-pin_test.sh && ./scripts/bpf-toolchain_test.sh && ./scripts/tree-files_test.sh && ./scripts/precommit_test.sh && ./scripts/check-bpf-objects_test.sh
       - name: vm-matrix's KVM step waits for udev
@@ -171,6 +184,25 @@ jobs:
         run: >
           ./test/e2e/lib_test.sh && ./test/e2e/pydeps_test.sh && ./test/e2e/kt4_test.sh && ./test/e2e/kt5_test.sh && ./test/e2e/kt2_pairs_test.sh && ./test/e2e/m0_demo_test.sh && ./test/e2e/overhead/kt3_test.sh && ./test/e2e/overhead/bench_test.sh &&
           ./test/e2e/overhead/run_test.sh && ./test/vm/matrix_test.sh && ./test/vm/capture-stack_test.sh && ./test/vm/root-suites_test.sh && ./test/vm/host-facts_test.sh
+
+  build-test-unit:
+    # The unit steps, which put processes in a run cgroup and so run in the runner user's systemd manager: 8 minutes
+    # on a quiet hosted runner (5.5 of them the unit step, 2.1 the tegotesthooks one), 10 on a slower one; 25 is
+    # two and a half times that.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
+      # (bpf-gen); every later go command then reads the module cache.
+      - name: download the modules, retried
+        shell: bash
+        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
       # The suites that put a process in a run cgroup run inside the runner user's systemd user manager, where an
       # unprivileged tego run can place its agent. A step runs in the runner's own service, outside that subtree,
       # and from there the kernel refuses every placement, so those tests would
@@ -202,9 +234,47 @@ jobs:
       # this tag, so no other step runs them. In the runner user's systemd manager, as the unit step: run tests
       # need its delegated cgroup subtree, and a step's own shell leaves descriptors open past the standard three.
       - name: unit (-tags tegotesthooks)
-        run: ./scripts/in-user-manager.sh go test -count=1 -tags tegotesthooks ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
+        run: ./scripts/in-user-manager.sh go test -count=1 -tags tegotesthooks ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
       - name: p0 example compiles clean
         run: go build -o /tmp/tego-ci ./cmd/tego && dir=$(mktemp -d) && mkdir -p "$dir/config" "$dir/out" && cp spec/agent/v0/example.p0.retriever.yaml "$dir/agent.yaml" && (cd "$dir" && /tmp/tego-ci compile agent.yaml --offline)
+      # The unit steps' go test -json stream, kept when the job failed: a package go test killed at its -timeout said
+      # nothing in the log but its FAIL line (internal/runtime at 600 s, 40de30f), and its stream holds every
+      # test's output, the tests it was running, its panic and its goroutine dump, which skipgate.sh prints in part.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: build-test-json-unit
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/unit.json
+
+  build-test-integration:
+    # The unprivileged integration tier: 9.5 minutes on a quiet hosted runner and a little more than 11 on a slower
+    # one, which once had run 9 of them when the 30 minutes the job then had ended; 30 is two and a half times the slower figure.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
+      # (bpf-gen); every later go command then reads the module cache.
+      - name: download the modules, retried
+        shell: bash
+        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
+      # The suites that put a process in a run cgroup run inside the runner user's systemd user manager, where an
+      # unprivileged tego run can place its agent. A step runs in the runner's own service, outside that subtree,
+      # and from there the kernel refuses every placement, so those tests would
+      # skip. Lingering starts the manager where the image has not already; the wait is for its socket.
+      - name: the runner user's systemd manager
+        shell: bash
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/systemd/private" ] && exit 0; sleep 1; done
+          echo "::error::no systemd user manager for $(id -un) after 30 s"; exit 1
       # Every package's integration tests, unprivileged: this step named four trees by hand (pkg, enforce,
       # launch, cgroup), so the runtime, the supervisor, the ledger, the forwarder, limits, observe, doctor,
       # platform/sys and uprobe ran theirs only raced. The root-only ones skip here and
@@ -221,18 +291,29 @@ jobs:
           ./scripts/in-user-manager.sh go test -count=1 -tags integration -json ./... >"$RUNNER_TEMP/integration.json" || status=$?
           ./scripts/skipgate.sh test/integration-skips.txt "$RUNNER_TEMP/integration.json" || status=1
           exit "$status"
-      # The two steps' go test -json streams, kept when the job failed: a package go test killed at its -timeout said
-      # nothing in the log but its FAIL line (internal/runtime at 600 s, 40de30f), and its stream holds every
-      # test's output, the tests it was running, its panic and its goroutine dump, which skipgate.sh prints in part.
+      # The integration step's go test -json stream, kept when the job failed (the unit job's comment says why).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: build-test-json
+          name: build-test-json-integration
           retention-days: 14
           if-no-files-found: ignore
-          path: |
-            ${{ runner.temp }}/unit.json
-            ${{ runner.temp }}/integration.json
+          path: ${{ runner.temp }}/integration.json
+
+  build-test:
+    # The check the main ruleset requires, after the three jobs above. always(): a job skipped because one of them
+    # failed would count as passed for a required check, so this one runs whatever they did and fails unless every
+    # one succeeded.
+    needs: [build-test-checks, build-test-unit, build-test-integration]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: every part of build-test passed
+        env:
+          RESULTS: ${{ needs.build-test-checks.result }} ${{ needs.build-test-unit.result }} ${{ needs.build-test-integration.result }}
+        run: '[ "$RESULTS" = "success success success" ] || { echo "::error::build-test: checks, unit, integration were: $RESULTS (a part failed, was cancelled or was skipped)"; exit 1; }'
+
   node-options:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -796,7 +877,7 @@ jobs:
     strategy:
       fail-fast: false # every shard's verdict, as the one job gave every suite's
       matrix:
-        shard: [cgroup-1, cgroup-2, cgroup-3, cgroup-4, cgroup-5, cgroup-6, runtime-1, runtime-2, runtime-3, conformance, rest]
+        shard: [cgroup-1, cgroup-2, cgroup-3, cgroup-4, cgroup-5, cgroup-6, runtime-1, runtime-2, runtime-3, conformance, cli, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -905,9 +986,16 @@ jobs:
     # run of a dynamically linked or PIE build is still that ADR's open condition.
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    # Every shard runs twice over, once per flavor, each flavor on a runner of its own: `plain` is the unit run of its
+    # packages and `tagged` the run with -tags integration, the unprivileged integration suites (the tag adds test
+    # files, and in a few packages the files that build around them). Two steps one after the other on one runner made
+    # the longest shard the sum of both; on two runners it is the longer of them, and every test still runs in the
+    # same build, with the same flags, as before.
     strategy:
       fail-fast: false
       matrix:
+        flavor: [plain, tagged]
+        shard: [control-rules, control-web-b, control-web-a-n, control-web-o-z, rest]
         include:
           - shard: control-rules
             packages: ./internal/control/rules
@@ -915,13 +1003,13 @@ jobs:
           # internal/control/web: 803 tests, many through a draft compile, 3,000 s and more of them under -race (a quiet
           # 16-core box ran 695 of them in the 50 minutes it was given, and the runner passed its 40 minutes in both
           # runs of 2026-11-24 with tests still going). It is cut by the first letter of the test's name into three
-          # shards that each run its own two steps; the last is every test the other two leave out (-skip with their
+          # shards that each run their own two flavors; the last is every test the other two leave out (-skip with their
           # two classes joined), so a test added later is in exactly one of them, and a Fuzz or Example function too.
           # The classes: B (the builder), A and C to N, and the rest: 63, 341 and 399 tests. Run alone on a quiet 16-core box the
           # three took 1068, 955 and 1056 s with the race build included (internal/control/rules took 1093 s there and 1063 s
           # on a runner), so 40 minutes is 2.2 times the longest (a hosted runner ran the whole package's unit step in
           # 3,085 s). The rest shard has 40 minutes too: a hosted runner needed more than the 25 it had. Their results
-          # together are all 803 tests, once each.
+          # together are all 803 tests, once each per flavor.
           - shard: control-web-b
             packages: ./internal/control/web
             run: '^TestB'
@@ -973,6 +1061,7 @@ jobs:
       # The rest shard is every package but the two the others hold: the list is made here, so a package added
       # later is in a shard without a line of this file changing.
       - name: unit, raced
+        if: matrix.flavor == 'plain'
         shell: bash
         run: |
           pkgs=${SHARD_PACKAGES:-$(go list ./... | grep -vE '/internal/control/(rules|web)$')}
@@ -981,15 +1070,42 @@ jobs:
           [ -z "$SHARD_SKIP" ] || sel+=(-skip "$SHARD_SKIP")
           # shellcheck disable=SC2086 # the packages are words
           ./scripts/in-user-manager.sh go test -count=1 -race -shuffle=on -p 4 -timeout "$SHARD_TIMEOUT" "${sel[@]}" $pkgs
+      # A package the tag changes nothing in, nor in anything it imports, builds the same test binary with the tag as
+      # without it: the unit step above has run that binary, and running it again would only draw another shuffle
+      # order. scripts/tag-twins.py lists, from `go list -deps -test -json` with and without the tag, the packages that
+      # are such twins (any doubt, any difference, a package without tests: it stays in this run), and this step runs
+      # the others. Where a twin's tests sample by the shuffle seed (testutil.ShuffleOffset), those tests are run
+      # again, so the second sample they had stays. The shards that select tests by name (the web classes) take no
+      # part: their packages differ with the tag, and they run in full.
       - name: integration, raced (unprivileged on the runner)
+        if: matrix.flavor == 'tagged'
         shell: bash
         run: |
           pkgs=${SHARD_PACKAGES:-$(go list -tags integration ./... | grep -vE '/internal/control/(rules|web)$')}
           sel=()
           [ -z "$SHARD_RUN" ] || sel+=(-run "$SHARD_RUN")
           [ -z "$SHARD_SKIP" ] || sel+=(-skip "$SHARD_SKIP")
+          status=0
+          if [ -n "$SHARD_RUN$SHARD_SKIP" ]; then
+            # shellcheck disable=SC2086 # the packages are words
+            ./scripts/in-user-manager.sh go test -count=1 -race -shuffle=on -p 4 -timeout "$SHARD_TIMEOUT" -tags integration "${sel[@]}" $pkgs
+            exit
+          fi
           # shellcheck disable=SC2086 # the packages are words
-          ./scripts/in-user-manager.sh go test -count=1 -race -shuffle=on -p 4 -timeout "$SHARD_TIMEOUT" -tags integration "${sel[@]}" $pkgs
+          plan=$(python3 -I scripts/tag-twins.py integration $pkgs)
+          run=$(sed -n 's/^run //p' <<<"$plan")
+          echo "::group::packages the tag changes nothing in (the unit step ran their test binaries)"
+          sed -n 's/^twin //p' <<<"$plan"
+          echo "::endgroup::"
+          if [ -n "$run" ]; then
+            # shellcheck disable=SC2086 # the packages are words
+            ./scripts/in-user-manager.sh go test -count=1 -race -shuffle=on -p 4 -timeout "$SHARD_TIMEOUT" -tags integration $run || status=1
+          fi
+          while IFS=$'\t' read -r pkg names; do
+            echo "== $pkg: the tests that sample by the shuffle seed, again"
+            ./scripts/in-user-manager.sh go test -count=1 -race -shuffle=on -timeout "$SHARD_TIMEOUT" -tags integration -run "^($names)\$" "$pkg" || status=1
+          done < <(sed -n 's/^rerun //p' <<<"$plan")
+          exit "$status"
 
   race:
     # The check the main ruleset requires, after every shard above. always(): a job skipped because a shard failed
@@ -1102,8 +1218,12 @@ jobs:
           sudo loginctl enable-linger "$(id -un)"
           for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/systemd/private" ] && exit 0; sleep 1; done
           echo "::error::no systemd user manager for $(id -un) after 30 s"; exit 1
+      # --skip-twins: the integration run leaves out the packages scripts/tag-twins.py says the tag changes nothing in
+      # (it and everything they link are the same files with and without it), whose test binaries the unit run just
+      # ran: the merged profile gets the same statements from them once instead of twice. A listing that fails keeps
+      # them all. They are 15 percent of the integration pass's test time, so about 2 of its 25 minutes.
       - name: collect and merge
-        run: ./scripts/in-user-manager.sh scripts/coverage.sh -o "$RUNNER_TEMP/coverage"
+        run: ./scripts/in-user-manager.sh scripts/coverage.sh --skip-twins -o "$RUNNER_TEMP/coverage"
       - name: per-package coverage
         run: cat "$RUNNER_TEMP/coverage/percent.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

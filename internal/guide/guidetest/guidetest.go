@@ -141,7 +141,11 @@ func Make(t testing.TB, name string) *Fixture {
 		f.save(t, saved)
 		id := f.run(t, 1, under, true)
 		if name == Tampered {
-			events := filepath.Join(f.Ledger, id, ledger.EventsFile)
+			_, files, err := ledger.RecordFiles(filepath.Join(f.Ledger, id)) // the fixture's run is one file
+			if err != nil || len(files) != 1 {
+				t.Fatalf("the fixture's run %s holds %d record files (%v), want one", id, len(files), err)
+			}
+			events := filepath.Join(f.Ledger, id, files[0].Name)
 			b, err := os.ReadFile(events)
 			if err != nil {
 				t.Fatal(err)

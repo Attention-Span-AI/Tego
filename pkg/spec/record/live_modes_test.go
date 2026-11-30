@@ -201,3 +201,43 @@ func TestReadmeNamesTheLiveModesMinor(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveUnblockHeldIsAGapWhyNeedingNoRevision: the why live-unblock-held, written beside live-block-partial's kind of
+// line (a gap what=enforce with a binary text and no live_block), is read by every revision of the record, since a gap's
+// why is not checked against a closed set: only the whys that carry a live_block or a live_control are decided by their
+// own rules. The record's minor stays where it was, and a reader that does not know the why reads it as a gap.
+func TestLiveUnblockHeldIsAGapWhyNeedingNoRevision(t *testing.T) {
+	held := GapPayload{What: GapEnforce, Why: GapLiveUnblockHeld,
+		Binary: "/srv/a: the kernel keeps refusing writes on 1 of the block's objects until 2026-11-26T12:10:00Z: another block in force shares them"}
+	for _, minor := range []int{MinorLiveBlock, MinorLiveModes, MinorLiveControl, MinorEveryLaunch} {
+		e := liveModesEvent(t, KindGap, "", held)
+		if err := e.ValidateAt(minor); err != nil {
+			t.Errorf("at record minor %d: %v", minor, err)
+		}
+		if _, err := e.MarshalLineAt(minor); err != nil {
+			t.Errorf("MarshalLineAt at record minor %d: %v", minor, err)
+		}
+	}
+	for _, why := range []string{GapLiveUnblockHeld, GapLiveUnblockHeldEnded} {
+		g := held
+		g.Why = why
+		for _, minor := range []int{MinorLiveBlock, MinorEveryLaunch} {
+			if err := liveModesEvent(t, KindGap, "", g).ValidateAt(minor); err != nil {
+				t.Errorf("%s at record minor %d: %v", why, minor, err)
+			}
+		}
+		if words, ok := LiveChangeWords(why); !ok || words == "" {
+			t.Errorf("%s has no words", why)
+		}
+	}
+	// A live_block on it is still refused: the line names its block in its text, never in a live_block field.
+	withBlock := held
+	withBlock.LiveBlock = &LiveBlockChange{Op: LiveOpRemove, Kind: "write", Value: "/a", Rule: "live.block[write:/a]", By: "uid:1 pid:2 cli",
+		Serial: 1, At: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}
+	if err := liveModesEvent(t, KindGap, "", withBlock).ValidateAt(MinorEveryLaunch); FieldCode(err) != "live-block" {
+		t.Errorf("a live_block on a live-unblock-held line: %v, want [live-block]", err)
+	}
+	if words, ok := LiveChangeWords(GapLiveUnblockHeld); !ok || words == "" {
+		t.Error("the held line has no words")
+	}
+}

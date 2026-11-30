@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -62,6 +63,14 @@ const (
 // planeChildRole is the child's first argument, "child"; a test sets another to drive the paths where the child
 // never becomes ready.
 var planeChildRole = "child"
+
+// planeRigWatch is a seam for tests and for a timed test build: it is told "before-load" (a rig of the probe is about
+// to load, after any earlier rig was closed) and "loaded" (a rig is loaded, with the ids of its programs) for
+// each rig of a run's probe, the phase naming the mode ("probe.plane.lsm"). A root test uses it to hold that the first
+// rig's programs are gone before the second loads, and a timed test build prints it (planerigwatch_testhook.go) so a
+// guest row can hold that no rig program is alive at the agent's first exec. The product never sets it; nil costs a
+// comparison.
+var planeRigWatch func(event, phase string, progs []uint32)
 
 // planeScratchPrefix names the probe's scratch cgroup and fixture directory.
 const planeScratchPrefix = ".tego-doctor-plane-"
@@ -288,6 +297,22 @@ type planeRig struct {
 	execPinWhy string
 }
 
+// programIDs is the kernel's ids of the programs the rig holds (its hook programs and the exec pin program).
+func (r *planeRig) programIDs() []uint32 {
+	var ids []uint32
+	for _, p := range append(slices.Clone(r.progs), r.execPin) {
+		if p == nil {
+			continue
+		}
+		if info, err := p.Info(); err == nil {
+			if id, ok := info.ID(); ok {
+				ids = append(ids, uint32(id))
+			}
+		}
+	}
+	return ids
+}
+
 // close detaches and unloads everything the rig holds.
 func (r *planeRig) close() {
 	for _, l := range r.links {
@@ -447,11 +472,17 @@ func runPlaneProbe(m bpfobj.PlaneMode, spec *btf.Spec, o bpfobj.Object, uid int,
 	// A timed test build reports the mode's steps as probe.plane.<mode>.{load,attach,exercise,known,detach}
 	// (cold attribution); a product build times nothing.
 	phase := "probe.plane." + string(m)
+	if planeRigWatch != nil {
+		planeRigWatch("before-load", phase, nil)
+	}
 	endLoad := startphase.Begin(nil, phase+".load")
 	rig, err := loadPlaneRig(m, spec, o, known.rows)
 	endLoad()
 	if err != nil {
 		return planeRun{}, err
+	}
+	if planeRigWatch != nil {
+		planeRigWatch("loaded", phase, rig.programIDs())
 	}
 	defer func() {
 		endDetach := startphase.Begin(nil, phase+".detach")
@@ -472,9 +503,9 @@ func runPlaneProbe(m bpfobj.PlaneMode, spec *btf.Spec, o bpfobj.Object, uid int,
 		rows[i].Loaded = true
 		var l link.Link
 		if m == bpfobj.PlaneLSM {
-			l, err = link.AttachLSM(link.LSMOptions{Program: rig.progs[j]})
+			l, err = attachLSM(link.LSMOptions{Program: rig.progs[j]})
 		} else {
-			l, err = link.AttachTracing(link.TracingOptions{Program: rig.progs[j], AttachType: ebpf.AttachModifyReturn})
+			l, err = attachTracing(link.TracingOptions{Program: rig.progs[j], AttachType: ebpf.AttachModifyReturn})
 		}
 		if err != nil {
 			rows[i].Detail = "attach: " + verifierTail(err)

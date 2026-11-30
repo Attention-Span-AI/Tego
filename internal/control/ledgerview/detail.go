@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -39,32 +38,28 @@ func Line(root, run string, seq uint64) (*LineFacts, error) {
 	if !validRunID(run) {
 		return nil, os.ErrNotExist
 	}
-	f, err := os.OpenFile(filepath.Join(root, run, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	rec, err := openRecord(filepath.Join(root, run), Open(root).hintFor(run))
 	if err != nil {
 		return nil, os.ErrNotExist
 	}
-	defer func() { _ = f.Close() }()
-	// The read model knows where each line starts: read the one line there when the file is still the one it read,
+	defer func() { _ = rec.Close() }()
+	// The read model knows where each line starts: read the one line there when the record is still the one it read,
 	// instead of decoding every line before it. Anything that does not match falls back to the scan.
-	if off, file, ok := Open(root).lineOffset(run, seq); ok {
-		if fi, err := f.Stat(); err == nil {
-			if now := idOf(fi); now.dev == file.dev && now.ino == file.ino && now.size >= file.size {
-				if _, err := f.Seek(off, io.SeekStart); err == nil {
-					sc := bufio.NewScanner(f)
-					sc.Buffer(make([]byte, 64<<10), maxLineBytes)
-					if sc.Scan() {
-						if lf, ok, err := lineFacts(sc.Bytes(), seq); ok || err != nil {
-							return lf, err
-						}
-					}
+	if off, file, sealed, ok := Open(root).lineOffset(run, seq); ok {
+		if rec.changedSince(file, sealed) {
+			return nil, ErrRecordChanged
+		}
+		if grewFrom(rec.id, file) {
+			sc := bufio.NewScanner(io.NewSectionReader(rec, off, rec.id.total()-off))
+			sc.Buffer(make([]byte, 64<<10), maxLineBytes)
+			if sc.Scan() {
+				if lf, ok, err := lineFacts(sc.Bytes(), seq); ok || err != nil {
+					return lf, err
 				}
 			}
 		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
 	}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.NewSectionReader(rec, 0, rec.id.total()))
 	sc.Buffer(make([]byte, 64<<10), maxLineBytes)
 	for sc.Scan() {
 		if lf, ok, err := lineFacts(sc.Bytes(), seq); ok || err != nil {
@@ -108,8 +103,8 @@ func LineAt(root, run string, seq uint64) (LinePlace, bool) {
 	if !validRunID(run) {
 		return LinePlace{}, false
 	}
-	off, file, ok := Open(root).lineOffset(run, seq)
-	if !ok {
+	off, file, _, ok := Open(root).lineOffset(run, seq)
+	if !ok || file.segmented { // the rule service's fast path names one file's device and inode: a split record is scanned
 		return LinePlace{}, false
 	}
 	return LinePlace{Off: off, Dev: file.dev, Ino: file.ino, Size: file.size}, true
@@ -117,19 +112,19 @@ func LineAt(root, run string, seq uint64) (LinePlace, bool) {
 
 // lineOffset is where line seq of run starts in its events file, and the file as the store read it, when the store
 // holds that run's lines.
-func (s *Store) lineOffset(run string, seq uint64) (int64, fileID, bool) {
+func (s *Store) lineOffset(run string, seq uint64) (int64, ledgerID, []fileID, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.runs[run]
 	if st == nil || st.pub == nil || st.pub.Events == nil { // the published version: st may be being read
-		return 0, fileID{}, false
+		return 0, ledgerID{}, nil, false
 	}
 	evs := st.pub.Events
 	i := sort.Search(len(evs), func(k int) bool { return evs[k].Seq >= seq })
 	if i == len(evs) || evs[i].Seq != seq {
-		return 0, fileID{}, false
+		return 0, ledgerID{}, nil, false
 	}
-	return evs[i].off, st.pub.file, true
+	return evs[i].off, st.pub.file, st.pub.sealed, true
 }
 
 // Context is the n lines before and the n lines after line seq of r, and the line itself; ok is false when r has

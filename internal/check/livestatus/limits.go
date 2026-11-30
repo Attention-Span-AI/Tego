@@ -4,6 +4,7 @@ package livestatus
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -23,6 +24,9 @@ const (
 // for what the lines cannot say.
 type Limits struct {
 	ended, begun map[string]bool
+	// held are the texts of the launcher's live-unblock-held lines: what it says the kernel keeps refusing of an unblock
+	// for a while (Held).
+	held []string
 	// Partial: the lines read are a part of the run's record (older lines were left out), so a missing line proves
 	// nothing, and the reader's clock decides as StatusAt does.
 	Partial bool
@@ -49,6 +53,24 @@ func (l *Limits) Record(why, kind, value string, t time.Time) {
 		}
 		l.begun[limitKey(kind, value, t)] = true
 	}
+}
+
+// RecordHeld notes the text (binary) of a launcher's gap live-unblock-held line.
+func (l *Limits) RecordHeld(text string) { l.held = append(l.held, text) }
+
+// Held are what the launcher said the kernel keeps refusing of the unblock for a while of the block of value whose
+// instant is from, each without the value that begins it ("the kernel keeps refusing writes on 2 of the block's objects
+// until ...: another block in force shares them"). A line names its block by value and instant only, so a read block and a
+// write block of one value unblocked to one instant both show it.
+func (l Limits) Held(value string, from time.Time) []string {
+	var out []string
+	until := " until " + from.UTC().Format(time.RFC3339) + ": "
+	for _, h := range l.held {
+		if rest, ok := strings.CutPrefix(h, value+": "); ok && strings.Contains(rest, until) {
+			out = append(out, rest)
+		}
+	}
+	return out
 }
 
 // BlockEnded reports whether the launcher recorded the block's end at until.

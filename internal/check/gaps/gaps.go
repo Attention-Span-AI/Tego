@@ -57,6 +57,21 @@ type Count struct {
 	Processes int
 	// Binaries are the distinct binary fields, sorted; empty when none named one.
 	Binaries []string
+	// Strict is set by a Tally for an entry of the declared tier limit's what and why that has a line which is not the
+	// line Tego writes for it (it carries a count or a binary, or the run's tier is not one that writes it): the entry is
+	// then read as a loss (Missed) with today's words, never as the calm class (ClassifyLine).
+	Strict bool
+	// Observe is set by a Tally for an entry of the declared tier limit written in an observe run, where the words say a read
+	// the rules would refuse (nothing is refused there).
+	Observe bool
+}
+
+// class is the class of the entry: Classify, except that a Strict entry of the declared tier limit is Missed.
+func (c Count) class() Class {
+	if cl := Classify(c.What, c.Why); cl != TierBlind || !c.Strict {
+		return cl
+	}
+	return Missed
 }
 
 // Tally accumulates gap events in one pass over a ledger. Its memory is one entry per distinct
@@ -64,11 +79,21 @@ type Count struct {
 type Tally struct {
 	counts map[[2]string]*Count
 	seen   map[[3]string]bool
+	// tier is the run_start's tier when Add has seen one, "" before it: the declared tier limit is written at tier
+	// landlock and in an observe run only (TierWrites).
+	tier string
 }
 
 // Add counts e when it is a gap event and ignores every other kind, so a caller can hand it each
 // event of its own pass.
 func (t *Tally) Add(e *record.Event) {
+	if e != nil && e.Kind == record.KindRunStart {
+		var rs record.RunStartPayload
+		if e.DecodePayload(&rs) == nil {
+			t.tier = rs.Tier
+		}
+		return
+	}
 	if e == nil || e.Kind != record.KindGap {
 		return
 	}
@@ -105,11 +130,12 @@ func (t *Tally) Add(e *record.Event) {
 		// lost and none is a line of its own, so Events and Lost add up to the messages dropped.
 		events = 0
 	}
-	t.add(p.What, p.Why, events, lost, procs, skipped, bins)
+	strict := Classify(p.What, p.Why) == TierBlind && ClassifyLine(p.What, p.Why, p.Binary, p.Count, t.tier) != TierBlind
+	t.add(p.What, p.Why, events, lost, procs, skipped, bins, strict, t.tier == "observe" && Classify(p.What, p.Why) == TierBlind)
 }
 
 // add folds events gap events of one (what, why) into the tally.
-func (t *Tally) add(what, why string, events, lost, procs, skipped int, binaries []string) {
+func (t *Tally) add(what, why string, events, lost, procs, skipped int, binaries []string, strict, observe bool) {
 	if t.counts == nil {
 		t.counts, t.seen = map[[2]string]*Count{}, map[[3]string]bool{}
 	}
@@ -122,6 +148,8 @@ func (t *Tally) add(what, why string, events, lost, procs, skipped int, binaries
 	c.Lost = addCount(c.Lost, lost)
 	c.SharedSkipped = addCount(c.SharedSkipped, skipped)
 	c.Processes = addCount(c.Processes, procs)
+	c.Strict = c.Strict || strict
+	c.Observe = c.Observe || observe
 	for _, b := range binaries {
 		if !t.seen[[3]string{what, why, b}] {
 			t.seen[[3]string{what, why, b}] = true
@@ -166,7 +194,7 @@ func Merge(runs ...[]Count) []Count {
 	var t Tally
 	for _, cs := range runs {
 		for _, c := range cs {
-			t.add(c.What, c.Why, c.Events, c.Lost, c.Processes, c.SharedSkipped, c.Binaries)
+			t.add(c.What, c.Why, c.Events, c.Lost, c.Processes, c.SharedSkipped, c.Binaries, c.Strict, c.Observe)
 		}
 	}
 	return t.Counts()
@@ -186,12 +214,12 @@ func Line(cs []Count) string {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%s/%s x%d", record.Printable(c.What), record.Printable(c.Why), c.Events)
 		var detail []string
-		switch Classify(c.What, c.Why) {
+		switch c.class() {
 		case Uncertain:
 			detail = append(detail, SharedTracingWords(c.SharedSkipped, c.Why == SharedTracingUnavailable))
 		case RulesUncertain:
 			detail = append(detail, skipWordsOf([]Count{c}))
-		case Missed, Live, Capture, Price, Restored, Dropped, RoutesKept:
+		case Missed, Live, Capture, Price, Restored, Dropped, RoutesKept, TierBlind:
 			// no words beyond the counts below
 		}
 		if c.Lost > 0 {
@@ -227,7 +255,7 @@ func Line(cs []Count) string {
 // could not read) and live-block-lost (changes whose lines are missing) are not here: they are gaps.
 var liveChanges = map[string]bool{
 	record.GapLiveBlockAdded: true, record.GapLiveBlockRemoved: true, record.GapLiveBlockExpired: true,
-	record.GapLiveUnblockExpired: true, record.GapLiveRuleLifted: true, record.GapLiveRuleRestored: true,
+	record.GapLiveUnblockExpired: true, record.GapLiveUnblockHeld: true, record.GapLiveUnblockHeldEnded: true, record.GapLiveRuleLifted: true, record.GapLiveRuleRestored: true,
 	record.GapLiveLiftExpired: true, record.GapLiveLiftRefused: true, record.GapRunPaused: true,
 	record.GapRunResumed: true, record.GapPauseFailed: true, record.GapResumeFailed: true,
 	record.GapMCPToolChanged: true, record.GapModelRouteChanged: true,
@@ -282,6 +310,14 @@ const (
 	// read last stay in force, so no request went by a route no line put in force and no action went unrecorded; only a
 	// route change a person made meanwhile is not applied. A reader that does not know this why reads it as Missed.
 	RoutesKept
+	// TierBlind is the declared blind spot of an unprivileged tier (record.GapUnprivilegedTier): the run's reads of its
+	// protected or watched files are not lines of the record, allowed or refused, so a read the rules refused is not in
+	// the refusal count. It is a gap in the record and every reader keeps counting it as one (the lines are the same, the
+	// receipt's coverage is not complete); only the words a person reads differ, because it is what the tier does
+	// by design on every run that has such files, not something this run lost. It is only the line Tego writes for it
+	// (ClassifyLine: no count, no binary, at a tier that writes it); any other line with that what and why is Missed. A
+	// reader that does not know this class reads the line as Missed.
+	TierBlind
 )
 
 // Classify says what a gap of what and why means for the record.
@@ -304,8 +340,29 @@ func Classify(what, why string) Class {
 		return Dropped
 	case what == record.GapEnforce && why == record.GapModelRouteUnreadable:
 		return RoutesKept
+	case what == record.GapRecord && why == record.GapUnprivilegedTier:
+		return TierBlind
 	}
 	return Missed
+}
+
+// TierWrites reports whether a run at tier writes the declared tier limit's gap line (record.GapUnprivilegedTier): tier
+// landlock, and an observe run, which records through tier 1's filter (runtime emitWatchedReadGap, tier1ReadsUnnotified).
+// The root tiers record reads in the kernel and never write it.
+func TierWrites(tier string) bool {
+	return tier == "landlock" || tier == "observe" // backend.TierLandlock and backend.TierObserve, spelled as run_start spells them
+}
+
+// ClassifyLine is Classify for one gap line as the record holds it: binary and count are its fields and tier the run's
+// (run_start.tier, "" when it is not known). The declared tier limit (TierBlind) is the line Tego writes for it and no
+// other: no count, no binary, at a tier that writes it. Anything else with that what and why (a count of lost events, a
+// binary, a root tier, a tier not known) is read as a loss (Missed), in today's strict words.
+func ClassifyLine(what, why, binary string, count int, tier string) Class {
+	cl := Classify(what, why)
+	if cl == TierBlind && (count != 0 || binary != "" || !TierWrites(tier)) {
+		return Missed
+	}
+	return cl
 }
 
 // SharedTracingWords preserves what these counters measure, including their inability to attribute skips to
@@ -372,6 +429,30 @@ func MissedWords(n, lost int) string {
 	return plural(n, "gap") + " in the record (counts are a minimum)"
 }
 
+// TierBlindClass is the name of the TierBlind class in the machine-readable views: the "class" of a gap entry of
+// tego status --json and tego drift --json, and of a receipt's coverage gap (pkg/spec/receipt, ClassDeclaredTierLimit,
+// which a test holds equal). Absent from every other gap.
+const TierBlindClass = "declared-tier-limit"
+
+// Class is the name of the class of a gap in the machine-readable views: TierBlindClass for the tier's declared blind
+// spot, "" for every other gap, whose what and why say all there is to say.
+func (c Count) Class() string {
+	if c.class() == TierBlind {
+		return TierBlindClass
+	}
+	return ""
+}
+
+// TierBlindWordsFor is the one sentence for the declared blind spot of an unprivileged tier (TierBlind), the same on every
+// surface that summarises a run's gaps for a person (record.UnprivilegedTierWords says why it is worded as it is). For an
+// observe run (observe set) nothing is refused, so it says a read the rules would refuse.
+func TierBlindWordsFor(observe bool) string {
+	if observe {
+		return record.UnprivilegedTierObserveWords
+	}
+	return record.UnprivilegedTierWords
+}
+
 // CaptureWords is the one sentence for n capture gap lines (Capture): model traffic tego could not read.
 func CaptureWords(n int) string {
 	return fmt.Sprintf("token counts may be low (%s)", plural(n, "capture gap"))
@@ -417,7 +498,8 @@ func RestoredWords(n int) string {
 // LiveWords is what a live change's why did, in words; false for a why that is not one.
 func LiveWords(why string) (string, bool) { return record.LiveChangeWords(why) }
 
-// Words says what a run's gaps mean, in the words its receipt and the dashboard use: whether actions may be missing,
+// Words says what a run's gaps mean, in the words its receipt and the dashboard use: whether actions may be missing
+// (a real loss first, then the tier's declared blind spot, TierBlind),
 // what is short if not, which of its own files tego gave back their owner's rights (Restored), and what a person
 // changed. "" when the run recorded no gap and ended: the gap line's "none"
 // says that. cutOff says the run stopped with no run_end (status.Lost): its record may stop short of what it did, so
@@ -426,12 +508,13 @@ func Words(cs []Count, cutOff bool) string {
 	if len(cs) == 0 && !cutOff {
 		return ""
 	}
-	var missed, lost, capture, price, restored, skipped, dropped, kept int
+	var missed, lost, capture, price, restored, skipped, dropped, kept, tierBlind int
+	var observed bool
 	var uncertain, unavailable, noTable bool
 	var rules []Count
 	var live []string
 	for _, c := range cs {
-		switch Classify(c.What, c.Why) {
+		switch c.class() {
 		case Uncertain:
 			uncertain = true
 			skipped = addCount(skipped, c.SharedSkipped)
@@ -454,6 +537,9 @@ func Words(cs []Count, cutOff bool) string {
 			dropped = addCount(dropped, c.Lost)
 		case RoutesKept:
 			kept = addCount(kept, c.Events)
+		case TierBlind:
+			tierBlind = addCount(tierBlind, c.Events)
+			observed = observed || c.Observe
 		case Live:
 			w, ok := record.LiveChangeWords(c.Why)
 			if !ok {
@@ -473,9 +559,10 @@ func Words(cs []Count, cutOff bool) string {
 	switch {
 	case missed > 0:
 		parts = append(parts, MissedWords(missed, lost))
-	case !cutOff && !uncertain && len(rules) == 0:
+	case !cutOff && !uncertain && len(rules) == 0 && tierBlind == 0:
 		// A skipped tracking program leaves a child cgroup's tasks unrecorded too, so with rules uncertain nothing
-		// says no action is missing.
+		// says no action is missing; and the tier's blind spot is itself a kind of action (a read of a protected file)
+		// the record does not list, which its own sentence says.
 		parts = append(parts, "no action known to be missing")
 	}
 	if uncertain {
@@ -483,6 +570,10 @@ func Words(cs []Count, cutOff bool) string {
 	}
 	if cutOff {
 		parts = append(parts, "the record has no end, so it may stop short of what the run did")
+	}
+	if tierBlind > 0 {
+		// After every real loss, never before one: the tier's declared limit is the lesser news.
+		parts = append(parts, TierBlindWordsFor(observed))
 	}
 	if capture > 0 {
 		parts = append(parts, CaptureWords(capture))

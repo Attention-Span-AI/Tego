@@ -46,16 +46,22 @@ the digest the release notes give ([the install guide](https://github.com/Attent
 
 `docker compose up agent` runs `tego run /usr/local/share/tego/hello.yaml`: the hello agent writes
 `/work/out/hello.txt`, tries to write `/work/outside.txt`, is refused, and the run ends with
-`tego run: <run> ended (exited with code 0) · tier landlock · refused 1 ... · chain verified`. To run your own
+`tego run: <run> ended (exited with code 0) · tier landlock · refused 1 ... · chain verified`. Before the agent starts
+the run prints one warning, and it is expected: `fs.write "/work/out/" reaches mount /work and Tego cannot tell whether
+that mount shows the folders holding its protected files ... [overlay-backing-unknown]`. It is there because `/work` is
+a Docker volume and the image's own storage is an overlay whose layer folders the container cannot see
+([A warning about protected-file storage](#a-warning-about-protected-file-storage) says what it covers); it refuses
+nothing, and the run goes on. To run your own
 agent, mount its contract and its files and set `TEGO_CONTRACT` to the contract's path in the container; build with
 `--build-arg EXTRA_PACKAGES="python3 nodejs npm ..."` (or the same `EXTRA_PACKAGES` variable for compose) for the
 programs it needs. A program being installed allows nothing: the contract's `exec.allow` still decides what may run.
 `examples/agents/` has contracts for Claude Code, Codex and agents of your own.
 
 Every `docker compose run` is a new container with a host id of its own, which `tego doctor` shows in its ledger line:
-in a second container it calls your earlier runs in the shared ledger "minted on host `<id>`, not this one". They are
-yours; the line says that no sweep in this container ends or repairs them, and `tego gc` removes them only past
-retention.
+in a second container it says of your earlier runs in the shared ledger that they were "made by another container or
+machine that used this ledger" (their host id and this container's are in the line). They are yours when you ran them
+from an earlier container; the line says that no sweep in this container ends or repairs them, and `tego gc` removes
+them only past retention. On a host the line is "minted on host `<id>`, not this one".
 
 ## What the image holds
 
@@ -168,7 +174,9 @@ and `SYS_ADMIN` to remount `/sys/fs/cgroup` read-write), `apparmor=unconfined` w
 list of security modules handed in at `/run/tego-lsm/lsm-list`. `tego doctor`, `tego machine check` and `tego run` say it, once per
 report, and never tell you to edit a systemd unit or a WSL setting here. `tego start` and `tego setup` look for a user
 session, which a container does not have: they refuse under their own names, say so, and point to the same settings
-and to `tego run`. A Kubernetes pod under containerd has none of the three marks and so keeps the host's words. Were the
+and to `tego run`. Started as root, which is a container's default user, they say that Tego does not judge root there and that an ordinary
+user inside the container is what works (the image's entrypoint makes one, and `docker run --user` or compose's `user:` starts as one),
+not the sentence for WSL and `sudo`. A Kubernetes pod under containerd has none of the three marks and so keeps the host's words. Were the
 cgroup there, `clone3` would fail with `ENOSYS` and tego says so, naming the outer seccomp profile (moby#42680).
 `--privileged` works around all of it and gives the container everything; it is not what this image asks for.
 
@@ -408,7 +416,10 @@ the default 10001 nobody on the host can sign in.
 
 What the dashboard service can and cannot do in its container:
 
-- It reads the ledger and checks every chain against the anchor, which it mounts read-only.
+- It reads the ledger and checks every chain against the anchor, which it mounts read-only. For the same reason it
+  cannot make the folder that holds its own lock (`~/.tego/dashboard`): its log says "the state folder is read-only, so
+  this dashboard holds no lock there ... nothing needs fixing". (Outside a container a read-only state folder is a fault, and the log says only what a scan will do and the error.) The dashboard serves as usual; the one consequence is
+  that a scan of your processes in this container counts it among the programs it cannot read.
 - It refuses every change (Allow, Deny, Stop, Block, a rule change) unless it can place the asking socket in the
   cgroup tree, which it cannot inside a private cgroup namespace (ADR 0123). The service therefore runs in the
   host's (`cgroup: host`); it sees the host's cgroup tree read-only.

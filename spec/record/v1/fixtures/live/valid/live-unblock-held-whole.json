@@ -1,0 +1,9 @@
+{
+  "kind": "gap",
+  "minor": 41,
+  "payload": {
+    "what": "enforce",
+    "why": "live-unblock-held",
+    "binary": "/srv/exports/report.csv: the kernel keeps refusing writes and moves on every file of the run until 2026-11-26T12:10:00Z: a block of this run cannot be keyed whole, so the kernel refuses that class for the whole run"
+  }
+}

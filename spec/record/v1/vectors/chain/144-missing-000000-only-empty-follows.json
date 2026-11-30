@@ -1,0 +1,20 @@
+{
+ "name": "missing-000000-only-empty-follows",
+ "rule": "§1a: a missing 000000 is chain-broken at line 0 even with nothing to read",
+ "dir": "r-3f9c2a1b-0dllq06ts7400-p3fl15",
+ "events": null,
+ "files": {
+  "events.000001.jsonl": [
+   {
+    "text": ""
+   }
+  ]
+ },
+ "anchor": null,
+ "expect": {
+  "verdict": "mismatch",
+  "reason": "chain-broken",
+  "line": 0,
+  "lines": 0
+ }
+}

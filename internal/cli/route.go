@@ -129,7 +129,7 @@ func routeList(ref string, asJSON bool, stdout, stderr io.Writer) int {
 	}
 	rows, err := routeState(dir, run)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego route list: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego route list: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	if asJSON {
@@ -184,7 +184,10 @@ func routeState(dir, run string) ([]routeRowJSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	counts := routeCounts(dir)
+	counts, err := routeCounts(dir)
+	if err != nil {
+		return nil, err
+	}
 	var out []routeRowJSON
 	for _, m := range c.Models {
 		if m.Port == 0 {
@@ -211,25 +214,34 @@ func routeState(dir, run string) ([]routeRowJSON, error) {
 
 // routeCounts reads the run's ssl_request lines: per (endpoint, route), how many requests went by it, counted by the
 // Model routes page's own counter (modelroute.RequestCounter).
-func routeCounts(dir string) map[[2]string]int {
+//
+// The counts are best effort: a record that cannot be read leaves them at zero. A record that is not whole is not that:
+// its counts would read as the run's, so it is the error (ledger.ErrNotWhole).
+func routeCounts(dir string) (map[[2]string]int, error) {
 	out := map[[2]string]int{}
 	c, err := mcpRunContract(dir)
 	if err != nil {
-		return out
+		return out, nil
 	}
 	rd, err := ledger.OpenReader(dir)
 	if err != nil {
-		return out
+		if errors.Is(err, ledger.ErrNotWhole) {
+			return nil, err
+		}
+		return out, nil
 	}
 	defer func() { _ = rd.Close() }()
 	count := modelroute.RequestCounter(c.Models)
 	for e, err := range rd.Iter() {
 		if err != nil {
+			if errors.Is(err, ledger.ErrNotWhole) {
+				return nil, err
+			}
 			break
 		}
 		count(e, out)
 	}
-	return out
+	return out, nil
 }
 
 // routeEndpoint finds the models[] entry ref names: its host:port, its host when the port is 443, or its provider

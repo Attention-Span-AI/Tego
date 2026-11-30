@@ -68,6 +68,7 @@ runs in. A plain `make gen` in your checkout makes different bytes, and CI's `bp
   unit tests.
 - The privileged suites run in a KVM guest: `make vm-root-test` (see `test/vm/README.md`). They need `/dev/kvm`. CI runs
   them as root on its runner, on every pull request and on pushes to `main`.
+- Some files follow from the code: counts and rows of process starts, baseline readers and the adoption admission table, the descriptor ownership lists, golden files, and stale skip-list or dead-code entries. Do not edit them by hand. After your change, run `scripts/regen.sh --allow-dirty` (or `make regen ARGS=--allow-dirty`), read the diff and commit it; `scripts/regen.sh --check` (`make regen-check`) fails if one is behind. It names what only a person can write (a new process start's relation to `proc.Arm` and its sentence, a new baseline reader's route, a new dead-code class) and leaves alone the goldens whose update flag says "pinned". Each step is the guarding test's own update flag.
 - Use `go test -count=1`. A cached result can hide a change that only a subprocess test notices.
 - Tests must not touch your real `~/.tego` or `~/.config/tego`. Point them at a temporary directory.
 

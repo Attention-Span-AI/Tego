@@ -22,8 +22,8 @@
 // the R13 abort. Nothing here decides verdicts, writes the ledger or touches the cgroup filesystem.
 //
 // SignalHandler applies the §6 rules: SIGTERM/SIGHUP/SIGUSR1/SIGUSR2 are forwarded always, SIGINT/SIGQUIT
-// only when stdin is not a terminal; SIGINT/SIGTERM/SIGHUP start stop_grace; a second SIGINT within two
-// seconds or the timer's expiry writes cgroup.kill through a Killer. Ended maps the wait status and the
+// only when stdin is not a terminal; SIGINT/SIGQUIT/SIGTERM/SIGHUP start stop_grace; a second SIGINT or
+// SIGQUIT within two seconds or the timer's expiry writes cgroup.kill through a Killer. Ended maps the wait status and the
 // handler's Outcome to the run_end reason and the exit code of tego run per RUN-IDENTITY.md. A launcher
 // whose handle owns a listener the host waits on (tier 2's fanotify group) ignores the job-control stops
 // SIGTSTP, SIGTTIN and SIGTTOU (HoldJobControl), and its child stage resets them to the default before it

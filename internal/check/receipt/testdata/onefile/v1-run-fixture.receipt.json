@@ -1,0 +1,216 @@
+{
+  "receipt_v": 1,
+  "run": "r-3f9c2a1b-0dllq06ts7400-k7m2pq",
+  "agent": "retriever",
+  "tier": "landlock",
+  "capture": "forwarder",
+  "command": [
+    "python3",
+    "agent.py",
+    "--query",
+    "summarize the repo"
+  ],
+  "cwd": "/home/u/proj",
+  "started": "2026-09-22T09:00:00.00025Z",
+  "finished": "2026-09-22T09:00:25.6425Z",
+  "ended": true,
+  "end_reason": "limit",
+  "signal": 9,
+  "time_taken": {
+    "seconds": 25.64225
+  },
+  "files": {
+    "recorded": true,
+    "note": "this run's ledger does not say whether allowed writes were recorded",
+    "written": [
+      "/home/u/proj/out/notes.md",
+      "/home/u/proj/out/summary.md",
+      "/home/u/proj/out/data.json",
+      "/home/u/proj/out/todo.md",
+      "/home/u/proj/out/reports/r1.md",
+      "/home/u/proj/out/reports/r2.md",
+      "/home/u/proj/out/final.md",
+      "/home/u/proj/out/reports/r3.md"
+    ],
+    "created": [
+      "/home/u/proj/out/reports"
+    ],
+    "deleted": [
+      "/home/u/proj/out/data.json"
+    ],
+    "renamed": []
+  },
+  "refusals": {
+    "total": 1,
+    "by_rule": [
+      {
+        "rule": "fs.deny_read[~/.ssh]",
+        "reason": "read-denied",
+        "count": 1
+      }
+    ],
+    "list": [
+      {
+        "seq": 28,
+        "ts": "2026-09-22T09:00:07.11025Z",
+        "kind": "fs",
+        "op": "open",
+        "target": "/home/u/.ssh/id_ed25519",
+        "rule": "fs.deny_read[~/.ssh]",
+        "reason": "read-denied",
+        "minute": 0
+      }
+    ]
+  },
+  "refusals_over_time": {
+    "bucket_s": 60,
+    "counts": [
+      1
+    ]
+  },
+  "stall": {
+    "recorded": true,
+    "threshold_s": 120,
+    "minutes": 0,
+    "windows": 0
+  },
+  "tests": {
+    "recorded": false,
+    "note": "not recorded: no ledger line records a tests result yet"
+  },
+  "asks": {
+    "asked": 0,
+    "approved": 0,
+    "denied": 0,
+    "timed_out": 0,
+    "alternates": 0,
+    "unanswered": 0,
+    "wait_s": 0,
+    "list": []
+  },
+  "tokens": {
+    "recorded": true,
+    "model_calls": 20,
+    "metered": 20,
+    "in": 58000,
+    "out": 2420,
+    "cache_read": 97280,
+    "cache_write": 10240,
+    "est_cost_usd": 58,
+    "unpriced_responses": 0,
+    "est_cost": "$58.00 est."
+  },
+  "connections": [
+    {
+      "destination": "api.anthropic.com:41337",
+      "count": 1,
+      "verdicts": {
+        "observed": 0,
+        "allowed": 1,
+        "refused": 0
+      }
+    },
+    {
+      "destination": "api.github.com:443",
+      "count": 1,
+      "verdicts": {
+        "observed": 0,
+        "allowed": 1,
+        "refused": 0
+      }
+    }
+  ],
+  "connection_tries": 2,
+  "programs": [
+    {
+      "path": "/usr/bin/rg",
+      "count": 3
+    },
+    {
+      "path": "/usr/bin/git",
+      "count": 2
+    },
+    {
+      "path": "/usr/bin/python3.12",
+      "count": 2
+    },
+    {
+      "path": "/usr/bin/cat",
+      "count": 1
+    },
+    {
+      "path": "/usr/bin/gh",
+      "count": 1
+    },
+    {
+      "path": "/usr/bin/node",
+      "count": 1
+    }
+  ],
+  "sensitive_reads": [
+    {
+      "path": "/home/u/.ssh/id_ed25519",
+      "verdicts": {
+        "observed": 0,
+        "allowed": 0,
+        "refused": 1
+      }
+    }
+  ],
+  "sensitive_reads_unknown": true,
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "field": "files",
+        "code": "no-capabilities-line",
+        "level": "none",
+        "why": "this run's ledger does not say whether allowed writes were recorded"
+      },
+      {
+        "field": "tokens.capture",
+        "code": "capture-gap",
+        "level": "partial",
+        "why": "token counts may be low (1 capture gap)"
+      },
+      {
+        "field": "record",
+        "code": "missed-actions",
+        "level": "partial",
+        "why": "1 gap in the record (counts are a minimum, 12 events lost)"
+      }
+    ]
+  },
+  "lines": 98,
+  "binding": {
+    "v": 1,
+    "chain": {
+      "run": "r-3f9c2a1b-0dllq06ts7400-k7m2pq",
+      "lines": 98,
+      "head": "70e21649b1fc02e756a227e0deb9d0aec0a5553de2896845f35cf1b7e52bb961",
+      "ended": true,
+      "bytes": 58507,
+      "sha256": "85ec623709a99f58ad8ab19a23878bcc0b7315932f3c856ff1d21a55ec3e393e",
+      "torn_bytes": 0,
+      "newer_lines": 0
+    },
+    "receipt_by": {
+      "tego_version": "v0.2.0-test",
+      "commit": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "limits": [
+      {
+        "code": "launching-user-can-rewrite",
+        "why": "the user who started the run can rewrite this record and its receipt together, so a pair that matches can still have been made up"
+      },
+      {
+        "code": "tail-not-synced",
+        "why": "lines are not synced to disk during the run, so a crash can lose the last ones and nothing counts them"
+      },
+      {
+        "code": "no-signature",
+        "why": "no key vouches for this receipt or its record: the binding says which record the receipt was computed from, not who made either"
+      }
+    ]
+  }
+}

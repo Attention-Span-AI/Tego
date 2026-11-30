@@ -1052,3 +1052,29 @@ signal has delivered its own copy (the sender is preempted between two deliverie
 action; the helper stays subscribed 100 ms, as a real launcher does while it stops the agent. The outer process has the
 same window after a forced stop (it would exit by the default action, not with the run's exit code); it needs the sender
 preempted for as long as the launcher takes to stop an agent, and no test showed it.
+
+### Note 2026-11-26 (public issue 107): the quit key is a stop request, and a press of either key repeats the other
+
+The counts above deliver one INT and one QUIT per person's press, whichever process saw it, and the handler downstream
+used only the INT: SIGQUIT was forwarded (when stdin was not a terminal) and otherwise ignored. One Ctrl-\ therefore
+ended a run only because the agent left on it, and the record read `exit` with no signal, where a Ctrl-C reads `signal`
+2; and a second Ctrl-\ was never counted, so it never forced the stop (0 of 50 tries in a guest). The stop rule now
+treats both keys as the same request: `identity.StopGraceTriggers` lists SIGQUIT, so the first press arms `stop_grace`
+and is recorded (`run_end` reason `signal`, signal 3, the end line "ended by signal 3"), and
+`SignalHandler.Handle` takes a second SIGINT or SIGQUIT within the double-interrupt window, in any mix, as the
+escalation. Nothing in the channel changes: the per-signal counts already told the duplicates of one QUIT from a second
+press, and no record field is new. The key is still passed to the agent as before. Proof: `TestSecondPressOfEitherKeyEscalates`,
+`TestPressesOutsideTheWindowAndOtherSignalsDoNotEscalate`, `TestQuitKeyStartsStopGrace`,
+`TestProvenanceKeyPressesReachTheHandlerAsPresses` (real `Gate` and `Arbiter` into the handler) and the QUIT rows of
+`TestRunEndSignalNamesTheSignalThatStartedTheStop`. A real terminal's Ctrl-\ is owed in a guest.
+
+Follow-ups, same day. The stated limits above name INT and the status 130; for QUIT they read: a late copy that reaches
+the outer process after it has stopped listening is not 130 but Go's own action, a dump of the goroutines on the
+person's terminal and status 2 (a forced double Ctrl-\ ends quickly, which is the window the limit describes); the
+pre-hello background group send and the group send from another shell under sudo without `use_pty` count two for
+QUIT as they do for INT, and neither is a key press. A Ctrl-\ before the run has subscribed (the outer process before
+it listens, `tego start`, `tego adopt` before its run, the dashboard) keeps Go's default; the main context takes INT
+and TERM only, because the plane harness relies on `tego doctor` dumping its goroutines on QUIT, so the run reads QUIT
+itself from the moment it subscribes (`quitWatch`, `internal/cli/run.go`) and refuses the start as for INT. The first key
+of a stop prints one line on a terminal standard error (`SignalPolicy.OnStop`); it is not printed for SIGTERM or
+SIGHUP, where "press again" would not be true, nor into a pipe.

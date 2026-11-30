@@ -763,3 +763,20 @@ The handoff formatter emits original transport hints before pin validation, down
 Only `should-sign` follows the required policy and complete evidence checks. A handoff alone grants
 no signing eligibility; the signer independently validates it. Offline receipt-only regressions cover
 both reported failures and all 12 sign/outcome combinations. Hosted job conclusions remain unmeasured.
+
+## Note, 2026-11-27: a record split into segments (ADR 0170, ADR 0159's note)
+
+The collect step copies `events.jsonl` as before. For a run whose record is segment files and has no `events.jsonl`, it
+exports the record with `tego events <run> --raw` into the same `run/events.jsonl`: the stored bytes, the segments joined
+in order, nothing parsed, dropped or added (`events --json` is a view of lines, not of bytes: it ends the last line with a
+newline it may not have, drops a torn tail and skips a newer version's lines, so it is not used). The command refuses a
+record whose files' names break it (a missing segment, a segment that does not end in a newline before another that has
+bytes). The bundle's `receipt.json` is then made from that file with `tego receipt <folder> --json`, so the bundle holds
+a receipt of binding 2 or 3 and one ordinary record; the manifest, its schema, the inventory and the verifier are
+unchanged.
+
+The guard is the run's own receipt, made from the record in the ledger before the export: collection fails unless the
+facts it binds (run, lines, head, ended, bytes, sha256, torn bytes, newer lines) are those a receipt made from the exported
+file binds. A receipt made from the export and checked against the same export would always match, so it is not the guard.
+The bundle of a run kept in one file is byte for byte what it was (`action/testdata/bundle-golden.sha256`, made by the
+step before the change).

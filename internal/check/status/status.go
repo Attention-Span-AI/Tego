@@ -330,8 +330,8 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 	case s.LastEvent != nil:
 		s.Since, s.SinceMonoNS = s.LastEvent.TS, s.LastEvent.MonoNS
 	default:
-		if info, err := os.Stat(filepath.Join(r.Dir(), ledger.EventsFile)); err == nil {
-			s.Since = info.ModTime() // §6 case 1: an empty ledger's grace window runs from the file
+		if info, err := ledger.RecordStat(r.Dir()); err == nil {
+			s.Since = info.ModTime // §6 case 1: an empty ledger's grace window runs from the file (the newest one of a split record)
 		}
 	}
 	nowMono := o.mono()
@@ -489,8 +489,8 @@ func DeriveDir(ctx context.Context, dir string, now time.Time) (*Snapshot, error
 		s.Run = filepath.Base(dir)
 	}
 	// After the read, so the size is at least what was read; a ledger still growing is larger by now.
-	if st, err := os.Stat(filepath.Join(dir, ledger.EventsFile)); err == nil {
-		s.LedgerBytes = st.Size() + ledger.BlobsSize(dir)
+	if size, err := ledger.RecordSize(dir); err == nil {
+		s.LedgerBytes = size + ledger.BlobsSize(dir)
 	}
 	return s, nil
 }

@@ -148,8 +148,12 @@ type gapJSON struct {
 	// SharedSkipped is reported skipped executions, possibly repeated across overlapping runs, not lost events.
 	SharedSkipped int `json:"shared_skipped_executions,omitempty"`
 	// Processes is how many processes the gaps that name a binary could not cover (gaps.Count).
-	Processes int      `json:"processes,omitempty"`
-	Binaries  []string `json:"binaries"`
+	Processes int `json:"processes,omitempty"`
+	// Class names the kind of gap when what and why do not: "declared-tier-limit" for the blind spot of an unprivileged
+	// tier (reads of protected files not listed one by one), which is a gap all the same. Added within the same shape;
+	// absent for every other gap.
+	Class    string   `json:"class,omitempty"`
+	Binaries []string `json:"binaries"`
 }
 
 // gapObjects projects a gap tally onto its JSON shape, [] rather than null when empty (§6 case 22).
@@ -157,7 +161,7 @@ func gapObjects(cs []gaps.Count) []gapJSON {
 	out := make([]gapJSON, 0, len(cs))
 	for _, c := range cs {
 		bins := append([]string{}, c.Binaries...)
-		out = append(out, gapJSON{What: c.What, Why: c.Why, Events: c.Events, Lost: c.Lost, SharedSkipped: c.SharedSkipped, Processes: c.Processes, Binaries: bins})
+		out = append(out, gapJSON{What: c.What, Why: c.Why, Events: c.Events, Lost: c.Lost, SharedSkipped: c.SharedSkipped, Processes: c.Processes, Class: c.Class(), Binaries: bins})
 	}
 	return out
 }

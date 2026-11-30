@@ -14,6 +14,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/doctor"
 	"github.com/attention-span-ai/tego/internal/platform/lsmlist"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/policy/gate"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -174,6 +175,7 @@ func TestHeldLabelWarningModuleCombinations(t *testing.T) {
 // way answered, offers the option that exists for that cause, and keeps the refusal's reason. A kernel before 6.8 has no
 // call to permit.
 func TestHeldLabelWarningNamesWhyTheListWasUnreadable(t *testing.T) {
+	oldKernel(t)
 	denied := &os.PathError{Op: "open", Path: "/sys/kernel/security/lsm", Err: unix.EACCES}
 	absent := &os.PathError{Op: "open", Path: "/sys/kernel/security/lsm", Err: unix.ENOENT}
 	for _, tc := range []struct {
@@ -213,4 +215,14 @@ func TestHeldLabelWarningNamesWhyTheListWasUnreadable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// oldKernel makes the running kernel Debian 12's (6.1), which has no lsm_list_modules(2): the ENOSYS cases below are its words.
+func oldKernel(t *testing.T) {
+	t.Helper()
+	was := sys.RunningKernel
+	sys.RunningKernel = func() (sys.KernelVersion, error) {
+		return sys.KernelVersion{Major: 6, Minor: 1, Extra: ".0-37-amd64"}, nil
+	}
+	t.Cleanup(func() { sys.RunningKernel = was })
 }

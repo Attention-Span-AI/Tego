@@ -1,0 +1,9 @@
+{
+  "kind": "gap",
+  "minor": 41,
+  "payload": {
+    "what": "enforce",
+    "why": "live-unblock-held-ended",
+    "binary": "/srv/exports/report.csv: the kernel no longer keeps refusing writes on 1 of the block's objects before 2026-11-26T12:10:00Z: another block in force shares them"
+  }
+}

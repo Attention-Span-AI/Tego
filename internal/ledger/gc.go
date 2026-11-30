@@ -257,6 +257,18 @@ func gcPass(ctx context.Context, repo *fsRunRepository, keep time.Duration, dryR
 func gcRun(ctx context.Context, repo RunRepository, held *fsRunRepository, ref record.RunRef, keep time.Duration,
 	dryRun bool, o *gcOptions, rep *Report) error {
 	state, err := repo.State(ctx, ref.ID)
+	if errors.Is(err, ErrMixedLayout) {
+		// events.jsonl beside segment files: neither layout, so no state to read (verify says ledger-replaced). What gc
+		// needs is the lock: held, a writer is writing events.jsonl and the run is running, whatever else lies in the
+		// folder; free, the launcher is gone and its tree must still be killed (the sweep's hook), and retention
+		// removes the folder in its time, as for a lost run. Nothing is ever appended to it.
+		if free, lerr := held.lockFree(ref.ID); lerr == nil {
+			state, err = StateRunning, nil
+			if free {
+				state = StateLost
+			}
+		}
+	}
 	if err != nil {
 		// A free lock proves no launcher holds it, not that its descendants are gone. Without a readable
 		// state GC cannot choose the cleanup that must precede deleting the only retry record (ADR 0124).
@@ -396,6 +408,9 @@ func stateForRemoval(d *sys.FD, dir string) (RunState, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return StateEmpty, nil
 	}
+	if errors.Is(err, ErrMixedLayout) {
+		return StateLost, nil // the caller holds the lock: no writer is writing events.jsonl, and nothing ended it
+	}
 	if err != nil {
 		return "", err
 	}
@@ -409,7 +424,7 @@ func sweepForRetention(ctx context.Context, d *sys.FD, dir, id string, o *gcOpti
 	if o.sweep == nil {
 		return nil
 	}
-	agent, err := firstAgent(OpenReaderAt(d, dir))
+	agent, err := firstAgentAt(d, dir)
 	if agent == "" {
 		agent = contractAgent(openRegularAt(d, ContractFile, filepath.Join(dir, ContractFile)))
 	}
@@ -427,7 +442,7 @@ func sweepForRetention(ctx context.Context, d *sys.FD, dir, id string, o *gcOpti
 // endedForRetention checks the ended hook before retention removes the run's only retry record. The hook gets
 // the directory the pass locked, so a name swapped after the lock cannot lend it a decoy (ADR 0023 A11).
 func endedForRetention(ctx context.Context, d *sys.FD, dir, id string, o *gcOptions) (bool, error) {
-	agent, err := firstAgent(OpenReaderAt(d, dir))
+	agent, err := firstAgentAt(d, dir)
 	if agent == "" {
 		agent = contractAgent(openRegularAt(d, ContractFile, filepath.Join(dir, ContractFile)))
 	}
@@ -707,8 +722,8 @@ func runTime(repo *fsRunRepository, id string) time.Time {
 		defer func() { _ = rd.Close() }()
 		// Only the last complete line's ts is wanted: a tail read, as State does, not a decode of the whole
 		// ledger on every pass.
-		if st, err := rd.f.Stat(); err == nil {
-			if line, present, err := lastLine(rd.f, st.Size()); err == nil && present {
+		if size, err := rd.src.Size(); err == nil {
+			if line, present, err := lastLine(rd.src, size); err == nil && present {
 				if e, err := record.Decode(line); err == nil && !e.TS.IsZero() {
 					return e.TS
 				}

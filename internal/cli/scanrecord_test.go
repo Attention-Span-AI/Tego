@@ -25,7 +25,7 @@ func scanRecordedLive(ctx context.Context, root, id string, finished time.Time) 
 
 func scanTestRecordBytes(ctx context.Context, root, id string) ([]byte, error) {
 	var b []byte
-	err := scan.WithRecordBytes(ctx, root, id, uint32(os.Getuid()), func(_ sys.Lender, _ *os.File, readStart func() ([]byte, error)) error {
+	err := scan.WithRecordBytes(ctx, root, id, uint32(os.Getuid()), scanRecordNames(filepath.Join(root, id)), func(_ sys.Lender, _ *os.File, _ []scan.CheckedFile, readStart func() ([]byte, error)) error {
 		var err error
 		b, err = readStart()
 		return err
@@ -146,7 +146,7 @@ func TestScanRecordBytesAllowsAppend(t *testing.T) {
 	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "forwarder", Command: []string{"private"}}); err != nil {
 		t.Fatal(err)
 	}
-	err = scan.WithRecordBytes(t.Context(), root, agentsRunID, uint32(os.Getuid()), func(_ sys.Lender, _ *os.File, readStart func() ([]byte, error)) error {
+	err = scan.WithRecordBytes(t.Context(), root, agentsRunID, uint32(os.Getuid()), scanRecordNames(filepath.Join(root, agentsRunID)), func(_ sys.Lender, _ *os.File, _ []scan.CheckedFile, readStart func() ([]byte, error)) error {
 		if _, err := readStart(); err != nil {
 			return err
 		}
@@ -172,7 +172,7 @@ func TestScanRecordBytesRejectsReplacedEvents(t *testing.T) {
 	if err := w.WriteRunStart(record.RunStartPayload{Tier: "landlock", Capture: "forwarder", Command: []string{"private"}}); err != nil {
 		t.Fatal(err)
 	}
-	err = scan.WithRecordBytes(t.Context(), root, agentsRunID, uint32(os.Getuid()), func(at sys.Lender, events *os.File, readStart func() ([]byte, error)) error {
+	err = scan.WithRecordBytes(t.Context(), root, agentsRunID, uint32(os.Getuid()), scanRecordNames(filepath.Join(root, agentsRunID)), func(at sys.Lender, events *os.File, _ []scan.CheckedFile, readStart func() ([]byte, error)) error {
 		if err := os.Rename(filepath.Join(dir, ledger.EventsFile), filepath.Join(dir, "pinned-events")); err != nil {
 			return err
 		}

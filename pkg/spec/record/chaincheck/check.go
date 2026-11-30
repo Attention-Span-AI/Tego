@@ -14,6 +14,11 @@ type Input struct {
 	// Events is events.jsonl; NoEvents says the run directory holds none.
 	Events   []byte
 	NoEvents bool
+	// Files are the segments of a split run's record (CHAIN.md §1a): events.NNNNNN.jsonl and their bytes, in any
+	// order; a file of any other name is no part of the record. With segments the check is of the joined bytes plus
+	// the naming rules; Events then counts only as the presence of events.jsonl beside them, which is no layout
+	// (ErrLedgerReplaced). Without segments nothing changes.
+	Files []File
 	// AnchorGiven says chain.log is consulted; Anchor is its bytes, and NoAnchorFile says the anchor path names no
 	// file, which anchors nothing.
 	AnchorGiven  bool
@@ -38,7 +43,21 @@ func Check(in Input) (Report, error) {
 		}
 		return AnchorHeads(bytes.NewReader(in.Anchor), []string{run})[run]
 	}
-	if in.NoEvents {
+	events, naming := in.Events, Naming{}
+	if hasSegments(in.Files) {
+		var err error
+		if naming, err = CheckNames(Facts(in.Files, !in.NoEvents)); err != nil {
+			if errors.Is(err, ErrLedgerReplaced) {
+				return LayoutReplaced(in.Dir)
+			}
+			var a AnchorHead
+			if in.AnchorGiven {
+				a = heads(in.Dir)
+			}
+			return MissingLedger(in.Dir, notRegularName(in.Files), a, in.AnchorGiven, true, err)
+		}
+		events = Join(in.Files)
+	} else if in.NoEvents {
 		var a AnchorHead
 		if in.AnchorGiven {
 			a = heads(in.Dir)
@@ -48,7 +67,8 @@ func Check(in Input) (Report, error) {
 	rescanned := false
 	for {
 		w := NewWalk(in.Dir, in.Validate)
-		for l, err := range ScanLines(bytes.NewReader(in.Events)) {
+		w.UseNaming(naming)
+		for l, err := range ScanLines(bytes.NewReader(events)) {
 			stop, err := w.Step(l, err)
 			if err != nil {
 				return w.Report(), err
@@ -81,4 +101,25 @@ func Check(in Input) (Report, error) {
 		}
 		return w.Report(), err
 	}
+}
+
+// notRegularName is the name of the first of files that is not a regular file, for the finding that names it.
+func notRegularName(files []File) string {
+	for _, f := range files {
+		if f.NotRegular {
+			return f.Name
+		}
+	}
+	return ""
+}
+
+// hasSegments reports whether any of files is named as a segment (ParseSegmentName); a name of another shape is no
+// part of the record, so a directory holding only those is the layout of an events.jsonl alone, or of none.
+func hasSegments(files []File) bool {
+	for _, f := range files {
+		if _, ok := ParseSegmentName(f.Name); ok {
+			return true
+		}
+	}
+	return false
 }

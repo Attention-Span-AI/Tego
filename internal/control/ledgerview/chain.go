@@ -4,6 +4,7 @@ package ledgerview
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -114,7 +115,11 @@ func chainKeyOf(root, id, anchor string, run *Run) (chainKey, *Chain) {
 		return no(fmt.Sprintf("too long for the dashboard (over %d lines), run tego events %s --verify", MaxLines, id))
 	}
 	dir := filepath.Join(root, id)
-	efi, err := os.Lstat(filepath.Join(dir, ledger.EventsFile))
+	var hint ledgerID
+	if run != nil {
+		hint = run.file
+	}
+	efi, err := lookRecord(root, id, hint) // the whole record's size and identity: a split record's ledgerID
 	if err == nil && efi.Size() > maxVerifyBytes {
 		return no(fmt.Sprintf("too long for the dashboard (over %d MiB), run tego events %s --verify", maxVerifyBytes>>20, id))
 	}
@@ -129,7 +134,18 @@ func chainKeyOf(root, id, anchor string, run *Run) (chainKey, *Chain) {
 	if err != nil || run == nil || !run.Ended {
 		return chainKey{}, nil
 	}
-	return chainKey{dir: dir, id: id, events: idOf(efi), lastID: Open(root).lastLineID(id), anchor: anchor}, nil
+	key := chainKey{dir: dir, id: id, events: idOf(efi), lastID: Open(root).lastLineID(id), anchor: anchor}
+	if key.events.segmented {
+		// The check reads every segment, so the verdict is kept by every segment's identity, ctime included: one lstat each,
+		// asked only for an ended run whose verdict is looked up. A middle segment rewritten in place keeps its inode, size
+		// and (put back) mtime; its ctime, which no program can set, makes another key.
+		d, derr := segmentsDigest(dir)
+		if derr != nil {
+			return chainKey{}, nil
+		}
+		key.segments = d
+	}
+	return key, nil
 }
 
 // verifyNow runs the check itself, bounded by verifyTimeout, and returns with its verdict the anchor's answer for the
@@ -189,9 +205,11 @@ func verifyNow(ctx context.Context, dir, id, anchor string) (Chain, *ledger.Anch
 type chainKey struct {
 	dir    string
 	id     string
-	events fileID
+	events ledgerID
 	lastID string
 	anchor string
+	// segments is a digest of the identity of every segment of a split record (segmentsDigest); zero for one file.
+	segments [sha256.Size]byte
 }
 
 type chainEntry struct {

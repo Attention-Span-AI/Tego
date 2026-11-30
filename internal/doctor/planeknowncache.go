@@ -18,7 +18,10 @@ import (
 // key (the boot, the kernel, the LSM list, lockdown, the build's hash, this binary and the asking process), one file
 // per mode and build, and a later probe of the same key reads them instead of filling a scratch slot again. That is
 // what keeps the known answers off a warm probe's time where each map-in-map update waits for an RCU grace period
-// (AL2023's 6.1: about 900 ms fresh). Only a full match is kept; a mode whose cells differ, or a probe that could not
+// (AL2023's 6.1: about 900 ms fresh). A process that shares the machine half (machineQualifies) keeps and reads them
+// under the machine projection of the key (runCacheKey.machine): they are the kernel's answers, the same for every such
+// process, and the key still holds the boot, the kernel, the sysctls, the binary's content and the namespaces they
+// were measured in. Any other process keeps them under its whole key, as before the split. Only a full match is kept; a mode whose cells differ, or a probe that could not
 // run them, finds nothing kept and runs them again, and so does a test that flips a cell (planeKnownFlip). The mode's
 // exec pin cell (ADR 0048 (7)) is kept with them, passed or failed, since it too is the kernel's answer; answers whose
 // cell could not run to its end are not kept, so the next probe runs both again.
@@ -47,8 +50,16 @@ func newPlaneKnownCache(release string, uid int, keep bool) planeKnownCache {
 	if !keep {
 		return planeKnownCache{}
 	}
-	c := defaultRunCache()
+	return planeKnownCacheOn(defaultRunCache(), release, uid)
+}
+
+// planeKnownCacheOn is the known-answers cache over c for the asker c's key names: under the machine projection of
+// the key where the asker shares the machine half, else under its whole key.
+func planeKnownCacheOn(c *runCache, release string, uid int) planeKnownCache {
 	k, ok := c.key(release, uid)
+	if ok && c.qualifies(k) {
+		k = k.machine()
+	}
 	return planeKnownCache{cache: c, key: k, ok: ok}
 }
 

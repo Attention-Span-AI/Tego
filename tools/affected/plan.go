@@ -51,6 +51,8 @@ var globalFiles = map[string]string{
 	"test/workloads/python-httpx/agent.py": "test/e2e/m0_demo_test.sh copies it",
 	// A release asset beside the installers: scripts/precommit_test.sh holds .goreleaser.yaml to shipping it.
 	"examples/lima/tego.yaml": "scripts/precommit_test.sh reads it as a release asset",
+	// The installer's PATH line and the one `tego uninstall` removes are one text: scripts/install_test.sh holds them in step.
+	"internal/cli/uninstall_scan.go": "scripts/install_test.sh reads the PATH line tego uninstall removes",
 }
 
 var globalDirs = map[string]string{

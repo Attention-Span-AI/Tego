@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -107,7 +106,7 @@ func (s *Snapshot) Each(f Filter, order Order, fn func(e *Event, raw func() ([]b
 		h.parts = append(h.parts, &linePart{run: r.ID, evs: evs, idx: idx})
 	}
 	heap.Init(h)
-	rd := newLineReader(s.Root)
+	rd := newLineReader(s.Root, s)
 	defer rd.close()
 	for h.Len() > 0 {
 		p := h.parts[0]
@@ -131,19 +130,25 @@ func (s *Snapshot) eachLine(id string, order Order, fn func(e *Event, raw func()
 	if r == nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(s.Root, id, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	rec, err := openRecord(filepath.Join(s.Root, id), r.file)
 	if err != nil {
 		fn(&Event{Run: id}, func() ([]byte, error) { return nil, err })
 		return
 	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
+	defer func() { _ = rec.Close() }()
+	if rec.changedSince(r.file, r.sealed) {
+		fn(&Event{Run: id}, func() ([]byte, error) { return nil, ErrRecordChanged })
+		return
+	}
+	// The download is the joined record: a split run's segments, one after the other, are the bytes of the one file a
+	// run that is not split holds, so the lines come out in the order and with the bytes any verifier checks.
+	if err := rec.checkJoins(0); err != nil {
 		fn(&Event{Run: id}, func() ([]byte, error) { return nil, err })
 		return
 	}
+	size := rec.id.total()
 	if order == OldestFirst {
-		br := bufio.NewReaderSize(io.LimitReader(f, fi.Size()), 64<<10)
+		br := bufio.NewReaderSize(io.NewSectionReader(rec, 0, size), 64<<10)
 		var off int64
 		for {
 			raw, size, err := boundedLine(br)
@@ -178,7 +183,7 @@ func (s *Snapshot) eachLine(id string, order Order, fn func(e *Event, raw func()
 	}
 	// Walk raw frames backwards too: a refused frame must not prevent reporting
 	// other refusals (or valid lines) elsewhere in the same download.
-	eachReverseLine(f, fi.Size(), func(raw []byte, off int64, readErr error) bool {
+	eachReverseLine(rec, size, func(raw []byte, off int64, readErr error) bool {
 		if readErr != nil {
 			return fn(&Event{Run: id, off: off}, func() ([]byte, error) { return nil, readErr })
 		}
@@ -194,7 +199,7 @@ func (s *Snapshot) eachLine(id string, order Order, fn func(e *Event, raw func()
 
 // eachReverseLine retains at most one bounded record plus a read block. Complete
 // oversized frames still yield their starting offset; incomplete tails wait.
-func eachReverseLine(f *os.File, end int64, fn func([]byte, int64, error) bool) {
+func eachReverseLine(f io.ReaderAt, end int64, fn func([]byte, int64, error) bool) {
 	var buf []byte
 	tail, oversized := true, false
 	left := end
@@ -277,12 +282,13 @@ func (h *lineHeap) Pop() any {
 // order cost one read per window rather than one per line.
 type lineReader struct {
 	root  string
+	snap  *Snapshot // the runs the lines were found in: a record that is no longer the one they were read from is refused
 	files map[string]*windowFile
 	order []string // open files, oldest use first
 }
 
 type windowFile struct {
-	f   *os.File
+	f   *recordFile
 	buf []byte
 	at  int64 // where buf starts in the file
 	err error
@@ -293,8 +299,8 @@ const (
 	exportWindow   = 256 << 10
 )
 
-func newLineReader(root string) *lineReader {
-	return &lineReader{root: root, files: map[string]*windowFile{}}
+func newLineReader(root string, snap *Snapshot) *lineReader {
+	return &lineReader{root: root, snap: snap, files: map[string]*windowFile{}}
 }
 
 func (lr *lineReader) close() {
@@ -321,7 +327,11 @@ func (lr *lineReader) file(run string) *windowFile {
 	if !validRunID(run) {
 		w.err = os.ErrNotExist
 	} else {
-		w.f, w.err = os.OpenFile(filepath.Join(lr.root, run, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		w.f, w.err = openRecord(filepath.Join(lr.root, run), Open(lr.root).hintFor(run))
+		if r := lr.snap.Find(run); w.err == nil && r != nil && w.f.changedSince(r.file, r.sealed) {
+			_ = w.f.Close()
+			w.f, w.err = nil, ErrRecordChanged
+		}
 	}
 	lr.files[run] = w
 	lr.order = append(lr.order, run)

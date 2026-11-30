@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
@@ -236,11 +237,24 @@ func (st probeState) testedHooks(t backend.Tier) bool {
 // what then decides what it would have. Requiring connect_unix here would leave doctor, and `tego run`, which
 // selects from this derivation, offering no tier cgroup below 6.7 although the backend runs there without it.
 func (st probeState) missingHooks(t backend.Tier) []string {
-	var out []string
+	var out, ftrace []string
+	ftraceAt := -1
 	for _, h := range st.hooks {
 		if h.Tier == t && !h.CapabilityOnly && !h.OK() && !h.Absent {
+			if h.FtraceOff {
+				// One reason for every program that needs ftrace, said once.
+				if ftraceAt < 0 {
+					ftraceAt = len(out)
+					out = append(out, "")
+				}
+				ftrace = append(ftrace, h.Hook)
+				continue
+			}
 			out = append(out, fmt.Sprintf("%s: %s", h.Hook, h.Detail))
 		}
+	}
+	if ftraceAt >= 0 {
+		out[ftraceAt] = fmt.Sprintf("%s (%d programs: %s)", bpfobj.ErrFtraceOff.Error(), len(ftrace), strings.Join(ftrace, " "))
 	}
 	return out
 }

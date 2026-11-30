@@ -139,7 +139,6 @@ github.com/attention-span-ai/tego/internal/rulefile.Undo	test-api	internal/contr
 # internal/platform
 github.com/attention-span-ai/tego/internal/platform/hostaddr.New	test-api	internal/runtime/capture/forwarder's tests build a snapshot with no local table through it; the binary takes NewWithLocalTable
 github.com/attention-span-ai/tego/internal/platform/proc.Armed	test-api	internal/runtime/enforce/cgroup tests assert the process-start gate is released
-github.com/attention-span-ai/tego/internal/platform/startphase.Attributing	tag-only	internal/bpf/loadstats_tegotesthooks.go asks whether TEGO_TEST_LOAD_STATS is on
 github.com/attention-span-ai/tego/internal/platform/startphase.Stack	tag-only	internal/bpf/loadstats_tegotesthooks.go records the phase stack with it
 github.com/attention-span-ai/tego/internal/platform/startphase.Stat	tag-only	internal/bpf/loadstats_tegotesthooks.go records a phase's time with it
 github.com/attention-span-ai/tego/internal/platform/sys.Accept4	pending	ADR 0023 C1/C2 owning helper, built ahead of FD-MID/FD-LATE (C5-C19), which move its callers onto it
@@ -253,7 +252,12 @@ github.com/attention-span-ai/tego/pkg/spec/record.FieldCode	public-api	the code 
 github.com/attention-span-ai/tego/pkg/spec/record.Strings	control-only	internal/control/rulesview reads each ledger line's kind, rule and command entry as data with it
 github.com/attention-span-ai/tego/pkg/spec/record.keyIs	control-only	record.Strings matches a line's keys with it, and only internal/control/rulesview calls Strings
 github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.Check	public-api	ADR 0146: the exported byte-input integrity checker; the CLI uses the streaming Walk adapter
+github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.Facts	public-api	ADR 0170: Check's naming facts for the files it is given, reached as Check is
+github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.Join	public-api	ADR 0170: Check's joined bytes of a segmented run directory, reached as Check is
+github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.hasSegments	public-api	ADR 0170: Check's test for a segmented run directory, reached as Check is
+github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.notRegularName	public-api	ADR 0170: Check's name of the segment that is no regular file, reached as Check is
 github.com/attention-span-ai/tego/pkg/spec/record/chaincheck.Reason	public-api	ADR 0146: the exported structured verdict and reason mapping for Check and Walk consumers
+github.com/attention-span-ai/tego/pkg/spec/receipt.ClassWords	control-only	internal/control/web/receipt.go words a coverage gap's class (the declared blind spot of a tier) on the Receipt tab
 github.com/attention-span-ai/tego/pkg/spec/receipt.Codes	public-api	receipt specification vocabulary (every coverage code with its level and sentence) for readers outside tego
 github.com/attention-span-ai/tego/pkg/spec/receipt.LevelWords	control-only	internal/control/web/receipt.go words a coverage level on the Receipt tab
 github.com/attention-span-ai/tego/pkg/spec/receipt.Means	public-api	receipt specification vocabulary (one sentence per coverage code) for readers outside tego; internal/cli parity tests hold it

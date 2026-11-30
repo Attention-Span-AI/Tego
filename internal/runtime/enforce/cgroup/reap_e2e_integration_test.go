@@ -221,14 +221,15 @@ func (e reapEnv) startOrphanable(t *testing.T, extraEnv ...string) *orphanRun {
 		}
 		if time.Now().After(deadline) {
 			// What the launcher and its tree were doing, read before anything is signalled, then the launcher's
-			// goroutines (GOTRACEBACK=all, SIGQUIT before it forwards signals to an agent).
+			// goroutines (GOTRACEBACK=all). SIGABRT, not SIGQUIT: a launcher that has subscribed to SIGQUIT never dumps on it (it
+			// starts a stop and forwards the key to its agent), while the Go runtime dumps on SIGABRT in every phase.
 			state := stuckLaunch(t, r.launcher.Process.Pid, e.ledger)
-			_ = r.launcher.Process.Signal(syscall.SIGQUIT)
+			_ = r.launcher.Process.Signal(syscall.SIGABRT)
 			exited := make(chan struct{})
 			go func() { _ = r.launcher.Wait(); close(exited) }()
 			select {
 			case <-exited:
-			case <-time.After(5 * time.Second): // a launcher that forwards SIGQUIT to an agent lives on
+			case <-time.After(5 * time.Second): // a launcher that did not end on the dump
 				_ = r.launcher.Process.Kill()
 				<-exited
 			}

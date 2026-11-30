@@ -70,6 +70,10 @@ type Gap struct {
 	Count  int64
 	// DecisionPlane is the plane's mode on a gap its counters gave (record.GapPlane*), "" on every other.
 	DecisionPlane string
+	// Windows is when the Count records could have been lost (record.GapPayload.LostWindows), on a gap of the kernel
+	// record that places its losses in time; nil on every other.
+	// A pointer, so a Gap stays comparable.
+	Windows *[]record.LostWindow
 }
 
 // ProcessHook is fed a run's process lifecycle as the tier's kernel record sees it: every exec, every open

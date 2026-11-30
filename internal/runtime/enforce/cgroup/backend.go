@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"golang.org/x/net/bpf"
 
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
@@ -76,6 +77,13 @@ type Options struct {
 	// created, so a load that failed part way still owns kernel state, and attachKernel registers that
 	// value's undo before it looks at the error (§7, §8 I10).
 	newKernel func(ctx context.Context, h *Handle) (kernel, error)
+	// loadWorkers, when above 0, is how many threads the kernel loader loads an object's programs on, whatever the
+	// machine's bpf.load says (Options.loadThreads): 1 is the sequential load. The equality and fault tests of
+	// parload.go select the mode with it.
+	loadWorkers int
+	// editSpec edits an object's spec (named by its bpf.Object) just before newBPFKernel and the plane load it, so a
+	// test can make one program or map fail.
+	editSpec func(object string, spec *ebpf.CollectionSpec)
 	// carriedSlots replaces the read of the slots the build's pinned run set carries (pinnedRunSetSlots), which
 	// New defaults to none whenever newKernel is replaced: a test's kernel pins nothing.
 	carriedSlots func(maps string) (map[uint32]bool, error)

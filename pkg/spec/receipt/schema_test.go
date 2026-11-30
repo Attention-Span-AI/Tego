@@ -273,8 +273,8 @@ func TestCodesAreTheSchemasAndTheTables(t *testing.T) {
 	for _, v := range enum("Binding", "v") {
 		versions = append(versions, v.(float64))
 	}
-	if !slices.Equal(versions, []float64{1, BindingVersion, BaselineBindingVersion}) {
-		t.Errorf("the schema's binding versions are %v, the constants 1, %d, %d", versions, BindingVersion, BaselineBindingVersion)
+	if !slices.Equal(versions, []float64{1, BindingVersion, BaselineBindingVersion, SegmentedBindingVersion}) {
+		t.Errorf("the schema's binding versions are %v, the constants 1, %d, %d, %d", versions, BindingVersion, BaselineBindingVersion, SegmentedBindingVersion)
 	}
 }
 

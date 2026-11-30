@@ -10,7 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
+	"math"
 	"path/filepath"
 	"time"
 
@@ -176,7 +176,8 @@ func pauseChange(ctx context.Context, name string, on bool, fs *flag.FlagSet, st
 // lines appended after from, the ledger's size before the change was written, and each poll only what the last one
 // had not read, so a long-lived run's ledger is never scanned whole.
 func awaitControl(ctx context.Context, dir string, serial uint64, from int64, wait time.Duration) (string, uint64, error) {
-	sc := controlScan{path: filepath.Join(dir, ledger.EventsFile), off: from, serial: serial}
+	sc := controlScan{dir: dir, off: from, serial: serial}
+	defer sc.close()
 	for deadline := time.Now().Add(wait); ; {
 		if why, seq := sc.next(); why != "" {
 			return why, seq, sc.err
@@ -193,18 +194,19 @@ func awaitControl(ctx context.Context, dir string, serial uint64, from int64, wa
 
 // eventsSize is the size of dir's ledger now (0 when it cannot be read): where awaitControl starts reading.
 func eventsSize(dir string) int64 {
-	st, err := os.Stat(filepath.Join(dir, ledger.EventsFile))
+	size, err := ledger.RecordSize(dir)
 	if err != nil {
 		return 0
 	}
-	return st.Size()
+	return size
 }
 
-// controlScan reads a ledger's lines forward from off, a byte offset, for the launcher's line about a pause or a
+// controlScan reads a ledger's lines forward from off, a byte offset into the record (the joined bytes of its segments
+// when it is split, ledger.Stream), for the launcher's line about a pause or a
 // resume of serial or later. Each next reads only the complete lines appended since the last; a line still being
 // written is left for the next call.
 type controlScan struct {
-	path      string
+	dir       string
 	off       int64
 	serial    uint64
 	why       string
@@ -214,25 +216,44 @@ type controlScan struct {
 	confirmed uint64
 	// paused is whether the lines matched so far leave the run paused (record.PausedAfter).
 	paused bool
+	// stream is a split record kept open between polls: a poll then only probes for the next segment's name
+	// (Stream.Refresh) and does not list the run directory again. A record that is one file is opened afresh each poll.
+	stream *ledger.Stream
+}
+
+// close releases the Stream a scan of a split record kept between polls.
+func (sc *controlScan) close() {
+	if sc.stream != nil {
+		_ = sc.stream.Close() // read-only
+		sc.stream = nil
+	}
 }
 
 // next reads what was appended since the last call and returns the last matching line's why and seq so far.
 func (sc *controlScan) next() (string, uint64) {
-	f, err := os.Open(sc.path)
-	if err != nil {
-		sc.recordFailure(sc.off, err)
-		return sc.why, sc.seq
+	f := sc.stream
+	if f != nil {
+		if _, err := f.Refresh(); err != nil {
+			sc.recordFailure(sc.off, err)
+			return sc.why, sc.seq
+		}
+	} else {
+		var err error
+		if f, err = ledger.OpenStream(sc.dir); err != nil {
+			sc.recordFailure(sc.off, err)
+			return sc.why, sc.seq
+		}
+		if f.Layout() == ledger.LayoutSegmented {
+			sc.stream = f
+		} else {
+			defer func() { _ = f.Close() }() // read-only
+		}
 	}
-	defer func() { _ = f.Close() }() // read-only
 	start := sc.off
 	if !sc.resynced && start > 0 {
 		start-- // from the byte before: the line it ends (normally just its newline) is skipped below
 	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		sc.recordFailure(start, err)
-		return sc.why, sc.seq
-	}
-	rd := bufio.NewReaderSize(f, 64<<10)
+	rd := bufio.NewReaderSize(io.NewSectionReader(f, start, math.MaxInt64), 64<<10)
 	for {
 		line, size, err := controlRecord(rd)
 		if err != nil {

@@ -76,6 +76,11 @@ func TestRunExplainsWaitingForPrepareAfterACachedProbe(t *testing.T) {
 	if code != identity.ExitOK || stdout != "" || strings.Count(stderr, "[startup-wait]") != 1 {
 		t.Fatalf("slow prepare: exit=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
+	// The note says what was measured (a first root-tier run's checks and loads took 14 to 34 seconds in a 6.17 guest),
+	// never "several seconds".
+	if !strings.Contains(stderr, "ten seconds or more") || strings.Contains(stderr, "several seconds") {
+		t.Errorf("the wait note's words changed from the measured figure: %s", stderr)
+	}
 }
 
 // A start callback is the boundary before the agent is released. Omitting the

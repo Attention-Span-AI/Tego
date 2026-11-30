@@ -386,14 +386,17 @@ table could not all list when the block was added is also one `gap what=enforce 
 reason; the block refuses every name that was listed and no more. Below revision 21 no rule is `live.block[...]` and no gap names `live_block`.
 Fixture: `fixtures/live-block.jsonl`.
 
+An unblock for a while (a `live-block-removed` line with an `until`, ADR 0125 decision 4) of a path, read or write block in a run whose kernel decision plane holds file blocks can be held in part. The plane's row of an object holds one instant for all its classes, so where another block shares the object the kernel refuses what the unblock lifts from the earliest instant of the row (now, when a block is in force there; later, when another block comes back first); a class can be refused whole for the run (a block whose objects the launcher could not key, a full map, no id left); and where the launcher cannot read its time namespace's boot offset it refuses all of it. Each hold is one `gap what=enforce why=live-unblock-held` line, written after the change's `live-block-removed` line, and again only for a class an earlier line of the same hold did not name. `binary` is the block's value, then `: the kernel keeps refusing <reads|writes|moves>` (joined with commas and "and"), the scope (` on N of the block's objects`, N counted when the line was written, or ` on every file of the run` for a class refused whole), ` from <start>` when the refusal begins later than the line (another block comes back in force then), ` until <until>` (RFC 3339, UTC), and the reason after a colon: `another block in force shares them`, `another block that comes back in force sooner shares them`, `a block of this run cannot be keyed whole, so the kernel refuses that class for the whole run`, `this run's launcher cannot read its time namespace's boot offset`, or `this run's launcher could not give the kernel this limit's instant`. When a hold that was said stops before its limit does (the block that shared the object is removed, a class stops being refused whole), one `gap what=enforce why=live-unblock-held-ended` line follows with the same text, `no longer keeps refusing` for `keeps refusing`, `before` for `until`, and the classes given back. A launcher that starts again reads these lines to know what was said. Neither has a `live_block`. They add whys and no field, so `record_minor` stays and a reader that does not know them reads them as ordinary gaps (an older build counts them among the gaps of a run's record; this build counts them as live changes, not as lost record). Fixtures: `fixtures/live/valid/live-unblock-held.json`, `-from`, `-whole`, `-clock` and `live-unblock-held-ended.json`.
+
 At `record_minor` 22 (`MinorLedgerCap`; 2026-10-26), a machine config's `record.max_run_bytes` bounds one run's
 `events.jsonl` and blobs together: `run_start.limits.ledger_bytes` is the ceiling the run was started under, and once
 they hold that many bytes (checked at each line the run's pipeline records and once a second, so it passes the ceiling
 by the lines in flight) the run is ended as a limit: one
 `limit` line `which=ledger_bytes`, `value` the bytes they held at the check and `ceiling` the setting, with no
 `reason` (the closed reason set has no code for it, and a `limit` line's reason is optional), then
-`run_end reason limit`, exit 124. Blobs count from 2026-11-01; before that `value` was `events.jsonl` alone. The ledger is not rotated: the run ends and a unit that restarts it starts a
-new run with its own ledger and chain. Absent at revision 22 or later, `limits.ledger_bytes` means the run had no
+`run_end reason limit`, exit 124. Blobs count from 2026-11-01; before that `value` was `events.jsonl` alone. The ledger is not rotated while the run goes on: it is one file, and the run ends and a unit that restarts it starts a
+new run with its own ledger and chain. A layout that splits a record into segment files, which no release writes yet, is
+described in [`CHAIN.md`](CHAIN.md) §1a. Absent at revision 22 or later, `limits.ledger_bytes` means the run had no
 ceiling; below it no `limit` line is `which=ledger_bytes`.
 
 At `record_minor` 23 (`MinorReasonReads`; 2026-10-26, [ADR 0077](../../../docs/adr/0077-reads-recorded-for-the-reason-channel.md)), `run_start` carries
@@ -854,7 +857,7 @@ no `record_minor` names them, and a ledger written before them has none. Absence
 An adopted run (ADR 0055, additive within v1, 2026-10-06) writes, after `run_start`, one `exec` line per process it moved
 with `by: adoption` (the process was already running and its exec was not seen; its `exec_id` carries its start time), and
 `gap what=record` lines with `why` `adoption-pre-attach` (`binary` the agent, `count` the processes adopted: what each did
-before the attach is not in the record), `adoption-not-moved` (processes of its tree not moved), `adoption-open-sockets`
+before the attach is not in the record), `adoption-exec-in-flight` (added 2026-11-26, additive; `what=enforce` for a boundary, `record` otherwise; one line for each moved process whose program changed between the read just before its move and the one after the passes, because an exec was in flight when it was moved: `binary` is the program it runs now, `count` 1, and the process's own `exec` line names the same program; the rules hold from the move, and the program a process runs at the move is not judged), `adoption-not-moved` (processes of its tree not moved), `adoption-open-sockets`
 (sockets it held when adopted, which no rule governs) and, at the end, `adoption-left-in-scope` (processes a release could
 not move out); and, for a boundary, one `gap what=enforce why=adoption-open-descriptors` counting the files its processes
 held across a rule when adopted: open for writing outside every write entry or open under a `deny_read` entry, and
@@ -1188,31 +1191,80 @@ A ledger at 31, 39 or 40 reads exactly as before. Five fields are new:
   fragment table was full. The kernel decision plane refuses an exec with `EACCES`, and so can another security module or
   the file's own mode, so the line cannot say which refused it; it can say that this run lost records a decision may be
   among. The list names those gaps of the run, sorted with no repeat, from `exec-fragment-overflow` and `ringbuf-full`
-  (each is a gap line the run holds, with its count). Its meaning is the run's, not the attempt's: it names the gaps the run
-  had lost when the line was written, never one that was lost for this attempt, so after one early loss every later exec
-  that fails with `EACCES` for any cause (a mount marked `noexec`, a file with no execute bit, another security module)
-  carries it too. Reading it as "this exec was refused by Tego" is wrong; it says only that no decision of this attempt
-  was read and that the run's record has holes. This version marks the line with the run's stated losses and does not narrow them to the attempt's own time. A narrower rule
-  would be sound (mark only a loss seen at or after the attempt's start, which the supervisor stamps before it lets the exec
-  continue), and is a later improvement; a rule that marks only a rise since the previous exec result is not, because exec
-  results arrive in any order and an attempt whose loss another result had already read would be left with no mark. The line is no refusal and no run of the program: a receipt counts it
-  as neither (`execs_decision_lost`, an additive receipt key). A line with no such loss is a failure of another module or the file's mode
-  and carries no field; a line whose attempt metadata is missing carries none either. An exec a command rule admitted carries its `command_*` fields
-  and `argv_facts` `copied_syscall` (the gate's own mark that its decision read the supervisor's copy of argv) beside the
-  field, as such a line does without it. A refused or allowed line, another errno, or a line with `mechanism`,
-  `plane_reason`, `decision_plane`, `signal`, `errno`, `by`, `detected_bypass`, `kill_failed`, `argv_decided` or
-  `pin_unavailable` (each refused by its presence, whatever its value), a rule other than `unmatched`, a seccomp source, or an
-  `argv_facts` other than `copied_syscall` (`kernel_pinned` and `unproven` are the plane's), with the field is refused
-  `decision-lost`, as is an empty list, a name outside the two, an unsorted
-  list or a repeat; below 41 it is refused (`below-minor`). The other result kinds that can lose a decision sample (an
-  open, a connect, a bind) have no result record apart from the decision's own sample, so a lost sample leaves no line to
-  mark: the run's `ringbuf-full` gap and its count are all the record can say. Fixtures:
-  `fixtures/mvp/valid/exec-decision-lost*.json` and `fixtures/mvp/invalid/*decision-lost*.json`.
+  (each is a gap line the run holds, with its count). **At revision 41 its meaning is the run's, not the attempt's:** it names
+  the gaps the run had lost when the line was written, never one that was lost for this attempt, so after one early loss
+  every later exec that fails with `EACCES` for any cause (a mount marked `noexec`, a file with no execute bit, another
+  security module) carries it too (v0.2.0-rc.1 and rc.2 write it so). Revision 42 narrows it, below. The line is no
+  refusal and no run of the program: a receipt counts it as neither (`execs_decision_lost`, an additive receipt key). A line
+  with no such loss is a failure of another module or the file's mode and carries no field. An exec a command rule admitted
+  carries its `command_*` fields and `argv_facts` `copied_syscall` (the gate's own mark that its decision read the
+  supervisor's copy of argv) beside the field, as such a line does without it. A refused or allowed line, another errno, or a
+  line with `mechanism`, `plane_reason`, `decision_plane`, `signal`, `errno`, `by`, `detected_bypass`, `kill_failed`,
+  `argv_decided` or `pin_unavailable` (each refused by its presence, whatever its value), a rule other than `unmatched`, a
+  seccomp source, or an `argv_facts` other than `copied_syscall` (`kernel_pinned` and `unproven` are the plane's), with the
+  field is refused `decision-lost`, as is an empty list, a name outside the two, an unsorted list or a repeat; below 41 it
+  is refused (`below-minor`). The other result kinds that can lose a decision sample (an open, a connect, a bind) have no
+  result record apart from the decision's own sample, so a lost sample leaves no line to mark: the run's `ringbuf-full` gap
+  and its count are all the record can say. Fixtures: `fixtures/mvp/valid/exec-decision-lost*.json` and
+  `fixtures/mvp/invalid/*decision-lost*.json`.
 
-A released reader (v0.1.3 and earlier) has no table of supported revisions: it reads and verifies a revision 41 ledger and
+A released reader (v0.1.3 and earlier) has no table of supported revisions: it reads and verifies a revision 41 or 42 ledger and
 ignores the fields it does not know (checked by running v0.1.3's ledger and record code on a ledger this build wrote, on
-a lift line with a note and on an exec line with `decision_lost`; the v0.1.3 command line was not run on one). A v0.1.3 launcher refuses a lift that carries a note.
-A build that has the table (`SupportsMinor`) refuses a revision it does not list, 36, 38 and any above 41, as unsupported.
+a lift line with a note and on an exec line with `decision_lost`, and its `Event.ValidateAt` on the new fixtures of revision 42:
+it accepts them all; the v0.1.3 command line was not run on one). A v0.1.3 launcher refuses a lift that carries a note.
+A build that has the table (`SupportsMinor`) refuses a revision it does not list, 36, 38 and any above 42, as unsupported (so v0.2.0-rc.1 and rc.2 refuse 42).
+
+### Revision 42: a mark names only a loss that could have held the attempt's decision (public issue 65)
+
+Revision 42 (`MinorAttemptMarks`; 2026-11-27, the next free number after the 41 that v0.2.0-rc.1 and rc.2 shipped) **re-means
+`exec.decision_lost`** and adds two optional fields. It takes a new revision and not a new `v`: every mark it writes is
+still true under 41's meaning (a loss the run stated), it only stops writing the marks that 41's meaning allowed and no loss
+could have held. At 42 an absent mark on an `EACCES` exec line says something: no stated loss could have held its decision.
+A build that reads a 41 ledger keeps 41's meaning for it and says so where it words the figure (the receipt). v0.2.0-rc.1
+and rc.2 refuse a ledger at 42 (`unsupported revision 42`); v0.1.3 has no table of revisions, reads it, and ignores the new
+keys.
+
+- `exec.decision_lost`, as at 41 (same line shape, same closed set, same refusals), **now names the attempt's losses.** A
+  loss could have held the decision when its time overlaps the attempt's: the attempt runs from its first evidence (the
+  supervisor's stamp before it let the exec continue) to its failure (the result's own `mono_ns`). A loss's window is the time
+  between the recorder's last reading of the ring's counter that showed no loss and the reading that showed it
+  (`ringbuf-full`); the moment of the dropped fragment and its process (`exec-fragment-overflow`). The ring is one per run, so
+  "the ring a decision could have arrived on" is one. A start that failed with the same errno away from every loss, a `noexec`
+  mount a minute after a burst, has no field. A loss the recorder cannot place counts for every attempt it could precede. A
+  start whose attempt metadata did not join (`exec-metadata-missing`, so it has no `argv_from`) began at an unknown time: **any
+  earlier loss marks it**, that is, any window that began before the start failed, which is 41's run-wide behaviour for that
+  shape, which at 41 carried no mark at all. Reading the mark as "this exec was refused by Tego" is wrong; it says only that no
+  decision of this attempt was read and that the record has a hole that could have held it.
+- `exec.decision_unread` (strings), on the same line shape, for one more way a decision is missing: a sample of the run's ring
+  that the recorder could not decode (`malformed-record`, the only member), or an image open the kernel gave no return for, and
+  that could have been the decision. An undecodable sample has no readable header, so no time of its own: it could have been
+  any attempt that began before it was read. It is a sibling of `decision_lost` and not a third member of it so that a reader
+  of 41's closed set of two is never made to refuse a line. Same rules as `decision_lost` (the same line shape, sorted, no
+  repeat, not empty), refused below 42 (`below-minor`); a line may carry both. A receipt counts a line with either in
+  `execs_decision_lost`; `tego events` and the dashboard show it beside the other. A v0.2.0-rc.1 or rc.2 reader sees a
+  line that carries only `decision_unread` as a plain failure, and its receipt may say "Nothing was refused."
+- `gap.lost_windows` (array), on a `gap` line `what=record` whose `why` is `ringbuf-full`, `exec-fragment-overflow` or
+  `malformed-record`: when the records it counts could have been lost, one window per stretch of time the recorder could place
+  them in, sorted by `from_mono_ns`, at most 32. A window is `{from_mono_ns, to_mono_ns, count, pid, start_ns}`: the loss
+  happened at or after `from_mono_ns` and at or before `to_mono_ns` (CLOCK_MONOTONIC nanoseconds, the clock of every line's
+  `mono_ns`); a side the recorder cannot bound is left out and the window then reaches the start or the end of the run;
+  `count` (1 or more) is the records lost in it; `pid` and `start_ns` (together or neither; not on `ringbuf-full`) name the
+  process whose record was dropped, and its window is the moment of that record. The windows hold no more records than the
+  gap's `count`, which is required. When a run would have more than 32, the recorder joins the two nearest into one that spans
+  both: the record only ever says a loss may have happened over longer. Refused below 42 (`below-minor`) and, on any other
+  line, why or shape, `lost-windows`. The window of an undecodable sample has no start, so it reaches back over every earlier
+  start.
+- **The mark on each line is authoritative; the windows are a summary that may be wider.** The recorder decides each mark when
+  it writes the line, from finer readings than the gap line keeps (a joined window, an open start and a reading that failed all
+  widen it), so a start can lie inside a window and rightly carry no mark (it began after a loss that an earlier start's
+  reading had already closed, or the window is an undecodable sample's). **The one check a reader can make from the record
+  alone**, and it is exact only when the gap holds fewer than 32 windows (none was joined), every window has both bounds and
+  no reading of the counter failed: a start whose result time (its `mono_ns`) lies inside a `ringbuf-full` window must carry
+  `ringbuf-full` in `decision_lost`. The exec line's attempt start is not in the record, so the rest of the rule cannot be
+  re-derived. This is a reader's rule: `tego events --verify` makes no such check (a joined or open window would make it
+  false), and the writer holds it by `TestEveryStartInsideALossWindowIsMarked` and the guest cell's judge.
+  Fixtures: `fixtures/mvp/valid/*unread*.json`, `fixtures/mvp/valid/gap-lost-windows*.json`, `fixtures/mvp/valid/exec-decision-lost.at-42.json`
+  and `fixtures/mvp/invalid/*lost-windows*.json`, `*unread*`.
 
 ### Local approval authority, optional profile at revision 37
 

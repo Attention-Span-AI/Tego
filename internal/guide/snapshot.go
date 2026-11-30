@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -29,10 +30,15 @@ const (
 
 // recordStamp includes ctime as well as inode identity, size and mtime. The
 // content digest below also prevents a cached verdict surviving an mmap edit.
+// A record split into segments has no one file to stamp: Segments is how many it
+// holds and Fold a digest of every segment's name and stamp in order (the fields
+// of the one-file stamp stay zero).
 type recordStamp struct {
 	Dev, Ino     uint64
 	Size         int64
 	Mtime, Ctime syscall.Timespec
+	Segments     int
+	Fold         [32]byte
 }
 
 func stamp(info os.FileInfo) recordStamp {
@@ -40,7 +46,7 @@ func stamp(info os.FileInfo) recordStamp {
 	if !ok {
 		return recordStamp{}
 	}
-	return recordStamp{uint64(s.Dev), s.Ino, s.Size, s.Mtim, s.Ctim}
+	return recordStamp{Dev: uint64(s.Dev), Ino: s.Ino, Size: s.Size, Mtime: s.Mtim, Ctime: s.Ctim}
 }
 func pathStamp(path string) (recordStamp, error) {
 	i, err := os.Lstat(path)
@@ -51,6 +57,78 @@ func pathStamp(path string) (recordStamp, error) {
 		return recordStamp{}, errors.New("record is not a regular file")
 	}
 	return stamp(i), nil
+}
+
+// recordStampOf is the stamp of the record of the run directory dir now: the one file's, as pathStamp gives it, for a
+// record that is one file, and for a split one the fold of its segments' stamps. A directory with no record is
+// fs.ErrNotExist, as a missing file was.
+func recordStampOf(dir string) (recordStamp, error) {
+	layout, segs, err := ledger.RecordFiles(dir)
+	if err != nil {
+		return recordStamp{}, err
+	}
+	switch layout {
+	case ledger.LayoutNone:
+		return recordStamp{}, &fs.PathError{Op: "lstat", Path: dir, Err: fs.ErrNotExist}
+	case ledger.LayoutMixed:
+		return recordStamp{}, ledger.ErrMixedLayout
+	case ledger.LayoutOneFile:
+		return pathStamp(filepath.Join(dir, segs[0].Name))
+	case ledger.LayoutSegmented:
+	}
+	names := make([]string, len(segs))
+	stamps := make([]recordStamp, len(segs))
+	for i, seg := range segs {
+		s, err := pathStamp(filepath.Join(dir, seg.Name))
+		if err != nil {
+			return recordStamp{}, err
+		}
+		names[i], stamps[i] = seg.Name, s
+	}
+	return foldStamps(names, stamps), nil
+}
+
+// foldStamps is the stamp of a split record: the segments' names and stamps (device, inode, size, mtime, ctime) in index
+// order, folded.
+func foldStamps(names []string, stamps []recordStamp) recordStamp {
+	h := sha256.New()
+	for i, s := range stamps {
+		_, _ = fmt.Fprintf(h, "%s %d %d %d %d.%d %d.%d\n", names[i], s.Dev, s.Ino, s.Size, s.Mtime.Sec, s.Mtime.Nsec, s.Ctime.Sec, s.Ctime.Nsec)
+	}
+	out := recordStamp{Segments: len(stamps)}
+	copy(out.Fold[:], h.Sum(nil))
+	return out
+}
+
+// stampOfOpen is the stamp of the record st holds open: fstat of the file for a record that is one file, so that what is
+// stamped is what is read, and for a split one the stamp of the segments the Stream itself lists.
+func stampOfOpen(st *ledger.Stream, dir string) (recordStamp, error) {
+	if st.Layout() == ledger.LayoutOneFile {
+		info, err := st.Stat()
+		if err != nil {
+			return recordStamp{}, err
+		}
+		return stamp(info), nil
+	}
+	// A split record is stamped from the Stream's own list of segments: each name's stamp now (size and ctime, which a
+	// listing does not carry) must be of the device and inode the Stream holds, else the record is not the one it opened.
+	segs, err := st.Segments()
+	if err != nil {
+		return recordStamp{}, err
+	}
+	names := make([]string, len(segs))
+	stamps := make([]recordStamp, len(segs))
+	for i, seg := range segs {
+		s, err := pathStamp(filepath.Join(dir, seg.Name))
+		if err != nil {
+			return recordStamp{}, err
+		}
+		if s.Dev != seg.Dev || s.Ino != seg.Ino {
+			return recordStamp{}, errors.New("record is not the file that was opened")
+		}
+		names[i], stamps[i] = seg.Name, s
+	}
+	return foldStamps(names, stamps), nil
 }
 
 type snapshotKey struct {
@@ -83,26 +161,33 @@ func (f *facts) checkSnapshot(r *run) verdict {
 		return unknown("not checked yet: page verification budget reached")
 	}
 	f.agentChecks++
-	path := filepath.Join(r.dir, ledger.EventsFile)
-	file, err := ledger.OpenRegular(path)
+	path := r.dir
+	file, err := ledger.OpenStream(path)
 	if err != nil {
 		return unknown("record could not be opened for checking")
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
+	before, err := stampOfOpen(file, path)
 	if err != nil {
 		return unknown("record identity could not be checked")
 	}
-	before := stamp(info)
 	if before != r.stamp {
 		return unknown("record changed between discovery and verification; refresh and check it again")
 	}
-	if info.Size() > maxAgentRecordBytes || info.Size() > int64(maxAgentCheckBytes-f.agentBytes) {
+	size, err := file.Size()
+	if err != nil {
+		return unknown("record identity could not be checked")
+	}
+	if size > maxAgentRecordBytes || size > int64(maxAgentCheckBytes-f.agentBytes) {
 		return unknown("not checked yet: record exceeds page verification byte budget; use tego events " + r.id + " --verify")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, info.Size()))
+	facts, err := file.NameFacts() // nil for a record that is one file
+	if err != nil {
+		return unknown("record could not be read within the verification byte budget")
+	}
+	data, err := io.ReadAll(io.NewSectionReader(file, 0, size))
 	f.agentBytes += len(data)
-	if err != nil || int64(len(data)) != info.Size() {
+	if err != nil || int64(len(data)) != size {
 		return unknown("record could not be read within the verification byte budget")
 	}
 	// Metadata and verdict are derived from this immutable byte slice. No path is
@@ -132,7 +217,20 @@ func (f *facts) checkSnapshot(r *run) verdict {
 	if !hit || time.Since(cached.at) > 15*time.Second {
 		w := chaincheck.NewWalk(r.id, true)
 		var verr error
+		if facts != nil {
+			// A split record is its joined bytes plus the naming rules (CHAIN.md §1a), which the walk reports where the
+			// bytes reach them.
+			naming, nerr := chaincheck.CheckNames(facts)
+			if nerr != nil {
+				verr = nerr
+			} else {
+				w.UseNaming(naming)
+			}
+		}
 		for line, scanErr := range chaincheck.ScanLines(bytes.NewReader(data)) {
+			if verr != nil {
+				break
+			}
 			if err := f.ctx.Err(); err != nil {
 				return unknown("not checked yet: verification time budget ended")
 			}
@@ -170,11 +268,11 @@ func (f *facts) checkSnapshot(r *run) verdict {
 			snapshots.Unlock()
 		}
 	}
-	after, err := file.Stat()
-	if err != nil || stamp(after) != before {
+	after, err := stampOfOpen(file, path)
+	if err != nil || after != before {
 		return unknown("record changed during verification; refresh and check it again")
 	}
-	named, err := pathStamp(path)
+	named, err := recordStampOf(path)
 	if err != nil || named != before {
 		return unknown("record changed during verification; refresh and check it again")
 	}

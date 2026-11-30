@@ -182,37 +182,42 @@ func TestUnconfirmedFreezeIsThawed(t *testing.T) {
 }
 
 // TestStopThawsAndStaysThawed: a stop signal thaws a paused run before the handler sees it, and the pause the overlay
-// still asks for is not applied again afterwards.
+// still asks for is not applied again afterwards. Each signal that starts stop_grace does it, a person's Ctrl-C and
+// Ctrl-\ among them (SIGQUIT, public issue 107): before, a Ctrl-\ left the run frozen.
 func TestStopThawsAndStaysThawed(t *testing.T) {
-	f := &fakeFreezer{}
-	f.install(t)
-	r := pauseRunner(t)
-	g, ctx := newGroup(context.Background())
-	r.group = g
-	cancel := g.Cancel
-	defer cancel()
-	b := &liveBlocks{}
-	setPause(t, r.dir, string(r.id), true, "cli")
-	r.pollLiveBlocks(ctx, b)
-	in := make(chan os.Signal, 4)
-	out := r.thawOnStop(ctx, in)
-	in <- syscall.SIGWINCH
-	if s := <-out; s != syscall.SIGWINCH || !f.frozen {
-		t.Fatalf("a signal that starts no stop_grace: %v, frozen %v", s, f.frozen)
-	}
-	in <- syscall.SIGTERM
-	if s := <-out; s != syscall.SIGTERM || f.frozen || r.held() {
-		t.Fatalf("SIGTERM: %v, frozen %v, held %v", s, f.frozen, r.held())
-	}
-	setPause(t, r.dir, string(r.id), false, "cli")
-	setPause(t, r.dir, string(r.id), true, "cli")
-	r.pollLiveBlocks(ctx, b)
-	if f.frozen {
-		t.Fatal("a pause after the stop froze the run again")
-	}
-	cancel()
-	if err := r.group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	for _, stop := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT} {
+		t.Run(stop.String(), func(t *testing.T) {
+			f := &fakeFreezer{}
+			f.install(t)
+			r := pauseRunner(t)
+			g, ctx := newGroup(context.Background())
+			r.group = g
+			cancel := g.Cancel
+			defer cancel()
+			b := &liveBlocks{}
+			setPause(t, r.dir, string(r.id), true, "cli")
+			r.pollLiveBlocks(ctx, b)
+			in := make(chan os.Signal, 4)
+			out := r.thawOnStop(ctx, in)
+			in <- syscall.SIGWINCH
+			if s := <-out; s != syscall.SIGWINCH || !f.frozen {
+				t.Fatalf("a signal that starts no stop_grace: %v, frozen %v", s, f.frozen)
+			}
+			in <- stop
+			if s := <-out; s != stop || f.frozen || r.held() {
+				t.Fatalf("%v: %v, frozen %v, held %v", stop, s, f.frozen, r.held())
+			}
+			setPause(t, r.dir, string(r.id), false, "cli")
+			setPause(t, r.dir, string(r.id), true, "cli")
+			r.pollLiveBlocks(ctx, b)
+			if f.frozen {
+				t.Fatal("a pause after the stop froze the run again")
+			}
+			cancel()
+			if err := r.group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

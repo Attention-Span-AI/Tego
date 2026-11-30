@@ -126,8 +126,12 @@ jobs:
       # nothing on a row whose kernel does not.
       # Keep dispatches literal so check-skiprows.py can prove the row-scoped conformance obligations.
       # Run 43152191607: 32-launcher rounds OOM-killed tego at 2560M on Debian/RHEL.
-      # 3G passes in historical samples, not a measured requirement. On 2026-11-24 the same round was killed at 2560M on
-      # the host kernel 6.17 and on fedora-7.0 as well (32 launchers of about 72 MB each), so every row now uses 3G.
+      # Measured in test guests that hold 0.9 GB of shared memory: 32 launchers fit in 3G on kernel 6.17 (about 1.40 GB
+      # of available memory taken), on Debian 13's kernel with the issue 67 change (about 1.65 GB taken, about 180 MB
+      # left) and on RHEL 9's kernel with it (about 1.64 GB taken, about 115 to 160 MB left); the build before it ran out
+      # of memory at 3G on those two; none fits in 2560M. On 2026-11-24
+      # the same round was killed at 2560M on the host kernel 6.17 and on fedora-7.0 as well, so every row now uses 3G.
+      # Sizes between 2560M and 3G are not measured.
       # Preserve the existing 60-minute plain/150-minute tagged caps on the three slow rows,
       # and the 100-minute cgroup cap elsewhere. Every full row gets exactly one step per boot.
       - name: tier 3 suites on the ${{ matrix.part }} boot of ${{ matrix.kernel }}, as root (slow tagged rows)

@@ -181,6 +181,61 @@ else
 	echo "ok   percent.txt keeps the package behind one with no statements"
 fi
 
+# --skip-twins: the integration run is given the packages the twins listing says to run, and the unit run all of them.
+# The stand-in go writes each `go test` command line to $tmp/gotest.log; the stand-in listing names one twin and two others.
+cat >"$tmp/go-rec" <<'EOF'
+#!/bin/sh
+case "$1" in
+	list) [ "${2:-}" = -m ] && echo github.com/attention-span-ai/tego ;;
+	test) echo "$*" >>"$COVTEST_LOG" ;;
+	tool)
+		[ "$2 $3" = "covdata percent" ] || exit 0
+		printf '\tgithub.com/attention-span-ai/tego/pkg/spec/record\t\tcoverage: 94.3%% of statements\n'
+		;;
+	*) exit 42 ;;
+esac
+EOF
+chmod +x "$tmp/go-rec"
+printf '#!/bin/sh\nprintf "twin example/twin\\nrun example/changed\\nrun example/other\\n"\n' >"$tmp/twins"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/twins-fail"
+chmod +x "$tmp/twins" "$tmp/twins-fail"
+COVTEST_LOG="$tmp/gotest.log"
+export COVTEST_LOG
+: >"$tmp/gotest.log"
+GO_STANDIN="$tmp/go-rec"
+TEGO_TAG_TWINS="$tmp/twins"
+export TEGO_TAG_TWINS
+run 0 "--skip-twins runs the integration suites over the packages the listing keeps" --skip-twins -o "$tmp/skip"
+if [ "$(grep -c -- '-tags integration' "$tmp/gotest.log")" = 1 ] && grep -- '-tags integration' "$tmp/gotest.log" | grep -q ' example/changed example/other ' &&
+	! grep -- '-tags integration' "$tmp/gotest.log" | grep -q '\./\.\.\.' && grep -v -- '-tags integration' "$tmp/gotest.log" | grep -q '\./\.\.\.'; then
+	echo "ok   --skip-twins: the unit run keeps ./..., the integration run only the kept packages"
+else
+	echo "FAIL --skip-twins: go test was run as:" >&2
+	sed 's/^/     /' "$tmp/gotest.log" >&2
+	fail=1
+fi
+: >"$tmp/gotest.log"
+TEGO_TAG_TWINS="$tmp/twins-fail"
+run 0 "--skip-twins with a listing that fails keeps every package" --skip-twins -o "$tmp/skipfail"
+if grep -- '-tags integration' "$tmp/gotest.log" | grep -q '\./\.\.\.'; then
+	echo "ok   --skip-twins: a failed listing keeps ./..."
+else
+	echo "FAIL --skip-twins with a failed listing: go test was run as:" >&2
+	sed 's/^/     /' "$tmp/gotest.log" >&2
+	fail=1
+fi
+: >"$tmp/gotest.log"
+run 0 "without --skip-twins every package is run" -o "$tmp/noskip"
+if grep -- '-tags integration' "$tmp/gotest.log" | grep -q '\./\.\.\.'; then
+	echo "ok   without --skip-twins the integration run keeps ./..."
+else
+	echo "FAIL without --skip-twins: go test was run as:" >&2
+	sed 's/^/     /' "$tmp/gotest.log" >&2
+	fail=1
+fi
+
+unset TEGO_TAG_TWINS GO_STANDIN
+
 run 2 "a bare word without --vm is refused, not taken for the output or ignored" "$tmp/positional"
 absent "a bare word without --vm" "$tmp/positional"
 grep -q 'only --vm runs' "$tmp/out" || { echo "FAIL a bare word without --vm: the refusal does not say why" >&2; fail=1; }

@@ -192,7 +192,7 @@ func (q *runTerminal) ended(stderr io.Writer, name string, sum *endSummary) bool
 	// Keep the existing summary's facts whenever the abbreviated count needs qualification.
 	if sum.err != nil || sum.rc == nil || sum.chain != "chain verified" || sum.recordOff || sum.how != "" ||
 		!sum.rc.Ended || sum.rc.EndReason != record.RunEndExit || sum.rc.ExitCode == nil || *sum.rc.ExitCode != 0 || sum.readsLine() != "" || sum.disclosures() != "" {
-		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.text()+sum.readsLine()))
+		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.text()+sum.readsLineShown()))
 		return false
 	}
 	session := sessionName(name, sum.run)

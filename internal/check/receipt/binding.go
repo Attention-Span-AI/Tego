@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -120,14 +121,49 @@ func limitsForBinding(tier string, version int) []Limit {
 	return l
 }
 
-// bindingOf is the binding of a receipt computed by by over the pass bd bound.
-func bindingOf(bd ledger.Bound, by MadeBy, tier string) *Binding {
-	b := &Binding{V: BindingVersion, ReceiptBy: by, Limits: limitsForBinding(tier, BindingVersion)}
+// bindingOf is the binding of a receipt computed by by over the pass bd bound. segments is how many segment files the
+// pass read when the record is split (binding v 4, which only a split record has), else 0: the binding of every record
+// kept in one file is the one it was before.
+func bindingOf(bd ledger.Bound, by MadeBy, tier string, segments int) *Binding {
+	v := BindingVersion
+	if segments > 0 {
+		v = SegmentedBindingVersion
+	}
+	b := &Binding{V: v, ReceiptBy: by, Limits: limitsForBinding(tier, v)}
 	if bd.Err != nil {
 		b.Error = bd.Err.Error()
 		return b
 	}
 	b.Chain = &BoundChain{Run: bd.Run, Lines: bd.Lines, Head: bd.Head, Ended: bd.Ended, Bytes: bd.Bytes, SHA256: bd.SHA256,
-		TornBytes: bd.TornBytes, NewerLines: bd.Newer}
+		Segments: segments, TornBytes: bd.TornBytes, NewerLines: bd.Newer}
 	return b
+}
+
+// segmentsOf is how many segment files the record of r is split into, as the pass over r read them, or 0 for a record
+// kept in one file.
+func segmentsOf(r *ledger.Reader) (int, error) {
+	st := r.Stream()
+	if st.Layout() != ledger.LayoutSegmented {
+		return 0, nil
+	}
+	segs, err := st.Segments()
+	return len(segs), err
+}
+
+// RecordName is how a message names the record of r: events.jsonl's path for a record kept in one file, as ever, and
+// for a split one its run folder with the first and last segment it holds.
+func RecordName(r *ledger.Reader) string {
+	return recordLabel(r.Dir(), r.Stream())
+}
+
+// recordLabel names the record of the run folder dir held in st.
+func recordLabel(dir string, st *ledger.Stream) string {
+	if st.Layout() != ledger.LayoutSegmented {
+		return filepath.Join(dir, ledger.EventsFile)
+	}
+	segs, err := st.Segments()
+	if err != nil || len(segs) == 0 {
+		return dir + " (events.NNNNNN.jsonl segments)"
+	}
+	return fmt.Sprintf("%s (%s to %s)", dir, segs[0].Name, segs[len(segs)-1].Name)
 }

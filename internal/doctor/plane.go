@@ -75,6 +75,9 @@ type PlaneEnv struct {
 	// is held to fmod_ret mode's preemption rule (lsmRecursionRefusal).
 	LSMRecursionExempt bool   `json:"lsm_recursion_exempt,omitempty"`
 	LSMRecursionSource string `json:"lsm_recursion_source,omitempty"`
+	// FtraceOff is kernel.ftrace_enabled at 0 (or unreadable): the LSM and fmod_ret programs are attached through
+	// trampolines, which the kernel then leaves unpatched, so neither mode is attached or probed (modePrecondition).
+	FtraceOff bool `json:"ftrace_off,omitempty"`
 }
 
 // PlaneModeResult is one mode's answer.
@@ -353,6 +356,7 @@ func readPlaneEnv(spec *btf.Spec, release string) PlaneEnv {
 	env.Preempt, env.PreemptSource = readPreempt(release)
 	env.PreemptWaived = planePreemptWaived && preemptsKernelCode(env.Preempt)
 	env.LSMRecursionExempt, env.LSMRecursionSource = lsmRecursionNow()
+	env.FtraceOff = ftraceOff()
 	return env
 }
 
@@ -463,6 +467,9 @@ func modePrecondition(m bpfobj.PlaneMode, env PlaneEnv, lsm LSMState) (string, s
 	if env.MemfdNoexec == 2 {
 		return "vm.memfd_noexec=2 forbids the executable memfd the probe's child execs, so this mode cannot be " +
 			"exercised", "set vm.memfd_noexec to 0 or 1 (sysctl -w vm.memfd_noexec=0)"
+	}
+	if env.FtraceOff {
+		return bpfobj.ErrFtraceOff.Error(), bpfobj.FtraceFix
 	}
 	switch m {
 	case bpfobj.PlaneLSM:

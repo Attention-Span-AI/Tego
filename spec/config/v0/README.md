@@ -73,7 +73,10 @@ bpf:
   linger: 5m                      # honoured from /etc/tego/config.yaml only: how long a tier-2 build's programs,
                                   # maps and host-wide links stay attached after its last run ended, so the next
                                   # run adopts them; 0 removes them when the last launcher leaves (ADR 0022;
-                                  # added 2026-09-24)
+                                  # added 2026-09-24). A longer value saves the program loads of a later run and
+                                  # keeps the programs attached host-wide, so every exec and file open on the
+                                  # host passes through them, while no run exists; that idle overhead has not
+                                  # been measured. See docs/OPERATIONS.md, "bpf.linger"
   ring_budget: 256MiB             # honoured from /etc/tego/config.yaml only: the memlock every live run ring of
                                   # every tier-2 build on the host may charge together; a run whose record ring
                                   # would pass it is refused (exit 125), one whose capture ring would is run
@@ -84,6 +87,14 @@ bpf:
                                   # ignored with a warning); any other value is an error at its line. auto prefers
                                   # lsm, then fmod_ret, then the fanotify fallback, by the doctor's probe; a
                                   # concrete name pins the mode (enforce-plane R18; ADR 0024; added 2026-09-29)
+  load: serial                   # serial | parallel: how a launcher that finds nothing of the build in the kernel
+                                  # loads its programs. serial (the default) loads them one after another, as
+                                  # before; parallel creates the maps first and loads the programs on up to four
+                                  # threads (never more than the CPUs), one launcher of the build at a time, the
+                                  # others waiting and adopting. The kernel state is the same either way; parallel
+                                  # is an opt-in until its gain has been measured on the supported kernels. Honoured from
+                                  # /etc/tego/config.yaml only (set in any other layer it is ignored with a
+                                  # warning); any other value is an error at its line (ADR 0022; added 2026-11-27)
 tomoyo:
   facts_dir: ""                   # honoured from /etc/tego/config.yaml only (set in any other layer it is ignored
                                   # with a warning): "" reads TOMOYO's files at /sys/kernel/security/tomoyo; a clean

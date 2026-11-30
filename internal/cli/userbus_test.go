@@ -196,11 +196,22 @@ func TestStartDoesNotTryTheDashboardWithoutAUserBus(t *testing.T) {
 	}
 	var out strings.Builder
 	g.out = &out
-	writeUserBusProblem(g, p)
+	writeUserBusProblem(g, p, false)
 	for _, w := range []string{"sudo apt install dbus-user-session", "tego serve"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("the guide's text lacks %q:\n%s", w, out.String())
 		}
+	}
+	// In tego start's recap the run works and only the dashboard is missing: the mark is not the cross that reads as a
+	// failed run (public issue 89), and the cure lines are the ones tego dashboard prints.
+	if got := out.String(); !strings.Contains(got, "! The dashboard cannot start") || strings.Contains(got, "✗") {
+		t.Errorf("the recap marks the dashboard as a failure:\n%s", got)
+	}
+	var asked strings.Builder
+	g.out = &asked
+	writeUserBusProblem(g, p, true)
+	if got := asked.String(); !strings.Contains(got, "✗ The dashboard cannot start") || !strings.Contains(got, "sudo apt install dbus-user-session") {
+		t.Errorf("tego dashboard, which did not start, lost its mark or its cure:\n%s", got)
 	}
 
 	// a bus, or no terminal: as before

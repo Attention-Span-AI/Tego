@@ -5,7 +5,9 @@
 // times nothing: Default is nil, so Begin returns a no-op and costs one comparison. A binary built with
 // -tags tegotesthooks prints one "tego-phase <name> <microseconds>" line per phase to stderr when
 // TEGO_TEST_PHASE_TIMING is set (hooks.go), and with TEGO_TEST_LOAD_STATS beside it the cold start's per-program
-// counts and kernel stacks (Stat, Stack).
+// counts and kernel stacks (Stat, Stack). With TEGO_TEST_PHASE_MEM naming a directory, each process of the build
+// (the launcher and its helpers) also writes its resident memory by kind, its Go heap and a heap profile there at the
+// phases' ends and the named marks (Mark).
 package startphase
 
 import "time"
@@ -56,6 +58,19 @@ func Report(sink Sink, name string, d time.Duration) {
 	}
 	if sink != nil {
 		sink(name, d)
+	}
+}
+
+// DefaultMark receives the named points of a launch where a test build samples the process's memory (Mark): the
+// compile's end, the agent's release. A test build sets it in its init when TEGO_TEST_PHASE_MEM names a directory, and
+// never after; a product build has none, so Mark costs one comparison.
+var DefaultMark func(name string)
+
+// Mark names a point of the launch for the memory sampler of a test build (hooks.go), and does nothing in a product
+// build.
+func Mark(name string) {
+	if DefaultMark != nil {
+		DefaultMark(name)
 	}
 }
 

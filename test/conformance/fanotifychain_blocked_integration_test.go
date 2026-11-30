@@ -75,6 +75,17 @@ func testFanotifyProbeBlockedOpenCancellation(t *testing.T) {
 					blockedOpenIteration(t, path, order, false)
 					blockedOpenEventually(t, fmt.Sprintf("resources after iteration %d (baseline=%+v)", i+1, before), func() bool {
 						after := blockedOpenResources(t)
+						// A leak is growth. The baseline can itself be one too high: a goroutine or a
+						// descriptor of an earlier test that was still on its way out when the baseline
+						// was read (seen on a slow runner: baseline 6 goroutines, 5 ever after). A lower
+						// count therefore becomes the baseline, and anything above the lowest count seen
+						// still fails.
+						if after.fds < before.fds {
+							before.fds = after.fds
+						}
+						if after.goroutines < before.goroutines {
+							before.goroutines = after.goroutines
+						}
 						// The runtime can grow its reusable OS-thread pool when a locked worker blocks.
 						// Each iteration checks that worker's join and thread directly; total threads are
 						// diagnostic, rather than an unrelated scheduler-capacity ceiling.

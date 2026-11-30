@@ -66,3 +66,26 @@ func TestAdoptAdmissionChangesDuringAttach(t *testing.T) {
 	}
 	assertAdmissionCleanup(t, f)
 }
+
+// An adoption has no supervisor to write the pins a pinned slot holds its execs to, so a prepared handle that pins is
+// refused before anything is attached, armed or moved (the CLI refuses the contracts that pin; this is the runtime's own
+// backstop under that list).
+func TestAdoptRefusesAPlaneThatPinsItsExecs(t *testing.T) {
+	for _, boundary := range []bool{true, false} {
+		f := newAdoptFixture(t)
+		f.backend.plane = "lsm"
+		f.backend.pins = true
+		spec := f.spec(t)
+		spec.Boundary = boundary
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		_, err := Adopt(ctx, f.rt, spec, f.deps)
+		cancel()
+		if !errors.Is(err, ErrAdoptNoPlane) || !strings.Contains(err.Error(), "pins its slot's execs") {
+			t.Fatalf("boundary %t: Adopt = %v, want the no-plane refusal for a pinning plane", boundary, err)
+		}
+		if h := f.backend.handle; h == nil || h.attached != 0 || h.armed != 0 {
+			t.Errorf("boundary %t: a pinning plane reached Attach or Arm: %+v", boundary, h)
+		}
+		assertAdmissionCleanup(t, f)
+	}
+}

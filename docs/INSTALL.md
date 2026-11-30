@@ -15,7 +15,7 @@ source is the other way.
 |---|---|
 | Operating system | Linux, amd64 or arm64. The engine runs in a Linux VM on macOS and a WSL2 distribution on Windows (below); their host commands enter Linux. |
 | Kernel | Tier 1 (no root) needs Landlock ABI 2 or newer, which is Linux 5.19 or later or a backport such as RHEL 9's 5.14, and cgroup v2 with a subtree delegated to your user. The oldest kernels the project tests are 6.1 and RHEL 9's 5.14. Ubuntu 22.04's stock 5.15 has Landlock ABI 1, so no tier runs on it. Tiers 2 and 3 need root and the kernel's initial process-id namespace, and tier 3 needs `bpf` in the boot LSM list. [TIERS.md](TIERS.md) has the table. |
-| To install a release | `curl` and `sha256sum` (or `shasum`). With `cosign`, or a `gh` that is logged in, on `PATH`, the installer also checks who published the release. |
+| To install a release | One of `curl`, GNU `wget` or `python3` to download, and one of `sha256sum`, `shasum`, `openssl` or `python3` to check what was downloaded. A system with none of the first group gets one command to type (see [If something goes wrong](#if-something-goes-wrong)). With `cosign`, or a `gh` that is logged in, on `PATH`, the installer also checks who published the release. |
 | To build | `git`, `make` and Go 1.27 (CI builds with 1.27.4). You do not need clang: the compiled BPF objects are committed. |
 
 ## Linux
@@ -31,16 +31,24 @@ cosign verifies the checksums file's signature; gh verifies each asset's build p
 Both require this repository's release workflow at the selected tag; without either the installer says
 that only the checksum was checked, and how to get cosign
 ([Sigstore's install page](https://docs.sigstore.dev/cosign/system_config/installation/)) or log `gh` in (`gh auth login`). It runs the new `tego` before it replaces anything, and it needs no root. It ends
-with the next steps: the `export PATH` line if `~/.local/bin` is not on your `PATH` yet, a line about your user service
+with the next steps: `~/.local/bin` on your `PATH` if it is not yet (below), a line about your user service
 manager only where it can see the matter (no user manager for this login, or a manager with no message bus on Debian
 or Ubuntu, where the dashboard cannot start and the line gives `sudo apt install dbus-user-session`; it says nothing
 about opening a shell in the manager first, since `tego run`, `watch` and `test` enter their own scope), a line that
 a service account needs its own copy (below), then one next command: `tego start` when the installed `tego` has it, else
-`tego setup`, else `tego doctor`. The installer does not change your `PATH`, so until you run that line, or log in again, the shell
-answers `tego: command not found`; for that reason the next command names `tego` by its full path while the folder is not
-on your `PATH` (and as a bare `tego` once it is), so it runs in the shell you are in. For the default folder the line is `export PATH="/home/<you>/.local/bin:$PATH"`,
-with your own home folder. Ubuntu's `~/.profile` adds `~/.local/bin` at login; elsewhere, add the line to your shell's
-profile.
+`tego setup`, else `tego doctor`; when `tego doctor` finds a problem it shows its first finding and makes `tego doctor` the next
+command. The installer cannot change the `PATH` of the shell it runs in, so the next command names `tego` by its full path while
+the folder is not on your `PATH` (and as a bare `tego` once it is), so it runs in the shell you are in.
+
+For the default folder, `~/.local/bin` not being on your `PATH` is mended with one line, and only with your yes. At a
+terminal the installer asks, and `TEGO_YES=1` answers yes without a terminal. The line is
+`export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer` (for fish, `fish_add_path "$HOME/.local/bin" # added by the Tego installer`),
+added once to the file your login shell reads (`~/.zshrc` for zsh; for bash the first of `~/.bash_profile`, `~/.bash_login`,
+`~/.profile`; `~/.config/fish/conf.d/tego.fish` for fish; `~/.profile` otherwise). An existing file is copied to `<file>.tego-backup`
+first, the installer says what it did, and `tego uninstall` removes exactly that line. A start-up file that already adds
+`~/.local/bin` (Ubuntu's `~/.profile` does once the folder exists) is left alone, and with no terminal and no `TEGO_YES=1`, or for a folder you chose
+with `TEGO_PREFIX`, nothing is written and the installer prints the line to add. A new login shell finds `tego` (log in
+again, or run `exec bash -l`); a terminal window that is not a login shell may need the line sourced by hand.
 
 Settings are environment variables, given to `sh`:
 
@@ -48,13 +56,60 @@ Settings are environment variables, given to `sh`:
 curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_VERSION=v0.1.2 sh
 ```
 
-`TEGO_VERSION` picks a tag (default: the latest release), `TEGO_PREFIX` the folder (default `$HOME/.local/bin`) and
-`TEGO_VERIFY` the check (`auto`, `cosign`, `gh` or `sha256`).
+`TEGO_VERSION` picks a tag (default: the latest release, which the installer reads from the redirect of the releases/latest
+page, so GitHub's API rate limit does not matter), `TEGO_PREFIX` the folder (default `$HOME/.local/bin`; a relative path or a
+leading `~` is made absolute) and `TEGO_VERIFY` the check (`auto`, `cosign`, `gh` or `sha256`). `TEGO_YES=1` answers yes to
+adding the `PATH` line and nothing else: it never installs a package, which needs root and a yes typed at the terminal.
 `TEGO_CHECKSUMS_SHA256`, when given, pins the downloaded checksums file to that SHA-256 before any entries are used.
 The Mac installer supplies it from its release verification; a Linux install without it keeps the checks above.
 The installer exits with 2 for a missing dependency, 3 for an unsupported platform, 4 for an unsupported architecture, 5 when there is no such release, 6 for a failed download, 7
 for a checksum mismatch, 8 for a failed install step and 9 when the signature or provenance did not verify. Run it again
 to upgrade.
+
+Every fallback is held to the same checks: a downloader must verify TLS, fail on an HTTP error and follow redirects only inside
+https (busybox's `wget` does not check a certificate, so it is not used), and a hashing tool is used only after it gives
+the right digest of nothing. A download that fails because the network or the server is busy (no connection, a timeout, a broken
+transfer, HTTP 5xx or 429) is tried three times with growing waits, each retry in one line; a checksum that does not match
+is fetched again twice and then refused. Nothing that cannot be verified is installed.
+
+A home install needs no `sudo` and does not accept it: started with `sudo` for another account and no `TEGO_PREFIX`, the
+installer changes nothing and prints the line to run without it. Root writes into a folder only when you name it with
+`TEGO_PREFIX` and the folder and every folder above it belong to root and cannot be written by others (for example
+`sudo env TEGO_PREFIX=/usr/local/bin TEGO_VERSION=v0.2.0 sh install.sh` from a file you have checked,
+[Check the installer first](#check-the-installer-first)); it then edits no start-up file and runs no doctor.
+`TEGO_VERSION` and the latest release must look like `v0.2.0` or `v0.2.0-rc.1`; when the latest release is older than the `tego`
+already installed, the installer asks (a typed yes), or stops with the line that names `TEGO_VERSION`; a version you name
+is installed without that question.
+
+### If something goes wrong
+
+The installer repairs what it can without asking, asks before it changes the system, and otherwise says in one line what
+to type. Running it again is always safe.
+
+| What you see | What the installer does | What to type |
+|---|---|---|
+| No `curl`, `wget` or `python3` (Alpine, Debian slim and Ubuntu base images) | At a terminal it asks, and after a typed `y` installs `curl` and `ca-certificates` with the system's package manager (through `sudo` when you are not root). Otherwise it stops with exit 2 and prints the command | `apt-get update && apt-get install -y curl ca-certificates` as root (`apk add curl ca-certificates` on Alpine, `dnf install -y curl ca-certificates` on Fedora), then run the installer again |
+| Only busybox's `wget` (Alpine) | Does not use it, as it does not check a certificate: same as the row above | `apk add curl ca-certificates` as root |
+| No `sha256sum` | Uses `shasum`, `openssl` or `python3` for the checksum; with none of them it stops with exit 2 | Install `coreutils` (or any of the three) |
+| No `mktemp`, or `TMPDIR` or `/tmp` cannot be written | Makes its own folder in `TMPDIR`, `/tmp`, `/var/tmp` or your home, whichever takes a file, and removes it at the end | Nothing. If every one refuses (a read-only root), `TMPDIR=/folder you can write` |
+| The download disk is full | Stops with exit 8 and names `TMPDIR` | `TMPDIR=/folder with 150 MB free`, then run again |
+| A download fails once, or a body is cut short | Tries again, up to three times, saying so | Nothing |
+| The network is down, or a proxy refuses | Stops with exit 6 and names the host and any proxy (without a password) | Check the network and `https_proxy`, then run again |
+| A login page or filter answers with a web page | Stops with exit 6 and says the answer is a web page | Sign in to the network (or fix the proxy), then run again |
+| The TLS handshake fails | Stops with exit 6 and names the clock and the CA certificates; with no CA certificates and a terminal it offers to install them | Set the clock (`sudo timedatectl set-ntp true`) or install `ca-certificates` |
+| GitHub's API is blocked or rate-limited | Not needed: the latest release is read from the releases/latest redirect | Nothing |
+| `HOME` is not set | Takes the home the account database names; with none it stops with exit 8 | `TEGO_PREFIX=/folder` |
+| `~/.local` or `~/.local/bin` is a file | Stops with exit 8 and names the file | `mv ~/.local ~/.local.old` (as the message shows), or `TEGO_PREFIX=/folder` |
+| `~/.local` or the folder belongs to root (an earlier `sudo` install) | Stops with exit 8 and names the owner. For a folder inside your home it shows `sudo chown -R <you> <folder>`; for any other folder it says the folder is not yours and to leave `TEGO_PREFIX` unset or choose a folder you own (it never suggests changing the owner of a system folder) | `sudo chown -R $USER ~/.local` for a folder in your home |
+| The folder is on a `noexec` mount or a read-only file system | Tries the new `tego` where it will live, stops with exit 8 and leaves any existing install alone | `TEGO_PREFIX=/folder that allows programs` |
+| An earlier run was killed halfway, or `tego` is broken | Removes the temporary files of dead runs and replaces the broken file by rename; a running `tego` keeps the old copy until it ends | Nothing |
+| `~/.local/bin` is not on the `PATH` | Asks, then adds one marked line to your start-up file, with a backup (above); with no terminal prints the line | Answer `y`, or add the printed line yourself |
+| Run as root (a root login, not `sudo`) | Installs into root's own home when that home is root's, says so in one line, edits no start-up file for you | Run it as your own account to install for yourself |
+| `sudo sh`, or `curl ... \| sudo sh` | Does nothing and says Tego installs into your own home and needs no sudo, with the line to run again without it; exit 2. Root never writes into a home that another account controls | Run the installer as yourself, without `sudo`. For a system-wide install as root: `TEGO_PREFIX=/usr/local/bin`, below |
+| Another `tego` comes first on the `PATH` | Names it, and names the one just installed by full path | `command -v tego`, then remove or reorder the other |
+| `tego doctor` finds a problem | Shows its first finding and makes `tego doctor` the next command; it changes nothing, since doctor's fixes need root, a service manager or a new login | `tego doctor` |
+| WSL 1, a 32-bit system, an unsupported architecture | Stops with exit 3 or 4 and says which | WSL 2 (`wsl --set-version <distribution> 2`); Tego ships amd64 and arm64 only |
+| IPv6-only network | GitHub has no IPv6 address: the connection fails as above | Use a NAT64 or a proxy |
 
 Do not fetch `install.sh` from a branch: the installer is the root of trust, so take it from a tagged release, as the
 line above does. Piped into `sh`, it still runs before anything checks it. To run only a script you have checked, verify
@@ -72,6 +127,23 @@ folder (the checksum check only) on AlmaLinux 9.8, Amazon Linux 2023, Ubuntu 24.
 run as a user and as root ([TIERS.md](TIERS.md#platforms-checked-for-v020)). A fresh install passed on Ubuntu 24.04 and
 Debian 12, and an update from the published v0.1.3 on Ubuntu 24.04 and Debian 13. The published v0.2.0 files were not
 part of those runs.
+
+On 2026-11-30 this installer installed the published v0.2.0-rc.2 from GitHub in an Ubuntu 24.04 guest with Docker, as an
+ordinary user made in each container image. `fedora:44`, `almalinux:9`, `archlinux`, `opensuse/leap` and `amazonlinux:2023`
+installed with the downloader they have, and `tego version` and `tego doctor` ran (a container has no enforcement tier,
+which `doctor` says). `alpine:3`, `debian:13-slim` and `ubuntu:24.04` have none of `curl`, GNU `wget` or `python3`: the
+installer printed the one command to type as root, the install worked once it was typed, and it worked from a `y`
+typed at a terminal. On Alpine and Debian the install was also run with GNU `wget` alone, with `python3` alone, with no
+`sha256sum`, an unwritable `TMPDIR`, a home on a `noexec` mount, a read-only root, a file where `~/.local` belongs, a
+root-owned folder, an interrupted earlier install, a first download that fails (through a proxy of the test's own), the API
+unreachable, an upgrade from v0.1.3, a web page for every answer, no network, no CA certificates, umask 077 and 002, `sudo sh` (refused), `curl | sudo sh` (refused),
+the `PATH` line for bash, zsh, fish, dash and ash, and a second run. Not run: arm64, SELinux enforcing, a wrong clock,
+an IPv6-only network, WSL 1, ChromeOS, and an upgrade while a `tego` is running.
+The same guest also ran: `sudo sh`, `sudo -E sh` and `curl | sudo sh` from a user with sudo, which changed nothing and printed the
+line to run without `sudo` (exit 2); `TEGO_PREFIX=/usr/local/bin` as root, which installed, and a folder that others can
+write, which was refused; a redirect to plain http and tool configuration that turns certificate checks off, refused for
+`curl`, GNU `wget` and `python3` through a proxy of the test's own; and a latest release older than the installed `tego`,
+which was asked about.
 
 ## macOS
 
@@ -326,6 +398,35 @@ settings and a backup, and is optional: a refused or failed edit does not block 
 stops your other Linux installations to apply it. Save their work and restart them yourself if you opt in.
 Global `networkingMode=none` also prevents the agent's network access; it is not selected by this installer.
 [Known limits](GAPS.md#wsl2-host-reach) names the remaining channels.
+
+### If something goes wrong
+
+The installer checks the PC before it changes anything and says, in one or two lines, what it found and what to do. It
+asks before it changes the machine (enabling a Windows feature, updating WSL, converting Tego's Linux to WSL 2); with no
+console it prints the one command and stops. It never reads the words of a message from `wsl.exe`, so it behaves the same
+in any Windows language. Run the same line again after any fix: a second run repairs and does not start over. These
+repairs are tested with stand-ins for `wsl.exe` and the Windows registry; they have not yet been run on a PC with each
+fault.
+
+| You see | What it means | What to do |
+|---|---|---|
+| "Your Windows (build N) is too old" | WSL 2 needs Windows 10 21H2 (build 19044) or Windows 11 | Settings > Windows Update, then run the line again |
+| "Windows is in S mode" | S mode runs only Microsoft Store apps | Settings > System > Activation > Switch out of S mode (free, permanent), then run the line again |
+| "Your PC cannot run Linux yet" | Virtualization (Intel VT-x or AMD-V) is off in the firmware | Turn it on in the BIOS/UEFI setup (the PC maker's page tells how); software cannot do this. Then run the line again |
+| "PowerShell is limited by a policy" (Constrained Language Mode) | A company policy blocks what the installer needs | Ask whoever manages the PC to allow it or to install WSL for you |
+| Windows asks for administrator permission | WSL, or the Virtual Machine Platform feature it needs, is off or out of date | Choose Yes. A standard account needs an administrator's password. If it was cancelled, the installer says nothing changed; run it again, or ask an administrator to run `wsl.exe --install --no-distribution` |
+| "Windows must restart now" | Windows finished enabling WSL and needs a restart | Restart, open PowerShell, paste the line the installer printed (it keeps the version you chose) |
+| WSL cannot come from the Microsoft Store | The Store or Windows Update is blocked | Nothing: in the same administrator step the installer fetches WSL from its GitHub release (`wsl --install --web-download`). If your company blocks that too, ask who manages the PC |
+| "Tego's Linux is on WSL 1" | It was converted back by hand | Answer yes to convert it (`wsl --set-version tego 2`); your files are kept |
+| "Download interrupted; trying again" | A dropped connection or a busy server | Nothing: it tries up to three times, waiting 2 and 6 seconds |
+| "your network or a security program is replacing secure connections" | A company proxy or antivirus re-signs HTTPS | Ask for github.com to be allowed, or use another network |
+| "your network proxy wants a sign-in" | An authenticating proxy | Sign in to it in a browser and run the line again. `HTTPS_PROXY` and `NO_PROXY` are read, and so is the Windows proxy setting. Only the Windows proxy setting receives your Windows sign-in; a proxy named in `HTTPS_PROXY` does not, so put your own credentials in its address (`http://user:password@host:port`) if you choose |
+| "GitHub refused the lookup of the latest version" | GitHub's limit for a shared network | Choose the version: `$env:TEGO_VERSION='v0.2.0'`, then the line |
+| "A security program may have removed it" | An antivirus took the download or `tego.exe` | Allow it (the files are checked against the release's checksums before use), or pause the program for a few minutes, then run the line again |
+| "needs at least 5 GB free" | Not enough room on the Windows drive (or 1 GB on the drive for temporary files) | Free space (Settings > System > Storage), then run the line again |
+| "Linux installation did not finish (exit status N)" | The installer inside Tego's Linux stopped; its message is printed above the line | A download or network error is the usual cause (a VPN or company DNS can block Linux's own downloads). Fix it and run the line again |
+| A saved `install.ps1` will not run | The execution policy governs saved files, not the pasted line | `powershell.exe -ExecutionPolicy Bypass -File .\install.ps1`; if the file came from a browser, `Unblock-File .\install.ps1` first |
+| Answers like "ja" are asked again | The installer accepts y, yes, n and no | Type y or n |
 
 ### Repair and removal
 

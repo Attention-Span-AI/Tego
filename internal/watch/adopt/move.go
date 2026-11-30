@@ -91,10 +91,23 @@ type MoveResult struct {
 	Rounds int
 	// Left counts members still in the source cgroup when the passes ran out.
 	Left int
+	// ExecCrossed are the moved processes whose program was not the one the move found: an exec that began before the
+	// write and ended after it, read by the check Move makes of every moved process once its passes are over (settle).
+	// Each one's entry in Moved already names the program it runs now.
+	ExecCrossed []ExecCrossed
 	// Misplaced are pids written to the run's cgroup.procs that, by the time the write was checked, named a process
 	// other than the member identified (the member exited and its pid was reused within the write): each was moved
 	// back to its parent's cgroup at once.
 	Misplaced []int
+}
+
+// ExecCrossed is one moved process whose program differed between the read just before its write and the one made
+// once the passes were over: the exec was in flight when it was moved. The kernel checks a program before it loads it,
+// so a rule of the run did not judge that exec (its check ran before the move); the record names the program it runs.
+type ExecCrossed struct {
+	Identity
+	// Before and After are the program's path before the write and after the passes.
+	Before, After string
 }
 
 // Move moves root's tree into dest, an existing cgroup directory (absolute): root first, then every descendant
@@ -106,8 +119,8 @@ type MoveResult struct {
 // A root that fails it moves nothing, and Move returns ErrIdentityChanged; a member that fails it is skipped. After
 // the write the pidfd says whether that process is still alive, which proves the pid the kernel moved was its own;
 // one that exited is checked again, and a pid found reused is moved back to its parent's cgroup (Misplaced).
-func Move(env Env, dest string, root Process, extra []Identity) (MoveResult, error) {
-	var res MoveResult
+func Move(env Env, dest string, root Process, extra []Identity) (res MoveResult, err error) {
+	defer func() { res.settle(env) }()
 	from, to := root.Cgroup, env.rel(dest)
 	if from == to {
 		return res, fmt.Errorf("adopt: pid %d is already in %s", root.PID, dest)
@@ -142,6 +155,7 @@ func Move(env Env, dest string, root Process, extra []Identity) (MoveResult, err
 			break
 		}
 		for _, t := range fresh {
+			t = programNow(env, t)
 			why, misplaced, err := moveOne(env, dest, from, t)
 			if misplaced {
 				res.Misplaced = append(res.Misplaced, t.PID)
@@ -162,6 +176,59 @@ func Move(env Env, dest string, root Process, extra []Identity) (MoveResult, err
 		}
 	}
 	return res, nil
+}
+
+// programNow is t with the program it runs read again, right before its write: the walk's snapshot may be older than
+// the member's last exec. No start time is read here: a pid that names another process by now is caught by moveOne,
+// which moves nothing for it.
+func programNow(env Env, t Process) Process {
+	exe, err := env.Proc.Exe(t.PID)
+	if err != nil || exe == "" {
+		return t
+	}
+	t.Exe = exe
+	if f, err := env.Proc.ExeFile(t.PID); err == nil {
+		t.ExeFile = f
+	}
+	if argv, err := env.Proc.Argv(t.PID); err == nil && len(argv) > 0 {
+		t.Argv = argv
+	}
+	return t
+}
+
+// settle reads the program of every moved process again, once the passes are over, and records those that differ
+// from the one read before their write: an exec that was in flight when the process was moved (ExecCrossed). Its
+// Moved entry then names the program it runs now. A member that has exited, whose pid names another process now (its
+// start time differs), or whose program cannot be read, is left as it was: none of these is an error.
+func (res *MoveResult) settle(env Env) {
+	for i, t := range res.Moved {
+		st, err := env.Proc.Stat(t.PID)
+		if err != nil || st.Gone() || st.StartTicks != t.Start {
+			continue
+		}
+		exe, err := env.Proc.Exe(t.PID)
+		if err != nil || exe == "" {
+			continue
+		}
+		file, ferr := env.Proc.ExeFile(t.PID)
+		changed := exe != t.Exe
+		if ferr == nil && file != (FileID{}) && t.ExeFile != (FileID{}) {
+			changed = file != t.ExeFile
+		}
+		if !changed {
+			continue
+		}
+		res.ExecCrossed = append(res.ExecCrossed, ExecCrossed{Identity: t.Identity, Before: t.Exe, After: exe})
+		res.Moved[i].Exe, res.Moved[i].Comm = exe, st.Comm
+		if ferr == nil {
+			res.Moved[i].ExeFile = file
+		}
+		if argv, err := env.Proc.Argv(t.PID); err == nil && len(argv) > 0 {
+			res.Moved[i].Argv = argv
+		} else {
+			res.Moved[i].Argv = nil
+		}
+	}
 }
 
 // moveOne moves one identified process into dest, from from (relative), with the identity checks Move describes. It

@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/internal/platform/dns"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -98,6 +100,10 @@ type liveBlocks struct {
 	// done are the expiry lines already written, by DeadlineKey: each limit's end is recorded once, for as long as a block
 	// of the overlay last read still carries the limit (an ended block stays in the file a day), and no longer.
 	done map[string]bool
+	// heldSaid are the holds the record says (heldReport.said: a block's value and limit, why and from when) with the
+	// classes the lines name, less those a live-unblock-held-ended line gave back. A launcher that starts again reads them
+	// back from the record (seedHeld), so a hold is said once and ended once whoever the launcher is.
+	heldSaid map[string]heldHold
 	// fence is an Adjustable run's fence; nil on a Locked run.
 	fence fenceHook
 	// polled is set by the first poll, which compiles whatever the overlay's state.
@@ -209,6 +215,9 @@ func (r *runner) pollLiveBlocks(ctx context.Context, b *liveBlocks) {
 		}
 		// Each tick walks the blocks' paths again, so a name that came to exist is keyed by its object.
 		b.syncPlane(now)
+		// What the plane keeps refusing of an unblock for a while is said after the change's own line, which the poll
+		// wrote above.
+		r.heldLines(b)
 	}()
 	sig := liveblock.Stat(r.dir)
 	if sig == b.sig && b.polled {
@@ -218,6 +227,9 @@ func (r *runner) pollLiveBlocks(ctx context.Context, b *liveBlocks) {
 	// The first poll always compiles, whatever the overlay's state, so an Adjustable run's fence refusals are in force
 	// from its start.
 	first := !b.polled
+	if first {
+		r.seedHeld(b)
+	}
 	b.polled = true
 	o, err := liveblock.Read(r.dir, string(r.id))
 	switch {
@@ -937,6 +949,131 @@ func (r *runner) partialLines(b *liveBlocks) {
 
 // partialMax bounds the text of a live-block-partial line.
 const partialMax = 1024
+
+// heldHold is a hold the record says: the report as it was last said and the classes of it that still stand.
+type heldHold struct {
+	report  heldReport
+	classes uint8
+}
+
+// heldLines keeps the record true about what the run's plane refuses of the unblocks for a while (planeBlocks.heldNow):
+// one gap live-unblock-held line for each hold (a block's limit, why and from when) the first time it is found, and again
+// for a class a line of it did not name; and, when a hold that was said stops before its limit does (another block that
+// shared the object was removed, a class stopped being refused whole), one gap live-unblock-held-ended line for the classes
+// given back. The kernel refuses more than the unblock lifts there, never less, and the record says so rather than leaving
+// "lifted" standing. It is called after the poll wrote the change's live-block-removed line, so the line follows it. What
+// was said is the record's (seedHeld): a launcher that starts again neither says a hold twice nor forgets to end one.
+func (r *runner) heldLines(b *liveBlocks) {
+	reports := b.plane.heldNow()
+	if len(reports) == 0 && len(b.heldSaid) == 0 {
+		return
+	}
+	emit := func(why, text string) {
+		if len(text) > partialMax {
+			text = strings.ToValidUTF8(text[:partialMax], "?")
+		}
+		ev := &record.Event{Kind: record.KindGap, Source: record.SourceSupervisor}
+		if err := ev.SetPayload(record.GapPayload{What: record.GapEnforce, Why: why, Binary: text}); err != nil {
+			return
+		}
+		if r.queue != nil {
+			r.queue.Emit(ev)
+		}
+	}
+	if b.heldSaid == nil {
+		b.heldSaid = map[string]heldHold{}
+	}
+	cur := make(map[string]heldReport, len(reports))
+	for _, h := range reports {
+		cur[h.said()] = h
+		k := h.said()
+		old := b.heldSaid[k]
+		if old.classes&h.classes == h.classes {
+			continue
+		}
+		emit(record.GapLiveUnblockHeld, h.text())
+		b.heldSaid[k] = heldHold{report: h, classes: old.classes | h.classes}
+	}
+	lifted := map[string]bool{}
+	if b.last != nil {
+		for _, e := range b.last.Blocks {
+			if e.From.IsZero() {
+				continue
+			}
+			pin, ok := b.pins[liveblock.DeadlineKey(e.Key(), e.From)]
+			if !liveblock.Begun(e.From, pin, ok, liveNow()) {
+				lifted[e.Value+"\x00"+e.From.UTC().Format(time.RFC3339)] = true
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(b.heldSaid)) {
+		old := b.heldSaid[k]
+		if !lifted[old.report.value+"\x00"+old.report.until.UTC().Format(time.RFC3339)] {
+			delete(b.heldSaid, k) // the limit passed or the block was changed: its own lines say it
+			continue
+		}
+		released := old.classes &^ cur[k].classes
+		if released == 0 {
+			continue
+		}
+		emit(record.GapLiveUnblockHeldEnded, old.report.endedText(released))
+		if old.classes &= cur[k].classes; old.classes == 0 {
+			delete(b.heldSaid, k)
+		} else {
+			b.heldSaid[k] = old
+		}
+	}
+}
+
+// seedHeld reads what the record already says of the holds (live-unblock-held and live-unblock-held-ended lines of an
+// earlier launcher of this run), so a launcher that starts again (an adoption) does not say them twice and ends the ones
+// that ended meanwhile. Nothing is read from a run directory without a ledger.
+func (r *runner) seedHeld(b *liveBlocks) {
+	if r.dir == "" {
+		return
+	}
+	rd, err := ledger.OpenReader(r.dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = rd.Close() }() // read-only
+	for line, err := range rd.Lines() {
+		if err != nil {
+			return
+		}
+		if !bytes.Contains(line, []byte(record.GapLiveUnblockHeld)) {
+			continue
+		}
+		e, err := record.Decode(line)
+		var p record.GapPayload
+		if err != nil || e.Kind != record.KindGap || e.DecodePayload(&p) != nil || p.What != record.GapEnforce {
+			continue
+		}
+		ended := p.Why == record.GapLiveUnblockHeldEnded
+		if p.Why != record.GapLiveUnblockHeld && !ended {
+			continue
+		}
+		h, ok := parseHeld(p.Binary, ended)
+		if !ok {
+			continue
+		}
+		if b.heldSaid == nil {
+			b.heldSaid = map[string]heldHold{}
+		}
+		k := h.said()
+		old := b.heldSaid[k]
+		if ended {
+			old.classes &^= h.classes
+		} else {
+			old.report, old.classes = h, old.classes|h.classes
+		}
+		if old.classes == 0 {
+			delete(b.heldSaid, k)
+		} else {
+			b.heldSaid[k] = old
+		}
+	}
+}
 
 // expireLive writes the line of every time limit of the last overlay's blocks that ended by now, once each: a gap
 // live-block-expired for a block whose until has Ended (both clocks passed it), and live-unblock-expired for a

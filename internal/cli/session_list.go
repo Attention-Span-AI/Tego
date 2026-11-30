@@ -4,10 +4,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -80,11 +83,25 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		return identity.ExitError
 	}
 	root, snaps, err := allSessions(ctx, m)
+	// A run that cannot be read (a record with a segment missing, a torn middle line, an EACCES) is one damaged session,
+	// not a failed listing: it is named with the reason, the others are listed, and the exit is 125 because the table is
+	// missing a run (as `tego status --all` does). Only when there is nothing to list is the listing itself the failure.
+	var damaged []string
+	bad := 0
 	if err != nil {
 		for _, e := range joinedErrors(err) {
+			if len(snaps) > 0 && errors.Is(e, os.ErrNotExist) {
+				continue // a run directory with no record recorded nothing
+			}
 			message(stderr, "", 0, 0, "tego session list: "+e.Error(), codeIO)
+			bad++
+			if id, _, ok := strings.Cut(e.Error(), ": "); ok && ledger.IsRunID(id) {
+				damaged = append(damaged, id)
+			}
 		}
-		return identity.ExitError
+		if len(snaps) == 0 {
+			return identity.ExitError
+		}
 	}
 	if len(snaps) == 0 {
 		fmt.Fprintln(stdout, "No sessions yet. Start one: tego run AGENT")
@@ -109,8 +126,18 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", record.Printable(sessionName(s.Agent, s.Run)), record.Printable(s.Agent), state, age,
 			blockedCount(ctx, filepath.Join(root, s.Run)))
 	}
+	for _, id := range damaged {
+		age := ""
+		if t := runMinted(id); !t.IsZero() {
+			age = shortAge(now.Sub(t)) + " ago"
+		}
+		fmt.Fprintf(tw, "%s\t-\tdamaged\t%s\t\n", record.Printable(id), age)
+	}
 	if err := tw.Flush(); err != nil {
 		message(stderr, "", 0, 0, "tego session list: "+err.Error(), codeIO)
+		return identity.ExitError
+	}
+	if bad > 0 {
 		return identity.ExitError
 	}
 	return identity.ExitOK

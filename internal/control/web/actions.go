@@ -379,7 +379,7 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 			why = unreadableStartWords
 		case errors.Is(err, runact.ErrNoTimeLimits):
 			why = "this run was started by an older tego that has no time limits: block it with no end, or restart the run."
-		case errors.Is(err, runact.ErrNoWords):
+		case errors.Is(err, runact.ErrNoWords), errors.Is(err, runact.ErrNoPlaneClock):
 			why = plainErr(err) + "."
 		case errors.Is(err, liveblock.ErrInvalid):
 			why = plainErr(err) + "."

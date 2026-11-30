@@ -327,6 +327,7 @@ func blockUntil(ctx context.Context, root, run, kind, value string, add bool, un
 	out.Observe, out.ReadsSeen = f.Observe, f.ReadsDecided()
 	target := liveTarget(run, held, f)
 	target.TakesWords = liveblock.TakesWords(dir)
+	target.PlaneHeld, target.PlaneClock = liveblock.TakesPlaneHeld(dir), liveblock.TakesPlaneClock(dir)
 	if err := liveblock.CheckBlock(target, k, add, until); err != nil {
 		return out, err
 	}
@@ -545,6 +546,10 @@ var (
 	// ErrNoWords is a block on a command's words asked of a run whose launcher has not made the mark that it reads one
 	// (an older tego, or a run still starting): nothing is placed, and never a block on the whole program in its stead.
 	ErrNoWords = liveblock.ErrNoWords
+	// ErrNoPlaneClock is an unblock for a while of a file block asked of a run whose launcher cannot give its kernel
+	// decision plane the kernel's clock: the kernel would keep refusing the block while the record says it is lifted, so
+	// nothing is placed.
+	ErrNoPlaneClock = liveblock.ErrNoPlaneClock
 )
 
 // ErrOverlayMoved is a change asked on the strength of one state of a run's live overlay (its serial at a preview, the

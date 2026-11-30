@@ -129,6 +129,12 @@ func (c *objectSpec) load() (*ebpf.CollectionSpec, error) {
 	return copyObjectSpec(c.spec), nil
 }
 
+// CopySpec is a spec no other goroutine's copy shares a mutable value with, for a load that runs beside others: each
+// of several loader threads takes its own so that none of them reads what another's load may touch. It is as
+// independent as the spec Load returns (copyObjectSpec below), so it is meant for specs parsed from the embedded
+// objects and then edited, never for a collection holding live Map or Program objects.
+func CopySpec(spec *ebpf.CollectionSpec) *ebpf.CollectionSpec { return copyObjectSpec(spec) }
+
 // CollectionSpec.Copy duplicates specs, variables and BTF. In the pinned ebpf
 // library it deliberately leaves MapKV contents and instruction metadata values
 // shallow. Detach the mutable values the ELF parser produces; the other content

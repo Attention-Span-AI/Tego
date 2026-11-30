@@ -29,11 +29,15 @@ const (
 	codeKeptReceipt = "receipt-differs"
 )
 
+// recordBase is how a message names the run directory dir's record: "events.jsonl" for a record that is one file (and
+// for a directory that holds none), "events.*.jsonl" for one split into segments (ledger.RecordDescription).
+func recordBase(dir string) string { return filepath.Base(ledger.RecordDescription(dir)) }
+
 // warnAnomalies reports each ledger anomaly a view met (two run_end
 // lines, the first kept) is one warning line and one tego.log entry, never resolved silently.
 func warnAnomalies(w io.Writer, cmd, dir string, anomalies []string) {
 	for _, a := range anomalies {
-		line := fmt.Sprintf("warning: tego %s: %s: %s", cmd, filepath.Join(dir, ledger.EventsFile), a)
+		line := fmt.Sprintf("warning: tego %s: %s: %s", cmd, ledger.RecordDescription(dir), a)
 		message(w, "", 0, 0, line, codeLedgerAnomaly)
 		logOwn(line + " [" + codeLedgerAnomaly + "]")
 	}
@@ -46,7 +50,7 @@ func warnNewer(w io.Writer, cmd, dir string, n int) {
 		return
 	}
 	message(w, "", 0, 0, fmt.Sprintf("warning: tego %s: %s: skipped %d line(s) of a record version newer than %d, "+
-		"which this tego does not read; a newer tego reads them", cmd, filepath.Join(dir, ledger.EventsFile), n,
+		"which this tego does not read; a newer tego reads them", cmd, ledger.RecordDescription(dir), n,
 		record.Version), codeNewerRecord)
 }
 

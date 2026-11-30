@@ -62,7 +62,8 @@ const (
 var notShown = []string{"complete", "honest-host", "who", "when", "expected-job"}
 
 // CheckInput is what Check compares: a receipt file and the record it names, a run folder under any name or its
-// events.jsonl, and the tego checking (By), whose build must be the receipt's for the numbers to be compared.
+// events.jsonl (or one of the segment files of a split record), and the tego checking (By), whose build must be the
+// receipt's for the numbers to be compared.
 type CheckInput struct {
 	Receipt      string
 	Record       string
@@ -165,7 +166,8 @@ func (k *checker) step(name, result, why string) {
 //   - run: the record is the run the receipt names;
 //   - chain: the record's hash chain holds, as `tego events --verify` walks it, and ends at the receipt's head;
 //   - head: the record's line count, head, end, torn tail and newer lines are the receipt's;
-//   - bytes: events.jsonl is the receipt's byte count and sha256;
+//   - bytes: the record is the receipt's byte count and sha256: events.jsonl, or for a record split into segments
+//     (binding v 4) the segment files joined in index order, and as many of them as chain.segments says;
 //   - facts: the receipt computed again from the record is the receipt given, the whole of it, but for the values only
 //     the maker's price table and clock give, each held to what this tego writes (NotCompared).
 //
@@ -226,10 +228,10 @@ func (k *checker) run(ctx context.Context) {
 	}
 }
 
-// recordDir is the run folder path names: its parent for events.jsonl itself, so the run is named by the folder, as
-// `tego events --verify` names it, never by the file.
+// recordDir is the run folder path names: its parent for events.jsonl itself or for one of a split record's segment
+// files, so the run is named by the folder, as `tego events --verify` names it, never by the file.
 func recordDir(path string) string {
-	if filepath.Base(path) == ledger.EventsFile {
+	if _, segment := ledger.ParseSegmentName(filepath.Base(path)); segment || filepath.Base(path) == ledger.EventsFile {
 		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
 			return filepath.Dir(path)
 		}
@@ -286,9 +288,9 @@ func (k *checker) receipt() bool {
 		k.step("receipt", StepNotChecked, "the receipt has no binding: a tego from before receipts were bound made it, "+
 			"or it was made without --json; make it again with tego session show --json")
 		return false
-	case b.V != 1 && b.V != BindingVersion && b.V != BaselineBindingVersion:
+	case b.V != 1 && b.V != BindingVersion && b.V != BaselineBindingVersion && b.V != SegmentedBindingVersion:
 		k.res.versionNotRead = true
-		k.step("receipt", StepNotChecked, fmt.Sprintf("binding v %d, which another release of tego made: this tego reads binding v 1, %d and %d", b.V, BindingVersion, BaselineBindingVersion))
+		k.step("receipt", StepNotChecked, fmt.Sprintf("binding v %d, which another release of tego made: this tego reads binding v 1, %d, %d and %d", b.V, BindingVersion, BaselineBindingVersion, SegmentedBindingVersion))
 		return false
 	case b.Error != "":
 		k.step("receipt", StepFail, "the receipt says its own record did not hold together: "+b.Error)
@@ -296,7 +298,13 @@ func (k *checker) receipt() bool {
 	case b.Chain == nil:
 		k.step("receipt", StepFail, "the binding names no record")
 		return false
-	case b.V == BaselineBindingVersion && (!lowerSHA256(b.EffectiveHash) || !lowerSHA256(b.BaselineSHA256) || !lowerSHA256(b.BaselineEvidenceSHA256)):
+	case b.Chain.Segments != 0 && b.V != SegmentedBindingVersion:
+		k.step("receipt", StepFail, fmt.Sprintf("binding.chain.segments belongs to binding v %d, and this binding is v %d", SegmentedBindingVersion, b.V))
+		return false
+	case b.V == SegmentedBindingVersion && (b.Chain.Segments < 1 || b.Chain.Segments > ledger.MaxSegments):
+		k.step("receipt", StepFail, fmt.Sprintf("binding.chain.segments must be a count from 1 to %d, as binding v %d says how many files its record is", ledger.MaxSegments, SegmentedBindingVersion))
+		return false
+	case (b.V == BaselineBindingVersion || b.V == SegmentedBindingVersion && k.given["baseline"] != nil) && (!lowerSHA256(b.EffectiveHash) || !lowerSHA256(b.BaselineSHA256) || !lowerSHA256(b.BaselineEvidenceSHA256)):
 		k.step("receipt", StepFail, "baseline binding hashes must be 64 lowercase hex digits")
 		return false
 	case b.V >= 2 && (!lowerSHA256(b.BinarySHA256) || !lowerSHA256(b.ReceiptSHA256)):
@@ -320,7 +328,8 @@ func (k *checker) boundShape() bool {
 	switch b := k.given["binding"].(type) {
 	case map[string]any:
 		n, ok := b["v"].(json.Number)
-		return ok && (n.String() == "1" || n.String() == strconv.Itoa(BindingVersion) || n.String() == strconv.Itoa(BaselineBindingVersion))
+		return ok && (n.String() == "1" || n.String() == strconv.Itoa(BindingVersion) || n.String() == strconv.Itoa(BaselineBindingVersion) ||
+			n.String() == strconv.Itoa(SegmentedBindingVersion))
 	case nil:
 		return false
 	}
@@ -483,27 +492,80 @@ func (k *checker) chainChecks(ctx context.Context) bool {
 	return err == nil
 }
 
-// bytesCheck is the bytes check: events.jsonl, opened as Verify opens it, is the receipt's size and sha256.
+// bytesCheck is the bytes check: the record, opened as Verify opens it, is the receipt's size and sha256. A record kept
+// in one file is events.jsonl; a split one is its segment files joined in index order, which is what
+// `cat events.*.jsonl | sha256sum` prints, and binding v 4 (and only it) binds one, with the number of files it was.
 func (k *checker) bytesCheck() {
-	f, err := ledger.OpenRegular(filepath.Join(k.dir, ledger.EventsFile))
+	st, err := ledger.OpenStream(k.dir)
 	if err != nil {
 		k.step("bytes", StepNotChecked, "the record could not be read: "+err.Error())
 		return
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = st.Close() }()
+	segs, err := st.Segments()
+	if err != nil {
+		k.step("bytes", StepNotChecked, "the record could not be read: "+err.Error())
+		return
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := hashStream(h, st)
 	if err != nil {
 		k.step("bytes", StepNotChecked, "the record could not be read: "+err.Error())
 		return
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
+	label := ledger.EventsFile
+	split := st.Layout() == ledger.LayoutSegmented
+	// Said beside a layout finding, so a reader can tell a record that was cut or edited from one that is the same bytes
+	// kept in another number of files.
+	same := ""
+	if n == k.chain.Bytes && sum == k.chain.SHA256 {
+		same = fmt.Sprintf("; the %d bytes are the same as the receipt binds, only the files they are kept in differ", n)
+	}
+	switch {
+	case split && k.rc.Binding.V != SegmentedBindingVersion:
+		k.step("bytes", StepFail, fmt.Sprintf("the record is split into %d segment files (%s), and the receipt, a binding v %d, binds one file; "+
+			"the receipt of a split record is binding v %d%s", len(segs), recordLabel(k.dir, st), k.rc.Binding.V, SegmentedBindingVersion, same))
+		return
+	case !split && k.rc.Binding.V == SegmentedBindingVersion:
+		k.step("bytes", StepFail, fmt.Sprintf("the record is one file, and the receipt binds a record split into %d segment files (binding v %d); "+
+			"the receipt of this file is the one tego receipt <run folder> --json makes from it%s", k.chain.Segments, SegmentedBindingVersion, same))
+		return
+	case split && len(segs) != k.chain.Segments:
+		k.step("bytes", StepFail, fmt.Sprintf("the record is %d segment files (%s); the receipt binds %d%s", len(segs), recordLabel(k.dir, st), k.chain.Segments, same))
+		return
+	case split:
+		label = fmt.Sprintf("the record (%d segments)", len(segs))
+	}
 	if n != k.chain.Bytes || sum != k.chain.SHA256 {
 		k.step("bytes", StepFail, fmt.Sprintf("%s is %d bytes with sha256 %s; the receipt binds %d bytes with sha256 %s",
-			ledger.EventsFile, n, short(sum), k.chain.Bytes, short(k.chain.SHA256)))
+			label, n, short(sum), k.chain.Bytes, short(k.chain.SHA256)))
 		return
 	}
 	k.step("bytes", StepPass, "")
+}
+
+// hashStream writes every byte of the record st into h, as io.Copy would from one file: it reads to the end the
+// Stream has now, and returns how many bytes that was.
+func hashStream(h io.Writer, st *ledger.Stream) (int64, error) {
+	buf := make([]byte, 1<<20)
+	var off int64
+	for {
+		n, err := st.ReadAt(buf, off)
+		if n > 0 {
+			_, _ = h.Write(buf[:n]) // a hash never fails
+			off += int64(n)
+		}
+		if errors.Is(err, io.EOF) {
+			return off, nil
+		}
+		if err != nil {
+			return off, err
+		}
+		if n == 0 {
+			return off, io.ErrNoProgress
+		}
+	}
 }
 
 // facts is the facts check: the receipt computed again from the record by this tego is the receipt given, the whole

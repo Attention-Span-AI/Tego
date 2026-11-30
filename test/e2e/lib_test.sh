@@ -89,6 +89,23 @@ printf '%s\n' '{"run":"a"}' 'GARBAGE' '{"run":"b"}' '{"run":"b"}' >"$tmp/bad.jso
 ! kt_ledger_valid "$tmp/bad.jsonl" || fail "kt_ledger_valid passed a ledger with an unparseable line"
 ! kt_ledger_valid "$tmp/missing.jsonl" || fail "kt_ledger_valid passed a ledger that is not there"
 
+# 6b. kt_record_json reads a run's record through the product, whichever layout it has, and fails loudly (the product's words,
+# a nonzero status) where the product cannot: a script that took a missing or damaged record for an empty one would pass
+# every check that looks for something that is not there.
+cat >"$tmp/fakeevents" <<'STUB'
+#!/bin/sh
+[ "$1" = events ] && [ "$3" = --json ] || exit 64
+case "$2" in
+*/split) printf '%s\n' '{"run":"a"}' '{"run":"b"}' ;;
+*) echo "tego events: the record is not whole" >&2; exit 125 ;;
+esac
+STUB
+chmod +x "$tmp/fakeevents"
+got="$(KT_TEGO_BIN="$tmp/fakeevents" kt_record_json "$tmp/split")" || fail "kt_record_json failed over a record the product reads"
+[ "$(printf '%s\n' "$got" | wc -l)" = 2 ] || fail "kt_record_json printed $got, want the product's two lines"
+! KT_TEGO_BIN="$tmp/fakeevents" kt_record_json "$tmp/damaged" >/dev/null 2>"$tmp/rec.err" || fail "kt_record_json passed a record the product refused"
+grep -q 'not whole' "$tmp/rec.err" || fail "kt_record_json hid the product's words: $(cat "$tmp/rec.err")"
+
 # 7. A binary a kill test is handed (identity-config.md R27): a product build is refused where it would append the test's
 # runs to the invoking user's own ~/.tego/chain.log, a test build (the name TEGO_TEST_CHAIN_ANCHOR in the file) is
 # accepted, and so is any binary on a disposable machine. kt_config exports the whole isolation.

@@ -51,7 +51,7 @@ type runs struct {
 }
 
 // readRuns reads every run folder under root, newest first (ledger.CompareRunIDs), up to maxRuns. A folder with no
-// events.jsonl recorded nothing and is left out; one whose record cannot be read is counted. The error is the root's
+// record recorded nothing and is left out; one whose record cannot be read is counted. The error is the root's
 // own: it exists and cannot be listed.
 func readRuns(root string) (*runs, error) {
 	out := &runs{}
@@ -89,7 +89,7 @@ func readRuns(root string) (*runs, error) {
 // readRun reads one run folder: its state from the lock and the last line, and its first line, which must be
 // run_start. A run with no complete line yet is nil.
 func readRun(dir, id string) (*run, error) {
-	before, err := pathStamp(filepath.Join(dir, ledger.EventsFile))
+	before, err := recordStampOf(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func readRun(dir, id string) (*run, error) {
 		if e.Kind != record.KindRunStart {
 			return nil, fmt.Errorf("%s: the first line is %s, not run_start", dir, e.Kind)
 		}
-		after, err := pathStamp(filepath.Join(dir, ledger.EventsFile))
+		after, err := recordStampOf(dir)
 		if err != nil || before != after {
 			return nil, fmt.Errorf("record changed during discovery")
 		}

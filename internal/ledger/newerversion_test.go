@@ -215,7 +215,7 @@ func TestUnterminatedNewerLastLineIsALineNotATornTail(t *testing.T) {
 	if rep.TornBytes != 0 || rep.Newer != 1 || rep.Lines != 4 {
 		t.Fatalf("Verify report %+v, want no torn bytes, 1 newer, 4 lines", rep)
 	}
-	line, present, err := lastLine(r.f, int64(len(data)-1))
+	line, present, err := lastLine(r.src, int64(len(data)-1))
 	if err != nil || !present || !bytes.Contains(line, []byte("hologram")) {
 		t.Fatalf("lastLine = %q, %v, %v; want the newer line", line, present, err)
 	}

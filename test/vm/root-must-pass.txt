@@ -52,6 +52,8 @@ internal/runtime TestIntegrationRootStopMarkerFollowsNoLink # a root stop places
 # list or in test/vm/root-skips.txt. Historical entries passed as root in both of their package's builds in a KVM
 # guest, the default one and the runner-like one above. The capture invariant passed eight x86-64 rows with a dump-only
 # overlay; corrected stock reruns and arm64 acceptance remain owed in a guest.
+internal/doctor TestOnlyTheFilesOwnerIsWrong # the cache's file check alone: a valid copy of a half owned by another uid, in a right directory, is refused
+internal/doctor TestMachineKeyReadsTheSysctlsAndTheBinaryContent # the machine key holds bpf_jit_harden, which only root reads (mode 0600): as root every field of the key is read and compared with its file
 internal/doctor TestIntegrationAsRoot # D6's functional probe, D7's program loads and D8's fanotify round trip, as root
 internal/doctor TestCaptureStackInvariantOnThisKernel # eight x86-64 rows pass with dump-only overlay; corrected stock reruns owed in a guest: all eight capture bodies load and retain a live tail call; production capture remains offered, with no root skip allowed
 internal/doctor TestTestHookWithoutAProbeCgroup # reaching the attach step needs a program the kernel loaded
@@ -68,6 +70,11 @@ internal/runtime/enforce/cgroup TestIntegrationAKilledTimerLeavesTheBuildUntilSt
 internal/runtime/enforce/cgroup TestIntegrationABuildWhoseRunSetCannotBeReadIsKeptAndShown # ADR 0022 (5): an unreadable run set keeps the build through gc --builds, and doctor says why
 internal/runtime/enforce/cgroup TestTier2ConcurrentReapersEndAnOrphanOnce # ADR 0020 (3): two reapers and a gc racing end an orphan once
 internal/runtime/enforce/cgroup TestTier2AReapersDeathLeavesTheRunToTheSweep # ADR 0020 (7): launcher and reaper killed, the next gc ends and purges the run
+internal/runtime/enforce/cgroup TestIntegrationParallelLoadEqualsSequential # public issue 64: a build loaded on four threads holds the sequential build's pins, maps, programs, used maps (every one a pinned map of the build or the collection's own) and link order, in every plane mode the kernel runs
+internal/runtime/enforce/cgroup TestIntegrationParallelBuildIsAdoptedBothWays # a build one load mode made is adopted whole by a launcher of the other
+internal/runtime/enforce/cgroup TestIntegrationTwoColdLaunchersOfOneBuild # two cold launchers of one build at once, in each pair of load modes: both prepare, one build, no private map copy, nothing left
+internal/runtime/enforce/cgroup TestIntegrationParallelLoadUndo # a failing program (alone, two at once) or a map of the wrong shape leaves no descriptor and no program pin, and the error is the lowest program's
+internal/runtime/enforce/cgroup TestIntegrationParallelPrepareUndo # the same through Prepare for each object: the failed run's build is removed
 internal/runtime/enforce/cgroup TestTier2RunRefusesWithoutItsReaper # ADR 0020 (4): the fanotify fallback refuses a run whose reaper cannot start
 internal/runtime/enforce/cgroup TestTier2ANormalRunLeavesNoReaper # ADR 0020: a run its launcher ends leaves no reaper and no pinned links
 internal/runtime/enforce/cgroup TestTier2ArmsAfterTheStageExec # ADR 0021: the stage exec is neither decided nor recorded, the agent first exec is
@@ -334,6 +341,9 @@ internal/runtime TestRootLiveBlockIdentityMismatch # ADR 0124's amendment: a liv
 internal/runtime TestRootLiveBlockPathUnresolved # ADR 0124's amendment: a block walk that cannot reach the namespace root fails closed, in the kernel, and the plane's counter says so, at tiers cgroup and bpflsm
 internal/runtime TestRootLiveBlockDormantBlockWaitsForItsInstant # ADR 0124's amendment: a dormant block refuses nothing until the instant its rows hold on CLOCK_BOOTTIME, then refuses again, in the kernel, at tiers cgroup and bpflsm
 internal/runtime TestRootLiveBlockNameKeys # ADR 0124's amendment: a name row's key shared by names of one length and first 32 bytes, and a key another object's row holds, in the kernel, at tiers cgroup and bpflsm
+internal/runtime TestRootLiveBlockDormantInATimeNamespace # ADR 0124's amendment of 2026-11-26: a launcher in a time namespace with a boottime offset of an hour: a dormant block's row holds the pin less the offset (the host's clock), so the kernel lifts the block for the window asked and no other, and refuses again after it, at tiers cgroup and bpflsm
+internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock # ADR 0124's amendment of 2026-11-26: a launcher whose children enter another time namespace than its own makes no plane clock mark, tego unblock --for is refused [plane-clock], and a timed unblock an older writer placed leaves the block refused in the kernel with a live-unblock-held line, at tiers cgroup and bpflsm
+internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld # ADR 0124's amendment of 2026-11-26: an unblock for a while of a block that shares its file with a block in force: the kernel keeps refusing, the refusal names the block in force, and one live-unblock-held line says so, at tiers cgroup and bpflsm
 internal/runtime TestRootLiveBlockOnCommandWords # ADR 0171: a live block on a command's words refuses the next such command of a running root run at tiers landlock, cgroup and bpflsm, the same program with other words runs, and the block lifts
 internal/runtime TestIntegrationDenyReadSnapshotAtRootTiers # ADR 0069 amendment (C45, E31): a frozen read and an exec of a late image are refused with the deny-read-snapshot line at tiers cgroup and bpflsm
 internal/runtime TestRootRouteChangesRefused # ADR 0128 at tier cgroup from a root launcher: a setuid-root program under setuid: true and a net: section changes nothing on any path, its bounding set has no CAP_NET_ADMIN, and with no net: section the same probe's unaddressed change lands

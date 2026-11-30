@@ -204,6 +204,9 @@ type Words struct {
 	// table words are advice for a host or WSL with systemd. When set, that cause is no longer a line the person can
 	// act on first (PlainFirstWith is false) and the refusal says where to run the command instead (AdviceWith).
 	NotAtTop string
+	// RootCaller replaces the sentence of CauseRootCaller, whose table words are advice for WSL and for sudo on a host.
+	// Unlike NotAtTop it does not change the cause's place: root's line still stands alone and first.
+	RootCaller string
 }
 
 // Why is the sentence part that says why a is not Outside, with the failed read when there is one. "" for Outside.
@@ -217,6 +220,9 @@ func WhyWith(a Answer, words Words) string {
 	w := causeWords[a.cause]
 	if a.cause == CauseInitNotAtRoot && words.NotAtTop != "" {
 		w = words.NotAtTop
+	}
+	if a.cause == CauseRootCaller && words.RootCaller != "" {
+		w = words.RootCaller
 	}
 	if w == "" {
 		w = "the check gave no reason (" + a.verdict.String() + ")"

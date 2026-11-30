@@ -92,6 +92,7 @@ func (s *Store) state(id string) *runState {
 					if old.resident {
 						s.resident -= old.bytes
 					}
+					old.dropStream()
 					delete(s.runs, key)
 					break
 				}
@@ -117,6 +118,17 @@ func readWorkers(n int) int { return max(1, min(n, runtime.GOMAXPROCS(0), 4)) }
 // nowaitBytes is the most a LoadNow decodes itself: about 1,700 lines, some 30 ms. A run with more unread is handed to
 // a background Snapshot and shown as last published.
 const nowaitBytes = 1 << 20
+
+// hintFor is the ledgerID the published version of run id was read with, which a look at a split record starts from
+// (lookRecord); the zero ledgerID for a run never read.
+func (s *Store) hintFor(id string) ledgerID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.runs[id]; st != nil && st.pub != nil {
+		return st.pub.file
+	}
+	return ledgerID{}
+}
 
 // want is one run a request needs up to date: its runState, its events file's Lstat (nil to open it regardless) and
 // whether the root lists it as live.
@@ -163,16 +175,16 @@ func stale(st *runState, seen os.FileInfo, again bool) bool {
 		return st.racy && !again // a racy file's unchanged stamps tell nothing, unless a read just made saw it as it is
 	}
 	return !again || now.dev != st.file.dev || now.ino != st.file.ino || now.size > st.file.size || now.mtime > st.file.mtime ||
-		now.ctime > st.file.ctime
+		now.ctime > st.file.ctime || now.segmented != st.file.segmented || now.sealed != st.file.sealed
 }
 
 // unread estimates the bytes a read of st would decode for seen. s.mu must be held and st not claimed.
 func unread(st *runState, seen os.FileInfo) int64 {
 	now := idOf(seen)
 	if st.pub == nil || rewritten(now, st.file, st.off) || !st.resident {
-		return now.size
+		return now.total()
 	}
-	return now.size - st.off
+	return now.total() - st.off
 }
 
 // bring brings the runs of ws up to date and publishes each that changed under a new revision. With wait false
@@ -269,7 +281,7 @@ func (s *Store) readOne(j *job) {
 // must be held.
 func (s *Store) finish(j *job) {
 	st := j.st
-	if st.off > 0 || st.file.size > 0 {
+	if st.off > 0 || st.file.total() > 0 {
 		if s.recordEvidence == nil {
 			s.recordEvidence = map[string]bool{}
 		}
@@ -370,7 +382,7 @@ func (s *Store) lines(st *runState) []Event {
 		changed := true
 		if err != nil {
 			changed = st.refuseReread(err)
-		} else if st.off >= st.file.size {
+		} else if st.off >= st.file.total() {
 			// Rehydrating a prefix cannot clear an error reading its suffix.
 			st.rereadErr = nil
 			st.b.ReadError = ""
@@ -486,7 +498,7 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 			continue
 		}
 		present[e.Name()] = true
-		fi, err := os.Lstat(filepath.Join(s.root, e.Name(), "events.jsonl"))
+		fi, err := lookRecord(s.root, e.Name(), s.hintFor(e.Name()))
 		if errors.Is(err, fs.ErrNotExist) {
 			if s.hasRecordEvidence(e.Name()) {
 				addMissing(e.Name())
@@ -584,6 +596,7 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 			if st.resident {
 				s.resident -= st.bytes
 			}
+			st.dropStream()
 			delete(s.runs, id)
 			s.rev++
 		}
@@ -721,7 +734,7 @@ func (s *Store) Run(id string) (*Run, error) {
 	}
 	lives, liveErr := s.liveRuns() // before the events file, as in snapshot
 	live := lives[id]
-	fi, err := os.Lstat(filepath.Join(s.root, id, "events.jsonl"))
+	fi, err := lookRecord(s.root, id, s.hintFor(id))
 	if errors.Is(err, fs.ErrNotExist) {
 		if reason := s.missingFailure(id); reason != "" {
 			s.mu.Lock()

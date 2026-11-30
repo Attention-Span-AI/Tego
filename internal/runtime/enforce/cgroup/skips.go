@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
@@ -199,23 +198,10 @@ func openLinkedCounter(l link.Link) (programCounter, error) {
 }
 
 // kernelCountsSkips reports whether the running kernel's bpf_prog_info carries recursion_misses (5.12 and later). A
-// kernel without it reads every counter as 0, which must not pass for "no skips". A variable for the tests.
-var kernelCountsSkips = func() error {
-	spec, err := ebpfbindings.KernelBTF()
-	if err != nil {
-		return fmt.Errorf("kernel BTF: %w", err)
-	}
-	var info *btf.Struct
-	if err := spec.TypeByName("bpf_prog_info", &info); err != nil {
-		return fmt.Errorf("kernel BTF has no struct bpf_prog_info: %w", err)
-	}
-	for _, m := range info.Members {
-		if m.Name == "recursion_misses" {
-			return nil
-		}
-	}
-	return errors.New("this kernel's bpf_prog_info has no recursion_misses: it does not count skipped programs")
-}
+// kernel without it reads every counter as 0, which must not pass for "no skips". A variable for the tests. It is the
+// answer doctor seeded from its run-probe cache when it holds one (ebpfbindings.SeedKernelFuncs), so an adopting run
+// parses no kernel BTF for it.
+var kernelCountsSkips = ebpfbindings.KernelCountsSkips
 
 // buildSkipWatch resolves the programs want names from the links the sets hold. A wanted program with no link is one
 // this kernel or this build did not attach (an optional hook, a listener program of a run with none), which nothing can

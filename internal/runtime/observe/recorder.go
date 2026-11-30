@@ -198,6 +198,9 @@ type Options struct {
 	// Now supplies wall-clock timestamps; nil means time.Now. mono_ns always comes from the
 	// kernel's own bpf_ktime_get_ns() value, never from here (E20).
 	Now func() time.Time
+	// Mono supplies CLOCK_MONOTONIC in nanoseconds, the clock of every sample's mono_ns, with which the recorder places a
+	// loss in time; nil means the system's. A test with samples of its own times sets it.
+	Mono func() uint64
 	// OnError is called once with the fatal error that ended the drain goroutine, when it ends it. The run's
 	// ledger learns of it from the recorder's own gap (GapReadFailed) and the run goes on; this is where the
 	// error itself goes, the CLI's own log. Nil leaves the error to Stop.
@@ -305,11 +308,14 @@ type Recorder struct {
 
 	// Published under mu by Start, then owned by the drain goroutine until it returns and by
 	// whichever Stop caller joins that goroutine after it.
-	procs     *procCache
-	agg       *aggTable
-	run       source.RunRef
-	sink      source.Sink
-	lost      uint64      // last value read from the kernel counter, drain-goroutine-owned
+	procs *procCache
+	agg   *aggTable
+	run   source.RunRef
+	sink  source.Sink
+	lost  uint64 // last value read from the kernel counter, drain-goroutine-owned
+	// lostAt is the start of the clock read that bracketed that reading (CLOCK_MONOTONIC), 0 when the baseline was never
+	// read: the next loss then has no known start. Drain-goroutine-owned, like lost.
+	lostAt    uint64
 	misses    missCounter // build-wide trampoline misses; snapshotted before launch and after the final drain
 	missStart uint64
 
@@ -380,6 +386,8 @@ type Recorder struct {
 	done      chan struct{}
 	err       error
 	gaps      map[string]int64
+	// losses holds, under mu, the windows of the gaps a start's decision is judged against (lostwindows.go), by why.
+	losses map[string]*lossLog
 }
 
 var _ source.Source = (*Recorder)(nil)
@@ -449,8 +457,8 @@ func (r *Recorder) baselineLost() {
 	if r.opts.Lost == nil {
 		return
 	}
-	if n, err := r.opts.Lost.Lost(); err == nil {
-		r.lost = n
+	if n, from, _, err := r.readLost(); err == nil {
+		r.lost, r.lostAt = n, from
 	} else {
 		r.logWarn("observe: the lost counter has no baseline; ringbuf-full counts from zero", "err", err)
 	}
@@ -677,7 +685,7 @@ func (r *Recorder) Gaps() []source.Gap {
 	defer r.mu.Unlock()
 	out := make([]source.Gap, 0, len(r.gaps))
 	for why, n := range r.gaps {
-		out = append(out, source.Gap{What: record.GapRecord, Why: why, Count: n})
+		out = append(out, source.Gap{What: record.GapRecord, Why: why, Count: n, Windows: r.lostWindowsOf(why)})
 	}
 	sortGaps(out)
 	return out
@@ -727,7 +735,7 @@ func (r *Recorder) finalDrain() {
 			left = max(left-ringRecordBytes(len(sample.RawSample)), 0)
 		}
 		if derr := DecodeInto(&rec, sample.RawSample); derr != nil {
-			r.gap(GapMalformedRecord, 1)
+			r.undecoded()
 			continue
 		}
 		if time.Now().After(handleBy) {
@@ -794,7 +802,7 @@ func (r *Recorder) drain(ctx context.Context) error {
 			return fmt.Errorf("observe: read ring buffer: %w", err)
 		}
 		if derr := DecodeInto(&rec, sample.RawSample); derr != nil {
-			r.gap(GapMalformedRecord, 1)
+			r.undecoded()
 		} else {
 			r.handle(&rec)
 		}
@@ -835,18 +843,34 @@ func (r *Recorder) readBy(now, next time.Time) time.Time {
 	return next
 }
 
-// pollLost diffs the kernel's cumulative lost-sample counter and records the increment.
+// readLost reads the kernel's lost counter between two reads of the clock. The reading's instant lies between them, so a
+// loss counted by the previous reading happened before its end, and one counted by this reading before this one's end.
+func (r *Recorder) readLost() (n, from, to uint64, err error) {
+	from = r.monoNow()
+	n, err = r.opts.Lost.Lost()
+	to = r.monoNow()
+	return n, from, to, err
+}
+
+// pollLost diffs the kernel's cumulative lost-sample counter and records the increment, with the window it fell in: after
+// the previous reading and before this one. Every reading moves the window's start, a loss-free one too, so a loss
+// is never placed earlier than the last time the counter was seen to be still.
 func (r *Recorder) pollLost() {
 	if r.opts.Lost == nil {
 		return
 	}
-	n, err := r.opts.Lost.Lost()
-	if err != nil || n <= r.lost {
+	n, from, to, err := r.readLost()
+	if err != nil {
+		return
+	}
+	prev := r.lostAt
+	r.lostAt = from
+	if n <= r.lost {
 		return
 	}
 	delta := n - r.lost
 	r.lost = n
-	r.gap(GapRingbufFull, int64(delta))
+	r.lose(GapRingbufFull, lostWindow{FromMonoNS: prev, ToMonoNS: to, Count: int(delta)})
 }
 
 // handle dispatches one decoded sample. Under `record: off` allowed actions keep no ledger line;

@@ -111,6 +111,11 @@ func TestPruneKeepsWhatARunStillHereReads(t *testing.T) {
 			namedRunAt(t, root, "r-aaaa-0001-rules", started)
 			return "r-aaaa-0001-rules"
 		}},
+		{"a record split into segments", func(t *testing.T, root string, started time.Time) string {
+			namedRunAt(t, root, "r-aaaa-0002-split", started)
+			ledgertest.SplitRecord(t, filepath.Join(root, "r-aaaa-0002-split"), 2) // its one line is in segment 000001
+			return "r-aaaa-0002-split"
+		}},
 		{"an id minted after its run_start line's time", func(t *testing.T, root string, started time.Time) string {
 			id := mintRun(t, started.Add(10*day)) // the clock went back between the mint and run_start
 			namedRunAt(t, root, id, started)

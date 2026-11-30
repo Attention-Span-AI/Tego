@@ -42,6 +42,12 @@
 // it checks each line as Verify does and hashes the bytes read, so `tego receipt --json` binds the receipt to exactly
 // the lines its numbers came from (Bound).
 //
+// A run's record is one file, events.jsonl, or the segment files events.000000.jsonl, events.000001.jsonl and on, with
+// no events.jsonl (spec/record/v1/CHAIN.md §1a). Segments lists what a run directory holds, and a Stream is the one
+// io.ReaderAt over the record whichever it is, with global byte offsets: the Reader, Verify, State, Backward and the
+// Follower read through it, so a cursor or an offset means the same byte wherever the segments end. No Writer splits a
+// run yet, and a Writer refuses a run directory that holds segments rather than append to the wrong file.
+//
 // Follower (Follow, Lines) tails a live run: it reads each byte once from a Cursor, checks every line as it
 // arrives with the check Verify makes (runCheck), holds a half-written last line while the lock is held, ends
 // after run_end once the lock is free (ErrRunLost when there is none), and keeps one buffer of at most

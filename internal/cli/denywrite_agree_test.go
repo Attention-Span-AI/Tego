@@ -74,7 +74,7 @@ func TestCompileAndRunAgreeOnDenyWrite(t *testing.T) {
 		return nil, nil
 	}
 	recorderFor = func(*agent.RuleTable, *slog.Logger) func(string) (source.Source, error) { return nil }
-	startFailed = func(*doctor.Report) {}
+	startFailed = func(*doctor.Report, error) {}
 	var started backend.Tier
 	startRun = func(_ context.Context, rt *agent.RuleTable, _ []string, deps tegoruntime.Deps) (tegoruntime.Result, error) {
 		started = deps.Enforce.Tier()

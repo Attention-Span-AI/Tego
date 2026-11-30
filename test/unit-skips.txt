@@ -111,3 +111,5 @@ internal/cli TestGuideChildrenStop/* # requires an available pseudo-terminal
 internal/cli TestGuideDumbInterrupt/* # requires an available pseudo-terminal
 
 # Known defects, stated and not fixed in this release.
+internal/doctor TestOnlyTheFilesOwnerIsWrong # handing a file to another uid needs root; root-suites runs it
+internal/doctor TestMachineKeyReadsTheSysctlsAndTheBinaryContent # the key holds /proc/sys/net/core/bpf_jit_harden, which only root can read (mode 0600), so an unprivileged process has no key to check; root-suites runs it

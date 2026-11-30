@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -237,8 +238,16 @@ func runInitLive(dir, name string, force bool, po *setup.Options, live agent.Liv
 	if _, _, err := readInitFile(filepath.Join(abs, initGitignore)); !step("", false, err, initGitignore) {
 		return identity.ExitError // R25: Tego's own error, as ensureLine's refusal below
 	}
-	if write && composed != nil && refusedComposed(stderr, contractPath, composed) {
-		return identity.ExitFinding
+	if write && composed != nil {
+		before, after := createNotes(composed.Diagnostics, po.Writes, inOverlayLayer(po.Dir))
+		composed.Diagnostics = before
+		if len(after) > 0 {
+			// The project folder is an overlay's own layer folder: the one case the note is for, said once, after the result.
+			defer laterNotes(stderr, after)
+		}
+		if refusedComposed(stderr, contractPath, composed) {
+			return identity.ExitFinding
+		}
 	}
 	done, err := ensureDir(filepath.Join(abs, initDir))
 	if !step("created "+initDir+"/", done, err, initDir) {
@@ -354,6 +363,66 @@ func refusedComposed(stderr io.Writer, contractPath string, r *setup.Result) boo
 	}
 	message(stderr, contractPath, 0, 0, "tego init: the agent.yaml composed from these flags does not compile, so nothing was written; the diagnostics above say which entry to change (a --command not on PATH, a --write folder)", agent.CodeSchema)
 	return true
+}
+
+// createNotes is ds, less the compile warning that a rule's folder is on an overlay filesystem. It is there for a
+// person who wrote a rule against an overlay's upper or lower layer folder, which never applies to the merged tree the
+// agent sees. In a container the project folder is on the image's overlay as a matter of course, and `tego rules create`
+// composed every entry from the project folder and the presets (none is a layer folder), so two lines before the result
+// told the person nothing to act on (public issue 89). With --write the person named a folder themselves, so the
+// notes stay where they were. When the project folder is itself an overlay layer folder (projectInLayer), the rules
+// never apply to the merged tree: the one case a person must hear about, so the notes are returned as after, to be said
+// once, after the result. `tego rules check` prints the notes for the file whatever the way it was made.
+func createNotes(ds []agent.Diagnostic, writes []string, projectInLayer bool) (before, after []agent.Diagnostic) {
+	if len(writes) > 0 {
+		return ds, nil
+	}
+	before = make([]agent.Diagnostic, 0, len(ds))
+	for _, d := range ds {
+		switch {
+		case d.Code == agent.CodeMountWarning && strings.Contains(d.Message, " is on an overlay filesystem: "):
+			if projectInLayer {
+				after = append(after, d)
+			}
+		default:
+			before = append(before, d)
+		}
+	}
+	return before, after
+}
+
+// laterNotes prints the notes a result is followed by.
+func laterNotes(stderr io.Writer, ds []agent.Diagnostic) {
+	_ = agent.WriteDiagnostics(stderr, runNotices(ds, false)) // best effort, as refusedComposed's
+}
+
+// layerFolders is the overlay layer folders (upper, work and lower directories) the mount table names; a variable so a
+// test gives it the machine it needs. Nil when the table cannot be read: no folder is then called a layer.
+var layerFolders = func() []string {
+	mt, _, err := agent.ReadMountSnapshot("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, point := range mt.Points() {
+		for _, l := range mt.Of(point).Layers {
+			if !slices.Contains(out, l) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// inOverlayLayer reports whether dir is, or lies inside, a layer folder of an overlay mount (layerFolders).
+func inOverlayLayer(dir string) bool {
+	dir = filepath.Clean(dir)
+	for _, l := range layerFolders() {
+		if dir == l || strings.HasPrefix(dir, l+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // errorsOnly is the error diagnostics of ds.

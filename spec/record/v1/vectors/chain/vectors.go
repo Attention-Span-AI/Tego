@@ -51,6 +51,10 @@ type Vector struct {
 	Dir string `json:"dir"`
 	// EventsRaw is null for no events.jsonl, else its segments.
 	EventsRaw json.RawMessage `json:"events"`
+	// FilesRaw is absent for a run directory whose record is events.jsonl alone (EventsRaw). Otherwise it maps each
+	// segment file's name (events.NNNNNN.jsonl) to that file's segments, or to the string "link" for a name that is a
+	// symbolic link, not a file (CHAIN.md §1a); EventsRaw beside it is an events.jsonl next to the segments.
+	FilesRaw json.RawMessage `json:"files,omitempty"`
 	// AnchorRaw is null for no anchor given, "absent" for an anchor path naming no file, else its segments.
 	AnchorRaw json.RawMessage `json:"anchor"`
 	Expect    Expect          `json:"expect"`
@@ -108,6 +112,43 @@ func (v Vector) Events() (data []byte, ok bool, err error) {
 	return data, err == nil, err
 }
 
+// DirFile is one segment file of a vector's run directory.
+type DirFile struct {
+	Name string
+	Data []byte
+	// Link says the name is a symbolic link, not a file; Data is then empty.
+	Link bool
+}
+
+// Files is the segment files of the run directory, in name order; none for a vector that has no "files" key.
+func (v Vector) Files() ([]DirFile, error) {
+	if isNull(v.FilesRaw) {
+		return nil, nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(v.FilesRaw, &raw); err != nil {
+		return nil, fmt.Errorf("%s: files: %w", v.File, err)
+	}
+	names := make([]string, 0, len(raw))
+	for n := range raw {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]DirFile, 0, len(names))
+	for _, n := range names {
+		if string(bytes.TrimSpace(raw[n])) == `"link"` {
+			out = append(out, DirFile{Name: n, Link: true})
+			continue
+		}
+		data, err := assemble(raw[n])
+		if err != nil {
+			return nil, fmt.Errorf("%s: files: %s: %w", v.File, n, err)
+		}
+		out = append(out, DirFile{Name: n, Data: data})
+	}
+	return out, nil
+}
+
 // Anchor is chain.log: given says one is consulted, absent that its path names no file.
 func (v Vector) Anchor() (data []byte, given, absent bool, err error) {
 	switch {
@@ -120,11 +161,20 @@ func (v Vector) Anchor() (data []byte, given, absent bool, err error) {
 	return data, true, false, err
 }
 
-// HeadID is the id written on line n of events.jsonl (counted from 0), for Expect.HeadLine.
+// HeadID is the id written on line n of the record (counted from 0), for Expect.HeadLine: events.jsonl, or for a
+// vector with files, the files' bytes joined in name order.
 func (v Vector) HeadID(n int) (string, error) {
 	data, _, err := v.Events()
 	if err != nil {
 		return "", err
+	}
+	if files, ferr := v.Files(); ferr != nil {
+		return "", ferr
+	} else if len(files) > 0 {
+		data = nil
+		for _, f := range files {
+			data = append(data, f.Data...)
+		}
 	}
 	lines := strings.Split(string(data), "\n")
 	if n < 0 || n >= len(lines) {

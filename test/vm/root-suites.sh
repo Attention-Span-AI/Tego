@@ -662,8 +662,8 @@ for s in "${suites[@]+"${suites[@]}"}"; do
 		[ -z "$PREEMPT_WAIVER" ] || env_args+=(--env "TEGO_TEST_PLANE_PREEMPT=$PREEMPT_WAIVER")
 		[ "$tags" = integration ] || env_args+=(--env "GOFLAGS=-tags=$tags")
 		# VM_SUITE_MEM gives one package's guests their own TEGO_VM_MEM ("pkg=size ..."), where the rest share a
-		# smaller one, never under SUITE_MIN_MEM's floors. One OOM victim was about 72 MB, so 32 such runs fit 2560M only
-		# tightly (test/vm/README.md).
+		# smaller one, never under SUITE_MIN_MEM's floors. 32 root-tier runs did not fit 2560M on either measured kernel
+		# and fit 3G (test/vm/README.md, Concurrent cgroup guest memory).
 		suite_mem="${TEGO_VM_MEM:-}"
 		for m in ${VM_SUITE_MEM:-}; do [ "${m%%=*}" != "$pkg" ] || suite_mem="${m#*=}"; done
 		# SUITE_MIN_MEM (suites.sh) is a floor neither value can go under; an unset one is kvm-run.sh's own default.

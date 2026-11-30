@@ -181,7 +181,7 @@ func mcpTools(ref string, asJSON bool, stdout, stderr io.Writer) int {
 	}
 	rows, err := mcpState(dir, run)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego mcp tools: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego mcp tools: "+err.Error(), readCode(err))
 		return identity.ExitError
 	}
 	if asJSON {
@@ -233,9 +233,19 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 	type key struct{ server, tool string }
 	calls, refused, asked := map[key]int{}, map[key]int{}, map[key]int{}
 	known := map[key]bool{}
-	if rd, err := ledger.OpenReader(dir); err == nil {
+	// The counts are best effort: a record that cannot be read leaves them at zero. A record that is not whole is not that:
+	// its counts would read as the run's, so it is said (ledger.ErrNotWhole).
+	var notWhole error
+	rd, rerr := ledger.OpenReader(dir)
+	if errors.Is(rerr, ledger.ErrNotWhole) {
+		return nil, rerr
+	}
+	if rerr == nil {
 		for e, err := range rd.Iter() {
 			if err != nil {
+				if errors.Is(err, ledger.ErrNotWhole) {
+					notWhole = err
+				}
 				break
 			}
 			switch {
@@ -266,6 +276,9 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 			}
 		}
 		_ = rd.Close()
+	}
+	if notWhole != nil {
+		return nil, notWhole
 	}
 	var out []mcpServerRow
 	for _, s := range c.MCP {

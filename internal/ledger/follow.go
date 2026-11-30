@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -22,7 +21,8 @@ import (
 // of its own. A Reader rescans from byte 0 on every pass; the Follower reads each byte once, from where it
 // stopped, and checks the chain as it goes.
 
-// Cursor names a line a Follower delivered: the byte offset where it starts in events.jsonl, its seq and its id.
+// Cursor names a line a Follower delivered: the byte offset where it starts in the record (a split run's segments
+// joined, so the offset is the same wherever the segments end), its seq and its id.
 // A Follower started from it delivers the lines after it, and first checks that the line is still there; the
 // zero Cursor starts at the first line.
 type Cursor struct {
@@ -56,12 +56,13 @@ const followBuf = 32 << 10
 // followCtxEvery is how many lines the Follower delivers between checks of its context while it catches up.
 const followCtxEvery = 1024
 
-// Follower follows one run's events.jsonl as its Writer appends to it. It opens the ledger as a Reader does,
-// read-only and without the lock, so any number may follow a live run. Its memory is one read buffer of at
-// most MaxLineBytes and the chain's head: it keeps no line once the caller has moved past it.
+// Follower follows one run's record as its Writer appends to it, across the boundary of a split run's segments. It
+// opens the ledger as a Reader does, read-only and without the lock, so any number may follow a live run. Its memory
+// is one read buffer of at most MaxLineBytes and the chain's head: it keeps no line once the caller has moved past
+// it.
 type Follower struct {
 	dir       string
-	f         *os.File
+	src       *Stream
 	wake      *waker
 	from      Cursor
 	skipNewer bool
@@ -77,16 +78,27 @@ type Follower struct {
 // here.
 func Follow(dir string, from Cursor) (*Follower, error) {
 	events := filepath.Join(dir, EventsFile)
-	f, err := openRegular(events)
+	src, err := openStreamPath(dir)
 	if err != nil {
-		return nil, fmt.Errorf("ledger: open events: %w", err)
+		return nil, fmt.Errorf("ledger: open events: %w", corruptOpen(dir, err))
 	}
 	w := newWaker()
-	// The Writer appends with write(2), which raises IN_MODIFY; Close releases the lock by closing the
-	// descriptor it opened O_RDWR, which raises IN_CLOSE_WRITE. A lock file not made yet is the backstop's.
-	_ = w.watch(events, unix.IN_MODIFY)
-	_ = w.watch(filepath.Join(dir, LockFile), unix.IN_CLOSE_WRITE)
-	return &Follower{dir: dir, f: f, wake: w, from: from}, nil
+	if src.segmented() {
+		// A split run's next segment is a file that does not exist yet: the run directory is what is watched, for the
+		// new name (IN_CREATE), the appends (IN_MODIFY) and the lock released (IN_CLOSE_WRITE). The path is resolved
+		// first: a watch does not follow a link, and the run may be named by one.
+		watched := dir
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			watched = real
+		}
+		_ = w.watch(watched, unix.IN_CREATE|unix.IN_MODIFY|unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO)
+	} else {
+		// The Writer appends with write(2), which raises IN_MODIFY; Close releases the lock by closing the
+		// descriptor it opened O_RDWR, which raises IN_CLOSE_WRITE. A lock file not made yet is the backstop's.
+		_ = w.watch(events, unix.IN_MODIFY)
+		_ = w.watch(filepath.Join(dir, LockFile), unix.IN_CLOSE_WRITE)
+	}
+	return &Follower{dir: dir, src: src, wake: w, from: from}, nil
 }
 
 // Dir is the run directory being followed.
@@ -108,8 +120,8 @@ func (fl *Follower) SkippedNewer() int { return fl.newer }
 // more: a renderer flushes what it buffered there. An error from fn ends Lines with that error.
 func (fl *Follower) OnIdle(fn func() error) { fl.idle = fn }
 
-// Close releases the ledger's descriptor and the inotify instance.
-func (fl *Follower) Close() error { return errors.Join(fl.f.Close(), fl.wake.close()) }
+// Close releases the ledger's descriptors and the inotify instance.
+func (fl *Follower) Close() error { return errors.Join(fl.src.Close(), fl.wake.close()) }
 
 // Lines yields each complete line appended after the cursor, once, in order, waiting for the Writer between
 // them; a Follower is read once. Every line is checked as it arrives (runCheck): its id against its bytes, seq
@@ -130,6 +142,7 @@ func (fl *Follower) Lines(ctx context.Context) iter.Seq2[FollowEntry, error] {
 		}
 		fl.used = true
 		s := &follow{fl: fl, buf: make([]byte, followBuf)}
+		s.holeAt, s.hole, s.holeErr = fl.src.holeAt()
 		fl.maxBuf = max(fl.maxBuf, len(s.buf))
 		lock := filepath.Join(fl.dir, LockFile)
 		atEnd, err := s.resume(ctx, lock)
@@ -219,9 +232,14 @@ type follow struct {
 	buf []byte
 	// buf[start:end] is read and not yet delivered; buf[start:scan] is known to hold no "\n".
 	start, scan, end int
-	pos              int64 // the offset in events.jsonl of buf[start]
+	pos              int64 // the offset in the record of buf[start]
 	n                int   // lines read, so the line in hand is n, counted from 1
 	check            runCheck
+	// hole says the record's listing at open lacks a segment: holeAt is the offset past it and holeErr the error that ends
+	// the follow when it is reached.
+	hole    bool
+	holeAt  int64
+	holeErr error
 }
 
 // next returns the next terminated line in the buffer, without its "\n"; false when the buffer holds none.
@@ -237,7 +255,7 @@ func (s *follow) next() ([]byte, bool) {
 	return data, true
 }
 
-// fill reads the file from s.pos, the offset of the first byte not yet delivered, into the buffer, and reports
+// fill reads the record from s.pos, the offset of the first byte not yet delivered, into the buffer, and reports
 // whether it holds more than before: a "\n", or bytes past those it held. The bytes not yet delivered are read
 // again on every fill, never kept across one: only the bytes before s.pos are fixed (E19), since a Writer
 // that resumes a lost run truncates its torn tail and appends after it (Writer.resume), and a held torn tail
@@ -254,18 +272,45 @@ func (s *follow) fill() (bool, error) {
 	case held < followBuf && len(s.buf) > followBuf:
 		s.buf = make([]byte, followBuf) // the long line is delivered: give its room back
 	}
-	n, err := s.fl.f.ReadAt(s.buf, s.pos)
+	buf := s.buf
+	if s.hole {
+		// A segment the listing at open found missing is a hole the follower can see: it reads up to the hole, delivers
+		// the lines before it, and ends with ErrCorruptLedger when its position reaches it. A hole that appears after
+		// the open (a segment removed) and a segment that lacks its newline it cannot see: the chain check ends the
+		// follow at the first line after the first and the newline joins into the writer's line in the second.
+		if s.pos >= s.holeAt {
+			return false, s.holeErr
+		}
+		if left := s.holeAt - s.pos; left < int64(len(buf)) {
+			buf = buf[:left]
+		}
+	}
+	n, err := s.fl.src.ReadAt(buf, s.pos)
+	if n < len(buf) && errors.Is(err, io.EOF) {
+		// The end of the segments known: a split run's Writer may have made the next one. fill is what the lock probe
+		// is followed by (Lines, resume), so a lock seen free means this read finds every segment there is.
+		changed, rerr := s.fl.src.Refresh()
+		if rerr != nil {
+			return false, fmt.Errorf("ledger: read events: %w", rerr)
+		}
+		if changed {
+			n, err = s.fl.src.ReadAt(s.buf, s.pos)
+		}
+	}
 	s.start, s.scan, s.end = 0, 0, n
 	s.fl.bufLen = len(s.buf)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, fmt.Errorf("ledger: read events: %w", err)
 	}
 	nl := bytes.IndexByte(s.buf[:n], '\n') >= 0
+	if s.hole && !nl && n > 0 && s.pos+int64(n) >= s.holeAt {
+		return false, s.holeErr // the line before the hole cannot be completed: what would finish it is not there
+	}
 	if !nl {
 		s.scan = n
 		if n == len(s.buf) && n >= MaxLineBytes {
 			var one [1]byte
-			if m, _ := s.fl.f.ReadAt(one[:], s.pos+int64(n)); m > 0 {
+			if m, _ := s.fl.src.ReadAt(one[:], s.pos+int64(n)); m > 0 {
 				return false, fmt.Errorf("%w %d: longer than %d bytes", ErrCorruptLedger, s.n+1, MaxLineBytes)
 			}
 			// The line may yet be whole: finish or a later fill judges it.
@@ -355,7 +400,7 @@ func (s *follow) resume(ctx context.Context, lock string) (atEnd bool, err error
 	}
 	if from.Offset > 0 {
 		var one [1]byte
-		if n, _ := s.fl.f.ReadAt(one[:], from.Offset-1); n != 1 || one[0] != '\n' {
+		if n, _ := s.fl.src.ReadAt(one[:], from.Offset-1); n != 1 || one[0] != '\n' {
 			return false, mismatch("does not start a line")
 		}
 	}

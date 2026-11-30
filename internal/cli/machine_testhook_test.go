@@ -110,3 +110,35 @@ func TestHookEnvironmentDiagnosticHidesValue(t *testing.T) {
 		}
 	}
 }
+
+// TestTestLoadModeHook is TEGO_TEST_SERIAL_LOAD and TEGO_TEST_PARALLEL_LOAD: "1" of either sets bpf.load, as an /etc
+// layer's, serial winning when both are set, and neither applies under AT_SECURE or when AT_SECURE cannot be read.
+func TestTestLoadModeHook(t *testing.T) {
+	t.Parallel()
+	plain := func() (bool, error) { return false, nil }
+	for _, c := range []struct {
+		serial, parallel string
+		at               func() (bool, error)
+		want             string
+	}{
+		{"", "", plain, config.LoadSerial},
+		{"0", "yes", plain, config.LoadSerial},
+		{"1", "", plain, config.LoadSerial},
+		{"", "1", plain, config.LoadParallel},
+		{"1", "1", plain, config.LoadSerial},
+		{"", "1", func() (bool, error) { return true, nil }, config.LoadSerial},
+		{"", "1", func() (bool, error) { return false, errors.New("no auxv") }, config.LoadSerial},
+	} {
+		m := config.Builtin()
+		hook := testLoadModeHook(c.serial, c.parallel, c.at)
+		if hook != nil {
+			hook(m)
+		}
+		if m.BPF.Load.Value != c.want {
+			t.Errorf("serial %q parallel %q: bpf.load %q, want %q", c.serial, c.parallel, m.BPF.Load.Value, c.want)
+		}
+		if hook != nil && m.BPF.Load.Source.Layer != config.LayerEtc {
+			t.Errorf("the setting is recorded from %v, want an /etc layer's", m.BPF.Load.Source)
+		}
+	}
+}

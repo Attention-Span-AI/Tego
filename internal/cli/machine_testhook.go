@@ -27,10 +27,41 @@ const EnvTestPlane = "TEGO_TEST_PLANE"
 // AT_SECURE, as EnvTestPlane is.
 const EnvTestLinger = "TEGO_TEST_LINGER"
 
+// EnvTestSerialLoad set to 1 is bpf.load: serial, and EnvTestParallelLoad set to 1 is bpf.load: parallel (serial wins
+// when both are set), for a binary built with -tags tegotesthooks, as /etc/tego/config.yaml would set it: the
+// cold-start rows of a guest run the same binary with parallel and with serial loads side by side without writing the
+// host's /etc (public issue 64). Any other value sets nothing. Ignored under AT_SECURE, as EnvTestPlane is.
+const (
+	EnvTestSerialLoad   = "TEGO_TEST_SERIAL_LOAD"
+	EnvTestParallelLoad = "TEGO_TEST_PARALLEL_LOAD"
+)
+
 func init() {
 	machineTestHook = chainHooks(
 		machineTestHooks(os.Getenv(EnvTestPlane), os.Getenv(EnvTestLinger), config.DetectSecureExec, os.Stderr),
-		testPricesHook(os.Getenv(EnvTestOwnLogHome), config.DetectSecureExec))
+		testPricesHook(os.Getenv(EnvTestOwnLogHome), config.DetectSecureExec),
+		testLoadModeHook(os.Getenv(EnvTestSerialLoad), os.Getenv(EnvTestParallelLoad), config.DetectSecureExec))
+}
+
+// testLoadModeHook sets bpf.load, recorded as an /etc layer's under the variable's name: serial when serial is "1" (it
+// wins), else parallel when parallel is "1"; nil for any other values, under AT_SECURE, or when AT_SECURE cannot be
+// read.
+func testLoadModeHook(serial, parallel string, secureExec func() (bool, error)) func(*config.Machine) {
+	if serial != "1" && parallel != "1" {
+		return nil
+	}
+	if secure, err := secureExec(); err != nil || secure {
+		return nil
+	}
+	return func(m *config.Machine) {
+		if serial == "1" {
+			m.BPF.Load.Value = config.LoadSerial
+			m.BPF.Load.Source = config.Provenance{File: "$" + EnvTestSerialLoad, Layer: config.LayerEtc}
+			return
+		}
+		m.BPF.Load.Value = config.LoadParallel
+		m.BPF.Load.Source = config.Provenance{File: "$" + EnvTestParallelLoad, Layer: config.LayerEtc}
+	}
 }
 
 // chainHooks runs the non-nil hooks in order; nil when there are none.

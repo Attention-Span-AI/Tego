@@ -90,8 +90,9 @@ table above and `doctor`'s own code do)
 ## Signals
 The agent shares the launcher's process group. Terminal-generated `SIGINT`/`SIGQUIT`/`SIGTSTP`/`SIGWINCH` reach it
 directly and are not re-sent; `tego run` forwards `SIGTERM`/`SIGHUP`/`SIGUSR1`/`SIGUSR2` always and
-`SIGINT`/`SIGQUIT` only when stdin is not a terminal. `SIGINT`/`SIGTERM`/`SIGHUP` start `stop_grace` (machine config,
-default 10 s); a second `SIGINT` within 2 s or expiry writes `cgroup.kill`. Ledger: `run_end reason=signal signal=<n>
+`SIGINT`/`SIGQUIT` only when stdin is not a terminal. `SIGINT`/`SIGQUIT`/`SIGTERM`/`SIGHUP` start `stop_grace`
+(machine config, default 10 s); a second `SIGINT` or `SIGQUIT` within 2 s (the terminal's interrupt and quit keys, one
+kind of press, in any order) or expiry writes `cgroup.kill`. Ledger: `run_end reason=signal signal=<n>
 escalated=<bool>` (`<n>` is what the kernel reported for the agent, except that an escalated run whose reason is
 `signal` or `stopped` records the signal that started `stop_grace`; an agent that left by its own exit code also
 records that initiating signal). A run whose reason is `limit`, `oom` or `pids` keeps the kernel's signal even if a

@@ -181,6 +181,38 @@ func TestRulesLastWithOnlyAbandonedRuns(t *testing.T) {
 	}
 }
 
+// TestRulesLastSelectsASplitRun: a run whose record is split into segments (no events.jsonl) is a run with a record: --last
+// takes the newest one that holds a byte in any segment, and passes over one whose segments are all empty.
+func TestRulesLastSelectsASplitRun(t *testing.T) {
+	root := t.TempDir()
+	older, newer, newest := "r-12345678-0000000000001-abcdef", "r-12345678-0000000000002-abcdef", "r-12345678-0000000000003-abcdef"
+	write := func(id, name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, id, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(older, ledger.EventsFile, "{}\n")
+	write(newer, ledger.SegmentName(0), "{}\n")
+	write(newer, ledger.SegmentName(1), "{}\n")
+	write(newest, ledger.SegmentName(0), "")
+	if got, err := rulesRunID(root, "", true); err != nil || got != newer {
+		t.Fatalf("--last with a split run: %q %v, want %q", got, err, newer)
+	}
+	if got, err := rulesRunID(root, newer, false); err != nil || got != newer {
+		t.Fatalf("a split run by its id: %q %v", got, err)
+	}
+	// With events.jsonl beside its segments the run is still the one selected: the read that follows refuses it, and the error
+	// reaches the person instead of an older record being taken (ledger.ErrMixedLayout).
+	write(newer, ledger.EventsFile, "{}\n")
+	if got, err := rulesRunID(root, "", true); err != nil || got != newer {
+		t.Fatalf("a run with events.jsonl beside segment files: %q %v, want %q", got, err, newer)
+	}
+}
+
 func TestRulesEscapesTerminalTextAndSourceCommand(t *testing.T) {
 	v := &rulesview.InForceView{Run: "r", Source: "/p/a'$(exit 9)\x1b", Pending: &rulesview.Pending{}, View: rulesview.InForce(context.Background(), "", "invalid", rulesview.Options{Machine: config.Builtin()}).View}
 	v.View.Agent = "evil\x1b[2J"

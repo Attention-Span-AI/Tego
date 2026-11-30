@@ -266,3 +266,55 @@ func TestAgentNameFor(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesCreateKeepsOverlayNotesOutOfTheWayOfItsResult (public issue 89): in a container `tego rules create` printed two
+// "is on an overlay filesystem" lines before anything else. Every entry it composes is a project folder or a preset's, never an
+// overlay's layer folder, so with no --write they are left out; any other note stays, and so do these when the person
+// named a folder. When the project folder is itself an overlay layer folder the rules never reach the merged tree: the notes
+// then come after the result, not before.
+func TestRulesCreateKeepsOverlayNotesOutOfTheWayOfItsResult(t *testing.T) {
+	note := func(path string) agent.Diagnostic {
+		return agent.Diagnostic{Code: agent.CodeMountWarning, Severity: "warning", File: "agent.yaml",
+			Message: path + " is on an overlay filesystem: rules on its upper or lower layers never apply to the merged tree"}
+	}
+	other := agent.Diagnostic{Code: agent.CodeMountWarning, Severity: "warning", File: "agent.yaml",
+		Message: "/w is a mount point (ext4): the rule applies to the mounted filesystem's root"}
+	ds := []agent.Diagnostic{note("/w/"), other, note("/w/.tego/")}
+	before, after := createNotes(ds, nil, false)
+	if len(before) != 1 || before[0].Message != other.Message || len(after) != 0 {
+		t.Errorf("without --write, createNotes = %+v, after %+v; want only the mount-point note, none after", before, after)
+	}
+	if before, after := createNotes(ds, []string{"/var/lib/data"}, false); len(before) != 3 || len(after) != 0 {
+		t.Errorf("with --write the notes are %d before and %d after, want all 3 before", len(before), len(after))
+	}
+	before, after = createNotes(ds, nil, true)
+	if len(before) != 1 || before[0].Message != other.Message || len(after) != 2 || after[0].Message != ds[0].Message || after[1].Message != ds[2].Message {
+		t.Errorf("a project in an overlay layer: before %+v, after %+v; want the mount-point note before and both overlay notes after", before, after)
+	}
+	if len(ds) != 3 {
+		t.Errorf("createNotes changed its input")
+	}
+}
+
+// TestOverlayLayerFolders: a project folder is in a layer when it is, or lies inside, one of the overlay mounts' layer
+// folders; a folder beside one, or a table that cannot be read, is not.
+func TestOverlayLayerFolders(t *testing.T) {
+	prev := layerFolders
+	t.Cleanup(func() { layerFolders = prev })
+	layerFolders = func() []string { return []string{"/var/lib/docker/overlay2/a/diff", "/var/lib/docker/overlay2/b/work"} }
+	for dir, want := range map[string]bool{
+		"/var/lib/docker/overlay2/a/diff":       true,
+		"/var/lib/docker/overlay2/a/diff/proj/": true,
+		"/var/lib/docker/overlay2/a/diffuse":    false,
+		"/var/lib/docker/overlay2/a":            false,
+		"/work/proj":                            false,
+	} {
+		if got := inOverlayLayer(dir); got != want {
+			t.Errorf("inOverlayLayer(%q) = %v, want %v", dir, got, want)
+		}
+	}
+	layerFolders = func() []string { return nil }
+	if inOverlayLayer("/var/lib/docker/overlay2/a/diff") {
+		t.Error("with no readable table a folder is called a layer")
+	}
+}

@@ -19,10 +19,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/attention-span-ai/tego/internal/control/web"
 	"github.com/attention-span-ai/tego/internal/handoff"
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/internal/runlock"
 	"github.com/attention-span-ai/tego/internal/setup"
@@ -144,7 +146,7 @@ func cmdServe() Command {
 			// folder is not writable) serves all the same and stays among the unreadable programs.
 			if home := dashboardLockHome(machine); home != "" {
 				if lock, err := runlock.HoldDashboard(home); err != nil {
-					_, _ = fmt.Fprintf(stderr, "%s serve: a scan of your processes will count this dashboard among the programs it cannot read: %v\n", handoff.Name, err)
+					_, _ = fmt.Fprintf(stderr, "%s serve: %s\n", handoff.Name, dashboardLockWords(err))
 				} else {
 					defer func() { _ = lock.Close() }()
 				}
@@ -252,6 +254,21 @@ func loadMachineReport(mode config.TrustMode) machineReport {
 	src, home, diags := config.Resolve(uid, secure)
 	m, more, err := loadMachineSnapshot(src, home, uid, mode)
 	return machineReport{m: m, secure: secure, diags: append(diags, more...), err: err}
+}
+
+// dashboardLockWords is the line a dashboard that could not take its lock says, and what follows for the person. Either
+// way the dashboard serves as usual and the one consequence is the scan's: it counts this dashboard among the programs it
+// cannot read. A state folder that is read-only (the container example mounts it so on purpose: the dashboard checks
+// chains against the anchor and never writes it) cannot hold the lock by design, so in a container the line says there is nothing to fix. Outside a container a read-only
+// state folder is a real problem a person must fix (a filesystem remounted read-only after an error), so it, like any other
+// cause, keeps the cause as it was.
+func dashboardLockWords(err error) string {
+	const consequence = "a scan of your processes will count this dashboard among the programs it cannot read"
+	if errors.Is(err, syscall.EROFS) && whereami.Here() == whereami.Container {
+		return "the state folder is read-only, so this dashboard holds no lock there (the container example mounts it so on purpose, " +
+			"and nothing needs fixing); the dashboard serves as usual, and " + consequence + ": " + err.Error()
+	}
+	return consequence + ": " + err.Error()
 }
 
 // serveFacts is what serve says about what it serves, after the URL line.

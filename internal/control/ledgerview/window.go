@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // WindowBefore returns a bounded window ending before seq, with the run's full
@@ -21,23 +20,22 @@ func WindowBefore(root string, r *Run, seq uint64) (*Run, error) {
 	if !validRunID(r.ID) {
 		return nil, os.ErrNotExist
 	}
-	f, err := os.OpenFile(filepath.Join(root, r.ID, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	rec, err := openRecord(filepath.Join(root, r.ID), r.file)
 	if err != nil {
+		if errors.Is(err, errRecordNotRegular) {
+			return nil, os.ErrNotExist
+		}
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, os.ErrNotExist
-	}
+	defer func() { _ = rec.Close() }()
 	const changedSource = "record changed; reload before opening older lines"
-	if rewritten(idOf(fi), r.file, r.file.size) {
+	if rewritten(rec.id, r.file, r.file.total()) || rec.broken(r.file, r.sealed) {
 		return nil, errors.New(changedSource)
 	}
-	br := bufio.NewReaderSize(io.LimitReader(f, fi.Size()), 64<<10)
+	if err := rec.checkJoins(0); err != nil {
+		return nil, err
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(rec, 0, rec.id.total()), 64<<10)
 	st := newRunState(r.ID, "")
 	var off int64
 	for {
@@ -67,11 +65,11 @@ func WindowBefore(root string, r *Run, seq uint64) (*Run, error) {
 		}
 		off += size
 	}
-	after, err := f.Stat()
+	after, err := rec.look()
 	if err != nil {
 		return nil, err
 	}
-	if rewritten(idOf(after), r.file, r.file.size) {
+	if rewritten(after, r.file, r.file.total()) {
 		return nil, errors.New(changedSource)
 	}
 	out := *r

@@ -381,7 +381,7 @@ func endListed(ctx context.Context, repo *fsRunRepository, id string, o *gcOptio
 		unlock()
 	}
 	if o.ended != nil {
-		agent, aerr := firstAgent(OpenReaderAt(d, dir))
+		agent, aerr := firstAgentAt(d, dir)
 		if agent == "" {
 			agent = contractAgent(openRegularAt(d, ContractFile, filepath.Join(dir, ContractFile)))
 		}

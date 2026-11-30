@@ -16,7 +16,7 @@ import (
 )
 
 // stubPreempt makes readPreempt answer model from source for the rest of t, as a kernel in that mode would.
-func stubPreempt(t *testing.T, model, source string) {
+func stubPreempt(t testing.TB, model, source string) {
 	t.Helper()
 	old := readPreempt
 	readPreempt = func(string) (string, string) { return model, source }

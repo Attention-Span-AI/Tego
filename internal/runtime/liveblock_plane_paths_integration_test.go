@@ -185,6 +185,13 @@ type pathScene struct {
 // out/) added, started and ready: its launcher holds its lock and the probe has written out/ready.
 func newPathScene(t *testing.T, bin, tier, plane, python, resolved, probe string, files map[string]string) *pathScene {
 	t.Helper()
+	return newPathSceneWrapped(t, bin, tier, plane, python, resolved, probe, files, nil)
+}
+
+// newPathSceneWrapped is newPathScene whose `tego run` command is changed by wrap before it starts (nil: as it is): the
+// time namespace tests start the launcher under unshare.
+func newPathSceneWrapped(t *testing.T, bin, tier, plane, python, resolved, probe string, files map[string]string, wrap func(*exec.Cmd)) *pathScene {
+	t.Helper()
 	s := newPlaneBlockScene(t, bin, tier, plane, python, []string{python, resolved})
 	requireStrictPlane(t, s, tier, plane)
 	if err := os.WriteFile(filepath.Join(s.f.dir, "probe.py"), []byte(planePathPrelude+probe), 0o644); err != nil {
@@ -204,6 +211,9 @@ func newPathScene(t *testing.T, bin, tier, plane, python, resolved, probe string
 	ps := &pathScene{t: t, s: s, tier: tier, plane: plane, out: &strings.Builder{}}
 	cmd := s.tego(t, "run", filepath.Join(s.f.dir, "agent.yaml"), "--", python, "probe.py")
 	cmd.Dir = s.f.dir
+	if wrap != nil {
+		wrap(cmd)
+	}
 	ps.stdout = filepath.Join(t.TempDir(), "stdout")
 	so, err := os.Create(ps.stdout)
 	if err != nil {
@@ -279,13 +289,15 @@ func (p *pathScene) finish() []*record.Event {
 type planeRefusedLine struct {
 	path, rule, reason, planeReason string
 	ts                              time.Time
+	// idx is the line's place in the run's record.
+	idx int
 }
 
 // planeRefusedLines are the run's refused fs lines the plane made.
 func planeRefusedLines(t *testing.T, evs []*record.Event) []planeRefusedLine {
 	t.Helper()
 	var out []planeRefusedLine
-	for _, e := range evs {
+	for i, e := range evs {
 		if e.Kind != record.KindFS || e.Verdict != record.VerdictRefused {
 			continue
 		}
@@ -296,7 +308,7 @@ func planeRefusedLines(t *testing.T, evs []*record.Event) []planeRefusedLine {
 		if p.Mechanism != record.MechanismPlane {
 			continue
 		}
-		out = append(out, planeRefusedLine{path: p.Path, rule: e.Rule, reason: string(e.Reason), planeReason: p.PlaneReason, ts: e.TS})
+		out = append(out, planeRefusedLine{path: p.Path, rule: e.Rule, reason: string(e.Reason), planeReason: p.PlaneReason, ts: e.TS, idx: i})
 	}
 	return out
 }

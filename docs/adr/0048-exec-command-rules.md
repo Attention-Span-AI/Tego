@@ -2637,6 +2637,25 @@ pinned no run, "the kernel recorder has no exec outcomes, so a kill would have n
 is answered, 5.14 is a row without pins. The compile warning per tier now says what (6) says: argv is copied unless
 the plane pins the run's execs (the cell not built yet).
 
+*A pin-missing kill in the pin cells (2026-11-26, public issue 102).* `TestPlaneExecPinsOnRealKernel` was killed in hosted runs
+on AL2023's 6.1 (three times, in the cells `pinned/14`, `script/3` and `another_interpreter/19`, each with the same samples) and once in about
+34 looped runs of a local guest (kill sample, reason pin-missing, exit by SIGKILL). The local failure was read with its facts:
+the cell's pin still in the pin map (bprm_check's first stage never took it and refused nothing), no task state at
+sched_process_exec, no busy task-storage lock (a delete of an absent element answered ENOENT, not EBUSY), and the kill
+sample's `interpreted` 0, so the killed exec was a direct ELF exec and not the cell's script. The second hosted failure
+fits the same way: an `another_interpreter` cell's exec is refused at bprm_check's later stage and never reaches the
+tracepoint, so a kill with no refusal is an exec the cell did not make. What fits all of it is the cell's own order: it moved its
+`/bin/sh` into the run as soon as `exec.Cmd.Start` returned, which is once the child's exec has passed its point of no
+return (the close-on-exec descriptor that reports a failed exec is closed in `begin_new_exec`), while
+`sched_process_exec` of that exec runs at the end of `exec_binprm`. A move in that gap gives a task whose start-up exec
+had its bprm_check outside the run and has its pin check inside it: the plane's rule for an exec of a task moved into a
+run from outside (no pin), which fails closed. The killed exec's argv was not caught. The cell now waits for a line the
+shell prints before it moves it, and a failing cell's text names the killed exec's argv. A run's agent is born in the run's
+cgroup (`clone3` with `CLONE_INTO_CGROUP`), so the product has no such gap. An adoption never pins: a boundary adoption
+refuses every exec argument rule and any gate, which are what pin a slot, and a record-only adoption has no plane;
+`prepareAdmission` also refuses a prepared handle that pins. Only an outside writer into a pinned run's `cgroup.procs`
+meets this kill, and it fails closed.
+
 A draft of three more K6 cells (the large argv, prefix and non-leader cells of the list above, in one test) ran on
 6.17 and found two over-refusals the ADR says must not happen: under a tail-dependent deny entry (`tool log --force`)
 a vector of exactly 128 KiB, NULs counted, was refused `EACCES`, and `tool add` with 10,000 paths under a deny
@@ -3650,15 +3669,12 @@ be among. Revision 41 (not shipped when this was written) says all of that and n
   `exec-fragment-overflow` (a decision fragment the recorder dropped for lack of room). `channel-full`, which the judge
   also counts, is a loss after the recorder has written the line, and cannot be known when the line is written, so it is
   not named. The field is absent when the run had lost none: that line is another module's or the file's own, and
-  stays as it was. **The meaning is the run's.** The list names the gaps the run had lost when the line was written, not
-  a loss of this attempt: after one early loss every later EACCES exec of the run (a `noexec` mount, a missing execute
-  bit, another module) carries it. This version does not narrow it: the line is marked with the run's stated losses, not those of the attempt's time. A narrower
-  rule would be sound and is a later improvement: mark only a loss seen at or after the attempt's `AttemptMonoNS`, which the
-  supervisor stamps before it lets the exec continue (the plane's sample, and any drop of it, come after that time). The rule
-  that marks only a rise since the previous exec result is not sound: exec results of one run arrive in any order, so an
-  attempt whose loss another result had already read would be left unmarked, a refusal stated by no line; it was considered
-  and left out (`TestExecResultIsMarkedAfterAnotherResultReadTheSameLoss` holds the run-wide meaning). The receipt's words
-  say "may" for that reason.
+  stays as it was. **As first written, the meaning was the run's** (v0.2.0-rc.1 and rc.2 write it so): the list named
+  the gaps the run had lost when the line was written, not a loss of this attempt, so after one early loss every later
+  EACCES exec of the run (a `noexec` mount, a missing execute bit, another module) carried it. The amendment of
+  2026-11-26 below narrows it to the attempt's own time. A rule that marks only a rise since the previous exec result
+  is not sound: exec results of one run arrive in any order, so an attempt whose loss another result had already read
+  would be left unmarked, a refusal stated by no line; it was considered and left out. The receipt's words say "may".
 - **It is no refusal.** The verdict stays `observed` and the rule `unmatched`. A refusal still needs a plane sample the
   recorder read ("never a verdict from attempt metadata"). The line says the call failed with permission denied and
   that the record of what decided it may be among those the run lost. Which module refused it is not claimed.
@@ -3678,8 +3694,9 @@ be among. Revision 41 (not shipped when this was written) says all of that and n
   from, so there is no line to mark, and the run's `ringbuf-full` gap, with its count, is the whole of what the record
   can say. A bind or listen result carries its decision in the result record itself (`BindDecided`), so its loss cannot
   leave a result without a decision. They are treated alike in the only way open to them: stated by the gap, which is the
-  count of what was lost. An exec whose attempt metadata is missing (`exec-metadata-missing`) carries no field, since the
-  recorder never looked for a decision fragment of an attempt it could not join.
+  count of what was lost. (As first written, an exec whose attempt metadata is missing (`exec-metadata-missing`) carried no
+  field, since the recorder never looked for a decision fragment of an attempt it could not join; the amendment of
+  2026-11-26 gives it the field.)
 - **The judge.** `judgePinRace` accepts the shape only as the new one: the line must name the gaps (`decision_lost`),
   each of them a gap the ledger holds with a count. The old shape, with no field, now fails.
 
@@ -3690,3 +3707,63 @@ ledger code reading and verifying a ledger that carries it. A real overrun of th
 on a real run when one overruns; a run that does not overrun leaves the field unexercised there.
 Every run's ledger is at revision 41 (ADR 0157), so the writer, which refuses a field below its revision, never meets the
 field below it.
+
+### Amendment 2026-11-26: the field names only the losses that could have held the attempt's decision (public issue 65)
+
+The first version of `decision_lost` named every gap the run had stated so far, so one early loss marked every later
+start that failed with EACCES, whatever the cause. The mark is now as narrow as the record can honestly make it: **a
+failed start carries `decision_lost` only when a stated loss could have contained its decision.** **This is record
+revision 42, not a change within 41.** 41 shipped in v0.2.0-rc.1 and rc.2, the spec makes a revision "the next free number in
+the build that merges it", and the change re-means a field (the mark is the attempt's, no longer the run's, so an absent
+mark now says something). At 41 this build could not tell an rc run from a new one. It takes a new revision and not a new
+`v`, because every mark it writes is still true under 41's meaning. This build writes 42 and reads 41 with the old
+meaning (its receipt says so); rc.1 and rc.2 refuse a 42 ledger as unsupported; v0.1.3 reads it and ignores the new keys.
+A sibling field carries one shape.
+
+- **When a loss could have held a decision.** The attempt's interval runs from its first evidence, the supervisor's
+  stamp (`AttemptMonoNS`) taken before it let the exec continue, to the failure, the result's own `mono_ns`. The kernel
+  reserves the decision's sample after the first and before the second, so a drop of it, and the counter increment that
+  states the drop, fall in that interval. Each loss has a window, the time in which the recorder can place it, and
+  a loss could have held the decision when its window meets the interval (`from <= failure` and `to >= start`; a side
+  the recorder cannot bound is open and meets everything on that side). Nothing in the record is ever placed *earlier*
+  than it was: a window is the widest the recorder's own readings allow.
+- **The windows.** `ringbuf-full` is one counter for the run's one ring (every task of the run reserves on that ring, so
+  "the ring a decision could have arrived on" is one). The recorder reads it between two reads of CLOCK_MONOTONIC and,
+  every time it reads it, keeps the start of the reading; a rise is placed between the previous reading's start and this
+  reading's end. A reading is taken at every flush, at every failed start with EACCES and with no decision fragment, and
+  at the end. A counter that could not be read at the start leaves the first window with no start. `exec-fragment-overflow`
+  is placed at the moment the kernel stamped the fragment the recorder dropped, in the process that made it (its id and
+  start time): it can have held only a start of that process. `malformed-record` (a sample of the ring the recorder could
+  not decode, which has no readable header) has no time of its own: its window ends where the sample was read and has no
+  start. At most `MaxLostWindows` (32) windows a gap are kept; past it the two nearest are joined into one that spans both,
+  so the record only ever says a loss may have happened over longer.
+- **The gap line says it.** The `gap` line of those three whys carries `lost_windows`, an array of `{from_mono_ns,
+  to_mono_ns, count, pid, start_ns}` (optional, revision 42, refused below it
+  [`below-minor`]). A window with no `from_mono_ns` has no known start, one with no `to_mono_ns` no known end. The
+  windows' counts sum to no more than the gap's. A reader that does not know the field ignores it, and a ledger of an
+  older recorder has none: every consumer reads the exec line's own marks and needs no gap line to do it.
+- **The two shapes that carried no field.** An exec result whose attempt could not be matched with its metadata
+  (`exec-metadata-missing`) is the same line with no `argv_from`: it carries `decision_lost`, and **any earlier loss marks it**: the start of the
+  attempt is unknown, so every window that began before the result meets it (41's run-wide behaviour, where this shape had no mark at all). A sample the recorder could not
+  decode, or an image open the kernel gave no return for (placed at its own moment and process, like a dropped fragment),
+  could be the decision, so a start that failed after it carries `decision_unread: ["malformed-record"]`.
+  That is a sibling of `decision_lost` and not a third value of it, because a reader that holds the closed set of
+  `decision_lost` (v0.2.0-rc.1 and rc.2) refuses a value it does not list; the sibling key is ignored by v0.1.3. Same line shape and rules; both may be
+  present. The receipt, `tego events` and the dashboard read either.
+- **What is not narrowed.** The window of a loss is as narrow as the counter's readings: a start that failed within one
+  flush interval (5 s by default, `agent.ReadAggregationWindow`) plus the recorder's lag after a loss, and began before the
+  reading that saw it, still carries the mark though the loss may have fallen before it. A loss with no usable bounds is wide, as before. The lines of a run recorded at 41 (v0.2.0-rc.1
+  and rc.2) are the run's, as the amendment of 2026-11-24 states; the receipt of such a run says so in its words, and its
+  figure may include starts that failed for another cause. **The mark on each line is authoritative; the windows on the gap
+  line are a summary that may be wider** (a joined window, an open start, an undecodable sample's window): the record
+  alone supports one check, that a start whose result time lies inside a bounded `ringbuf-full` window of a gap with fewer
+  than 32 windows carries the mark (spec/record/v1/README.md, revision 42).
+- **Proof.** `TestExecResultAfterAnEarlierLossIsNotMarked`, `TestExecResultWhoseTimeHeldTheLossIsMarked`,
+  `TestExecResultWithALossOfNoKnownStartIsMarked`, `TestExecResultWithNoAttemptMetadataIsMarkedByItsFailureTime`,
+  `TestExecResultNamesFragmentOverflowOfItsOwnProcess`, `TestExecResultWithOnlyAnotherProcessesFragmentsLostIsNotMarked`,
+  `TestExecResultNamesASampleThatCouldNotBeDecoded`, `TestExecResultNamesAnImageOpenThatHadNoReturn`, `TestALossCountedAtAPeriodicReadingMarksWhatItOverlapped` (the drain's own
+  flush readings, 20 ms), `TestEveryStartInsideALossWindowIsMarked`, `TestLostWindowAgainstAnAttempt` and `TestLossLogJoinsTheNearestPastTheBound`
+  (observe, synthetic samples and a scripted counter and clock); `TestGapLostWindows`, `TestExecDecisionLost` and the
+  fixtures of both fields (record, with the schema); the judge's cases over the windows (`TestJudgePinRace`). The guest row
+  (`row-lost-narrow.sh`) asserts it on a real overrun: starts far from any loss carry no mark and every start inside a loss's
+  window does; with no loss on the guest ring it prints NOTPROVEN and does not claim the narrowing.

@@ -86,13 +86,17 @@ def _utf8(b):
 CASES = []
 
 
-def case(name, rule, expect, events=None, anchor=None, dir=RUN, events_segments=None):
-    """events: bytes, or None for no events.jsonl; anchor: bytes, None (not given) or "absent"."""
+def case(name, rule, expect, events=None, anchor=None, dir=RUN, events_segments=None, files=None):
+    """events: bytes, or None for no events.jsonl; anchor: bytes, None (not given) or "absent"; files: for a run
+    directory whose record is segments (CHAIN.md §1a), a dict from a file's name to its bytes, or to "link" for a name
+    that is a symbolic link."""
     v = {"name": name, "rule": rule, "dir": dir}
     if events_segments is not None:
         v["events"] = events_segments
     else:
         v["events"] = None if events is None else text(events)
+    if files is not None:
+        v["files"] = {n: (b if b == "link" else text(b)) for n, b in files.items()}
     if anchor is None:
         v["anchor"] = None
     elif anchor == "absent":
@@ -393,6 +397,87 @@ case("local-roles-recorded-approval-refused-effect",
      "§5, §7 and record minor 37: root selection is recorded; the following action is still refused",
      E("match", "ok", lines=5, head_line=4, anchored=True),
      local_events, local_anchor, dir="r-3f9c2a1b-0dllq06ts7400-l0cal1")
+
+# --- A run directory whose record is segments (CHAIN.md §1a) ---
+# The same three lines, cut at line boundaries into events.NNNNNN.jsonl. Verifying the directory is verifying the
+# segments joined in name order, plus the naming rules; the expectations are written from §1a, not computed.
+def seg(i):
+    return f"events.{i:06d}.jsonl"
+
+
+SEG_RULE = "§1a: the segments joined in name order are the record"
+case("good-two-segments-anchored", SEG_RULE,
+     E("match", "ok", lines=3, head_line=2, anchored=True),
+     files={seg(0): nl([L0, L1]), seg(1): nl([L2])}, anchor=ANCHOR)
+case("good-three-segments-anchored", SEG_RULE,
+     E("match", "ok", lines=3, head_line=2, anchored=True),
+     files={seg(0): nl([L0]), seg(1): nl([L1]), seg(2): nl([L2])}, anchor=ANCHOR)
+case("good-live-two-segments", "§1a, §7: a run that has not ended owes no anchor line, split or not",
+     E("match", "ok", lines=2, head_line=1, anchored=False),
+     files={seg(0): nl([L0]), seg(1): nl([L1])}, anchor=b"")
+case("good-empty-trailing", "§1a: an empty segment contributes nothing, after the last line too",
+     E("match", "ok", lines=3, head_line=2, anchored=True),
+     files={seg(0): nl([L0, L1, L2]), seg(1): b"", seg(2): b""}, anchor=ANCHOR)
+case("good-empty-middle", "§1a: an empty segment contributes nothing, between two that do",
+     E("match", "ok", lines=3, head_line=2, anchored=True),
+     files={seg(0): nl([L0, L1]), seg(1): b"", seg(2): nl([L2])}, anchor=ANCHOR)
+case("good-lookalike-names-ignored", "§1a: a name that is not events.NNNNNN.jsonl with exactly six digits is no segment",
+     E("match", "ok", lines=3, head_line=2, anchored=True),
+     files={seg(0): nl([L0, L1, L2]), "events.1.jsonl": b"not a record\n", "events.0000001.jsonl": b"not a record\n"},
+     anchor=ANCHOR)
+case("hole-middle", "§1a: a missing index below the highest present is chain-broken at the line the hole falls at, though the bytes chain",
+     E("mismatch", "chain-broken", lines=2, head_line=1, line=2),
+     files={seg(0): nl([L0, L1]), seg(2): nl([L2])}, anchor=ANCHOR)
+case("hole-middle-line-removed", "§1a: the same hole where the missing segment held a line, so the lines do not chain either",
+     E("mismatch", "chain-broken", lines=1, head_line=0, line=1),
+     files={seg(0): nl([L0]), seg(2): nl([L2])}, anchor=ANCHOR)
+case("hole-before-empty-segment", "§1a: a hole counts even when only an empty segment follows it",
+     E("mismatch", "chain-broken", lines=3, head_line=2, line=3),
+     files={seg(0): nl([L0, L1, L2]), seg(2): b""}, anchor=ANCHOR)
+case("missing-000000", "§1a: a missing 000000 is chain-broken at line 0",
+     E("mismatch", "chain-broken", lines=0, line=0),
+     files={seg(1): nl([L0, L1, L2])}, anchor=ANCHOR)
+case("missing-000000-only-empty-follows", "§1a: a missing 000000 is chain-broken at line 0 even with nothing to read",
+     E("mismatch", "chain-broken", lines=0, line=0),
+     files={seg(1): b""})
+case("tail-removed-anchored", "§1a, §7: the last segment removed from an ended run leaves a head chain.log does not name",
+     E("mismatch", "anchor-mismatch", lines=2, head_line=1, anchored=False),
+     files={seg(0): nl([L0, L1])}, anchor=ANCHOR)
+case("unterminated-middle", "§1a: a non-last segment without its final newline fuses two lines: line-malformed at the fused line",
+     E("mismatch", "line-malformed", lines=1, head_line=0, line=1),
+     files={seg(0): nl([L0]) + L1, seg(1): nl([L2])}, anchor=ANCHOR)
+case("cut-inside-a-line", "§1a: a cut inside a line is the same finding, whatever the cut",
+     E("mismatch", "line-malformed", lines=1, head_line=0, line=1),
+     files={seg(0): nl([L0]) + L1[:40], seg(1): L1[40:] + b"\n" + L2 + b"\n"}, anchor=ANCHOR)
+case("segment-after-run-end", "§1a, §6: a non-empty segment after the one holding run_end is a line after run_end",
+     E("mismatch", "after-run-end", lines=3, head_line=2, line=3),
+     files={seg(0): nl([L0, L1, L2]), seg(1): nl([L1])}, anchor=ANCHOR)
+case("segment-after-run-end-torn", "§1a, §6: bytes after run_end in a later segment are after-run-end, torn or not",
+     E("mismatch", "after-run-end", lines=3, head_line=2),
+     files={seg(0): nl([L0, L1, L2]), seg(1): b'{"v":1,"seq":3'}, anchor=ANCHOR)
+case("mixed-layout", "§1a: events.jsonl beside segment files is neither layout: ledger-replaced",
+     E("mismatch", "ledger-replaced"),
+     nl([L0, L1, L2]), ANCHOR, files={seg(0): nl([L0, L1, L2])})
+case("segment-is-a-link", "§1a: a segment that is no regular file is handled as events.jsonl is: ledger-replaced when anchored",
+     E("mismatch", "ledger-replaced"),
+     files={seg(0): nl([L0, L1]), seg(1): "link"}, anchor=ANCHOR)
+case("segment-is-a-link-unanchored", "§1a: and cannot be checked when nothing anchors the run",
+     E("cannot-check", "unreadable"),
+     files={seg(0): nl([L0, L1]), seg(1): "link"})
+case("reordered", "§1a: segments whose contents are not in name order do not chain",
+     E("mismatch", "chain-broken", lines=0, line=0),
+     files={seg(0): nl([L2]), seg(1): nl([L0, L1])}, anchor=ANCHOR)
+
+case("renumbered-without-000000", "§1a: 000000 deleted and the rest renumbered from 000000 is a record that does not start at run_start",
+     E("mismatch", "chain-broken", lines=0, line=0),
+     files={seg(0): nl([L1]), seg(1): nl([L2])}, anchor=ANCHOR)
+A = chain([L0, L1, sub(L1, b'/srv/proj/out/a.md', b'/srv/proj/out/b.md'), L2])  # four lines: one more file event
+case("middle-range-renumbered", "§1a: a range of segments deleted and the later ones renumbered leaves names that are consecutive and a chain that is not",
+     E("mismatch", "chain-broken", lines=1, head_line=0, line=1),
+     files={seg(0): nl([A[0]]), seg(1): nl([A[3]])}, anchor=anchor_for(id_of(A[3])))
+case("cut-at-a-line-boundary-in-a-sealed-segment", "§1a: lines cut from the end of a sealed segment at a line boundary: chain-broken at the next segment's first line",
+     E("mismatch", "chain-broken", lines=2, head_line=1, line=2),
+     files={seg(0): nl([A[0], A[1]]), seg(1): nl([A[3]])}, anchor=anchor_for(id_of(A[3])))
 
 CASES = [c for c in CASES if c]
 

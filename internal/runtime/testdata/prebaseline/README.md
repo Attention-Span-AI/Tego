@@ -30,3 +30,9 @@ Every launch and adoption now writes revision 41 from run_start on, so both fixt
 That is the only byte that changed in either file (checked by rewriting the 31 in the old files and comparing); every other
 field is still what the pre-baseline writer wrote. The run has no home in these fixtures (the test's machine config has none),
 so run_start carries no `home`.
+
+## Re-pinned 2026-11-27 (record minor 42, public issue 65)
+
+Every launch and adoption now writes revision 42 from run_start on, so both fixtures' `record_minor` moved from 41 to 42. That is
+the only byte that changed in either file (checked: the diff of each is the one `record_minor` value); every other field is still what
+the pre-baseline writer wrote. `testdata/run_start-no-extras.golden` moved the same single byte.

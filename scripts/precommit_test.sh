@@ -163,10 +163,17 @@ done < <(make -n race 2>&1 | grep ' test ')
 # 12. ci.yml and container.yml do not rerun on the v* tag release.sh pushes after ci is green (release.yml gates on
 #     that run), and they do run on a branch push: with tags-ignore and no branches key GitHub starts a push run for
 #     tags only, so main would get no run, and root-suites, which only a push to main starts, would never run.
+#     ci.yml's push run is main's alone (a pull request's own run covers every other branch's commits, and a second
+#     run of the same jobs on the branch's push was most of the queue); container.yml's still runs on every branch.
 for w in "$ci" .github/workflows/container.yml; do
 	on="$(sed -n '/^on:/,/^permissions:/p' "$w")"
 	grep -qE "^    tags-ignore: *\[.v\*.\]" <<<"$on" || { echo "FAIL: $w's push trigger does not ignore v* tags"; fail=1; }
-	grep -qE "^    branches: *\[.\*\*.\]" <<<"$on" || { echo "FAIL: $w's push trigger names no branches, so a branch push runs nothing"; fail=1; }
+	if [ "$w" = "$ci" ]; then
+		grep -qE "^    branches: *\[main\]$" <<<"$on" || { echo "FAIL: $w's push trigger is not main alone, so a branch push runs the workflow twice beside its pull request"; fail=1; }
+	else
+		grep -qE "^    branches: *\[.\*\*.\]" <<<"$on" || { echo "FAIL: $w's push trigger names no branches, so a branch push runs nothing"; fail=1; }
+	fi
+	grep -qE "^  pull_request:" <<<"$on" || { echo "FAIL: $w has no pull_request trigger: the required checks are those of the pull request's own run"; fail=1; }
 done
 
 # 22. the reproducible job's own script, against a stand-in goreleaser that behaves as the real one does with three
@@ -269,8 +276,12 @@ hook_test_packages() {
 }
 for pkg in $(hook_test_packages); do
 	for f in scripts/precommit.sh "$ci"; do
+		case "$f" in
+		scripts/precommit.sh) where='the pc_add "unit tests (-tags tegotesthooks)" line' ;;
+		*) where='the "unit (-tags tegotesthooks)" step of build-test' ;;
+		esac
 		grep -qE -- "-tags tegotesthooks.* \./${pkg//./\\.}/( |\$)" "$f" ||
-			{ echo "FAIL: $f does not run ./$pkg/ with -tags tegotesthooks, which holds tests only that tag compiles"; fail=1; }
+			{ echo "FAIL: $f does not run ./$pkg/ with -tags tegotesthooks, which holds tests only that tag compiles: add it to $where"; fail=1; }
 	done
 done
 

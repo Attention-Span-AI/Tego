@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -24,33 +26,45 @@ import (
 // The run-probe cache (R27 "What a run probes"): D7's tier-2 rows, the decision plane's mode probe and D8's answer, kept by a root run at reach
 // cgroup so the next root run of the same binary on the same boot does not load every tier-2 program again.
 // Those are the checks that cost. What the kernel answers them depends on two things. One is the machine: the
-// kernel, its boot, its LSM list and lockdown mode, and the programs and the code judging them. The other is
-// the process asking: its effective capabilities, its LSM labels, its user and mount namespaces, its own
-// cgroup and cgroup namespace, and the invoking uid whose delegated cgroup D7 attaches in. A root process whose
-// bounding set lost CAP_BPF, that runs in a confined SELinux domain, or whose cgroup has too little memory left
-// for the programs' maps, is refused a program load the unrestricted root beside it is not. The key holds both
-// halves, and each set of process privileges keeps its own entry, so one process's answer is never read by
-// another that could not have got it. A process under a seccomp filter never uses the cache, since which
-// syscalls its filter refuses cannot be read back. Everything else a run needs is probed afresh on every
-// run.
+// kernel, its boot, its LSM list and lockdown mode, the sysctls that change what loads, and the programs and the
+// code judging them. The other is the process asking: its effective capabilities, its LSM labels, its user and
+// mount namespaces, its own cgroup and cgroup namespace, and the invoking uid whose delegated cgroup D7 attaches
+// in. A root process whose bounding set lost CAP_BPF, that runs in a confined SELinux domain, or whose cgroup
+// has too little memory left for the programs' maps, is refused a program load the unrestricted root beside it
+// is not. A process under a seccomp filter never uses the cache, since which syscalls its filter refuses
+// cannot be read back. Everything else a run needs is probed afresh on every run.
 //
-// Only an answer that vouches for tier cgroup is kept. A fresh answer that does not vouch removes the entry
-// for its own key. A run started from an entry that then fails removes that entry too
-// (Report.DiscardCache). Either way the next run sees the change without a reboot, and /run is a tmpfs, so
-// a reboot empties the cache anyway. What the key does not hold is a per-process restriction that leaves no
-// trace in /proc (a Landlock domain, another tool's BPF LSM program, an LSM that keeps no label in
-// /proc/<pid>/attr) and the process's resource limits (/proc/<pid>/limits). It can offer tier cgroup to a
-// process the kernel then refuses. Such a run stops at Prepare, exit 125 before run_start, because Prepare
-// does the same program loads and makes the same fanotify group. It never runs at a lower tier than it was
-// selected for.
+// The answer is kept in two halves (machinecache.go) for a process that holds every capability in the initial
+// user namespace (machineQualifies), and in one entry per set of process privileges, as in earlier builds,
+// for any other root process:
+//
+//   - The MACHINE half is one file per boot, per build, per binary content and per namespace set. It holds what
+//     the kernel's hooks do whoever asks: D7's tracing rows, the decision plane's mode probe and the kernel's BTF
+//     answers. A root asker reads it only when every field of its key is equal (machineGate and the key), so a
+//     second terminal, a service or a new cgroup no longer pays the 12 s probe again.
+//   - The PROCESS half is one file per set of process privileges, and holds what is about the asker's place: D7's
+//     cgroup rows attached in this uid's subtree, D8, and one tiny attach-free load of each program type. It is
+//     recomputed, not read from another process, whenever its own key misses.
+//
+// Only an answer that vouches for tier cgroup is kept. A fresh answer that does not vouch removes the entry (or
+// half) it would have replaced. A run started from a kept answer that then fails removes both halves
+// (Report.DiscardCache). Either way the next run sees the change without a reboot, and /run is a tmpfs, so a
+// reboot empties the cache anyway. What the key does not hold is a per-process restriction that leaves no trace
+// in /proc (a Landlock domain, another tool's BPF LSM program, an LSM that keeps no label in /proc/<pid>/attr)
+// and the process's resource limits (/proc/<pid>/limits). It can offer tier cgroup to a process the kernel then
+// refuses. Such a run stops at Prepare, exit 125 before run_start, because Prepare does the same program loads
+// and makes the same fanotify group. It never runs at a lower tier than it was selected for.
 
 // runCacheVersion is the entry's format. It is part of the key, so an entry of another format is never read.
 // Version 2 added the process's privilege to the key, and version 3 its mount namespace, its own cgroup and its
 // cgroup namespace to that. Version 4 added the decision plane's answer (plane.go), and version 5
 // vm.memfd_noexec (MemfdNoexec) to the key, with a faulted plane answer no longer kept. Version 6 added D2's answer
 // and the kernel's functions a run asks its BTF about (runCacheEntry.BTF, KernelFuncs). Version 7 keeps an entry
-// whose plane probe faulted without its plane answer (runCacheEntry.Plane), and D2 only when it passed.
-const runCacheVersion = 7
+// whose plane probe faulted without its plane answer (runCacheEntry.Plane), and D2 only when it passed. Version 8
+// names the binary by the sha-256 of its content, not by its inode, adds the sysctls and livepatches that change
+// what loads (JITEnable, JITHarden, Ftrace, Livepatch), and splits the answer into two halves (machinecache.go);
+// an entry of an earlier version is never read, whatever its name, and is left for the next boot's empty tmpfs.
+const runCacheVersion = 8
 
 // maxRunCacheBytes bounds what readFile reads: an entry is a few kilobytes of JSON.
 const maxRunCacheBytes = 1 << 20
@@ -80,9 +94,20 @@ type runCacheKey struct {
 	// PreemptWaived is a test build's waiver of that precondition (planePreemptWaived): an answer it kept is never
 	// read by a run without it.
 	PreemptWaived bool `json:"preempt_waived,omitempty"`
-	// Binary is the running executable's device, inode, size and modification time: an upgraded or rebuilt
-	// tego judges with its own code, even when its programs hash the same.
+	// Binary is "sha256:" and the hex digest of the running executable's content (binaryDigest): an upgraded or
+	// rebuilt tego judges with its own code, even when its programs hash the same, and a copy of the same
+	// bytes at another inode (the boot copy of the next stage) judges with the same code.
 	Binary string `json:"binary"`
+	// JITEnable and JITHarden are net.core.bpf_jit_enable and bpf_jit_harden, "" where the kernel has none. Both
+	// change what loads (kfunc calls and bpf_loop's inlining need the JIT), and root can change both at runtime.
+	JITEnable string `json:"jit_enable"`
+	JITHarden string `json:"jit_harden"`
+	// Ftrace is kernel.ftrace_enabled, "" where the kernel has none: a trampoline attaches through ftrace, and root
+	// can turn it off without a reboot.
+	Ftrace string `json:"ftrace"`
+	// Livepatch is the sorted names, enabled and transition states under /sys/kernel/livepatch, "" where there are
+	// none: a livepatch on a security_ function shares the ftrace site Tego's trampolines attach to.
+	Livepatch string `json:"livepatch"`
 	// Process is the privilege of the process that asked. D7 and D8 are the only functional proof that it
 	// may load programs and make a fanotify group, and missingFor's root line reads its euid alone.
 	Process processPrivilege `json:"process"`
@@ -162,6 +187,10 @@ type runCache struct {
 	// key reads the key for a kernel release D1 reported and the invoking uid D3 and D7 were handed; ok is
 	// false when any part cannot be read, and then nothing is read or written.
 	key func(release string, uid int) (runCacheKey, bool)
+	// gate reports whether a key's process may share the machine half (machineQualifies in production): nil, as in
+	// a test cache that does not exercise the split, means no process does, and the cache keeps one entry per set
+	// of process privileges, as in earlier builds.
+	gate func(runCacheKey) bool
 	// refused is why openDir last refused the directory, or "": a directory that is there and not one only root may
 	// write (a hand-made 1770 root:tego one, withdrawn by ADR 0042 (3)(b); a full or read-only disk) leaves every
 	// run probing, and the report says so (Report.CacheNote). A directory that does not exist yet is not a refusal.
@@ -170,24 +199,46 @@ type runCache struct {
 	// another caller: a test's way to know a caller waits rather than is about to take the lock. nil in
 	// production.
 	waiting func(name string)
+	// digest remembers the running executable's content digest once it has been read (ownBinaryDigest); nil, as in a
+	// test cache that never reads its own binary, remembers nothing. It is a pointer so that a copy of the cache
+	// shares it.
+	digest *digestMemo
 }
 
-// cachedAnswer is the entry a Report was built from.
+// digestMemo is the process's own memory of its executable's digest.
+type digestMemo struct {
+	mu  sync.Mutex
+	val string
+}
+
+// cachedAnswer is what a Report was built from: the one entry of a process that does not share the machine half
+// (legacy), or the two halves of one that does. DiscardCache removes every file named here, each only while it is
+// still the file that was read.
 type cachedAnswer struct {
 	cache *runCache
 	key   runCacheKey
 	id    entryID // the file it was read from
+	// machine and process are the two halves' file names and identities in the split form; legacy is false there.
+	machine, process *halfID
+}
+
+// halfID names one half's file and the file's identity at the time it was read or written.
+type halfID struct {
+	name string
+	id   entryID
 }
 
 // defaultRunCache is /run/tego, the directory the tier-2 backend keeps its build lock and slot table in,
 // owned by root.
 func defaultRunCache() *runCache {
-	return &runCache{base: "/", dir: []string{"run", "tego"}, owner: 0, key: machineRunCacheKey}
+	c := &runCache{base: "/", dir: []string{"run", "tego"}, owner: 0, gate: machineQualifies, digest: &digestMemo{}}
+	c.key = func(release string, uid int) (runCacheKey, bool) { return machineRunCacheKey(c, release, uid) }
+	return c
 }
 
 // machineRunCacheKey reads this machine's key and this process's privilege. Any part it cannot read leaves
 // the cache unused.
-func machineRunCacheKey(release string, uid int) (runCacheKey, bool) {
+func machineRunCacheKey(c *runCache, release string, uid int) (runCacheKey, bool) {
 	k := runCacheKey{Version: runCacheVersion, Kernel: release}
 	if release == "" {
 		return k, false
@@ -220,15 +271,65 @@ func machineRunCacheKey(release string, uid int) (runCacheKey, bool) {
 		k.Preempt = strings.TrimSpace(string(b))
 	}
 	k.PreemptWaived = planePreemptWaived
-	var st unix.Stat_t
-	if err := unix.Stat("/proc/self/exe", &st); err != nil {
+	for _, f := range []struct {
+		path string
+		to   *string
+	}{{jitEnablePath, &k.JITEnable}, {jitHardenPath, &k.JITHarden}, {ftraceEnabledPath, &k.Ftrace}} {
+		switch b, err := os.ReadFile(f.path); {
+		case err == nil:
+			*f.to = strings.TrimSpace(string(b))
+		case !errors.Is(err, os.ErrNotExist):
+			return k, false
+		}
+	}
+	if k.Livepatch, err = readLivepatches(livepatchDir); err != nil {
 		return k, false
 	}
-	k.Binary = fmt.Sprintf("%d:%d:%d:%d.%09d", st.Dev, st.Ino, st.Size, st.Mtim.Sec, st.Mtim.Nsec)
+	if k.Binary, err = c.ownBinaryDigest(); err != nil {
+		return k, false
+	}
 	if k.Process, err = ownPrivilege(uid); err != nil {
 		return k, false
 	}
 	return k, true
+}
+
+// The sysctls and the directory machineRunCacheKey reads beside the boot, the kernel and the LSM list.
+const (
+	jitEnablePath     = "/proc/sys/net/core/bpf_jit_enable"
+	jitHardenPath     = "/proc/sys/net/core/bpf_jit_harden"
+	ftraceEnabledPath = "/proc/sys/kernel/ftrace_enabled"
+	livepatchDir      = "/sys/kernel/livepatch"
+)
+
+// readLivepatches is the livepatches the kernel holds under dir: each one's name, enabled state and transition
+// state, sorted by name, "" for a kernel with none or without the directory. Any other read error is an error: the
+// answer would be one that could not see a patch.
+func readLivepatches(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	for _, e := range entries { // ReadDir sorts by name
+		state := e.Name()
+		for _, f := range []string{"enabled", "transition"} {
+			b, err := os.ReadFile(filepath.Join(dir, e.Name(), f))
+			switch {
+			case err == nil:
+				state += ":" + strings.TrimSpace(string(b))
+			case errors.Is(err, os.ErrNotExist):
+				state += ":"
+			default:
+				return "", err
+			}
+		}
+		out = append(out, state)
+	}
+	return strings.Join(out, ","), nil
 }
 
 // ownPrivilege reads this process's privilege from the calling thread's view, /proc/thread-self: the kernel
@@ -345,10 +446,10 @@ func (c *runCache) name(k runCacheKey) string {
 }
 
 // openDir opens the cache directory, refusing any path an unprivileged user could have put there: each
-// component below base is opened with O_NOFOLLOW, must be owned by root or owner, and may be writable by
-// group or others only when sticky and not the last (a sticky directory lets others add entries but not
-// replace another's). The last must be owner's own and writable by nobody else. With create, a missing last
-// component is made 0700.
+// component below base is opened with O_NOFOLLOW, must be owned by root or owner, and may not be writable by
+// group or others, sticky or not (a sticky directory still lets others add entries, and a component a user may
+// add to is one a user may race). The last must be owner's own. With create, a missing last component is made
+// 0700. An earlier build let a sticky ancestor through; /run/tego has none.
 func (c *runCache) openDir(create bool) (fd int, err error) {
 	defer func() {
 		switch {
@@ -392,7 +493,7 @@ func (c *runCache) openDir(create bool) (fd int, err error) {
 			_ = unix.Close(next)
 			return -1, err
 		}
-		othersWrite := st.Mode&0o022 != 0 && (last || st.Mode&unix.S_ISVTX == 0)
+		othersWrite := st.Mode&0o022 != 0
 		if othersWrite || (int(st.Uid) != c.owner && st.Uid != 0) || (last && int(st.Uid) != c.owner) {
 			_ = unix.Close(next)
 			return -1, fmt.Errorf("%s: owner %d, mode %#o: not a directory only root may write", name, st.Uid, st.Mode&0o7777)
@@ -432,7 +533,9 @@ func (c *runCache) loadIdentified(k runCacheKey) (runCacheEntry, entryID, bool) 
 }
 
 // readFile reads the cache's file name when it is a regular file of owner's, with one link, no access for group or
-// others, and at most maxRunCacheBytes; ok is false otherwise.
+// others, on the directory's own file system, and at most maxRunCacheBytes; ok is false otherwise. The name is
+// opened O_NOFOLLOW relative to the directory descriptor openDir validated, and every check is an fstat of the
+// descriptor that is then read, so no swap of the name after the open changes which file is read.
 func (c *runCache) readFile(name string) (b []byte, id entryID, ok bool) {
 	dir, err := c.openDir(false)
 	if err != nil {
@@ -445,9 +548,13 @@ func (c *runCache) readFile(name string) (b []byte, id entryID, ok bool) {
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
-	var st unix.Stat_t
+	// The directory's own identity: a file that is not on its file system is a mount laid over the name.
+	var dst, st unix.Stat_t
+	if err := unix.Fstat(dir, &dst); err != nil {
+		return nil, entryID{}, false
+	}
 	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != c.owner ||
-		st.Mode&0o077 != 0 || st.Nlink != 1 || st.Size > maxRunCacheBytes {
+		st.Mode&0o077 != 0 || st.Nlink != 1 || st.Size > maxRunCacheBytes || st.Dev != dst.Dev {
 		return nil, entryID{}, false
 	}
 	b, err = io.ReadAll(io.LimitReader(f, maxRunCacheBytes+1))
@@ -499,6 +606,9 @@ func (c *runCache) storeID(e runCacheEntry) (id entryID, err error) {
 	return c.writeFile(c.name(e.Key), b)
 }
 
+// tmpCounter numbers writeFile's temporary files.
+var tmpCounter atomic.Uint64
+
 // writeFile writes b as the cache's file name, owner's and 0600, through a temporary file and a rename in the same
 // directory, and returns the identity of the file it wrote: the rename keeps its inode and modification time.
 func (c *runCache) writeFile(name string, b []byte) (id entryID, err error) {
@@ -507,7 +617,9 @@ func (c *runCache) writeFile(name string, b []byte) (id entryID, err error) {
 		return id, err
 	}
 	defer func() { _ = unix.Close(dir) }()
-	tmp := fmt.Sprintf(".%s.%d.tmp", name, os.Getpid())
+	// The name is this process's pid and a counter, so two writers of one process (or of two with a reused pid)
+	// never share a temporary file, and the rename that follows is the only step they share.
+	tmp := fmt.Sprintf(".%s.%d.%d.tmp", name, os.Getpid(), tmpCounter.Add(1))
 	_ = unix.Unlinkat(dir, tmp, 0) // one a killed run of the same pid left
 	fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
@@ -538,20 +650,16 @@ func (c *runCache) writeFile(name string, b []byte) (id entryID, err error) {
 func (c *runCache) drop(k runCacheKey) { c.dropIf(k, nil) }
 
 // dropName removes the cache's file name, if any.
-func (c *runCache) dropName(name string) {
-	dir, err := c.openDir(false)
-	if err != nil {
-		return
-	}
-	defer func() { _ = unix.Close(dir) }()
-	_ = unix.Unlinkat(dir, name, 0)
-}
+func (c *runCache) dropName(name string) { c.dropNameIf(name, nil) }
 
 // dropIf removes k's entry, and with id non-nil only while the file under that name is still the one id names:
 // another run's fresh answer renamed over it is not the answer the caller doubts. The check and the unlink are
 // two calls, so a rename between them can still lose a fresh entry; that costs the next run a probe and nothing
 // more.
-func (c *runCache) dropIf(k runCacheKey, id *entryID) {
+func (c *runCache) dropIf(k runCacheKey, id *entryID) { c.dropNameIf(c.name(k), id) }
+
+// dropNameIf removes the cache's file name, with id non-nil only while it is still the file id names.
+func (c *runCache) dropNameIf(name string, id *entryID) {
 	dir, err := c.openDir(false)
 	if err != nil {
 		return
@@ -559,11 +667,11 @@ func (c *runCache) dropIf(k runCacheKey, id *entryID) {
 	defer func() { _ = unix.Close(dir) }()
 	if id != nil {
 		var st unix.Stat_t
-		if err := unix.Fstatat(dir, c.name(k), &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || idOf(&st) != *id {
+		if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || idOf(&st) != *id {
 			return
 		}
 	}
-	_ = unix.Unlinkat(dir, c.name(k), 0)
+	_ = unix.Unlinkat(dir, name, 0)
 }
 
 // vouches reports whether D7's tier-2 rows and D8's answer say tier cgroup's own checks hold: D7 and D8 both
@@ -620,14 +728,31 @@ func (r *Report) CoordinationNote() string {
 // cache rather than probed (ForRun). doctor.Run's report never is.
 func (r *Report) FromCache() bool { return r != nil && r.cached != nil }
 
-// DiscardCache removes the cached answer this report was built from, if it was built from one. `tego run`
-// calls it when a run it selected from this report could not start: the answer vouched for a tier the run
-// then could not prepare, so the next run probes afresh instead of trusting it again.
+// DiscardCache removes the cached answer this report was built from, if it was built from one: the entry, or both
+// halves of the split answer (cachedAnswer.discard). `tego run` calls it when a run it selected from this report
+// could not start: the answer vouched for a tier the run then could not prepare, so the next run probes afresh
+// instead of trusting it again.
 func (r *Report) DiscardCache() {
 	if !r.FromCache() {
 		return
 	}
-	r.cached.cache.dropIf(r.cached.key, &r.cached.id)
+	r.cached.discard()
+}
+
+// DiscardCacheAfter is DiscardCache for a launch that failed with err, and the rule of which half a failure condemns.
+// A failure the asker's own place explains (ENOMEM, EPERM or EACCES from a load or an attach: the memory cgroup's room,
+// a label, a capability bound, a cgroup program above) says nothing against the machine half that other askers read,
+// so only this asker's process half goes. Any other failure of what a run loaded or attached drops both halves. A
+// whole entry (a process that shares no machine half) is its asker's own and goes either way.
+func (r *Report) DiscardCacheAfter(err error) {
+	if !r.FromCache() {
+		return
+	}
+	if placeExplainedErr(err) {
+		r.cached.discardProcess()
+		return
+	}
+	r.cached.discard()
 }
 
 // planePreemptCurrent reports whether a cached plane answer was kept under the preemption reading this kernel gives

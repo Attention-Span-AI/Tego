@@ -694,6 +694,26 @@ func TestPlaneIsTheAdministrators(t *testing.T) {
 	}
 }
 
+// TestLoadModeIsTheAdministrators: bpf.load, how a launcher loads a build's programs (serial by default, parallel an
+// opt-in until the guest rows have shown its gain), is honoured from /etc/tego/config.yaml only, an
+// invoking user's layer that sets it is ignored with a warning, and a value other than parallel or serial is refused.
+func TestLoadModeIsTheAdministrators(t *testing.T) {
+	m, diags := mustLoad(t, layers(t, trustedDir(t), "bpf:\n  load: parallel\n", "bpf:\n  load: serial\n", ""), "")
+	if m.BPF.Load.Value != LoadParallel || m.BPF.Load.Source.Layer != LayerEtc {
+		t.Errorf("bpf.load %+v, want parallel from /etc", m.BPF.Load)
+	}
+	if countCode(diags, CodeIgnored) != 1 || !strings.Contains(diags[0].Message, "bpf.load is honoured from /etc/tego/config.yaml only") {
+		t.Errorf("diags %v", diags)
+	}
+	if m, _ := mustLoad(t, layers(t, trustedDir(t), "", "", ""), ""); m.BPF.Load.Value != LoadSerial {
+		t.Errorf("default bpf.load %q, want serial", m.BPF.Load.Value)
+	}
+	_, bad := parseLayer("/etc/tego/config.yaml", []byte("bpf:\n  load: sideways\n"))
+	if len(bad) != 1 || !strings.Contains(bad[0].Message, `bpf.load: "sideways" is not parallel or serial`) {
+		t.Errorf("an unknown bpf.load parsed: %v", bad)
+	}
+}
+
 // TestLoadNeverAccessesPrivilegedBinaryTarget strengthens T-config-privbinary-trust-1 (I10, E31).
 // The existing TestPrivilegedBinary above only points the field at a path that does not exist, so
 // a hidden ENOENT-swallowing open of it would look identical to never opening it at all — the
@@ -836,7 +856,7 @@ func TestEffective(t *testing.T) {
 	for _, v := range values {
 		byKey[v.Key] = v
 	}
-	if len(values) != 36 {
+	if len(values) != 37 {
 		t.Errorf("%d values", len(values))
 	}
 	cases := []struct {
@@ -860,6 +880,7 @@ func TestEffective(t *testing.T) {
 		{"bpf.ring_budget", "256MiB", "built-in", false, false},
 		{"bpf.linger", "5m", "built-in", false, false},
 		{"bpf.plane", "auto", "built-in", false, false},
+		{"bpf.load", "serial", "built-in", false, false},
 		{"resolver", "auto", "built-in", false, false},
 		{"denied_resolved_addresses", "[]", "built-in", false, false},
 		{"log.level", "warn", src.Etc + ":11", false, false},

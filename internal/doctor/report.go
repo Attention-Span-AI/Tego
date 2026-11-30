@@ -110,15 +110,26 @@ type Report struct {
 // Run performs every probe of R27 in order and derives the tier, the gaps and the fix. It needs no
 // privilege; root unlocks D6's functional half and the D7/D8 functional probes, which report
 // "requires root to test" otherwise (§6 E18). It leaves nothing behind: no pin, no cgroup, no mark,
-// no filtered thread (I7).
+// no filtered thread (I7), except that a root process of the initial user namespace that holds every capability
+// keeps the machine half of the run-probe cache for what it probed (publishMachine); it never reads the cache.
 //
 // The only error it returns is the context's: a probe that cannot answer answers with
 // Result{OK:false} and a fix, because a missing capability is an answer, not a failure (§4).
 func Run(ctx context.Context, m *config.Machine, require backend.Tier) (*Report, error) {
 	uid, _ := config.InvokingUID()
-	st := runProbes(ctx, uid, planePin(m), m.LimitCeilings())
+	// A root doctor probes every row afresh, so what it can vouch for it keeps for a later root run: the machine
+	// half, write only. It never reads the cache, and a half it keeps holds only rows it probed (publishMachine),
+	// under a key that read the same before and after the probe.
+	var pub *runCache
+	if config.InitNSRoot() {
+		pub = defaultRunCache()
+	}
+	st := scope{uid: uid, root: config.InitNSRoot(), checks: machineChecks, planePin: planePin(m), ceilings: m.LimitCeilings(), publish: pub}.run(ctx)
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("doctor: %w", ctx.Err())
+	}
+	if st.root && pub != nil {
+		st.publishMachine(pub, uid)
 	}
 	r := st.report(m, require)
 	r.noteScope(ctx)
@@ -620,12 +631,12 @@ type probeState struct {
 	coordinationNote string
 	// unixDiag is whether the kernel answers sock_diag for AF_UNIX (checks.unixDiag), nil when it was not asked.
 	unixDiag *bool
-}
-
-// runProbes runs D1..D9 in R27's exact order, stopping early when ctx ends: every check, as doctor
-// reports it, and never through the run-probe cache.
-func runProbes(ctx context.Context, uid int, pin string, ceilings []config.Value) probeState {
-	return scope{uid: uid, root: config.InitNSRoot(), checks: machineChecks, planePin: pin, ceilings: ceilings}.run(ctx)
+	// keyBefore is the run-probe cache key read at D1 by a scope that publishes the machine half (scope.publish), before
+	// any program is loaded, and keyUnstable that a read between D1 and the end of the probe differed from it
+	// (publishMachine keeps nothing then).
+	keyBefore   runCacheKey
+	keyBeforeOK bool
+	keyUnstable bool
 }
 
 // planePin reads the machine's bpf.plane setting; an absent one is auto.

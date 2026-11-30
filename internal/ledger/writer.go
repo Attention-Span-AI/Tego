@@ -242,6 +242,15 @@ func openWriter(dir string, d *sys.FD, handTo owner, handOK bool, run record.Run
 		w.closeDirs()
 		return nil, err
 	}
+	if !o.fresh {
+		// A fresh run directory was just found empty. Any other may hold a split run's segments, which this Writer
+		// neither appends to nor resumes (refuseSplit): it must not write events.jsonl beside them.
+		if err := refuseSplit(d, dir); err != nil {
+			w.release()
+			w.closeDirs()
+			return nil, err
+		}
+	}
 	if err := w.openFiles(!o.noCreate); err != nil {
 		w.release()
 		w.closeDirs()

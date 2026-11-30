@@ -3,6 +3,8 @@
 package bpf
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -39,13 +41,59 @@ func KernelFuncNames() []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// KernelFuncFacts answers KernelFuncNames from a parsed BTF: whether each is a function in it.
+// FactSkipCounters is the one answer KernelFuncFacts keeps that is not a function: whether the kernel's
+// bpf_prog_info carries recursion_misses (5.12 and later), the field a run's skip counters read. A function name never
+// holds a dot, so the key cannot meet one. Without it in the seed a run asks the parsed BTF as before.
+const FactSkipCounters = "bpf_prog_info.recursion_misses"
+
+// KernelFuncFacts answers KernelFuncNames from a parsed BTF: whether each is a function in it, and under
+// FactSkipCounters whether the skip counters exist.
 func KernelFuncFacts(spec *btf.Spec) map[string]bool {
 	out := map[string]bool{}
 	for _, name := range KernelFuncNames() {
 		out[name] = hasFunc(spec, name)
 	}
+	out[FactSkipCounters] = skipCountersIn(spec) == nil
 	return out
+}
+
+// errNoSkipCounters is the refusal for a kernel whose bpf_prog_info has no recursion_misses: it reads every counter as
+// 0, which must not pass for "no skips".
+var errNoSkipCounters = errors.New("this kernel's bpf_prog_info has no recursion_misses: it does not count skipped programs")
+
+// skipCountersIn reports, from a parsed BTF, whether the kernel's bpf_prog_info carries recursion_misses.
+func skipCountersIn(spec *btf.Spec) error {
+	var info *btf.Struct
+	if err := spec.TypeByName("bpf_prog_info", &info); err != nil {
+		return fmt.Errorf("kernel BTF has no struct bpf_prog_info: %w", err)
+	}
+	for _, m := range info.Members {
+		if m.Name == "recursion_misses" {
+			return nil
+		}
+	}
+	return errNoSkipCounters
+}
+
+// KernelCountsSkips reports whether the running kernel's bpf_prog_info carries recursion_misses (5.12 and later). A
+// kernel without it reads every counter as 0, which must not pass for "no skips": the answer is an error then. It is
+// the seed's answer (FactSkipCounters) when doctor's run-probe cache gave one, so an adopting run parses no BTF for it:
+// the parse and its name index are about 6 MB of a launcher's heap for the life of the process. A seed that says no
+// is the same refusal; without a seed the parsed BTF answers, as it always did.
+func KernelCountsSkips() error {
+	if has, ok := seededFunc(FactSkipCounters); ok {
+		if has {
+			return nil
+		}
+		return errNoSkipCounters
+	}
+	spec, err := loadKernelBTF()
+	if err != nil {
+		return fmt.Errorf("kernel BTF: %w", err)
+	}
+	kernelBTFLookupMu.Lock()
+	defer kernelBTFLookupMu.Unlock()
+	return skipCountersIn(spec)
 }
 
 // hasFunc reports whether spec declares a function of this name.

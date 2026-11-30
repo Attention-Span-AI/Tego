@@ -97,7 +97,7 @@ var fieldCodes = [...]string{
 	"live-block", "live-control",
 	"credential", "mcp-tool",
 	"live-mode", "live-fence",
-	"model-route", "learn", "decision-lost",
+	"model-route", "learn", "decision-lost", "lost-windows",
 }
 
 // FieldCodes lists every FieldError code. Editing it does not change validation.
@@ -460,7 +460,7 @@ var mvpKeys = [...]mvpKey{
 	{"deployment", KindRunStart}, {"secrets", KindRunStart}, {"vault", KindRunStart}, {"shares", KindRunStart},
 	{"stopped_by", KindRunEnd}, {RedactionsKey, ""},
 	{"contract_source", KindRunStart}, {"live_mode", KindRunStart}, {"live_fence", KindRunStart}, {"deny_read_frozen", KindRunStart},
-	{"home", KindRunStart}, {"decision_lost", KindExec},
+	{"home", KindRunStart}, {"decision_lost", KindExec}, {"decision_unread", KindExec}, {"lost_windows", KindGap},
 }
 
 // IsMVPField reports whether key, a payload key of a line of kind k, is a field of a reserved revision, or a key a
@@ -595,8 +595,16 @@ func (e *Event) validateMVP(minor int, fields []field) error {
 			return err
 		}
 	case KindExec:
-		if b, ok := raw["decision_lost"]; ok {
-			if err := e.validateDecisionLost(minor, b); err != nil {
+		for _, key := range []string{"decision_lost", "decision_unread"} {
+			if b, ok := raw[key]; ok {
+				if err := e.validateDecisionLost(minor, key, b); err != nil {
+					return err
+				}
+			}
+		}
+	case KindGap:
+		if b, ok := raw["lost_windows"]; ok {
+			if err := e.validateLostWindows(minor, fields, b); err != nil {
 				return err
 			}
 		}
@@ -772,6 +780,13 @@ var fieldKeyCodes = map[string]string{
 	"run_start.deny_read_frozen.omitted":        "deny-read-frozen",
 	"run_start.live_mode":                       "live-mode",
 	"exec.decision_lost":                        "decision-lost",
+	"exec.decision_unread":                      "decision-lost",
+	"gap.lost_windows":                          "lost-windows",
+	"gap.lost_windows.from_mono_ns":             "lost-windows",
+	"gap.lost_windows.to_mono_ns":               "lost-windows",
+	"gap.lost_windows.count":                    "lost-windows",
+	"gap.lost_windows.pid":                      "lost-windows",
+	"gap.lost_windows.start_ns":                 "lost-windows",
 	"run_start.live_fence":                      "live-fence",
 	"run_start.live_fence.sha256":               "live-fence",
 	"run_start.live_fence.entries":              "live-fence",

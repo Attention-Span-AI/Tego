@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unsafe"
 
+	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/platform/lsmlist"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/platform/tomoyo"
@@ -420,6 +421,10 @@ func probeLSM(root bool) (Result, LSMState) {
 	if root {
 		ran, err := bpfLSMRuns()
 		switch {
+		case errors.Is(err, bpfobj.ErrFtraceOff):
+			state.Functional = "not confirmed: " + err.Error()
+			return Result{ID: CheckLSM, Detail: detail + "; bpf is listed but the functional probe attached nothing: " + err.Error(),
+				Fix: bpfobj.FtraceFix}, state
 		case err != nil:
 			state.Functional = "not confirmed: " + err.Error()
 			return Result{ID: CheckLSM, Detail: detail + "; bpf is listed but the functional probe could not run: " + err.Error(),

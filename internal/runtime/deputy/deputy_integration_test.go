@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,6 +31,12 @@ const (
 	// migrateEnv makes the re-executed deputy's goroutine free to leave the thread that set no_new_privs before it
 	// installs its filter (migrateBetweenSteps).
 	migrateEnv = "TEGO_DEPUTY_MIGRATE"
+	// tripwireEnv makes the re-executed deputy stack a second filter that kills sched_getaffinity, which the Go runtime
+	// calls to refresh its CPU count (cpuCountTripwire).
+	tripwireEnv = "TEGO_DEPUTY_TRIPWIRE"
+	// unpinnedEnv makes the re-executed binary stack that filter and keep a thread busy past the runtime's refresh
+	// interval with no GOMAXPROCS pin: the control that shows the tripwire fires.
+	unpinnedEnv = "TEGO_DEPUTY_UNPINNED"
 	// readlinkEnv makes the re-executed binary readlink the path it names and print the errno ("ok" for none).
 	readlinkEnv = "TEGO_DEPUTY_READLINK"
 	// selfExe is how the tests re-execute this binary: through /proc/self/exe, as launch's stage execs the deputy. A
@@ -45,10 +52,16 @@ func TestMain(m *testing.M) {
 		if os.Getenv(migrateEnv) != "" {
 			confineStep = migrateBetweenSteps
 		}
+		if os.Getenv(tripwireEnv) != "" {
+			afterPin = cpuCountTripwire
+		}
 		os.Exit(Main(strings.Fields(os.Getenv(deputyArgsEnv)), plainPin))
 	}
 	if what := os.Getenv(forbiddenEnv); what != "" {
 		os.Exit(forbiddenMain(what))
+	}
+	if os.Getenv(unpinnedEnv) != "" {
+		os.Exit(unpinnedMain())
 	}
 	if p := os.Getenv(readlinkEnv); p != "" {
 		_, err := os.Readlink(p)
@@ -442,6 +455,77 @@ func TestDeputyFilterRefusesAFileReadAndLives(t *testing.T) {
 	default:
 		t.Fatalf("a read of a file under the filter: %v (8: an errno other than EPERM; 9: the open failed)", err)
 	}
+}
+
+// cpuCountTripwire is afterPin for a deputy started under tripwireEnv: once the runtime is pinned it stacks a filter on
+// every thread that kills sched_getaffinity, a call the deputy's own filter allows and the Go runtime makes when it
+// refreshes GOMAXPROCS (defaultGOMAXPROCS, which reads the cgroup's cpu.max as well where the process's cgroup has one,
+// with an open and a pread64 the deputy's filter does not allow). The refresh needs no cgroup file to be caught: its CPU
+// count is read on every host.
+func cpuCountTripwire() {
+	prog, err := bpf.Assemble([]bpf.Instruction{
+		bpf.LoadAbsolute{Off: offNr, Size: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_SCHED_GETAFFINITY, SkipFalse: 1},
+		bpf.RetConstant{Val: retKill},
+		bpf.RetConstant{Val: retAllow},
+	})
+	if err == nil {
+		err = seccompTSync(prog)
+	}
+	if err != nil {
+		panic("tripwire: " + err.Error())
+	}
+}
+
+// unpinnedMain stacks the tripwire on a process whose GOMAXPROCS was never set by a call, as Main's pin would, and
+// keeps a goroutine running (no timer: the runtime's poller is not started, and its start would be a call the filter
+// kills) for longer than the runtime's refresh interval. It exits 0 only if the refresh never came.
+func unpinnedMain() int {
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return 3
+	}
+	cpuCountTripwire()
+	for t0 := time.Now(); time.Since(t0) < 1500*time.Millisecond; {
+	}
+	return 0
+}
+
+// TestDeputyRuntimeDoesNotRefreshItsCPUCountAfterTheFilter: the Go runtime's monitor thread re-reads the CPU count and
+// the cgroup's CPU limit at most once a second whenever it wakes, and a refresh that fell after the deputy's filter was
+// installed killed it (public issue 104: a hosted runner's cgroup has a cpu.max, whose pread64 the filter does not
+// list, and the filter test's child died with SIGSYS once in many runs). Main pins GOMAXPROCS before it confines
+// itself, which stops the refresh. The control first: with no pin, a busy process under a filter that kills the
+// refresh's sched_getaffinity does die, so the deputy's survival is not a tripwire that cannot fire. The deputy's
+// environment here has no GOMAXPROCS (the launcher gives it one, which does the same), and its monitor thread sleeps
+// while the deputy idles and takes its refresh on waking: the second second's requests wake it.
+func TestDeputyRuntimeDoesNotRefreshItsCPUCountAfterTheFilter(t *testing.T) {
+	t.Run("control: no pin, the refresh meets the tripwire", func(t *testing.T) {
+		cmd := exec.Command(selfExe, "-test.run=^$")
+		cmd.Env = append(os.Environ(), unpinnedEnv+"=1", "GOMAXPROCS=")
+		err := cmd.Run()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || !ee.Sys().(syscall.WaitStatus).Signaled() || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGSYS {
+			t.Fatalf("an unpinned process kept busy for 1.5 s under the tripwire: %v, want death by SIGSYS (the runtime no longer refreshes its CPU count: this guard is obsolete)", err)
+		}
+	})
+	t.Run("the deputy lives", func(t *testing.T) {
+		c, _ := startDeputy(t, tripwireEnv+"=1", "GOMAXPROCS=")
+		file := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(file, []byte("held"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		q := PinQuery{TID: os.Getpid(), TGID: os.Getpid(), DirFD: unix.AT_FDCWD, Path: file}
+		time.Sleep(1200 * time.Millisecond) // past the runtime's refresh interval
+		for i := 0; i < 20; i++ {
+			p, err := c.Pin(q, nil)
+			if err != nil {
+				t.Fatalf("request %d after the deputy idled past a second: %v (the deputy died: its monitor thread refreshed the CPU count under the filter)", i, err)
+			}
+			_ = unix.Close(p.FD)
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 }
 
 // BenchmarkDeputyPinOpen is one pin and one open of an existing file through a real deputy: the deputy's share of a

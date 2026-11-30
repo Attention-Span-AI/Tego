@@ -135,6 +135,9 @@ func TestClassify(t *testing.T) {
 		{record.GapEnforce, record.GapLiveBlockLost, Missed},
 		{record.GapEnforce, record.GapLiveBlockUnreadable, Missed},
 		{record.GapEnforce, record.GapLiveBlockPartial, Missed},
+		// An unblock for a while the kernel keeps refusing in part is said on its own line: no action went unrecorded.
+		{record.GapEnforce, record.GapLiveUnblockHeld, Live},
+		{record.GapEnforce, record.GapLiveUnblockHeldEnded, Live},
 		// An overlay of routes the forwarder could not read is a gap, like the live blocks' (GAPS C220).
 		{record.GapEnforce, record.GapModelRouteUnreadable, RoutesKept},
 		{record.GapRecord, record.GapModelRouteUnreadable, Missed},

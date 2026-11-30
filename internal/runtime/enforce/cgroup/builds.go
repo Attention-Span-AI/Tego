@@ -40,6 +40,10 @@ type BuildInfo struct {
 	// bpf.ring_budget.
 	Rings     int    `json:"rings"`
 	RingBytes uint64 `json:"ring_bytes"`
+	// LoadMode is how the launcher that last loaded the build's programs loaded them: "serial", or "parallel<N>" for N
+	// loader threads (bpf.load, parload.go). Empty when none was recorded: every launcher adopted the build, or an
+	// older tego loaded it.
+	LoadMode string `json:"load_mode,omitempty"`
 	// Path is the build's pin directory, where root sees and removes all of it.
 	Path string `json:"path"`
 	// Planes are the decision plane's modes pinned for the build, each in its own directory beside Path
@@ -200,6 +204,9 @@ func ListBuilds(opts SweepOptions, swept []BuildState) ([]BuildInfo, error) {
 		}
 		if !b.InUse && b.Kept == "" {
 			b.Kept, b.KeptCause = runSetKept(live, filepath.Join(pins.Maps, ebpfbindings.MapRunSet), opts.CgroupMount)
+		}
+		if threads, ok := readLoadMode(d, e.Name()); ok {
+			b.LoadMode = loadModeWord(threads)
 		}
 		b.TimerPID = timerPID(d, e.Name(), opts.timerProcess)
 		b.Timer = b.TimerPID > 0

@@ -53,6 +53,7 @@ type layerData struct {
 	bpfLinger        field[time.Duration]
 	ringBudget       field[ByteSize]
 	bpfPlane         field[string]
+	bpfLoad          field[string]
 	tomoyoFactsDir   field[string]
 	lsmListFile      field[string]
 	resolver         field[ResolverMode]
@@ -392,7 +393,8 @@ func (p *parser) record(d *layerData, v *yaml.Node) {
 }
 
 // bpf parses bpf.linger, a duration of 0 or more, bpf.ring_budget, a size of 0 or more (0: no run gets a
-// ring, so every tier-2 run is refused), and bpf.plane, one of auto, lsm and fmod_ret.
+// ring, so every tier-2 run is refused), bpf.plane, one of auto, lsm and fmod_ret, and bpf.load, one of parallel and
+// serial.
 func (p *parser) bpf(d *layerData, v *yaml.Node) {
 	for _, kv := range p.mapping(v) {
 		switch kv.name {
@@ -407,6 +409,15 @@ func (p *parser) bpf(d *layerData, v *yaml.Node) {
 			default:
 				if d.bpfPlane.set {
 					p.errorf(kv.value, "bpf.plane: %q is not auto, lsm or fmod_ret", d.bpfPlane.value)
+				}
+			}
+		case "load":
+			d.bpfLoad = p.str(kv.value, "bpf.load")
+			switch d.bpfLoad.value {
+			case LoadParallel, LoadSerial:
+			default:
+				if d.bpfLoad.set {
+					p.errorf(kv.value, "bpf.load: %q is not parallel or serial", d.bpfLoad.value)
 				}
 			}
 		default:

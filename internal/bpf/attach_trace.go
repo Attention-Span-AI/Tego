@@ -84,6 +84,9 @@ func AttachTrace(name string, prog *ebpf.Program) (link.Link, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is neither a TrackPrograms nor a TracePrograms program", ErrAttachRefused, name)
 	}
+	if AttachNeedsFtrace(name) && FtraceOff() {
+		return nil, fmt.Errorf("attach %s: %w", name, ErrFtraceOff)
+	}
 	if prog == nil {
 		return nil, fmt.Errorf("%w: %s was not loaded", ErrAttachRefused, name)
 	}

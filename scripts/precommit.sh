@@ -186,9 +186,9 @@ script_tests() {
 	local t st=0
 	# The python helpers some self-tests run leave no __pycache__ in the tree.
 	export PYTHONDONTWRITEBYTECODE=1
-	for t in scripts/install_test.sh scripts/install_mac_test.sh scripts/install_windows_test.sh scripts/coverage_test.sh scripts/bench-gate_test.sh scripts/timing-budgets_test.sh scripts/gate-cost_test.sh scripts/check-spdx_test.sh scripts/check-paths_test.sh scripts/check-licenses_test.sh scripts/scrub-capture_test.sh scripts/fuzz-corpus_test.sh scripts/deadcode-report_test.sh scripts/skipgate_test.sh \
+	for t in scripts/install_test.sh scripts/install_mac_test.sh scripts/install_windows_test.sh scripts/coverage_test.sh scripts/bench-gate_test.sh scripts/timing-budgets_test.sh scripts/gate-cost_test.sh scripts/check-spdx_test.sh scripts/check-paths_test.sh scripts/check-licenses_test.sh scripts/scrub-capture_test.sh scripts/fuzz-corpus_test.sh scripts/tag-twins_test.sh scripts/deadcode-report_test.sh scripts/skipgate_test.sh \
 		scripts/demo-credentials_test.sh scripts/demo-reset_test.sh scripts/cleanup-guards_test.sh \
-		scripts/check-skiplists_test.sh scripts/release_test.sh scripts/check-control-pin_test.sh scripts/bpf-toolchain_test.sh scripts/tree-files_test.sh \
+		scripts/check-skiplists_test.sh scripts/regen_test.sh scripts/release_test.sh scripts/check-control-pin_test.sh scripts/bpf-toolchain_test.sh scripts/tree-files_test.sh \
 		scripts/precommit_test.sh scripts/check-bpf-objects_test.sh scripts/fd-churn_test.sh scripts/check-fd_test.sh scripts/check-edgelint_test.sh test/vm/kvm-step_test.sh test/vm/held-label_test.sh test/vm/python-pkgs_test.sh test/vm/fetch-kernel_test.sh \
 		test/e2e/lib_test.sh test/e2e/pydeps_test.sh test/e2e/kt4_test.sh test/e2e/kt5_test.sh test/e2e/kt2_pairs_test.sh test/e2e/m0_demo_test.sh test/e2e/overhead/kt3_test.sh test/e2e/overhead/bench_test.sh test/e2e/overhead/run_test.sh \
 		test/vm/matrix_test.sh test/vm/capture-stack_test.sh test/vm/root-suites_test.sh test/vm/host-facts_test.sh test/vm/doctor-refusal_test.sh test/vm/doctor-facts_test.sh test/vm/perf_test.sh \
@@ -280,7 +280,7 @@ add_full() {
 	pc_add tests unit "unit tests (test/unit-skips.txt)" step gated_unit ./...
 	# In the unit job, after the unit pass: beside it, the unit pass's timing tests (rulesview's InForce) ran slow.
 	# precommit_test.sh holds this list to the directories with tegotesthooks test files.
-	pc_add tests unit "unit tests (-tags tegotesthooks)" step hooks_test ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
+	pc_add tests unit "unit tests (-tags tegotesthooks)" step hooks_test ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
 	pc_add integration integration "integration tests (test/integration-skips.txt)" step gated_integration ./...
 	# The public cut tree (tools/oss/cut_test.py, unrestricted): its own job, so it overlaps the integration tests when
 	# there is a slot for it. Only where the export tooling is (the public tree has none).

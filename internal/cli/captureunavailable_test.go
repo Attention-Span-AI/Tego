@@ -84,7 +84,7 @@ func runRefusedBy(t *testing.T, err error) (int, string, int) {
 	}
 	recorderFor = func(*agent.RuleTable, *slog.Logger) func(string) (source.Source, error) { return nil }
 	dropped := 0
-	startFailed = func(*doctor.Report) { dropped++ }
+	startFailed = func(*doctor.Report, error) { dropped++ }
 	startRun = func(context.Context, *agent.RuleTable, []string, tegoruntime.Deps) (tegoruntime.Result, error) {
 		return tegoruntime.Result{}, err
 	}

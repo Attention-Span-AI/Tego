@@ -656,7 +656,7 @@ func mintTime(id string) (time.Time, bool) {
 	return time.Unix(0, ns), true
 }
 
-// runStart is the time of run_start, the first line of the run directory name's events file, as the dashboard reads a
+// runStart is the time of run_start, the first line of the run directory name's record (the first segment's first line when it is split), as the dashboard reads a
 // run's start (readStart).
 func (j *journal) runStart(name string) (time.Time, bool) {
 	d, err := j.root.Openat2(name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
@@ -665,7 +665,7 @@ func (j *journal) runStart(name string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	defer func() { _ = d.Close() }() // read-only
-	f, err := ledger.OpenRegularAt(d, ledger.EventsFile, name+"/"+ledger.EventsFile)
+	f, err := ledger.OpenStreamAt(d, name)
 	if err != nil {
 		return time.Time{}, false
 	}

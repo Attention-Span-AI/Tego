@@ -7,14 +7,13 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"path/filepath"
 	"syscall"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// Hint is where a reader saw line seq of a run start in its events file: the byte offset of the line, and the file's
+// Hint is where a reader saw line seq of a run start in its record (events file): the byte offset of the line, and the file's
 // device, inode and size when it read it. The dashboard's read model keeps it for every line it holds, so the event
 // page can hand it on and FindAtIn need not decode every line before the one asked for.
 type Hint struct {
@@ -48,18 +47,22 @@ func FindAtIn(dir string, seq uint64, h Hint, g Guard) (*Found, error) {
 	return f, nil
 }
 
-// foundAt reads run_start and the line at h.Off of dir's events file, as FindIn would have found them, and reports
+// foundAt reads run_start and the line at h.Off of dir's record, as FindIn would have found them, and reports
 // false whenever anything does not hold, for the caller to scan instead. A run_start that names no contract file
 // leaves Contract "" on a Found that is otherwise whole: FindIn's answer for that line is ErrNoContract.
 func foundAt(dir string, seq uint64, h Hint) (*Found, bool) {
 	if h.Off < 0 || h.Off >= h.Size {
 		return nil, false
 	}
-	ef, err := ledger.OpenRegular(filepath.Join(dir, ledger.EventsFile))
+	ef, err := ledger.OpenStream(dir)
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = ef.Close() }() // opened read-only
+	if ef.Layout() != ledger.LayoutOneFile {
+		// A hint names one file's identity and size: a split record has no such file, and the scan reads it whole.
+		return nil, false
+	}
 	fi, err := ef.Stat()
 	if err != nil {
 		return nil, false

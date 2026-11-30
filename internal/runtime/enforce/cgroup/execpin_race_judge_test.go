@@ -14,7 +14,7 @@ type racerReport struct{ attempts, eacces, ran, other, busy int }
 
 // recordLossGaps are the gaps of records the run lost on their way to the ledger: past one, a race cell's ledger
 // cannot hold one line an attempt, so the cell checks it for consistency with the loss it states.
-var recordLossGaps = []string{"ringbuf-full", "channel-full", "exec-fragment-overflow"}
+var recordLossGaps = []string{"ringbuf-full", "channel-full", "exec-fragment-overflow", "malformed-record"}
 
 // decisionLostGaps are the gaps an exec line's decision_lost may name (record.DecisionLostWhys): the two of recordLossGaps
 // a recorder knows when it writes the line.
@@ -30,6 +30,26 @@ func gapCounts(events []map[string]any) map[string]int {
 		}
 	}
 	return gaps
+}
+
+// gapWindows are the lost_windows of the run's gap lines by why: each window's start (0 when it has none) and end (0 when it
+// has none), as the ledger holds them (record.GapPayload.LostWindows).
+func gapWindows(events []map[string]any) map[string][][2]float64 {
+	out := map[string][][2]float64{}
+	for _, e := range events {
+		ws, _ := e["lost_windows"].([]any)
+		if e["kind"] != "gap" || len(ws) == 0 {
+			continue
+		}
+		for _, w := range ws {
+			m, _ := w.(map[string]any)
+			from, _ := m["from_mono_ns"].(float64)
+			to, _ := m["to_mono_ns"].(float64)
+			why := fmt.Sprint(e["why"])
+			out[why] = append(out[why], [2]float64{from, to})
+		}
+	}
+	return out
 }
 
 // pinRaceWant is what a K6 race cell expects of its attempts.
@@ -86,7 +106,7 @@ func judgePinRace(rep racerReport, events []map[string]any, w pinRaceWant) pinRa
 	if w.killedReason == "" && rep.other != 0 {
 		fail("%+v: an attempt ended otherwise where the cell expects no kill", rep)
 	}
-	gaps := gapCounts(events)
+	gaps, windows := gapCounts(events), gapWindows(events)
 	for _, e := range events {
 		if e["kind"] != "exec" || strings.HasSuffix(fmt.Sprint(e["path"]), "/bin/execracer") {
 			continue
@@ -108,7 +128,7 @@ func judgePinRace(rep racerReport, events []map[string]any, w pinRaceWant) pinRa
 			}
 		case e["verdict"] != "refused" && e["argv_facts"] == "kernel_pinned":
 			v.ran++
-		case w.swap && w.refusedReason != "" && isLostRefusalLine(e, gaps):
+		case w.swap && w.refusedReason != "" && isLostRefusalLine(e, gaps, windows):
 			v.undecided++
 		default:
 			if v.odd++; v.odd <= 3 {
@@ -222,11 +242,13 @@ func judgePinRace(rep racerReport, events []map[string]any, w pinRaceWant) pinRa
 // unmatched, the attempt's argv, syscall_ret -13, nothing a decision gives (no mechanism, plane_reason, reason, signal
 // or the plane's argv_facts), and, from record revision 41, decision_lost: the gaps of the run that lost records its
 // decision may be among (public issue 65). The list must be what the record allows (sorted, no repeat, only gaps a
-// recorder names there) and each gap in it must be one the ledger holds with a count: a line that names a loss the run
-// does not state is no account of one, and the old shape, with no field, is no longer written and no longer accepted.
+// recorder names there) and each gap in it must be one the ledger holds with a count and with a window that began no later
+// than the line's own time (the result's, mono_ns): a line that names a loss the run does not state, or states over a time
+// that began after the attempt failed, is no account of one, and the old shape, with no field, is no longer written and no
+// longer accepted.
 // The recorder writes no refusal it did not read (observe.handleExecResult), so this is the line it can write; it is
 // not a refusal and says none.
-func isLostRefusalLine(e map[string]any, gaps map[string]int) bool {
+func isLostRefusalLine(e map[string]any, gaps map[string]int, windows map[string][][2]float64) bool {
 	if e["kind"] != "exec" || e["verdict"] != "observed" || e["rule"] != "unmatched" || e["syscall_ret"] != float64(-13) ||
 		e["argv_from"] != "attempt" {
 		return false
@@ -241,19 +263,49 @@ func isLostRefusalLine(e map[string]any, gaps map[string]int) bool {
 	if f, ok := e["argv_facts"]; ok && f != "copied_syscall" {
 		return false
 	}
-	named, ok := e["decision_lost"].([]any)
+	// decision_lost (a loss the ring or the fragment table made) and decision_unread (a sample the recorder could not decode)
+	// each hold sorted gaps of their own set, each held by the ledger with a count and a window; the line carries one or both.
+	lost, hasLost := e["decision_lost"]
+	unread, hasUnread := e["decision_unread"]
+	if !hasLost && !hasUnread {
+		return false
+	}
+	return namesHeldGaps(lost, hasLost, decisionLostGaps, e, gaps, windows) &&
+		namesHeldGaps(unread, hasUnread, decisionUnreadGaps, e, gaps, windows)
+}
+
+// decisionUnreadGaps are the gaps an exec line's decision_unread may name (record.DecisionUnreadWhys).
+var decisionUnreadGaps = []string{"malformed-record"}
+
+// namesHeldGaps says whether a line's list (raw, present says the key is on the line) is a valid one: not empty, sorted with
+// no repeat, only gaps of set, each held by the ledger with a count and a window that began no later than the line.
+func namesHeldGaps(raw any, present bool, set []string, e map[string]any, gaps map[string]int, windows map[string][][2]float64) bool {
+	if !present {
+		return true
+	}
+	named, ok := raw.([]any)
 	if !ok || len(named) == 0 {
 		return false
 	}
 	prev := ""
 	for _, n := range named {
 		why, ok := n.(string)
-		if !ok || why <= prev || !slices.Contains(decisionLostGaps, why) || gaps[why] == 0 {
+		if !ok || why <= prev || !slices.Contains(set, why) || gaps[why] == 0 || !windowBeganBy(windows[why], e["mono_ns"]) {
 			return false
 		}
 		prev = why
 	}
 	return true
+}
+
+// windowBeganBy says whether one of ws began no later than at (a window with no start began at the run's start): the loss
+// the line names could have been before the attempt's result. No window at all is no account: the recorder writes them.
+func windowBeganBy(ws [][2]float64, at any) bool {
+	t, ok := at.(float64)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(ws, func(w [2]float64) bool { return w[0] <= t })
 }
 
 func isRecordLoss(why string) bool {
@@ -276,7 +328,11 @@ func raceLedger(refused, ran int, gaps map[string]int) []map[string]any {
 		ev = append(ev, map[string]any{"kind": "exec", "path": "/p/out/l", "verdict": "allow", "argv_facts": "kernel_pinned"})
 	}
 	for why, n := range gaps {
-		ev = append(ev, map[string]any{"kind": "gap", "why": why, "count": float64(n)})
+		g := map[string]any{"kind": "gap", "why": why, "count": float64(n)}
+		if why == "ringbuf-full" || why == "exec-fragment-overflow" || why == "malformed-record" {
+			g["lost_windows"] = []any{map[string]any{"from_mono_ns": float64(1000), "to_mono_ns": float64(9000), "count": float64(n)}}
+		}
+		ev = append(ev, g)
 	}
 	return append(ev, map[string]any{"kind": "run_end", "supervisor": map[string]any{
 		"exec_rules": map[string]any{"pin_refused": float64(refused)}}})
@@ -288,7 +344,7 @@ func withLostRefusals(ev []map[string]any, n int, f func(map[string]any)) []map[
 	end := ev[len(ev)-1]
 	ev = ev[:len(ev)-1]
 	for range n {
-		l := map[string]any{"kind": "exec", "path": "/p/out/l", "verdict": "observed", "rule": "unmatched",
+		l := map[string]any{"kind": "exec", "path": "/p/out/l", "verdict": "observed", "rule": "unmatched", "mono_ns": float64(5000),
 			"argv_from": "attempt", "syscall_ret": float64(-13), "decision_lost": []any{"ringbuf-full"}}
 		if f != nil {
 			f(l)
@@ -354,10 +410,58 @@ func TestJudgePinRace(t *testing.T) {
 			1, func(l map[string]any) { l["decision_lost"] = []any{"ringbuf-full", "exec-fragment-overflow"} }), "neither a pinned run"},
 		{"decision_lost empty", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"ringbuf-full": 5}),
 			1, func(l map[string]any) { l["decision_lost"] = []any{} }), "neither a pinned run"},
+		// The gap's windows say when: the line is no account of a loss that began after its own result, or of one with no window.
+		{"the gap holds no window", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"ringbuf-full": 5}), 1,
+			func(l map[string]any) { l["mono_ns"] = float64(500) }), "neither a pinned run"},
+		{"the gap's windows begin after the line", rep, func() []map[string]any {
+			ev := raceLedger(437, 562, map[string]int{"ringbuf-full": 5})
+			for _, e := range ev {
+				if e["kind"] == "gap" {
+					e["lost_windows"] = []any{map[string]any{"from_mono_ns": float64(6000), "to_mono_ns": float64(7000), "count": float64(5)}}
+				}
+			}
+			return withLostRefusals(ev, 1, nil)
+		}(), "neither a pinned run"},
+		{"the gap has no windows key", rep, func() []map[string]any {
+			ev := raceLedger(437, 562, map[string]int{"ringbuf-full": 5})
+			for _, e := range ev {
+				delete(e, "lost_windows")
+			}
+			return withLostRefusals(ev, 1, nil)
+		}(), "neither a pinned run"},
+		{"a window with no start", rep, func() []map[string]any {
+			ev := raceLedger(437, 562, map[string]int{"ringbuf-full": 5})
+			for _, e := range ev {
+				if e["kind"] == "gap" {
+					e["lost_windows"] = []any{map[string]any{"to_mono_ns": float64(7000), "count": float64(5)}}
+				}
+			}
+			return withLostRefusals(ev, 1, nil)
+		}(), ""},
 		{"decision_lost naming both gaps the run holds", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"ringbuf-full": 5,
 			"exec-fragment-overflow": 1}), 1, func(l map[string]any) {
 			l["decision_lost"] = []any{"exec-fragment-overflow", "ringbuf-full"}
 		}), ""},
+		// A sample the recorder could not decode may have been the plane's refusal: the line carries decision_unread alone.
+		{"decision_unread alone, naming the malformed-record gap the run holds", rep, withLostRefusals(raceLedger(437, 562,
+			map[string]int{"malformed-record": 1}), 1, func(l map[string]any) {
+			delete(l, "decision_lost")
+			l["decision_unread"] = []any{"malformed-record"}
+		}), ""},
+		{"decision_unread naming a gap the run does not hold", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"ringbuf-full": 5}),
+			1, func(l map[string]any) {
+				delete(l, "decision_lost")
+				l["decision_unread"] = []any{"malformed-record"}
+			}), "neither a pinned run"},
+		{"decision_unread naming a gap of decision_lost's set", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"ringbuf-full": 5}),
+			1, func(l map[string]any) {
+				delete(l, "decision_lost")
+				l["decision_unread"] = []any{"ringbuf-full"}
+			}), "neither a pinned run"},
+		{"decision_unread empty", rep, withLostRefusals(raceLedger(437, 562, map[string]int{"malformed-record": 1}), 1, func(l map[string]any) {
+			delete(l, "decision_lost")
+			l["decision_unread"] = []any{}
+		}), "neither a pinned run"},
 		{"swapped run beside a stated loss", rep, swapped, "neither a pinned run"},
 		{"swapped run counted as a pinned one", rep, func() []map[string]any {
 			ev := raceLedger(438, 562, nil)

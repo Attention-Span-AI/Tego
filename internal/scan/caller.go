@@ -324,6 +324,22 @@ func withMetadataFile(ctx context.Context, pin *sys.FD, uid uint32, appendOnly b
 	return ctx.Err()
 }
 
+// trustedRecordFile is the trust a record file must meet before its data is opened (withMetadataFile's checks on the
+// pinned file): a regular file with one link, owned by the user or by root, with no group or other write.
+func trustedRecordFile(st unix.Stat_t, uid uint32) error {
+	switch {
+	case st.Mode&unix.S_IFMT == unix.S_IFLNK:
+		return unix.ELOOP
+	case st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1:
+		return errType
+	case st.Uid != uid && st.Uid != 0, st.Mode&0022 != 0:
+		return errOwner
+	case st.Size < 0:
+		return errSize
+	}
+	return nil
+}
+
 func sameGrowingRecord(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid && a.Nlink == b.Nlink && b.Size >= a.Size
 }
@@ -471,10 +487,39 @@ func WithRecordLock(ctx context.Context, dir sys.Lender, uid uint32, visit func(
 	})
 }
 
-// WithRecordBytes pins a trusted run directory and its regular events file. The
-// callback may use the directory for bounded ledger state probes before and after
-// calling readStart, which reads at most 64 KiB. Descriptors stay owned here.
-func WithRecordBytes(ctx context.Context, root, id string, uid uint32, visit func(sys.Lender, *os.File, func() ([]byte, error)) error) error {
+// RecordNames names the record files of a run directory: First is the file that holds the record's first line (line 0),
+// Last the one the record grows in, and All every file a reader of the record opens. A record that is one file names
+// that file three times; a record split into segments names segment 000000, the highest segment, and every segment.
+// The scan package knows no file names of the ledger: the caller that owns the layout (ledger.RecordFilesAt) says them.
+type RecordNames struct {
+	First, Last string
+	All         []string
+}
+
+// CheckedFile is a file of a record split into segments as the trust checks saw it: its name under the run directory and
+// the device and inode they were made on. A reader of the record opens exactly these and no other (it finds no segment
+// that was made since): what the probe reads is what was checked.
+type CheckedFile struct {
+	Name     string
+	Dev, Ino uint64
+}
+
+// ErrRecordChanged is the error of a record that is not the one the trust checks saw: a file swapped, or a file that is
+// not on the checked list. RecordReadReason says "changed" for it, and WithRecordBytes returns it before any other.
+var ErrRecordChanged = errChanged
+
+// WithRecordBytes pins a trusted run directory and the regular file of its record that holds line 0 (events.jsonl, or
+// segment 000000 of a split record), and the file the record grows in. The callback may use the directory for bounded
+// ledger state probes before and after calling readStart, which reads at most 64 KiB from the first file. Descriptors
+// stay owned here. names lists the record's files under the pinned directory; each is held to the trust checks of the
+// first before any data is opened, and the first and the last are pinned and compared again when the callback is done.
+//
+// For a record that is one file, visit is given the descriptor of the pinned, trust-checked inode (the Reader reads that
+// descriptor, as ADR 0145 requires) and no list. For a split record it is also given the checked list: the name and the
+// identity of every segment, in index order, and the reader opens exactly those. When visit is done, whatever it
+// returned, every pinned and listed file is compared with what the name holds now (a swap is ErrRecordChanged, and it
+// is returned before visit's own error), and only the newest segment may have grown: the others compare exactly.
+func WithRecordBytes(ctx context.Context, root, id string, uid uint32, names func(sys.Lender) (RecordNames, error), visit func(sys.Lender, *os.File, []CheckedFile, func() ([]byte, error)) error) error {
 	if !identity.RunID(id).Valid() || !plainPath(root) {
 		return errSyntax
 	}
@@ -493,13 +538,42 @@ func WithRecordBytes(ctx context.Context, root, id string, uid uint32, visit fun
 	if before.Uid != uid && before.Uid != 0 || before.Mode&0022 != 0 {
 		return errOwner
 	}
-	pin, err := dir.Openat("events.jsonl", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	rec, err := names(dir)
+	if err != nil {
+		return err
+	}
+	pin, err := dir.Openat(rec.First, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = pin.Close() }()
+	// A record split into segments is read through its newest segment too (the state of the run is that file's tail):
+	// it is pinned now, and every file the reader will open meets the trust checks before any data is opened.
+	last := pin
+	var listed []unix.Stat_t // the trust-checked state of every file of a split record, compared again at the end
+	if rec.Last != rec.First {
+		if last, err = dir.Openat(rec.Last, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err != nil {
+			return err
+		}
+		defer func() { _ = last.Close() }()
+		listed = make([]unix.Stat_t, len(rec.All))
+		for i, name := range rec.All {
+			if err := dir.Fstatat(name, &listed[i], unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+			if err := trustedRecordFile(listed[i], uid); err != nil {
+				return err
+			}
+		}
+	}
+	var checked []CheckedFile
+	for i, name := range rec.All[:len(listed)] {
+		checked = append(checked, CheckedFile{Name: name, Dev: uint64(listed[i].Dev), Ino: listed[i].Ino}) //nolint:unconvert // Dev's type differs between platforms
+	}
+	var visitErr error
 	err = withMetadataFile(ctx, pin, uid, true, func(f *os.File, _ int64) error {
-		return visit(dir, f, func() ([]byte, error) {
+		// The compares below run whatever the visit says, and a change is told before the visit's own reason.
+		visitErr = visit(dir, f, checked, func() ([]byte, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -513,21 +587,38 @@ func WithRecordBytes(ctx context.Context, root, id string, uid uint32, visit fun
 			}
 			return b, err
 		})
+		return nil
 	})
 	if err != nil {
 		return err
 	}
 	// Directory timestamps may not advance when a name is swapped within one
 	// filesystem clock tick. Bind the current name to the pinned record too.
-	var pinned, named unix.Stat_t
-	if err := pin.Fstat(&pinned); err != nil {
-		return err
+	type pinnedFile struct {
+		fd   *sys.FD
+		name string
 	}
-	if err := dir.Fstatat("events.jsonl", &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return errChanged
+	pinned := []pinnedFile{{pin, rec.First}}
+	if last != pin {
+		pinned = append(pinned, pinnedFile{last, rec.Last})
 	}
-	if !sameGrowingRecord(pinned, named) {
-		return errChanged
+	for _, p := range pinned {
+		var was, named unix.Stat_t
+		if err := p.fd.Fstat(&was); err != nil {
+			return err
+		}
+		if err := dir.Fstatat(p.name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return errChanged
+		}
+		if !sameRecordFile(was, named, p.name == rec.Last) {
+			return errChanged
+		}
+	}
+	for i, name := range rec.All[:len(listed)] {
+		var named unix.Stat_t
+		if err := dir.Fstatat(name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameRecordFile(listed[i], named, name == rec.Last) {
+			return errChanged
+		}
 	}
 	var after unix.Stat_t
 	if err := dir.Fstat(&after); err != nil {
@@ -536,7 +627,19 @@ func WithRecordBytes(ctx context.Context, root, id string, uid uint32, visit fun
 	if !sameInode(before, after) {
 		return errChanged
 	}
+	if visitErr != nil {
+		return visitErr
+	}
 	return ctx.Err()
+}
+
+// sameRecordFile is whether the file the name holds now is the one that was checked: the newest file of a record may have
+// grown since (sameGrowingRecord); every other file is sealed and compares exactly (sameInode).
+func sameRecordFile(was, now unix.Stat_t, newest bool) bool {
+	if newest {
+		return sameGrowingRecord(was, now)
+	}
+	return sameInode(was, now)
 }
 
 // RecordReadReason maps a transient record-probe error to the closed reason codes

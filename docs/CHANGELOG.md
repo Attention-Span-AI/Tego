@@ -360,13 +360,34 @@ The dashboard:
 
 ### Changed
 
+- Record revision 42 (public issue 65): `exec.decision_lost` names only the losses that could have held the attempt's own
+  decision (revision 41, written by v0.2.0-rc.1 and rc.2, named the run's), and revision 42 adds `exec.decision_unread` and
+  `gap.lost_windows`. This build writes 42 and reads 41 with the old meaning. A v0.2.0-rc.1 or rc.2 build refuses a
+  revision 42 record with "unsupported revision 42" (use v0.2.0 to read it); v0.1.3 reads and verifies it and ignores the
+  new fields. A v0.2.0-rc.1 or rc.2 build shows a start that carries only `decision_unread` as a plain failure, and its
+  receipt may say "Nothing was refused."
+
+- The first run no longer reads as if it lost something. At tier landlock the record holds one line saying that reads of
+  protected or watched files are not listed one by one (`what=record why=unprivileged-tier`); the record and its checks are
+  unchanged, and it is still a gap in the receipt's coverage. `tego run`'s closing lines, `tego session show`, `tego receipt`,
+  `tego status`, `tego drift`, the dashboard's Receipt tab and Logs, and the CI receipt's coverage bullet now say it in one
+  sentence of their own, "reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse
+  may be missing from the refusal count (--record full lists them)", where they said "1 gap in the record (counts are a
+  minimum)" and "partial". A real loss keeps its words and is named first. The receipt's coverage gap gains a `class` key
+  (`declared-tier-limit`); its code, level and `coverage.complete` are as they were.
+  Only the exact line Tego writes gets the calm sentence; the same `why` with a count or a binary, or at a root tier, is read as a
+  loss. Receipts kept by earlier builds verify as before: `tego receipt --verify` checks their chain, head and bytes, and their
+  figures are compared only by the build that made them. Validate a receipt with the schema of the release that made it: the
+  `CoverageGap` object of the v0.2.0-rc.1 schema allows no `class` key, and a validator pinned to it rejects a receipt that
+  carries one.
 - A budget (`limits:`) that has been crossed now closes the door to new model requests before the run is ended. The run is
   ended with `cgroup.kill`, which lands a moment after the limit is recorded, and an agent that calls the model without
-  pausing was still answered in that moment (200 calls in 0.4 s past a `repeats` limit of 3, in one run). From the limit line
-  on, the forwarder answers each new model request itself with `403` and `X-Should-Retry: false`, records it as refused
-  under the rule `limits.<which>`, and sends nothing to the model; a request held for an approval, a route or a credential
-  when the limit is recorded is refused when it is released. Requests already in flight, and exchanges the record had not
-  yet counted, can still be answered: 0 to 4 responses stood after the limit line in the tests on a quiet host, and 30 in one run on a loaded host, because the record trails an agent that does not pause. A tunnel (`net.proxy`
+  pausing was still answered in that moment (200 calls in 0.4 s past a `repeats` limit of 3, in one run). From the moment the
+  limit is crossed, the forwarder answers each new model request itself with `403` and `X-Should-Retry: false`, records it
+  as refused under the rule `limits.<which>`, and sends nothing to the model; a request held for an approval, a route or a
+  credential when the limit is crossed is refused when it is released. The door closes before the limit line is recorded.
+  No request is admitted once the limit line is recorded. In the record, a request admitted just before can be written after the limit line (its `mono_ns`, the time it arrived, is earlier), and a refusal can be written just before the limit line. If the limit line itself cannot be written, the door stays closed and the run is still ended: the record then holds the refusals, `run_end` with reason `limit`, exit 124, and no limit line. Requests already in flight, and
+  the answers the agent gets in the time the record trails it. A budget is counted from the record, so an agent that calls without pausing keeps being answered until the record has counted the answer that crosses the limit, and nothing is admitted once the limit line is recorded. Measured with a test model that answers instantly: 0 to 4 responses after the limit line on a quiet host, 30 in one run and 118 of 200 calls in another on loaded hosts (the whole loop took about half a second). With a real model, which takes seconds per answer, that is zero or one call. Nothing but the record pipeline's speed bounds that time: its queues are bounded in events, not in time, can still be answered. A tunnel (`net.proxy`
   CONNECT or WebSocket) that is already open is not cut and keeps carrying traffic until the run ends; such a tunnel is
   refused only under `tokens`, `cost_usd` and `repeats` budgets, so a run with only `wall` or `stall_after` can have one open.
   How a limit is counted, the `limit` line, `run_end reason=limit` and exit 124 are unchanged.
@@ -451,9 +472,35 @@ The dashboard:
 - The dashboard's Logs, Agents and Rules pages, the contract builder and the rule editor use plain words for what a
   change does, say which rule families a change moves and in which direction, and no longer offer Allow or Ask for a
   refused socket that a built-in refusal always refuses.
+- The chain check's specification (`spec/record/v1/CHAIN.md` section 1a) describes a run directory whose record is split into segment files, `events.000000.jsonl`, `events.000001.jsonl` and so on, with no `events.jsonl`: a layout a later release writes. This release's chain check library, and the reader, verifier, state probe and follower beneath it, read such a record as one, and 23 new shared vectors hold the naming rules. `tego events` (the table, `--json`, `--cells`, `--last`, `--verify` and `--follow`), `drift`, `measure`, `status`, `learn`, `receipt <run>` and `receipt <run> --verify`, `session list` and `session show` read such a record exactly as the one file: one test runs each over the same record held as one file and as three segments and compares its output and exit status. `pause` and `resume`, `tego scan`'s check of a run's record, the guide's page check, the rule editor's lookup of a run's line and the restore of your own folder modes read it too, each with a test of its own; a name in a message that was `events.jsonl` reads `events.*.jsonl` for a split run. A split record with a segment missing, a segment that is not a regular file, a segment that does not end in a newline before the next, or both layouts side by side is damaged, and every one of these commands says so and points at `tego events <run> --verify` instead of printing the lines that are there. `tego pause` and `tego status` read the record the way every other command does, and refuse a symlinked `events.jsonl` or one that is a FIFO. `tego scan` reads exactly the file that passed its trust checks, as before, and for a split record exactly the segments it checked, naming no segment made since. `tego receipt` with no run named and the receipt's kept-copy check (`session show --check`) read it too, and so do the CI step and the experimental Rust verifier: a receipt of a split run is binding version 4, which binds the segment files joined in order and says how many there were, and builds that do not read version 4 answer it with exit 125 (a form they do not read), never a match; a receipt of a run kept in one file is written exactly as before (a test compares it against receipts made before the change). `tego events <run> --raw` prints a record's stored bytes exactly (a split record's files joined in order, nothing parsed, dropped or added) and refuses a record whose files' names break it. The CI step exports a split run's record with it as the one ordinary `run/events.jsonl` of the bundle, holds the export to the facts the run's own receipt binds (it fails collection when they differ), and makes the bundle's receipt from that file, so the manifest and the bundle's verifier are unchanged (the bundle of a run kept in one file is byte for byte what it was). The Rust verifier passes all the shared chain vectors, none skipped, and the differential test sends it to both sides. The dashboard reads such a record too: it lists the run, reads it by byte offset as one file, takes a segment a live run starts later as an append (the lines it has read stay, and only the new bytes are read), refuses to show or serve a line from a record that changed since the page was built, and offers its download as the joined record, one ordinary file that verifies. No release writes this layout, so no run you have is affected, and a run that is one file reads and verifies exactly as before (a test compares it against reports made before the change). This release's writer refuses a run directory that holds segment files rather than write into it, and `tego gc` says so of a run it cannot end.
+- Loading Tego's programs on several threads is available as a setting, `bpf.load: parallel` in `/etc/tego/config.yaml`,
+  and is not yet the default (`serial`, one program after another, as before). A run that finds none of its build's
+  programs in the kernel (the first root-tier run of a boot, or one after `bpf.linger` has run out) spends most of its
+  start in the kernel checking each program, about 6 seconds of a cold start in a two-CPU test guest. With `parallel`
+  the build's maps are created first, on one thread, and the programs are then loaded on up to four threads, each over
+  those same maps; runs of one build that start together take turns, the first loading and the others waiting, then
+  adopting what it loaded. What is loaded, pinned and attached is meant to be the same, the links are attached in the
+  same order, and a program that fails to load leaves nothing pinned and gives the first failing program's error every
+  time. `tego doctor` says how each build in the kernel was loaded. Measured figures follow; until then this entry
+  claims no saving, and the default stays serial until they show the gain, the equality and the memory use.
 
 ### Fixed
 
+- The Windows installer's administrator step (public issue 62). The helper that enables or updates WSL is passed whole to the elevated PowerShell in `-EncodedCommand` (about 1,850 characters, kept under 2,000), and its result is the exit code (0 done, 10 done and a restart is needed, 20 the WSL step failed, 21 the helper failed). A release name, from `TEGO_VERSION` or read from the network, must be `v`, three numbers and an optional pre-release part of letters, digits, dots and hyphens (no `+build`) before it goes into a URL, a file name or the line printed for after a restart. The Windows sign-in is sent only to the proxy from the Windows settings, never to one named in `HTTPS_PROXY` or `HTTP_PROXY`; a 407 from that one says how to give your own credentials.
+- The Windows installer's three faults from its first Windows walk (public issue 62). In Constrained Language Mode it prints its one line and returns exit status 3 with no PowerShell error after it: the stop now comes before anything the mode refuses, and the error handler makes no method call. Every path that prints a command instead of asking (WSL missing, set up or repair, convert from WSL 1, stop running Tego, removal) now returns status 2, not 0. A Tego Linux on WSL 1 is noticed: its version is read from the `wsl --list --verbose` row (the last number, any language) and, if that cannot be read, from the registry's `Flags` (bit 8 is WSL 2: 15 and 7 were seen on a Windows 11 guest, while its `Version` value stayed 2); when they differ the command wins. The administrator note is one line. Tested by Linux stand-ins and a syntax-tree check of the early path; the mode itself and the real registry were not entered on Linux.
+- The Windows installer meets more of the machines people have, and says what it cannot do (public issue 62). It reads `wsl.exe`'s output as bytes and decodes it (UTF-16 or UTF-8), so a non-English Windows no longer shows garbled text, and it decides from exit codes, the registry and digits, never from the words of a message; it quotes a profile path with spaces or non-ASCII letters. It stops first, with one line and nothing changed, on S mode, Constrained Language Mode, a Windows build below 19044 (it names the build) and too little disk on the install drive or the drive for temporary files. The native architecture comes from the registry, so an x64 PowerShell on an ARM64 PC gets the ARM64 files. Tested by the Linux stand-ins (a fake `wsl.exe` that writes UTF-16 and UTF-8, and mocks for the registry reads); the registry and S-mode reads were not yet run on a Windows PC.
+- The Windows installer's downloads retry and cross company networks (public issue 62). A dropped connection, a busy server or a timeout is tried up to three times with waits of 2 and 6 seconds, one line each; a missing file, a refusal and a distrusted certificate are not retried. Windows PowerShell 5.1 gets TLS 1.2 for the run (its setting is put back), reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` as well as the Windows proxy setting, and sends the signed-in user's credentials to the proxy. A failure now says the next step: a network that replaces secure connections, a proxy that wants a sign-in, GitHub's limit on the latest-version lookup (choose `TEGO_VERSION`), or a security program that removed the file. A downloaded file is still checked against the release checksums before use.
+- The Windows installer repairs what it can after asking (public issue 62). If Windows cannot start its virtual machine because the Virtual Machine Platform feature is off (the hexadecimal errors 0x80370102, 0x80370114 or 0x8007019e), or WSL is out of date (0x800701bc), it asks, runs the same administrator step as for a missing WSL, then imports again or prints the restart line. Where the Store or Windows Update is blocked, that step retries with `--web-download`. A cancelled administrator prompt (error 1223) says nothing was changed and what to ask an administrator to run. A `tego` distribution found on WSL 1 is converted to WSL 2 after a yes. An answer that is not y, yes, n or no is asked again. Nothing that changes the machine runs without a yes; with no console the one command is printed and the installer stops. Tested by the Linux stand-ins; not yet run on a Windows PC with each fault.
+- The Windows installer brings the Linux installer's exit status and message through (public issue 62): "Linux installation did not finish (exit status N)" with the message above it, and the import and provision failures carry their status. Removal asks `wsl --list --quiet` whether `tego` is registered instead of reading an error name from the unregister output. The install guide has an "If something goes wrong" table.
+- With `kernel.ftrace_enabled=0`, Tego's kernel check no longer tries to attach programs that need ftrace: `tego doctor` and a root-tier run say that the fentry and fexit hooks and the decision plane's two modes are unavailable and why (an administrator set it; Tego does not change it), and name the fix, instead of attaching them.
+- Five lines of a container run read wrong. A second container's `tego doctor` said your earlier run was "minted on host X, not
+  this one"; in a container it now says another container or machine that used the ledger made it, and why the ids differ.
+  The guide's hello example prints the `[overlay-backing-unknown]` warning, which the guide now shows and explains. The
+  dashboard's log said a scan of your processes would count it among the programs it cannot read because the state folder is
+  read-only, which the example makes so on purpose; in a container the line now says nothing needs fixing and what the scan does. `tego rules
+  create` printed two overlay-filesystem notes before its result and now prints none unless you named a `--write` folder.
+  `tego start`'s recap marked a dashboard that could not start (a Debian with no user session package) with the red cross that
+  reads as a failed run; the mark is now the "something to do" one, with the same cure line.
 - At a root tier the agent was given no MCP client file (public issue 98). A run started with `sudo "$(command -v tego)" run` (tier cgroup
   or bpflsm, or tier landlock under sudo) with an MCP server under `mcp:` gave the agent `TEGO_MCP_RELAY` and no
   `TEGO_MCP_CONFIG` and wrote one line to Tego's own log, so the agent could not reach its MCP servers through the relay at all:
@@ -507,6 +554,9 @@ The dashboard:
 - When Tego withholds a `sudo` line because a folder of its installation path is group-writable and its group's members cannot be established, one message now names every such folder with one `chmod g-w` for all of them (it named one folder at a time). The check is as strict as before. `tego doctor` prints the long reason once and the other lines refer to it (public issue 87).
 - The installer makes the folders it creates on the way to its prefix mode 755 at most (a stricter `umask` is kept), so on Ubuntu `~/.local` and `~/.local/bin` are no longer group-writable and the `sudo` line is shown at once. A folder that already exists is left as it is (public issue 87).
 - The installer no longer tells you over SSH to open `systemd-run --user --scope bash` first: `tego run`, `watch` and `test` enter a user scope themselves. It says something only for a login with no user service manager, and, on Debian and Ubuntu with apt, for a manager with no message bus, where the dashboard cannot start (`sudo apt install dbus-user-session`) (public issue 88).
+- The Linux installer works the first time on the minimal systems people have, and says in one line what it cannot fix (public issue 62). It downloads with the first of `curl`, GNU `wget` and `python3`, and checks the download with `sha256sum`, `shasum`, `openssl` or `python3`; every one of them checks the server's certificate, fails on an HTTP error and follows redirects only inside https (`curl` runs with `-q`, `wget` with `--no-config` and with its redirects followed by the installer itself, `python3` isolated, so no configuration file or environment setting can turn the check off), a hashing tool is used only after it gives the right digest of nothing, and busybox's `wget`, which does not check a certificate, is not used. A system with none of the three downloaders (the Alpine, Debian slim and Ubuntu base images) gets the one package command to type, and at a terminal the installer runs it for you only after you type `y` (`TEGO_YES=1` never answers that question, and with no terminal nobody is asked). A download that fails the way a retry cures (no connection, a timeout, a body cut short, HTTP 5xx or 429) is tried three times with growing waits, each retry in one line; a checksum that does not match is fetched again twice before it is refused; a web page where a file belongs (a login page, a proxy's refusal) is named as one; a TLS failure names the clock and the CA certificates; a proxy from the environment is named without its password. "Latest" is read from the redirect of the releases page, so GitHub's API rate limit no longer matters (the Mac setup still asks the API); the redirect must name this repository's own tag address, and `TEGO_VERSION`, the redirect and the API's tag must all look like `v0.2.0` or `v0.2.0-rc.1`. When the latest release is older than the `tego` already installed, the installer asks (a typed yes) or stops with the line that names `TEGO_VERSION`.
+- The Linux installer says what is in the way of its folder, and repairs what it can. With no `HOME` it takes the home the account database names; a file where `~/.local` belongs, a folder owned by root (an earlier `sudo` install), a mount that will not run programs, a read-only root and a full disk each end with one line and the command to type, never a guess; a relative or `~` `TEGO_PREFIX` is made absolute; the temporary files of an install that was killed are removed; `TMPDIR` that cannot be used falls back to `/tmp`, `/var/tmp` or your home, and `mkdir` stands in for a missing `mktemp`. A home install needs no `sudo` and does not accept it: started with `sudo` for another account and no `TEGO_PREFIX`, the installer changes nothing, says so in two lines with the command to run without `sudo`, and exits 2. A root login installs into root's own home and says so in one line; with `TEGO_PREFIX`, root installs only into a folder that it and every folder above it own and nobody else can write (such as `/usr/local/bin`), and then edits no start-up file and runs no doctor. The installer's working files are made in a private folder inside the install folder and renamed into place with `mv -T` where `mv` has it, and the advice to change a folder's owner is given only for a folder inside your own home. WSL 1 and 32-bit systems are named, with exit 3 and 4. Exit statuses keep their meanings.
+- The Linux installer asks before it adds `~/.local/bin` to your `PATH`: one marked line in the file your login shell reads, once, with a private backup (mode 600) beside an existing file, the screen says what it did, and `tego uninstall` removes exactly that line. The installer edits no start-up file as root, never writes through a link that leaves your home, and keeps a link inside it (a dotfile manager's) and the file's owner and mode. `TEGO_YES=1` answers yes without a terminal; with no terminal and no `TEGO_YES`, or a folder chosen with `TEGO_PREFIX`, nothing is written and the line is printed as before. A start-up file that already adds `~/.local/bin` (Ubuntu's does) is left alone. After the install it runs `tego doctor` once when the installed `tego` lists it: a clean doctor adds nothing, a failing one shows its first finding and makes `tego doctor` the next command (it applies no fix: each needs root or a new login), and another `tego` earlier on your `PATH` is named. A clean install on a normal machine prints no more lines than before (12 lines, then 10 on an Ubuntu 24.04 guest whose `~/.profile` already adds the folder). `scripts/install_test.sh` runs the installer against a real local HTTPS server through `curl`, GNU `wget` and `python3`, and against stand-ins for each system above.
 - Overview: a waiting request whose sentence does not fit on one line beside its answers now takes the banner's
   full row, with the answers on the row below; a short request stays beside its answers as before. A long sentence
   no longer wraps to a third line at 1280 px with a wider monospace font, or to four or five lines at 768 px.
@@ -527,14 +577,26 @@ The dashboard:
   for the same calls, and nothing is truncated. Proved in guests on Amazon Linux 2023 with kernels 6.1 and 6.12, on both
   boots of each.
 - A program start that failed with permission denied, whose record of what decided it was lost when the kernel's ring
-  buffer overflowed, now says so. Its line carries `decision_lost`, the gaps of the run that lost records its decision may
-  be among (the run's, not the attempt's: after one loss, every later start that fails with permission denied for any
-  cause, such as a `noexec` mount or a missing execute bit, carries it too), `tego events` and the dashboard show it as a failure with a lost decision, and the receipt counts it in a
-  figure of its own (`execs_decision_lost`) instead of saying nothing was refused. It is still not recorded as a
-  refusal: the record cannot say whether Tego or another security module refused it. The CI action's summary says it too (for example, "`3`
-  commands failed with permission denied; the record of what decided them was lost, so they are not counted as
-  refusals"). A run that lost no record is unchanged, and v0.1.3 reads and verifies the line. Proved in a guest on
-  Fedora's 7.0 kernel with real record loss (one round lost 1,011 records).
+  buffer overflowed, now says so (public issue 65). Its line carries `decision_lost`, the gaps of the run that lost
+  records its decision may be among, and only the losses that could have held it: a start is marked when a stated loss
+  fell in the time of that attempt, from the moment the launcher let it continue to the moment it failed, so a start
+  that failed with permission denied long after a loss, for a `noexec` mount or a missing execute bit, has no mark. The
+  gap lines of those losses say when (`lost_windows`, never narrower than the recorder could tell: a loss it cannot place
+  counts for every start it could precede). A start whose attempt could not be matched with its metadata is marked by any
+  earlier loss, since its own start is unknown. A start that failed after the recorder read a sample it could not decode,
+  or an image open the kernel gave no return for, carries `decision_unread`. `tego events` and the dashboard show it as a
+  failure with a lost decision, and the receipt counts it in a figure of its own (`execs_decision_lost`) instead of saying
+  nothing was refused. It is still not recorded as a refusal: the record cannot say whether Tego or another security
+  module refused it. The CI action's summary says it too (for example, "`3` commands failed with permission denied; the
+  record of what decided them was lost, so they are not counted as refusals"). A run that lost no record is unchanged.
+  This is record revision 42 (see Changed). The field was shown on real record loss in a guest on Fedora's 7.0 kernel (one
+  round lost 1,011 records) before it was narrowed; the narrowing is proved by unit tests with synthetic records and a
+  scripted clock and by the drain's own flush readings, and was shown on a real overrun in a guest on Fedora's 7.0 kernel with
+  the record ring set to 128 KiB (35 runs of the test in three guest boots lost 1,592 to 85,088 records each): the start
+  before the storm and the start long after it carried no mark and no start far from every stated loss window carried one;
+  the starts that did carry it lay in or within 3 ms after a window. Every start inside a window carried the mark in the one
+  run whose windows were all kept (23 of 23); in the others the loss filled the 32 windows and the nearest were joined, a
+  joined window may rightly hold an unmarked start, so for them only the one-sided checks held.
 - A stall limit in v0.1.2 and v0.1.3 could stop a run that was still making progress if the supervisor was delayed
   between reading activity and checking the time. The watcher now reads the time first. Runs with no activity still
   reach their stall limit.
@@ -569,8 +631,9 @@ The dashboard:
   answer no longer costs the machine the stronger plane until the next boot. A mode that answers differently every time
   is probed twice on every run. A load or attach error, a failed known answer and a mode that passed are not probed again.
   The unit tests hold this with a stand-in prober, and in a guest on a real kernel a test build forced one probe row to
-  fail once and every time and checked each outcome. A probe of one mode took 3.5 to 4 seconds in earlier 6.17 test
-  guests, so a mode that fails the same way twice adds about that once per boot.
+  fail once and every time and checked each outcome. A probe of one mode took 3.5 to 5 seconds in 6.17 test guests,
+  most of it waiting for the kernel to remove the mode's links, so a mode that fails the same way twice adds about that
+  once per boot.
 - A second `tego approve` or `deny` of one request, answered as the run ends, is told the truth. It was told
   `connection reset by peer [io]` (exit 125) or, for a run whose contract has an ask rule, `takes no approvals: its
   contract has no ask rule`, which was false. It now says what the record proves: another answer is recorded, or yours
@@ -722,6 +785,49 @@ The dashboard:
   `tego deny <ask_id>` skipped a run that was ending without a word, so "no running run holds it" read as "none could":
   standard error now names each such run. `tego ask <run>` of a run whose ask socket is gone says the run has ended or is
   ending and points at `tego events <run>`. Exit codes and standard output are unchanged.
+- Ctrl-\ now stops a run the way Ctrl-C does, and the record says so (issue 107). Before, one Ctrl-\ ended a run whose
+  agent left on it with "exited with code 0" and `run_end` reason `exit` and no signal, and a second Ctrl-\ did not
+  force the stop (0 of 50 tries in a guest, where a second Ctrl-C forced every time). Now one Ctrl-\ starts the stop
+  and the end line reads "ended by signal 3" (`run_end` reason `signal`, signal 3), an agent that ignores the key is
+  ended by Tego when its `stop_grace` runs out, and a second press of either key within two seconds, in any order,
+  ends the run at once, with the same line and exit status as a double Ctrl-C. No record field is new. Ctrl-\ is
+  still passed to the agent as before, so an agent that dumps core on it still does. A Ctrl-\ that lands after the run
+  has subscribed to its signals and before the agent starts now refuses the start as a Ctrl-C does ("interrupted before
+  the agent started; nothing was run"); earlier, and in `tego start` and the dashboard, it keeps the terminal's default
+  (a dump of Go's goroutines, exit status 2). When the first Ctrl-C or Ctrl-\ of a stop arrives while the agent runs
+  and standard error is a terminal, `tego run` also prints one line, such as "tego run: stopping: the agent has 10s to
+  finish; press Ctrl-C or Ctrl-\ again to end it at once"; it is not printed into a pipe or a log, and not for SIGTERM
+  or SIGHUP. This is unit-tested; a run under a real terminal has not yet shown it.
+- Ctrl-C and Ctrl-\ read the same in the setup guide and the command list: while a run is up, each asks it to stop, and
+  a second press of either within two seconds ends it at once.
+- A root-tier run's launcher uses less memory (issue 67). A run that adopts no longer parses the kernel's BTF to learn
+  whether its skip counters exist: it reads the answer from the probe cache that `tego doctor` keeps. We measured 32 root-tier
+  runs at once in 3 GB test guests that held 0.9 GB of shared memory. On Debian 13's kernel (6.12) the build of the earlier
+  release candidate ran out of memory (the kernel killed 3 of the 32) and this build fit, with about 180 MB of available
+  memory left; each launcher's share fell from about 47 MB to about 38 MB. On RHEL 9's kernel (5.14) the same happened:
+  the earlier build ran out of memory (30 of the 32 finished) and this build fit, with about 115 to 160 MB left; the share
+  fell from about 48 MB to about 38 MB. On kernel 6.17 both builds fit, and the saving (40 to 60 MB of about 1.45 GB) is
+  within the spread between runs, so we claim none. At 2,560 MB neither build fits on any of the three kernels. See Known
+  limits for the sizes.
+- `tego start` as root in a container now says what works there (issue 109). In a plain container root is the default user
+  and there is no `sudo`, yet the refusal was the one written for WSL and `sudo` ("run tego as your own user, without sudo")
+  and named no page. In a container it now says that Tego does not judge root there and that an ordinary user inside the
+  container is what works, as the example image does (its entrypoint starts as root and becomes the `tego` user;
+  `docker run --user` or compose's `user:` starts as one), and names `docs/user/container.md`. `tego setup` and `tego run`
+  as root say the same there. WSL and a host print the words they printed before.
+- `tego doctor` no longer sends you to a hand edit that does not last when `cpu` is available but not enabled (issue 110).
+  On AlmaLinux and other RHEL 9 hosts, the `Delegate=cpu memory pids` drop-in alone makes `cpu` available to the user
+  manager and leaves it off (`controllers: memory pids; not enabled: cpu`): the user manager turns a controller on for its
+  children only when a unit of its own uses it, so a run with `limits.cpu` or `limits.cpu_weight` is still refused at start.
+  Step 0 of the service guide now also writes `CPUWeight=100` for the user `app.slice`, which is what makes it turn `cpu`
+  on, and doctor's fix names those two settings first; a hand-written `+cpu` in `cgroup.subtree_control` is named only as
+  what lasts until the next reboot. The warning itself was true and is unchanged.
+- The line for a hidden `lsm_list_modules(2)` no longer tells a current kernel that it is old (issue 111). In a container
+  whose runtime hides the call, `tego doctor` said "this kernel is older than Linux 6.8, which added it, or a seccomp filter
+  outside Tego hides it" on Linux 6.8 and 6.12, where only the filter can be the cause. The words now follow the running
+  kernel: from 6.8 on they say that the kernel has the call and something outside Tego hides it, such as a container
+  runtime's seccomp filter, and the fix is to permit the call or expose `/sys/kernel/security/lsm`; before 6.8 they say
+  the kernel is older and that only the file can answer. If the release cannot be read, both causes are named, as before.
 
 ### Removed
 
@@ -734,17 +840,34 @@ The dashboard:
 
 What this release does not do, or has not proved, in plain words.
 
-- A cold start of a run at the root tiers (cgroup and bpflsm) can take 9 to 15 seconds in earlier test guests, and 16
-  to 18 seconds in a four-CPU guest on a busy host (medians of 12 cold launches, measured for this release). Tego
-  prints a `[startup-wait]` note after about one second. In that guest, where `bpf` is in the security-module list
-  this release saved about 4 to 5 seconds of it, and elsewhere it changed nothing. Tier landlock runs no BPF probe.
+- The first root-tier run (cgroup and bpflsm) when nothing of Tego is loaded in the kernel takes ten seconds or more
+  before the command starts. Medians of 12 cold launches were 9 to 15 seconds in earlier test guests, 16 to 18 seconds
+  in a four-CPU guest on a busy host (measured for this release), and 18 to 25 seconds in a two-CPU guest on a busy
+  host (single launches 14 to 34 seconds), where about 13 seconds was kernel CPU for checking and loading Tego's
+  programs. A measurement on a quiet host is still owed. The part of the kernel check that is about the kernel's hooks is
+  kept until the next boot for every root process of the same binary that holds every capability, whatever its cgroup; a
+  different terminal scope or a service checks only its own place, and the time that takes is not measured on a real
+  kernel yet (the change is unit-tested). A run started while another root-tier run is
+  alive, or within `bpf.linger` (5 minutes by default) of the last one ending, skips the program loads and started in
+  about 0.1 seconds in test guests; after that it loads them again, about 6 seconds of the cold start in the 6.17
+  guest. Tego prints a `[startup-wait]` note after about one second. In the four-CPU guest, where `bpf` is in the
+  security-module list, this release saved about 4 to 5 seconds of it, and elsewhere it changed nothing. Tier
+  landlock, the tier an ordinary user runs at, runs no BPF probe, loads no kernel programs and started at once (0.03 to
+  0.06 seconds).
 - `tego rules` on the command line has a floor near 150 ms for a run of 55,000 lines, because it scans the whole record
   each time. The dashboard's Rules page does not pay it: it reuses the dashboard's own copy of the run.
-- A root-tier run's launcher uses memory you should plan for. It peaks near 70 MB (57 to 73 MB resident in our
-  measurements), holds about 14 MB of its own memory at rest, and shares about 28 MB of memory with the kernel for
-  each run. In a test guest, 32 root-tier runs at once used about 1.05 GB of process memory and 0.9 GB of shared memory; they
-  passed in a guest of 2,560 MB with under 100 MB to spare, so plan about 3 GB for 32 concurrent runs. This release does
-  not lower these figures.
+- A root-tier run's launcher uses memory you should plan for, and we have measured it only in test guests: kernel 6.17,
+  Debian 13's kernel 6.12, and RHEL 9's kernel 5.14. One launcher on its own holds about 86 MB on 6.17, about 110 MB on
+  Debian 13's kernel and about 100 to 120 MB on RHEL 9's kernel (tier cgroup, 3 GB guest). When 32 run at once, each one's
+  share of memory is about 34 MB on 6.17 and about 38 MB on Debian 13's and RHEL 9's kernels, so scale from those shares.
+  In 3 GB guests that already held 0.9 GB of shared memory, 32 root-tier runs at once took about 1.40 GB of the guest's
+  available memory on 6.17, about 1.65 GB on Debian 13's kernel and about 1.64 GB (tier cgroup) to 1.68 GB (tier bpflsm)
+  on RHEL 9's kernel, and all 32 finished. In 2,560 MB guests with the same 0.9 GB, 32 runs did not fit on any of the
+  three: the kernel killed launchers or agents (3 to 9 of the 32 on 6.17, 12 to 27 on Debian 13's and RHEL 9's kernels).
+  So 3 GB is the smallest size we know holds 32 concurrent runs on all three, and 2,560 MB is known not to. On RHEL 9's
+  kernel and Debian 13's kernel, this release is the difference between running out of memory and fitting at 3 GB; on
+  6.17 there is no measurable change. Sizes between 2,560 MB and 3 GB, and guests that hold less shared memory, are not
+  measured.
 - A file that `tego rules edit` saves is in the change history, and `tego rules undo` can undo it, unless the writer
   that keeps the history refuses the file (one that is not yours alone, one every user can write, one under Tego's own
   folders) or the machine has no ledger root yet. Such a file is saved, and the output says it cannot be undone.
@@ -759,21 +882,40 @@ What this release does not do, or has not proved, in plain words.
   not as `refused`, because the line that names the refusal was lost. The line now says so: it names the gaps of the run
   that lost records its decision may be among (`decision_lost`), and the receipt counts it in a figure of its own,
   neither as a refusal nor as a program that ran. The record cannot say whether Tego or another security module refused
-  that start. The line names the run's stated losses and does not narrow them to the time of that attempt, so after
-  one loss every later start that fails with permission denied carries it, whatever the cause. Two other shapes
-  carry no such field: a start whose attempt could not be matched with its metadata, and a sample of the decision that the
-  recorder could not decode.
+  that start. The line is marked only when a stated loss fell in the time of that attempt; the time of a loss is only as
+  narrow as the readings of the kernel's lost counter (one every flush interval, 5 seconds by default, and one at each such
+  failed start), so a start that failed within one flush interval plus the recorder's lag after a loss, and began before the
+  reading that saw it, can carry the mark though the loss came first, and a loss the recorder could not place counts for
+  every start it could precede. The mark on each line is the record's answer; the windows on the gap line are a summary
+  that may be wider. A run recorded by v0.2.0-rc.1 or rc.2 (record revision 41) marks every later start after one loss,
+  and its receipt says so.
 - On kernels older than 6.2 (Landlock ABI below 3), a `truncate` of a file under a live block is refused with `EPERM`, not
   the `EACCES` the decision plane gives. The file is not truncated either way, and the record has a `refused` line for
   it under the rule `landlock-no-truncate`, not under the live block's rule. The same refusal covers a truncate the
   rules allow, because the first-tier filter cannot read the path safely. At tier landlock, a `ftruncate` of a
   descriptor that was opened for writing before a live block began is neither refused nor recorded.
-- At tiers cgroup and bpflsm, a live block that was unblocked for a while (`tego unblock --for` or `--until`) has two
-  limits. With a read block in force and a write block lifted for a while on the same file, the kernel keeps refusing
-  writes through the window, because the kernel's row for a file has one start instant. In a time namespace where the
-  launcher cannot map the boot clock, an unblock for a while has no effect at these tiers, while the record and the
-  dashboard say the block is lifted. In both cases nothing is let through that the block refuses. A plain unblock is not
-  affected, and neither is tier landlock.
+- At tiers cgroup and bpflsm, an unblock for a while (`tego unblock --for` or `--until`) of a path, read or write block
+  has two limits left. The kernel's row for a file holds one start instant for reading, writing and moving it, so where
+  another block shares the file the kernel refuses what the unblock lifts from the earliest instant of the row: from now
+  when the other block is in force (with a read block in force and a write block lifted for a while on the same file,
+  writes stay refused through the window), and from the other block's instant when it comes back first (a read block lifted
+  until 12:05 and a write block lifted until 12:10 let writes pass until 12:05 and refuse them from then). A class can also
+  be refused whole for the run when a block's objects cannot be keyed (a link loop in its path, a full block map, all the
+  block ids given out), which holds every lifted block's class. The launcher says each hold in one `live-unblock-held` line
+  (the block's value, what the kernel keeps refusing, on how many of its objects or on every file of the run, from when
+  when that is later than now, until when, and why), written after the unblock's `live-block-removed` line and shown under
+  the block in `tego block --list`, and one `live-unblock-held-ended` line when a hold stops before its limit does; a
+  launcher that starts again reads the record to know what was said. A refusal in the window names the block that is in
+  force, not the one that was lifted. The kernel also keeps time on a clock that a time namespace's boottime offset shifts
+  from the launcher's. A launcher that can read that offset for certain gives the kernel the instant on the kernel's clock.
+  One that cannot (the offsets file unreadable or malformed, or `/proc/self` not resolving) makes no `live-plane-clock`
+  mark in the run's folder, and `tego unblock` and the dashboard refuse a timed unblock of a file block there in words
+  (`[plane-clock]`, exit 1, nothing written: unblock it without a time limit); a timed unblock an older writer placed
+  anyway stays refused in the kernel, and its `live-unblock-held` line says the launcher cannot read its time namespace's
+  boot offset. Nothing is let through that a block refuses. Runs started by an earlier build (v0.1.3 and the release
+  candidates) keep the earlier behaviour until they are started again: no refusal, no hold lines. An older tego counts the
+  hold lines among the gaps of a run's record, where this release counts them as live changes. A plain unblock, a block
+  with a time limit of its own and tier landlock are not affected.
 - Some paths of the plane's live blocks have no run on a real kernel: a run that gives out all 16,383 block ids (the
   class refused whole that ends in is the one the full block map shows on a real kernel; the count itself is a unit
   test), two names whose keys collide over the whole 63-bit hash (the kernel's answer to a key another row holds is
@@ -823,11 +965,13 @@ What this release does not do, or has not proved, in plain words.
   count. A restart into a full window ends at its first model response, so a service with `Restart=on-failure` stops
   after its start limit until `systemctl --user reset-failed`.
 - Two interrupts sent separately to the `tego run` command and to its launcher, rather than from the terminal, count as
-  one; send the second to the same process, or press Ctrl-C again.
-- A budget (`limits:`) stops a run by ending it, and from the moment the limit is recorded Tego's forwarder admits no new
-  model request (403, recorded as refused, nothing sent to the model). Requests already in flight when the limit is
-  recorded still finish and are recorded, and so can a few exchanges the record had not yet counted (0 to 4 responses after
-  the limit line in the tests on a quiet host, 30 in one run on a loaded host). A tunnel (`net.proxy` CONNECT or WebSocket) that is already open keeps carrying traffic until
+  one; send the second to the same process, or press Ctrl-C again. The same holds for SIGQUIT (Ctrl-\): two sent
+  separately count as one, and a copy of either key that reaches the `tego run` command after it has stopped listening,
+  just after a forced stop, ends it by the default action: status 130 for Ctrl-C, and for Ctrl-\ a dump of Go's
+  goroutines and status 2.
+- A budget (`limits:`) stops a run by ending it, and from the moment the limit is crossed Tego's forwarder admits no new
+  model request (403, recorded as refused, nothing sent to the model): none is admitted once the limit line is recorded,
+  though a request admitted just before can be written after it, with an earlier `mono_ns`, and a refusal just before it. Requests already in flight when the limit is crossed still finish and are recorded, and so can the answers the agent gets in the time the record trails it. A budget is counted from the record, so an agent that calls without pausing keeps being answered until the record has counted the answer that crosses the limit, and nothing is admitted once the limit line is recorded. Measured with a test model that answers instantly: 0 to 4 responses after the limit line on a quiet host, 30 in one run and 118 of 200 calls in another on loaded hosts (the whole loop took about half a second). With a real model, which takes seconds per answer, that is zero or one call. Nothing but the record pipeline's speed bounds that time: its queues are bounded in events, not in time. A tunnel (`net.proxy` CONNECT or WebSocket) that is already open keeps carrying traffic until
   the run ends. A model reached other than through the forwarder (a contract that pins `capture: uprobe`, or a host the
   contract lets the agent reach directly) is not refused: its budget ends the run, and calls made before the kill lands are
   still answered.
@@ -847,6 +991,7 @@ What this release does not do, or has not proved, in plain words.
   the agent's Python process makes one bind to `[::1]` port 0 in its first moments, before any tool runs, that a contract
   with a `net:` section refuses (recorded, unattributed), so a run whose tools were refused four times says "refused 6".
 - Tego's own test suite has a few load-sensitive tests that can fail on a very busy machine.
+- `tego adopt --boundary` can let one program start without the `exec.allow` check. A process that is in the middle of an exec at the moment Tego moves it into the run is not held to the contract's `exec.allow` for that one exec: the kernel checks a program before it loads it, and that check ran before the move. Tego does not stop a process while it moves it, and the run records it, naming the program: a `gap` line `adoption-exec-in-flight` carries the program the process runs after the move, and the process's `exec` line names that program too. The next exec of that process, and every file rule, hold from the move.
 
 ### Upgrading from v0.1.3
 
@@ -886,7 +1031,32 @@ What this release does not do, or has not proved, in plain words.
   commands, which still work.
 
 ### Record `v`
-1 (`spec/record/v1`, record minor 41)
+1 (`spec/record/v1`, record minor 42)
+
+### Contract schema
+0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
+
+### Kernel minimums
+Linux 5.14 with Landlock ABI 2 or newer, which is Linux 5.19 or a backport such as RHEL 9's 5.14; tested from 6.1 and on
+RHEL 9 and 10, as AlmaLinux 9.8 and 10.2, with what ran where in `docs/TIERS.md` (tier 1: ABI 1 is unsupported,
+and features are gated per ABI, see `spec/backend/CAPABILITIES.md`;
+tier 2 needs root and cgroup v2; tier 3 needs root and `bpf` in the LSM list). A unix socket under an `fs.write` path is
+admitted without a `unix:` entry only with the kernel's socket diagnostics for `AF_UNIX` (`CONFIG_UNIX_DIAG`, built in
+or the loadable `unix_diag` module); without them such a socket is refused `unix-origin-unread`, and `tego doctor` says so.
+Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
+or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
+
+## v0.2.0-rc.3 - 2026-11-30
+
+This is the third release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.2 it brings:
+installers for Linux and Windows that recover by themselves or say the one command to run; the kernel check's answer kept
+once per boot for the whole machine, so a second terminal or service no longer pays for it again; a record split into
+segment files read by every command, the dashboard, the receipt and the CI step (no build writes one yet); record
+revision 42; Ctrl-\ as a stop key; and the fixes for what testing of v0.2.0-rc.2 found. A v0.2.0-rc.1 or v0.2.0-rc.2
+build refuses a revision 42 record: update it. Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
+
+### Record `v`
+1 (`spec/record/v1`, record minor 42)
 
 ### Contract schema
 0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)

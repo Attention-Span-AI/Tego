@@ -12,7 +12,6 @@ import (
 	"io"
 	"iter"
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,7 +186,7 @@ func writeJSON(ctx context.Context, bw *bufio.Writer, dir string, entries iter.S
 // looked at it ran on until a second signal.
 const ctxEvery = 1024
 
-// atPath names the run's events.jsonl in err. §7 specifies every check command's corrupt-ledger message as
+// atPath names the run's record (events.jsonl, or events.*.jsonl for a split one) in err. §7 specifies every check command's corrupt-ledger message as
 // `<path>: corrupt ledger at line N`; the reader reports the position, only the caller knows the file. An
 // error that is not about the file's bytes is returned as it is: a Follower's ErrRunLost and ErrCursorMismatch
 // name the run directory themselves (§7 gives their text), and a context's end is no read of the file.
@@ -196,7 +195,7 @@ func atPath(dir string, err error) error {
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("%s: %w", filepath.Join(dir, ledger.EventsFile), err)
+	return fmt.Errorf("%s: %w", ledger.RecordDescription(dir), err)
 }
 
 // widthSample is how many matched rows TableOf measures the column widths over before it starts writing.
@@ -553,13 +552,17 @@ func Summary(e *record.Event) string {
 			s += " [dropped: file written by the agent]"
 		}
 		// An exec's own EACCES result whose decision record the run lost: failed, not refused by any record, not run.
-		if lost, ok := p["decision_lost"].([]any); ok && len(lost) > 0 && e.Verdict == record.VerdictObserved {
-			names := make([]string, 0, len(lost))
-			for _, w := range lost {
-				if n, ok := w.(string); ok {
-					names = append(names, n)
+		var names []string
+		for _, key := range []string{"decision_lost", "decision_unread"} {
+			if lost, ok := p[key].([]any); ok && e.Verdict == record.VerdictObserved {
+				for _, w := range lost {
+					if n, ok := w.(string); ok {
+						names = append(names, n)
+					}
 				}
 			}
+		}
+		if len(names) > 0 {
 			s += " [failed: permission denied; decision record may be lost: " + strings.Join(names, ", ") + "]"
 		}
 		// ADR 0048 (8): an exec a command rule decided names the entry, how it matched and how it was read.

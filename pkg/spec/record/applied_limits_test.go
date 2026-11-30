@@ -17,8 +17,8 @@ func int64p(n int64) *int64 { return &n }
 // kernel value in its kernel spelling, and a ledger written before the field still reads.
 func TestAppliedLimitsFollowTheRevisionRules(t *testing.T) {
 	full := &AppliedLimits{CPUMax: "50000 100000", CPUWeight: intp(20), PidsMax: intp(64)}
-	if !SupportsMinor(MinorAppliedLimits) || !SupportsMinor(MinorEveryLaunch) || SupportsMinor(MinorEveryLaunch+1) || Minor != MinorEveryLaunch {
-		t.Fatalf("minor 40 supported %t, 41 supported %t, 42 supported %t, Minor %d", SupportsMinor(MinorAppliedLimits), SupportsMinor(MinorEveryLaunch), SupportsMinor(MinorEveryLaunch+1), Minor)
+	if !SupportsMinor(MinorAppliedLimits) || !SupportsMinor(MinorEveryLaunch) || !SupportsMinor(MinorAttemptMarks) || SupportsMinor(MinorAttemptMarks+1) || Minor != MinorAttemptMarks {
+		t.Fatalf("minor 40 supported %t, 41 supported %t, 42 supported %t, 43 supported %t, Minor %d", SupportsMinor(MinorAppliedLimits), SupportsMinor(MinorEveryLaunch), SupportsMinor(MinorAttemptMarks), SupportsMinor(MinorAttemptMarks+1), Minor)
 	}
 	for _, tc := range []struct {
 		name  string

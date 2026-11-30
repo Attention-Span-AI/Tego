@@ -131,8 +131,8 @@ func WithLogger(l *slog.Logger) Option {
 	}
 }
 
-// WithOnBreach registers the facade's callback, invoked once, under no lock, after the limit event
-// is emitted and before the cgroup is killed. It is how the runtime learns that this run's terminal
+// WithOnBreach registers the facade's callback, invoked once, under no lock, first of trip's steps: before the admission
+// gate closes, the limit event is appended and the cgroup is killed. It is how the runtime learns that this run's terminal
 // reason is `limit`, which its own exit table turns into run_end reason=limit and exit 124: the
 // watcher never writes run_end itself (§4 trip).
 func WithOnBreach(fn func(Breach)) Option {
@@ -235,10 +235,11 @@ type Watcher struct {
 	unpricedModels int
 	// win is WithWindow's: tokens and cost_usd as a total over a span across runs. Nil counts per run.
 	win *windowState
-	// closed is the breach that closed the run's admission gate (Closed), stored once by trip after the limit line
-	// and the facade's reason are in place and before the kill is written. It is read without w.mu, by every model
-	// request a capture source is about to forward, so the check costs one atomic load and no lock. Nil until then,
-	// and for a ledger_bytes breach, which spends nothing and has no refusal reason to record.
+	// closed is the breach that closed the run's admission gate (Closed), stored once by trip after the facade's reason
+	// is in place and before the limit line is handed to the sink and the kill is written. It is read without w.mu, by every
+	// model request a capture source is about to forward, so the check costs one atomic load and no lock. The pointer is
+	// the whole state: what it points at is never changed, so a reader that sees the gate closed sees the rule and the
+	// reason with it. Nil until then, and for a ledger_bytes breach, which spends nothing and has no refusal reason to record.
 	closed atomic.Pointer[Breach]
 }
 
@@ -719,21 +720,36 @@ func (w *Watcher) retryKill() error {
 	return nil
 }
 
-// trip is the one path from a crossed ceiling to a stopped run (§4): it appends the limit event,
-// tells the facade the run's terminal reason is `limit`, then kills the cgroup. The event goes
-// first so a reader of the ledger always finds why the run died, even if the kill fails; the
-// callback goes before the kill so the facade's reason is set before the child's exit is observed.
-// run_end is never written here — that is the facade's, on the cgroup's populated=0 transition.
+// trip is the one path from a crossed ceiling to a stopped run (§4). Its steps, in this order:
+//
+//  1. The facade is told the run's terminal reason is `limit` (onBreach). It writes nothing to the record (it takes a lock
+//     no request handler holds and writes one line to Tego's own log), and it goes before the gate closes: a request refused from then on may end the agent before the kill lands, and the exit must
+//     not read as the agent's own.
+//  2. The admission gate closes (closed), with the breach that names the budget.
+//  3. The limit event is appended (emitLimit).
+//  4. The cgroup is killed.
+//
+// Invariant: no request can be admitted once the limit line is in the record (a request admitted just before can be written after it, with an earlier mono_ns). The gate closes before the line is handed
+// to the sink, so a gate read that begins after the line is recorded sees it closed; the limit line is never recorded
+// first and the door left open for the instant between the two. The price is that a refusal the gate wrote in that
+// instant may stand in the record just before the limit line. A request that read the gate open before step 2 is in
+// flight and finishes (ADR 0037, amendment 2026-11-25).
+//
+// If the line cannot be recorded (emitLimit logs and returns) the gate stays closed and the run is still killed: the
+// door fails closed. The record then holds the refusals, run_end reason=limit and exit 124, and no limit line.
+//
+// The kill is last, as before: the limit event goes first so a reader of the ledger finds why the run died even if the
+// kill fails. run_end is never written here: that is the facade's, on the cgroup's populated=0 transition.
 func (w *Watcher) trip(b Breach) error {
-	w.emitLimit(b)
 	if w.onBreach != nil {
 		w.onBreach(b)
 	}
-	// The gate closes after the callback: a request refused from here on may end the agent before the kill lands, and
-	// the facade must already know this run's terminal reason is the limit, or the exit would read as the agent's own.
+	// One atomic store of an immutable copy: a gate that reads closed reads the rule and the reason with it, never an
+	// empty one. A ledger_bytes breach has no reason code to refuse under and closes nothing.
 	if b.Reason() != "" {
 		w.closed.Store(&b)
 	}
+	w.emitLimit(b)
 	if w.mgr == nil {
 		return nil
 	}
@@ -800,9 +816,10 @@ func (w *Watcher) Tripped() (Breach, bool) {
 
 // Closed reports the breach that closed this run's admission gate, if one did: a model request a capture source is
 // about to forward is refused from then on (the forwarder's LimitGate). It is the whole of what that source reads,
-// one atomic load with no lock, set once by trip after the limit event is emitted and the facade told, before the
-// cgroup is killed, so it closes the window between the limit line and the kill and changes nothing about how a limit
-// is counted or how the run ends. A ledger_bytes breach never closes it (Breach.Reason has no code for it, and a
+// one atomic load with no lock, set once by trip after the facade is told and before the limit event is appended and the
+// cgroup is killed: no request is admitted once the limit line is in the record, and none in the time before the kill.
+// It changes nothing about how a limit is counted or how the run ends. A refusal may therefore be recorded just before the
+// limit line. A ledger_bytes breach never closes it (Breach.Reason has no code for it, and a
 // refusal line would only add to a ledger already at its ceiling). The agent cannot reach it: it is a field of the
 // launcher's own watcher, in a process the agent is not part of.
 func (w *Watcher) Closed() (Breach, bool) {

@@ -3,6 +3,7 @@
 package cgroup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -312,6 +313,8 @@ type bpfPlane struct {
 	loadInner func() error
 	links     []sharedLink
 	filler    *planeFiller
+	// loaded says this launcher loaded the plane's programs, where it did not adopt a pinned plane's.
+	loaded bool
 	// answerErr is why the probe's answer could not be pinned, for the run's log; nil when it was, or was there.
 	answerErr error
 }
@@ -319,7 +322,7 @@ type bpfPlane struct {
 // newBPFPlane loads build hash's plane in setup's mode over the tier-2 kernel k, or adopts it from its pins. It
 // returns what it made even with an error: everything it creates is pinned as it is created, and the build's
 // removal is what takes it (newBPFKernel's contract).
-func newBPFPlane(k *bpfKernel, hash string, setup PlaneSetup, state *hoststate.Dir) (*bpfPlane, error) {
+func newBPFPlane(ctx context.Context, k *bpfKernel, hash string, setup PlaneSetup, state *hoststate.Dir) (*bpfPlane, error) {
 	lay := newPlaneLayout(k.pins, hash, setup.Mode)
 	p := &bpfPlane{mode: setup.Mode, layout: lay, hash: hash, state: state}
 	if err := lay.create(); err != nil {
@@ -369,6 +372,10 @@ func newBPFPlane(k *bpfKernel, hash string, setup PlaneSetup, state *hoststate.D
 	objStart := time.Now()
 	verified := map[ebpf.ProgramID]*ebpf.Program{}
 	coll, adopted := adoptObjectInWithPrograms(lay.pinLayout, spec, progs, external, verified)
+	if !adopted && k.lockLoading(ctx) {
+		// A launcher ahead of this one may have loaded and pinned the plane while it waited (loadlock.go).
+		coll, adopted = adoptObjectInWithPrograms(lay.pinLayout, spec, progs, external, verified)
+	}
 	if !adopted {
 		if compact {
 			spec, err = ebpfbindings.Load(setup.Build)
@@ -382,25 +389,22 @@ func newBPFPlane(k *bpfKernel, hash string, setup PlaneSetup, state *hoststate.D
 				}
 			}
 		}
-		// A timed test build attributes the load to the plane's maps and each program (plane.obj.<mode>.maps,
-		// plane.prog.<mode>.<prog>.*), as newBPFKernel does its objects'.
-		trace := ebpfbindings.BeginLoad(k.phase, "plane.obj."+string(setup.Mode)+".maps", "plane.prog."+string(setup.Mode))
-		for attempt, attempts := 1, ebpfbindings.PinAttempts(spec); ; attempt++ {
-			coll, err = ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
-				Maps:            ebpf.MapOptions{PinPath: lay.Maps},
-				MapReplacements: external,
-				Programs:        ebpfbindings.LoadOptions(),
-			})
-			if err == nil || !errors.Is(err, os.ErrExist) || attempt >= attempts {
-				break
-			}
+		// A timed test build attributes a sequential load to the plane's maps and each program (plane.obj.<mode>.maps,
+		// plane.prog.<mode>.<prog>.*), as newBPFKernel does its objects', and a parallel one to the maps, the pool and
+		// each thread (parload.go).
+		if k.editSpec != nil {
+			k.editSpec(string(setup.Build), spec)
 		}
-		trace.End(collectionPrograms(coll))
+		coll, err = loadCollection(ctx, objectLoad{spec: spec, threads: k.loadThreads, phase: k.phase,
+			opts: ebpf.CollectionOptions{Maps: ebpf.MapOptions{PinPath: lay.Maps}, MapReplacements: external,
+				Programs: ebpfbindings.LoadOptions()},
+			mapsPhase: "plane.obj." + string(setup.Mode) + ".maps", progsPhase: "plane.prog." + string(setup.Mode)})
 		if err != nil {
 			return p, fmt.Errorf("%w: plane %s in %s mode: %w", ErrProgramLoad, setup.Build, setup.Mode, verifierTail(err))
 		}
 	}
 	p.coll = coll
+	p.loaded = !adopted
 	owns, err := planeOwns(spec, coll, external)
 	if err != nil {
 		return p, err
@@ -568,6 +572,11 @@ func attachPlaneLink(prog *ebpf.Program, name string, m ebpfbindings.PlaneMode, 
 		l   link.Link
 		err error
 	)
+	if name != ebpfbindings.PlaneExecPinProgram(m) && ebpfbindings.FtraceOff() {
+		// An LSM or fmod_ret program is attached through a trampoline, which kernel.ftrace_enabled=0 leaves unpatched:
+		// no attach is made (the probe has said so already; this is the same refusal at Prepare).
+		return nil, fmt.Errorf("%w: attach %s: %w", ErrProgramLoad, name, ebpfbindings.ErrFtraceOff)
+	}
 	switch {
 	case name == ebpfbindings.PlaneExecPinProgram(m):
 		l, err = link.AttachTracing(link.TracingOptions{Program: prog, AttachType: ebpf.AttachTraceRawTp})

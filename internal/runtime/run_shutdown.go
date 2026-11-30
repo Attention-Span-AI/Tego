@@ -469,7 +469,7 @@ func (r *runner) ending() (identity.EndReason, int, int, bool) {
 }
 
 // endSignal is run_end.signal. For a run that ended because it was asked to stop (reason signal or stopped) and
-// was escalated (cgroup.kill, after stop_grace ran out or a second SIGINT within two seconds) it is the signal that
+// was escalated (cgroup.kill, after stop_grace ran out or a second SIGINT or SIGQUIT within two seconds) it is the signal that
 // started the stop (spec/identity/RUN-IDENTITY.md "Signals": `run_end reason=signal signal=<n> escalated=<bool>`):
 // cgroup.kill ends the agent with 9, which the wait status reports, and `escalated` already says the kill happened.
 // Otherwise it is the signal the kernel reported for the agent, even when another signal than the one that started

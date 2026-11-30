@@ -5,11 +5,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,11 @@ import (
 	"strings"
 	"testing"
 )
+
+// updateAdmission rewrites testdata/adopt-admission-calls.json from the tree (scripts/regen.sh). The file is the
+// reviewed list of what each helper reachable from preparation calls outside admission.Check.Run, so the diff of
+// the rewrite is what to read: a call that is new there is a check that may sit outside the table.
+var updateAdmission = flag.Bool("update-admission", false, "rewrite testdata/adopt-admission-calls.json from the tree's reachable helpers")
 
 // TestAdoptionAdmissionChecksStayInTable pins calls in preparation and its
 // reachable helpers as a tripwire for checks added outside the admission table.
@@ -27,6 +34,10 @@ func TestAdoptionAdmissionChecksStayInTable(t *testing.T) {
 	data, err := os.ReadFile("testdata/adopt-admission-calls.json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if *updateAdmission {
+		writeAdmissionInventory(t, data)
+		return
 	}
 	var inventory map[string]map[string][]string
 	if err := json.Unmarshal(data, &inventory); err != nil {
@@ -222,6 +233,37 @@ func admissionStructureFailures(fset *token.FileSet, file *ast.File) []string {
 // with a matching name are visited, including methods with different receivers.
 // Scanning all package files includes helpers declared outside adopt.go.
 func admissionPackageFailures(fset *token.FileSet, files []*ast.File, inventory map[string][]string) []string {
+	var failures []string
+	for _, fn := range admissionReach(fset, files) {
+		allowed, root := admissionRootCalls(fset, fn)
+		if !root {
+			key := admissionFunctionKey(fset, fn)
+			var found bool
+			allowed, found = inventory[key]
+			if !found {
+				// Include the actual calls to make review of a newly reachable helper easy.
+				var calls []string
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					if call, ok := node.(*ast.CallExpr); ok {
+						calls = append(calls, admissionExpression(fset, call.Fun))
+					}
+					return true
+				})
+				slices.Sort(calls)
+				calls = slices.Compact(calls)
+				encoded, _ := json.Marshal(calls)
+				failures = append(failures, fmt.Sprintf("unreviewed reachable helper %q: %s", key, encoded))
+				continue
+			}
+		}
+		failures = append(failures, admissionFunctionFailures(fset, fn, allowed, root)...)
+	}
+	slices.Sort(failures)
+	return failures
+}
+
+// admissionReach is every function reachable from the roots by a direct call, whether or not it is reviewed.
+func admissionReach(fset *token.FileSet, files []*ast.File) []*ast.FuncDecl {
 	functions := make(map[string][]*ast.FuncDecl)
 	imports := make(map[*ast.FuncDecl]map[string]bool)
 	var queue []*ast.FuncDecl
@@ -249,7 +291,7 @@ func admissionPackageFailures(fset *token.FileSet, files []*ast.File, inventory 
 		}
 	}
 	seen := make(map[*ast.FuncDecl]bool)
-	var failures []string
+	var reached []*ast.FuncDecl
 	for len(queue) > 0 {
 		fn := queue[0]
 		queue = queue[1:]
@@ -257,6 +299,7 @@ func admissionPackageFailures(fset *token.FileSet, files []*ast.File, inventory 
 			continue
 		}
 		seen[fn] = true
+		reached = append(reached, fn)
 		// Follow every direct call, even calls in table-owned Run bodies. The latter
 		// bodies are excluded only when checking calls outside the table below.
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -266,31 +309,8 @@ func admissionPackageFailures(fset *token.FileSet, files []*ast.File, inventory 
 			}
 			return true
 		})
-		allowed, root := admissionRootCalls(fset, fn)
-		if !root {
-			key := admissionFunctionKey(fset, fn)
-			var found bool
-			allowed, found = inventory[key]
-			if !found {
-				// Include the actual calls to make review of a newly reachable helper easy.
-				var calls []string
-				ast.Inspect(fn.Body, func(node ast.Node) bool {
-					if call, ok := node.(*ast.CallExpr); ok {
-						calls = append(calls, admissionExpression(fset, call.Fun))
-					}
-					return true
-				})
-				slices.Sort(calls)
-				calls = slices.Compact(calls)
-				encoded, _ := json.Marshal(calls)
-				failures = append(failures, fmt.Sprintf("unreviewed reachable helper %q: %s", key, encoded))
-				continue
-			}
-		}
-		failures = append(failures, admissionFunctionFailures(fset, fn, allowed, root)...)
 	}
-	slices.Sort(failures)
-	return failures
+	return reached
 }
 
 // Parentheses and generic instantiation retain a direct call's static name.
@@ -332,34 +352,7 @@ func admissionFunctionKey(fset *token.FileSet, fn *ast.FuncDecl) string {
 func admissionFunctionFailures(fset *token.FileSet, fn *ast.FuncDecl, allowed []string, pinReferences bool) []string {
 	var failures []string
 
-	var tableRuns []ast.Node
-	var moved token.Pos
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		callee := admissionExpression(fset, call.Fun)
-		if callee == "a.move" {
-			moved = call.End()
-		}
-		if callee != "a.admission.Add" && callee != "a.deps.Admission.Add" && callee != "checks.Add" {
-			return true
-		}
-		for _, arg := range call.Args {
-			literal, ok := arg.(*ast.CompositeLit)
-			if !ok || admissionExpression(fset, literal.Type) != "admission.Check" {
-				continue
-			}
-			for _, element := range literal.Elts {
-				field, ok := element.(*ast.KeyValueExpr)
-				if ok && admissionExpression(fset, field.Key) == "Run" {
-					tableRuns = append(tableRuns, field.Value)
-				}
-			}
-		}
-		return true
-	})
+	tableRuns, moved := admissionTableRuns(fset, fn)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if node == nil {
 			return false
@@ -397,4 +390,152 @@ func admissionExpression(fset *token.FileSet, expr ast.Expr) string {
 		return "<unprintable expression>"
 	}
 	return strings.TrimSpace(buf.String())
+}
+
+// admissionTableRuns is the Run bodies of the admission.Check literals a function adds to the table, and where
+// its a.move call ends.
+func admissionTableRuns(fset *token.FileSet, fn *ast.FuncDecl) (tableRuns []ast.Node, moved token.Pos) {
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		callee := admissionExpression(fset, call.Fun)
+		if callee == "a.move" {
+			moved = call.End()
+		}
+		if callee != "a.admission.Add" && callee != "a.deps.Admission.Add" && callee != "checks.Add" {
+			return true
+		}
+		for _, arg := range call.Args {
+			literal, ok := arg.(*ast.CompositeLit)
+			if !ok || admissionExpression(fset, literal.Type) != "admission.Check" {
+				continue
+			}
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if ok && admissionExpression(fset, field.Key) == "Run" {
+					tableRuns = append(tableRuns, field.Value)
+				}
+			}
+		}
+		return true
+	})
+	return tableRuns, moved
+}
+
+// writeAdmissionInventory is updateAdmission's rewrite: for each package, every helper reachable from the roots
+// that is not itself a root, with the calls it makes outside the table's Run bodies, in the file's own layout.
+// It logs a "REGEN:" line for each helper added, removed or changed, and for each call it adds.
+func writeAdmissionInventory(t *testing.T, old []byte) {
+	t.Helper()
+	var previous map[string]map[string][]string
+	if err := json.Unmarshal(old, &previous); err != nil {
+		t.Fatal(err)
+	}
+	fresh := map[string]map[string][]string{}
+	for _, dir := range []string{".", filepath.Join("..", "runtime")} {
+		fset := token.NewFileSet()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packages := make(map[string][]*ast.File)
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			packages[file.Name.Name] = append(packages[file.Name.Name], file)
+		}
+		for name, files := range packages {
+			for _, fn := range admissionReach(fset, files) {
+				if _, root := admissionRootCalls(fset, fn); root {
+					continue
+				}
+				runs, _ := admissionTableRuns(fset, fn)
+				var calls []string
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					if node == nil {
+						return false
+					}
+					for _, run := range runs {
+						if node.Pos() >= run.Pos() && node.End() <= run.End() {
+							return false
+						}
+					}
+					if call, ok := node.(*ast.CallExpr); ok {
+						calls = append(calls, admissionExpression(fset, call.Fun))
+					}
+					return true
+				})
+				slices.Sort(calls)
+				calls = slices.Compact(calls)
+				if fresh[name] == nil {
+					fresh[name] = map[string][]string{}
+				}
+				fresh[name][admissionFunctionKey(fset, fn)] = calls
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(fresh)) {
+		for _, key := range slices.Sorted(maps.Keys(fresh[name])) {
+			was, had := previous[name][key]
+			switch {
+			case !had:
+				t.Logf("REGEN: admission helper added: %s %s calls %v", name, key, fresh[name][key])
+			case !slices.Equal(was, fresh[name][key]):
+				for _, call := range fresh[name][key] {
+					if !slices.Contains(was, call) {
+						t.Logf("REGEN: admission helper %s %s gains the call %s", name, key, call)
+					}
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(previous)) {
+		for _, key := range slices.Sorted(maps.Keys(previous[name])) {
+			if _, ok := fresh[name][key]; !ok {
+				t.Logf("REGEN: admission helper removed: %s %s", name, key)
+			}
+		}
+	}
+	var out bytes.Buffer
+	out.WriteString("{\n")
+	for i, name := range slices.Sorted(maps.Keys(fresh)) {
+		fmt.Fprintf(&out, "  %q: {\n", name)
+		keys := slices.Sorted(maps.Keys(fresh[name]))
+		for j, key := range keys {
+			var value bytes.Buffer
+			enc := json.NewEncoder(&value)
+			enc.SetEscapeHTML(false)
+			calls := fresh[name][key]
+			if len(calls) == 0 {
+				calls = nil // the file writes a helper with no call as null
+			}
+			if err := enc.Encode(calls); err != nil {
+				t.Fatal(err)
+			}
+			keyJSON, _ := json.Marshal(key)
+			fmt.Fprintf(&out, "    %s: %s", keyJSON, bytes.TrimSpace(value.Bytes()))
+			if j < len(keys)-1 {
+				out.WriteString(",")
+			}
+			out.WriteString("\n")
+		}
+		out.WriteString("  }")
+		if i < len(fresh)-1 {
+			out.WriteString(",")
+		}
+		out.WriteString("\n")
+	}
+	out.WriteString("}\n")
+	if !bytes.Equal(out.Bytes(), old) {
+		if err := os.WriteFile("testdata/adopt-admission-calls.json", out.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

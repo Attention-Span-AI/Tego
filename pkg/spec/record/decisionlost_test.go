@@ -69,6 +69,29 @@ func TestExecDecisionLost(t *testing.T) {
 		{"pin unavailable", MinorEveryLaunch, func(_ *Event, p map[string]any) { p["pin_unavailable"] = true }, "decision-lost"},
 		{"a rule that matched", MinorEveryLaunch, func(e *Event, _ map[string]any) { e.Rule = "exec.allow[/usr/bin/tool]" }, "decision-lost"},
 		{"a seccomp source", MinorEveryLaunch, func(e *Event, _ map[string]any) { e.Source = SourceSeccomp }, "decision-lost"},
+		{"unread at 42", MinorAttemptMarks, func(_ *Event, p map[string]any) {
+			delete(p, "decision_lost")
+			p["decision_unread"] = []string{DecisionUnreadMalformed}
+		}, ""},
+		{"lost and unread", MinorAttemptMarks, func(_ *Event, p map[string]any) { p["decision_unread"] = []string{DecisionUnreadMalformed} }, ""},
+		{"unread at 41, where decision_lost names the run's losses", MinorEveryLaunch, func(_ *Event, p map[string]any) {
+			delete(p, "decision_lost")
+			p["decision_unread"] = []string{DecisionUnreadMalformed}
+		}, "below-minor"},
+		{"lost at 42, the attempt's meaning", MinorAttemptMarks, nil, ""},
+		{"unread names a gap of the other list", MinorAttemptMarks, func(_ *Event, p map[string]any) {
+			p["decision_unread"] = []string{DecisionLostRingbufFull}
+		}, "decision-lost"},
+		{"lost names the gap of the other list", MinorEveryLaunch, func(_ *Event, p map[string]any) {
+			p["decision_lost"] = []string{DecisionUnreadMalformed}
+		}, "decision-lost"},
+		{"unread, empty", MinorAttemptMarks, func(_ *Event, p map[string]any) { p["decision_unread"] = []string{} }, "decision-lost"},
+		{"unread, on another errno", MinorAttemptMarks, func(_ *Event, p map[string]any) {
+			p["decision_unread"], p["syscall_ret"] = []string{DecisionUnreadMalformed}, -8
+		}, "decision-lost"},
+		{"unread, repeated", MinorAttemptMarks, func(_ *Event, p map[string]any) {
+			p["decision_unread"] = []string{DecisionUnreadMalformed, DecisionUnreadMalformed}
+		}, "decision-lost"},
 		{"another gap", MinorEveryLaunch, func(_ *Event, p map[string]any) { p["decision_lost"] = []string{"ringbuf-undrained"} }, "decision-lost"},
 		{"empty", MinorEveryLaunch, func(_ *Event, p map[string]any) { p["decision_lost"] = []string{} }, "decision-lost"},
 		{"unsorted", MinorEveryLaunch, func(_ *Event, p map[string]any) {
@@ -86,6 +109,9 @@ func TestExecDecisionLost(t *testing.T) {
 
 // TestDecisionLostIsKeptOnTheLine: the Writer never moves the field to a blob, and a line without it validates as before.
 func TestDecisionLostIsKeptOnTheLine(t *testing.T) {
+	if !IsMVPField(KindExec, "decision_unread") || !IsMVPField(KindExec, "Decision_Unread") || IsMVPField(KindGap, "decision_unread") {
+		t.Fatal("decision_unread is an exec line's reserved field and no other kind's")
+	}
 	if !IsMVPField(KindExec, "decision_lost") || !IsMVPField(KindExec, "Decision_Lost") || IsMVPField(KindFS, "decision_lost") {
 		t.Fatal("decision_lost is an exec line's reserved field and no other kind's")
 	}

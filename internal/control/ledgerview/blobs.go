@@ -104,7 +104,7 @@ func BlobFieldKey(root string, r *Run, seq uint64, sha string) (string, error) {
 	if i < 0 {
 		return "", os.ErrNotExist
 	}
-	cur := currentLine(root, r.ID, &evs[i])
+	cur := currentLine(root, r, &evs[i])
 	if cur == nil {
 		return "", os.ErrNotExist
 	}

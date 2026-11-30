@@ -26,7 +26,7 @@ func startupWait(ctx context.Context, stderr io.Writer, cmd string) func() {
 	timer := time.AfterFunc(startupWaitAfter, func() {
 		defer close(done)
 		if ctx.Err() == nil {
-			message(stderr, "", 0, 0, "note: "+cmd+": preparing enforcement; kernel checks and program loads can take several seconds on first use", codeStartupWait)
+			message(stderr, "", 0, 0, "note: "+cmd+": preparing enforcement; the first root-tier run after a boot checks the kernel and loads programs, which can take ten seconds or more", codeStartupWait)
 		}
 	})
 	var stopped sync.Once
