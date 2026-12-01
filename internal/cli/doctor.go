@@ -185,6 +185,7 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 		return identity.ExitError // R25: Tego's own error
 	}
 	if !asJSON {
+		noteOldLoginLine(m.Home, stderr)
 		writeDoctorVerdict(stderr, rep)
 	}
 	return rep.ExitCode()

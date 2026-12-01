@@ -113,7 +113,7 @@ func newRig(t *testing.T) *uninstallRig {
 		".config/tego/agent.env":          "TOKEN='secret'\n",
 		".config/tego/last-project":       "/work\n",
 		".config/tego/agents/claude.yaml": "contract\n",
-		".bashrc":                         "# my bashrc\nalias ll='ls -l'\n\n" + bashrcLine + "\nexport EDITOR=vi\n",
+		".bashrc":                         "# my bashrc\nalias ll='ls -l'\n\n" + releasedBashrcLine + "\nexport EDITOR=vi\n",
 	} {
 		write(t, filepath.Join(home, rel), data)
 	}
@@ -227,7 +227,7 @@ func TestUninstallYesKeepsRecordsContractsAndAgentServices(t *testing.T) {
 	}
 	// Only the one line went; everything else in the file is byte for byte as it was, and a backup holds the original.
 	after := r.read(".bashrc")
-	if strings.Contains(after, "added by tego start") || after != strings.Replace(before, bashrcLine+"\n", "", 1) {
+	if strings.Contains(after, "added by tego start") || after != strings.Replace(before, releasedBashrcLine+"\n", "", 1) {
 		t.Errorf(".bashrc after = %q", after)
 	}
 	if r.read(".bashrc.tego-backup") != before {
@@ -480,7 +480,7 @@ func TestUninstallFishFileOfOurOwnGoesWhenOnlyTheLineWasInIt(t *testing.T) {
 func TestUninstallEditsThroughALinkWithoutReplacingIt(t *testing.T) {
 	r := newRig(t)
 	dots := r.path("dotfiles")
-	write(t, filepath.Join(dots, "bashrc"), "keep\n"+bashrcLine+"\n")
+	write(t, filepath.Join(dots, "bashrc"), "keep\n"+releasedBashrcLine+"\n")
 	if err := os.Remove(r.path(".bashrc")); err != nil {
 		t.Fatal(err)
 	}

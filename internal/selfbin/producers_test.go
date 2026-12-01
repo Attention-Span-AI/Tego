@@ -33,12 +33,12 @@ func producerWord(lit string) bool {
 // declarations. Text built at run time inside a listed function still needs a reader.
 func TestRunLaterProducers(t *testing.T) {
 	const (
-		sameUserUnit    = "same user: guideDashboard's transient unit tego-dashboard in the person's own service manager"
-		sameUserProfile = "same user: one line in the person's own shell profile, naming no program"
-		reads           = "makes nothing: reads, matches or names such a thing"
-		ownLock         = "makes nothing: a lock file of Tego's own state whose name ends .timer"
-		sameUserTimer   = "same user: retain_timer.go's transient timer tego-gc in the person's own service manager, started with the running program's path as the dashboard's unit is"
-		uninstallReads  = "makes nothing: tego uninstall names units and profile lines to find and remove them (user manager and own home only); a system-wide install is only reported"
+		sameUserUnit   = "same user: guideDashboard's transient unit tego-dashboard in the person's own service manager"
+		oldLineRemoval = "makes nothing: removes the one line an older tego start added to the person's own ~/.bashrc, after a backup, in front of tego start; saveLogin writes no start-up file"
+		reads          = "makes nothing: reads, matches or names such a thing"
+		ownLock        = "makes nothing: a lock file of Tego's own state whose name ends .timer"
+		sameUserTimer  = "same user: retain_timer.go's transient timer tego-gc in the person's own service manager, started with the running program's path as the dashboard's unit is"
+		uninstallReads = "makes nothing: tego uninstall names units and profile lines to find and remove them (user manager and own home only); a system-wide install is only reported"
 	)
 	want := map[string]string{
 		"internal/cli/retain_timer.go:retentionTimerArgv":       sameUserTimer,
@@ -51,7 +51,7 @@ func TestRunLaterProducers(t *testing.T) {
 		"internal/cli/uninstall_scan.go:scanUnits":              uninstallReads,
 		"internal/cli/uninstall_scan.go:userSystemctl":          uninstallReads,
 		"internal/cli/setup_guide.go:declarations":              sameUserUnit,
-		"internal/cli/setup_guide.go:saveLogin":                 sameUserProfile,
+		"internal/cli/setup_old_login_line.go:declarations":     oldLineRemoval,
 		"internal/cli/scan.go:declarations":                     reads,
 		"internal/control/ledgerview/severity.go:declarations":  reads,
 		"internal/guide/here.go:inUserManager":                  reads,

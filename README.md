@@ -170,7 +170,7 @@ and explains the output.
 ### Remove Tego
 
 Linux: `tego uninstall`. It lists what it will remove (the units `tego start` and `tego dashboard` made, the installed
-`tego` and `tego-control`, the line `tego start` added to `~/.bashrc`), asks once, and keeps your records (`~/.tego`) and
+`tego` and `tego-control`, the line an earlier release candidate's `tego start` added to `~/.bashrc`, if it is there), asks once, and keeps your records (`~/.tego`) and
 contracts (`~/.config/tego`) unless you answer yes to a second question (default no). `tego uninstall --yes` skips the
 first question for scripts. Anything a system-wide install put in `/etc` or `/usr` it names with the exact `sudo` lines.
 

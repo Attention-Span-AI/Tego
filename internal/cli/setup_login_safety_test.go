@@ -63,7 +63,7 @@ func TestSavedLoginFileSafety(t *testing.T) {
 			}
 			err := saveLogin(home, "CODEX_API_KEY", "new-secret")
 			b, _ := os.ReadFile(outside)
-			if attack != "rc-link" && string(b) != "unchanged\n" {
+			if string(b) != "unchanged\n" {
 				t.Fatalf("outside overwritten: %q", b)
 			}
 			if err != nil {
@@ -132,6 +132,9 @@ func TestSavedLoginOrdinaryLayouts(t *testing.T) {
 				if err := saveLogin(f.Home, "CODEX_API_KEY", "old"); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.WriteFile(filepath.Join(f.Home, ".bashrc"), []byte("# dotfiles\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				for i, rel := range []string{agentEnvRel, ".bashrc"} {
 					if err := os.Link(filepath.Join(f.Home, rel), filepath.Join(target, []string{"env", "rc"}[i])); err != nil {
 						t.Fatal(err)
@@ -146,9 +149,8 @@ func TestSavedLoginOrdinaryLayouts(t *testing.T) {
 			if got := savedLogin(f.Home, "ANTHROPIC_API_KEY"); got != "sk-layout" {
 				t.Fatalf("saved: %q", got)
 			}
-			rc, err := os.ReadFile(filepath.Join(f.Home, ".bashrc"))
-			if err != nil || !strings.Contains(string(rc), bashrcLine) {
-				t.Fatalf("loader: %q %v", rc, err)
+			if rc, err := os.ReadFile(filepath.Join(f.Home, ".bashrc")); err == nil && strings.Contains(string(rc), "added by tego start") {
+				t.Fatalf("the guide wrote a loader into ~/.bashrc: %q", rc)
 			}
 			log, err := openDashboardLog(f.Home)
 			if err != nil {
