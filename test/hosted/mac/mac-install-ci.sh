@@ -174,7 +174,7 @@ exercise)
   echo 'CHECK doctor names a protection level'
   # doctor writes its Ready line only for a person at a terminal, so it is run on one.
   terminal 90 "$MAC_CI_LOGS/doctor.log" install tego doctor
-  need "$MAC_CI_LOGS/doctor.log" 'Ready: this shell can enforce at tier [123] [(](landlock|cgroup|bpflsm)[)]'
+  need "$MAC_CI_LOGS/doctor.log" 'Ready: Tego can enforce your rules here at (Basic|Plus|Max) protection'
   echo 'CHECK all four guide steps with Another program (/bin/sh), no account, test project, Base development'
   # A stable prompt identifies the project shell after the guide, without guessing sleeps.
   # shellcheck disable=SC2016 # this code executes only inside the guest
