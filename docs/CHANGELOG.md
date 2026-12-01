@@ -1186,6 +1186,12 @@ or unverified layouts withhold root tiers. The kernel version minimum is unchang
 
 ## v0.2.0-rc.3 - 2026-11-30
 
+### Yanked
+
+Withdrawn on 2026-12-01. In this candidate, saving an agent's login in `tego start` also put that login into every new
+terminal (public issue 121). Its release files and its tag are removed; use v0.2.0-rc.4 or later. If you installed it, run
+`tego start` once with a newer candidate, or follow the install guide's row for an agent that asks to log in every time.
+
 This is the third release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.2 it brings:
 installers for Linux and Windows that recover by themselves or say the one command to run; the kernel check's answer kept
 once per boot for the whole machine, so a second terminal or service no longer pays for it again; a record split into
@@ -1211,6 +1217,12 @@ or unverified layouts withhold root tiers. The kernel version minimum is unchang
 
 ## v0.2.0-rc.2 - 2026-11-26
 
+### Yanked
+
+Withdrawn on 2026-12-01. In this candidate, saving an agent's login in `tego start` also put that login into every new
+terminal (public issue 121). Its release files and its tag are removed; use v0.2.0-rc.4 or later. If you installed it, run
+`tego start` once with a newer candidate, or follow the install guide's row for an agent that asks to log in every time.
+
 This is the second release candidate for v0.2.0, with the changes listed under v0.2.0 above. It carries the fixes for
 what testing of v0.2.0-rc.1 found: on six Linux distributions, in Docker, in a Windows 11 guest and with a LangGraph
 agent. Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
@@ -1232,6 +1244,12 @@ Syscall outcome hooks require readable tracefs event formats with an eight-byte 
 or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
 
 ## v0.2.0-rc.1 - 2026-11-26
+
+### Yanked
+
+Withdrawn on 2026-12-01. In this candidate, saving an agent's login in `tego start` also put that login into every new
+terminal (public issue 121). Its release files and its tag are removed; use v0.2.0-rc.4 or later. If you installed it, run
+`tego start` once with a newer candidate, or follow the install guide's row for an agent that asks to log in every time.
 
 This is a release candidate for v0.2.0, with the changes listed under v0.2.0 above. It exists to rehearse the release
 run: signed binaries, the container image, the published notes and the published download. Use v0.1.3, or wait for
