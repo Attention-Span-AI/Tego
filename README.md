@@ -24,6 +24,10 @@
   <a href="#security">Security</a>
 </p>
 
+> [!NOTE]
+> v0.2.0 is in testing as release candidates and is not released yet: the latest release is v0.1.3. This page and the
+> badge above describe v0.2.0. To try a candidate, or to install v0.1.3, see [docs/INSTALL.md](docs/INSTALL.md).
+
 Tego runs any AI agent that is a Linux process (an MCP server, a Python worker, a CI job that calls a model, a 24/7 assistant, your own agent, or a coding tool such as Claude Code) under a short written contract listing the files, programs and hosts it may use. The Linux kernel and Tego's supervisor enforce it from outside the agent, pause chosen file opens and connections until a person answers, and keep a hash-chained record of each run, with no AI model inside Tego.
 
 It refuses what the contract rules out (files, programs, network hosts), can pause a file open or a connection until
