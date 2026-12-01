@@ -7,7 +7,7 @@ source is the other way.
 |---|---|---|
 | Linux | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
 | macOS | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
-| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.3'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.3/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego start`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
+| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego start`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
 
 ## Requirements
 
@@ -29,6 +29,11 @@ curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/in
 
 When it ends it says `Next: tego start`. Type that; you can stop reading here.
 
+> While v0.2.0 is in testing, that line installs the latest release, v0.1.3, whose installer prints a longer screen than
+> the one below. To install the release candidate this page describes:
+>
+> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.sh | TEGO_VERSION=v0.2.0-rc.4 sh`
+
 **What you will see** (a first install on Ubuntu 24.04, copied from the terminal; while it downloads, a percent line is
 rewritten in place and is gone when the step ends):
 
@@ -36,11 +41,11 @@ rewritten in place and is gone when the step ends):
 Tego keeps AI agents inside rules and records what they do.
 This installs Tego for your account in /home/tego/.local/bin: about 60 MB to download.
   OK This system can run Tego (Linux, 64-bit Intel or AMD)
-  OK Downloaded Tego v0.2.0-rc.3 (60 MB)
+  OK Downloaded Tego v0.2.0-rc.4 (60 MB)
   OK The download matches the release's checksums
   OK Installed in /home/tego/.local/bin
 
-Tego is installed. (v0.2.0-rc.3)
+Tego is installed. (v0.2.0-rc.4)
 Next: tego start
   This window does not find tego yet. Run this line first:
     export PATH="/home/tego/.local/bin:$PATH"
@@ -117,7 +122,10 @@ Do not fetch `install.sh` from a branch: the installer is the root of trust, so 
 line above does. Piped into `sh`, it still runs before anything checks it. To run only a script you have checked, verify
 it first: [Check the installer first](#check-the-installer-first).
 
-**Tested on** the published v0.2.0-rc.3 on 2026-11-30, as an ordinary user, with the literal line and the files from GitHub: on fresh
+**Tested on** the published v0.2.0-rc.4 on 2026-12-01, installed with its own line on fresh Ubuntu 24.04, Debian 13 and Fedora 44
+guests in a before-and-after comparison of the whole machine (install, first run, use, each way of removing Tego, and on
+Ubuntu the root route, a reboot and interruptions): nothing outside the footprint this guide documents. And on the
+published v0.2.0-rc.3 on 2026-11-30, as an ordinary user, with the literal line and the files from GitHub: on fresh
 Ubuntu 24.04, Debian 12 and Debian 13 guests; as an update from v0.1.3 and from v0.2.0-rc.2 on Ubuntu 24.04; and in
 eight base images run as containers (Alpine 3, Debian 13 slim, Ubuntu 24.04, Fedora 44, AlmaLinux 9, Arch Linux,
 openSUSE Leap, Amazon Linux 2023). Five of the eight installed at once; the three with no `curl` (Alpine, Debian slim,
@@ -368,7 +376,7 @@ with stand-ins for Homebrew, Lima, SSH and the browser.
 PowerShell 5.1 or PowerShell 7, from Start). It installs the newest release candidate, and it works today:
 
 ```powershell
-$env:TEGO_VERSION='v0.2.0-rc.3'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.3/install.ps1 | iex
+$env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 | iex
 ```
 
 When v0.2.0 is released, this changes to the plain line `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 | iex`.
@@ -379,8 +387,7 @@ Tego keeps AI agents inside rules and records what they do. On Windows it runs i
 (a WSL distribution named `tego`; WSL is the Windows feature that runs Linux). Allow about 5 minutes and about 600 MB
 of downloads, with at least 5 GB free disk space. Your other Linux installations are kept.
 
-**What you will see** (from the installer of the release after v0.2.0-rc.3; the v0.2.0-rc.3 installer prints a longer
-screen with the same steps). Two questions are asked; Enter answers yes. The two progress lines are rewritten in place:
+**What you will see** (the installer of v0.2.0-rc.4 and later). Two questions are asked; Enter answers yes. The two progress lines are rewritten in place:
 
 ```text
 Tego keeps AI agents inside rules and records what they do.
@@ -395,7 +402,7 @@ This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minute
   Add the tego command to Windows, so you can type tego? [Y/n]:
   OK Installed in C:\Users\you\AppData\Local\Tego
 
-Tego is installed. (v0.2.0-rc.3)
+Tego is installed. (v0.2.0-rc.4)
 Next: tego start
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
 ```
@@ -438,7 +445,7 @@ the release lists; it does not show who published the release. To check who did,
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then run the line with `TEGO_VERIFY` set:
 
 ```powershell
-$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.3'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.3/install.ps1 | iex
+$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 | iex
 ```
 
 The installer then checks the signature on the checksums file against the release workflow of this repository, and stops
