@@ -110,11 +110,14 @@ func TestBuilderGovernedPreviewsCannotEvictPersonsReview(t *testing.T) {
 				attempted++
 				code, body = previewWithin(f, target, previewBound)
 				if (code == http.StatusUnprocessableEntity && strings.Contains(body, "nothing was written") && (strings.Contains(body, "context deadline exceeded") || strings.Contains(body, contracts.CompileUnfinished)) ||
-					code == http.StatusServiceUnavailable) && !strings.Contains(body, rulesCanary) {
+					code == http.StatusServiceUnavailable ||
+					code == http.StatusOK && strings.Contains(body, contracts.UnavailableLocation)) && !strings.Contains(body, rulesCanary) {
 					// A governed request's checks run at the lowest CPU priority by design (contracts.helperProcess), so on a
-					// host whose CPUs are busy with other work one can miss the check deadline (422: nothing was written) or
-					// find no helper slot free in its wait (503), which is the outcome this test holds for every Preview. It must
-					// still hand out nothing to Save: no acknowledgement of a reviewed change.
+					// host whose CPUs are busy with other work one can miss the check deadline (422: nothing was written),
+					// find no helper slot free in its wait (503), or, on the new-contract route, get the form back with the
+					// banner that the location did not answer in its budget (200: a hosted runner gave that for Preview 3,
+					// issue 116), which is the outcome this test holds for every Preview. It must still hand out nothing to
+					// Save: no acknowledgement of a reviewed change.
 					starved++
 					if strings.Contains(body, `name="ack"`) {
 						invalidResponses++
