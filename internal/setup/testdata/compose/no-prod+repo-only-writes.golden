@@ -24,7 +24,8 @@ command:
   - -c
   - |
     echo hello > './src/tego-hello.txt' && echo 'wrote ./src/tego-hello.txt: allowed'
-    (echo x > ./tego-outside.txt) && echo 'wrote ./tego-outside.txt: NOT refused' || echo 'write ./tego-outside.txt: refused by repo-only-writes'
+    echo 'now a write the rules refuse (a "Permission denied" next is that refusal working, not an error):'
+    (set -C; echo x > ./tego-outside.txt) && echo 'wrote ./tego-outside.txt: NOT refused' || echo 'write ./tego-outside.txt: refused by repo-only-writes'
 
 # Where the agent may write; a folder covers everything beneath it. repo-only-writes refuses every
 # write outside these entries.
@@ -32,6 +33,7 @@ fs:
   write:
     - "./src/"         # --write
     - "./.tego/tmp/"   # TMPDIR: the agent's temporary files stay in the project
+    - "/dev/tty"       # the demo's shell opens the terminal when it starts
 
 # The hosts the agent may reach. no-prod refuses every other host.
 net:

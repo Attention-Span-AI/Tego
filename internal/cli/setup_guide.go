@@ -731,12 +731,7 @@ func (l *lineReader) Read(p []byte) (int, error) {
 }
 
 // levelName is a tier as people see it.
-func levelName(t backend.Tier) string {
-	if n, ok := map[backend.Tier]string{backend.TierLandlock: "Basic", backend.TierCgroup: "Plus", backend.TierBPFLSM: "Max"}[t]; ok {
-		return n
-	}
-	return string(t)
-}
+func levelName(t backend.Tier) string { return backend.LevelName(t) }
 
 // rulesChoice is what "Which rules should <agent> follow?" decided.
 type rulesChoice struct {
@@ -1016,7 +1011,7 @@ func (g *walk) guideRecap(ctx context.Context, home string, host guideHost, o gu
 	}
 	g.line("")
 	g.top(g.bold + "Next steps" + g.offEsc)
-	next := func(what, c string) { g.line("%s  %-30s%s%s%s", colTop, what, g.bold, c, g.offEsc) }
+	next := func(what, c string) { g.line("%s  %-32s%s%s%s", colTop, what, g.bold, c, g.offEsc) }
 	if g.pathExport != "" {
 		next("Add the agent to this shell", "export PATH="+shellword.Quote(g.pathExport)+":\"$PATH\"")
 	}
@@ -1024,7 +1019,7 @@ func (g *walk) guideRecap(ctx context.Context, home string, host guideHost, o gu
 		next("Use the saved login", unsetLine(guideShell(), g.unsetLogins))
 	}
 	if o.demo {
-		next("Show what the run did", "tego session show --last")
+		next("Show what the run did", "tego receipt")
 		next("Run it again", "cd "+shellword.Quote(o.abs)+" && tego run "+o.agentName)
 		next("Edit the rules", "tego rules edit "+o.agentName)
 		next("Supervise an agent of your own", "tego start")
@@ -1035,8 +1030,8 @@ func (g *walk) guideRecap(ctx context.Context, home string, host guideHost, o gu
 	if host == hostWindows {
 		g.detail("To start, copy the line above that begins with cd and press Enter.")
 	}
-	next("List your sessions", "tego session list")
-	next("Show the last session", "tego session show --last")
+	next("List your runs", "tego session list")
+	next("Show the last run", "tego receipt")
 	next("Edit the rules", "tego rules edit "+o.agentName)
 	g.line("")
 	return identity.ExitOK, nil
@@ -1049,10 +1044,12 @@ func (g *walk) firstRun(ctx context.Context, o guideOutcome) (int, error) {
 	g.line("")
 	g.top(g.bold + "First run" + g.offEsc)
 	g.detail("Tego runs the demonstration agent now, under the rules above. It tries one action they allow and one they refuse.")
+	g.detail(`Look for two lines below, "allowed" and "refused". A "Permission denied" message beside "refused" is the refusal working: it is not an error.`)
 	if g.tty {
 		g.detail("Press Ctrl-C to stop it and come back here.")
 	}
 	g.line("")
+	began := time.Now()
 	err := g.handoff(func() error { return guideDemoRun(ctx, o.abs, o.agentName) })
 	if ctx.Err() != nil {
 		return 0, errStopped
@@ -1064,7 +1061,9 @@ func (g *walk) firstRun(ctx context.Context, o guideOutcome) (int, error) {
 		return identity.ExitFinding, nil
 	}
 	g.line("")
-	g.ok("The demonstration run finished. One action was allowed and one refused; both are in its record.")
+	// The sentence is built from the run's own record: the same refused count the run's closing line shows.
+	out, known := guideDemoOutcome(ctx, o.agentName, began)
+	g.ok(demoFinishedSentence(out, known))
 	return identity.ExitOK, nil
 }
 
@@ -1130,6 +1129,10 @@ var guideDashboard = func(ctx context.Context, home string) string {
 		return out.Bytes(), err
 	}
 	_, _ = quiet("systemctl", "--user", "stop", "tego-dashboard")
+	// A dashboard that was killed (SIGKILL, the kernel's memory killer, a crash) leaves its transient unit in the failed
+	// state, where systemd keeps it loaded and refuses a new unit of the same name ("already loaded or has a fragment
+	// file"): clear it, so a failed leftover never blocks the start.
+	_, _ = quiet("systemctl", "--user", "reset-failed", "tego-dashboard")
 	f, err := openDashboardLog(home)
 	if err != nil {
 		return ""
@@ -1432,6 +1435,12 @@ func (g *walk) signIn(ctx context.Context, a guideAgent, home string) (int, erro
 	q, example := "Paste your "+login.label, login.example
 	if login.setupToken {
 		q, example = "Paste the token "+a.label+" printed", "sk-ant-oat01-…"
+		if token == "" {
+			// Tego reads the token off the screen through script(1); where there is none it cannot, and says why it asks.
+			if _, err := guideLookPath("script"); err != nil {
+				g.detail("Tego reads the token through script, which this machine does not have, so copy the token " + a.label + " printed and paste it here.")
+			}
+		}
 	}
 	if token == "" {
 		var err error
@@ -1998,7 +2007,7 @@ func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, c
 	}
 	g.ok("Created agent " + name)
 	g.detail(rc.summary)
-	g.detail("Presets: " + presetsDocURL)
+	g.detail("More ready-made rules: " + presetsDocURL)
 	return identity.ExitOK, nil
 }
 

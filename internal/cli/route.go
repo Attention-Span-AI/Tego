@@ -129,7 +129,7 @@ func routeList(ref string, asJSON bool, stdout, stderr io.Writer) int {
 	}
 	rows, err := routeState(dir, run)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego route list: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego route list: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	if asJSON {

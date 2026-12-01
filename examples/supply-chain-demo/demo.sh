@@ -518,7 +518,7 @@ EOF
 
   # doctor: landlock or better, and no config complaint
   if [ -n "$TEGO_BIN" ]; then
-    doc=$(env "TEGO_CONFIG=$DEMO_CONFIG" "$TEGO_BIN" doctor --require landlock 2>&1) && doc_rc=0 || doc_rc=$?
+    doc=$(env "TEGO_CONFIG=$DEMO_CONFIG" "$TEGO_BIN" doctor --verbose --require landlock 2>&1) && doc_rc=0 || doc_rc=$?
     if printf '%s' "$doc" | grep -q 'config-untrusted'; then
       bad "tego doctor refuses the machine config: $(printf '%s' "$doc" | grep 'config-untrusted' | head -n 1 | cut -c1-200)" "fix the config's owner and mode as above"
     elif [ "$doc_rc" -ne 0 ]; then

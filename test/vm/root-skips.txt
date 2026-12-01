@@ -122,6 +122,11 @@ internal/cli TestInitReadOnlyFolderSaysWhereToGo # root writes a mode-0555 direc
 internal/cli TestCompileOfAContractItMayNotOpenIsAnIOFailure # root opens a file of mode 000, so the unreadable contract cannot be staged
 internal/runtime/enforce/landlock TestPrepareSaysAWriteEntryItCouldNotCreate # root bypasses directory write permission, which this test relies on
 internal/cli TestStatusEACCESIsNotAnEmptyReport # root reads every directory; EACCES cannot be provoked
+internal/cli TestStatusAllListsARootTierRunInsteadOfFailing # root reads every directory, so a run folder the caller may not read cannot be made
+internal/cli TestStatusBareSaysTheNewestRunIsRoots # root reads every directory, so a run folder the caller may not read cannot be made
+internal/cli TestSessionListListsARootTierRun # root reads every directory, so a run folder the caller may not read cannot be made
+internal/cli TestCommandsAboutARootsRunSaySameSentence # root reads every directory, so a run folder the caller may not read cannot be made
+internal/cli TestDoctorSaysWhenTheDashboardUnitFailed # root has no user service manager of its own to ask whether the dashboard unit failed
 internal/cli TestRunRestoresTheConfigLayerBeforeReadingIt # a root launcher reads the config through any mode and restores none (TestRestoreOwnStateLeavesWhatIsNotTheLaunchers holds it to that); the unprivileged unit run covers it
 internal/cli TestRunLeavesALayerOthersCouldWriteToTheTrustCheck # a root launcher restores no mode, so there is no owner's bit to give back; the unprivileged unit run covers it
 internal/cli TestGCGivesTheLayerBackBeforeItReadsIt # root reads the config through any mode and gc as root restores none; the unprivileged unit run covers it

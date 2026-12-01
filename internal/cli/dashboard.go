@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -35,15 +36,21 @@ func init() { register(cmdDashboard) }
 // and a shell inside Tego's Linux is told to run it there. On Linux the link is printed.
 // shortcut: no browser is opened on Linux; tego serve --open does that for a dashboard of its own.
 func cmdDashboard() Command {
+	var stop bool
 	return Command{
 		Name:    "dashboard",
 		Summary: "open the dashboard in your browser",
-		Usage:   "",
-		Flags:   func(*flag.FlagSet) {},
+		Usage:   "[--stop]",
+		Flags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&stop, "stop", false, "stop the dashboard (on Windows the same words stop the relay too)")
+		},
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			if fs.NArg() != 0 {
 				message(stderr, "", 0, 0, "tego dashboard: takes no arguments", codeUsage)
 				return identity.ExitUsage
+			}
+			if stop {
+				return stopDashboardUnit(ctx, stdout, stderr)
 			}
 			host := setupHost()
 			m, cds, err := loadMachine(config.TrustWarn)
@@ -113,6 +120,35 @@ func cmdDashboard() Command {
 			return identity.ExitOK
 		},
 	}
+}
+
+// dashboardSystemctl asks the user's service manager; a variable so a test has a manager of its own.
+var dashboardSystemctl = userSystemctl
+
+// stopDashboardUnit is `tego dashboard --stop` on Linux: it stops the dashboard's unit and clears it if it had failed,
+// so the next `tego dashboard` starts a new one. It says what it found: running, failed (killed or crashed) or none.
+func stopDashboardUnit(ctx context.Context, stdout, stderr io.Writer) int {
+	state, _ := dashboardSystemctl(ctx, "is-active", unitDashboard)
+	state = strings.TrimSpace(state)
+	failedState, _ := dashboardSystemctl(ctx, "is-failed", unitDashboard)
+	wasFailed := strings.TrimSpace(failedState) == "failed"
+	if out, err := dashboardSystemctl(ctx, "stop", unitDashboard); err != nil {
+		low := strings.ToLower(out)
+		if !strings.Contains(low, "not loaded") && !strings.Contains(low, "not found") {
+			message(stderr, "", 0, 0, "tego dashboard --stop: systemctl --user stop "+unitDashboard+": "+oneLine(out), codeIO)
+			return identity.ExitError
+		}
+	}
+	_, _ = dashboardSystemctl(ctx, "reset-failed", unitDashboard)
+	switch {
+	case state == "active":
+		fmt.Fprintln(stdout, "The dashboard is stopped. tego dashboard starts it again.")
+	case wasFailed:
+		fmt.Fprintln(stdout, "The dashboard had failed (it was killed or crashed); that is cleared. tego dashboard starts it again.")
+	default:
+		fmt.Fprintln(stdout, "The dashboard was not running.")
+	}
+	return identity.ExitOK
 }
 
 // windowsNative reports whether the Windows tego command ran this command (the guest entry says so), which opens

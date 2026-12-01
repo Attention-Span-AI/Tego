@@ -41,7 +41,7 @@ func TestIntegrationPlaneRetryIsInDoctorJSONTextAndTegoLog(t *testing.T) {
 	doctorJSON := func() (retryDoctorJSON, string) {
 		t.Helper()
 		var out, errb bytes.Buffer
-		runDoctor(ctx, true, "", true, &out, &errb)
+		runDoctorMode(ctx, true, true, "", true, &out, &errb)
 		var d retryDoctorJSON
 		if err := json.Unmarshal(out.Bytes(), &d); err != nil {
 			t.Fatalf("doctor --json: %v: %s%s", err, out.String(), errb.String())
@@ -109,7 +109,7 @@ func TestIntegrationPlaneRetryIsInDoctorJSONTextAndTegoLog(t *testing.T) {
 	}
 	force(bpfobj.PlaneMode(target), doctor.PlaneRowForceFirst)
 	var text, errb bytes.Buffer
-	runDoctor(ctx, false, "", true, &text, &errb)
+	runDoctorMode(ctx, false, true, "", true, &text, &errb)
 	for _, want := range []string{"probed twice with different answers", "first probe", "second probe", hook} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("tego doctor's text lacks %q:\n%s", want, text.String())

@@ -111,7 +111,7 @@ func mainWith(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds
 			code = internalError(stderr, r, debug.Stack())
 		}
 	}()
-	out, errs := &outputWriter{dst: stdout}, &outputWriter{dst: stderr}
+	out, errs := outputOf(stdout), outputOf(stderr)
 	code, passthrough := dispatch(ctx, argv, out, errs, cmds)
 	if code == identity.ExitOK && !passthrough {
 		if err := errors.Join(out.failure(), errs.failure()); err != nil {

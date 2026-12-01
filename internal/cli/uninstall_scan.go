@@ -60,6 +60,7 @@ func scanUninstall(ctx context.Context, e *uninstallEnv) *uninstallPlan {
 	p := &uninstallPlan{}
 	e.scanUnits(ctx, p)
 	e.scanShellLines(p)
+	e.scanBackups(p)
 	e.scanState(p)
 	e.scanRecords(ctx, p)
 	e.scanPrograms(p)
@@ -141,10 +142,15 @@ func (e *uninstallEnv) stopUnit(ctx context.Context, name string, disable bool) 
 		}
 	}
 	_, _ = e.systemctl(ctx, "reset-failed", name)
+	if strings.HasSuffix(name, ".timer") {
+		// a timer that runs Persistent=true leaves systemd's own stamp of its last run; the timer is gone, so is the stamp
+		_ = removeIfPresent(filepath.Join(e.home, ".local", "share", "systemd", "timers", "stamp-"+name))
+	}
 	return nil
 }
 
 func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
+	e.scanOwnUnitsThatRunTego(p)
 	names, err := e.unitNames(ctx)
 	if err != nil {
 		p.notes = append(p.notes, "Could not ask your user service manager ("+oneLine(err.Error())+"), so units were not checked. If Tego's dashboard is running: systemctl --user stop tego-dashboard")
@@ -175,33 +181,28 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 	sort.Strings(timers)
 	sort.Strings(instances)
 	reload := false
-	for _, n := range append(timers, instances...) {
+	for _, n := range timers {
 		name := n
-		what := "stop and remove " + strings.TrimSuffix(name, ".service") + " (an agent service of yours)"
-		if strings.HasPrefix(name, "tego-agent-restart@") {
-			what = "stop and remove " + name + " (the planned restart of one of your agent services)"
-		}
-		p.appendStep(groupServices, what, func(ctx context.Context) error { return e.stopUnit(ctx, name, true) })
+		p.appendUnitStep("stop and remove "+name+" (the planned restart of one of your agent services)", name, false,
+			func(ctx context.Context) error { return e.stopUnit(ctx, name, true) })
 	}
-	var files []string
-	for n := range exampleUnits {
-		files = append(files, n)
+	for _, n := range instances {
+		name := n
+		p.appendUnitStep("stop and remove "+strings.TrimSuffix(name, ".service")+" (an agent service of yours)", name, true,
+			func(ctx context.Context) error { return e.stopUnit(ctx, name, true) })
 	}
-	sort.Strings(files)
+	files := e.exampleCopies()
 	for _, n := range files {
-		path := e.userUnitFile(n)
-		if !e.copyOfExample(n, path) {
-			continue
-		}
-		name := n
+		path := e.userUnitFile(n.name)
+		name := n.name
 		// A copy of a template is a file: the instances of it that run are stopped above, each by its full name, and
 		// the template itself is never stopped (systemd refuses a name with no instance).
 		if names[name] && !isTemplateUnit(name) {
-			p.appendStep(groupServices, "stop and remove "+name+" (your copy of Tego's example unit)", func(ctx context.Context) error {
+			p.appendUnitStep("stop and remove "+name+" ("+n.why+")", name, n.runsTego, func(ctx context.Context) error {
 				return e.stopUnit(ctx, name, true)
 			})
 		}
-		p.appendStep(groupServices, "remove "+e.tilde(path)+" (your copy of Tego's example unit)", func(context.Context) error {
+		p.appendUnitStep("remove "+e.tilde(path)+" ("+n.why+")", name, n.runsTego, func(context.Context) error {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -209,7 +210,12 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 		})
 		reload = true
 	}
-	for _, n := range files {
+	var dropIns []string
+	for n := range exampleUnits {
+		dropIns = append(dropIns, n)
+	}
+	sort.Strings(dropIns)
+	for _, n := range dropIns {
 		if e.scanDropInDir(p, n) {
 			reload = true
 		}
@@ -220,6 +226,118 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 			return err
 		})
 	}
+}
+
+// exampleCopy is a unit file in ~/.config/systemd/user that goes with the person's services: a copy of one of Tego's
+// example units, or a timer that starts one (a service and its timer are one thing: found together, listed together,
+// removed together, whatever the person wrote in the timer's own description).
+type exampleCopy struct {
+	name     string
+	why      string
+	runsTego bool // starts one of Tego's programs
+}
+
+// exampleCopies finds them, sorted by name. A timer counts when it is a copy of the example timer, or when the unit it
+// starts (its Unit= line, else the service of its own name) is a copy of an example service of Tego's.
+func (e *uninstallEnv) exampleCopies() []exampleCopy {
+	var out []exampleCopy
+	have := map[string]bool{}
+	var names []string
+	for n := range exampleUnits {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if e.copyOfExample(n, e.userUnitFile(n)) {
+			out = append(out, exampleCopy{n, "your copy of Tego's example unit", !strings.HasPrefix(n, "tego-agent-restart@")})
+			have[n] = true
+		}
+	}
+	ents, _ := os.ReadDir(filepath.Join(e.home, ".config", "systemd", "user"))
+	for _, d := range ents {
+		n := d.Name()
+		if have[n] || !strings.HasSuffix(n, ".timer") || !d.Type().IsRegular() {
+			continue
+		}
+		target := e.timerTarget(n)
+		if !have[target] {
+			continue
+		}
+		out = append(out, exampleCopy{n, "your timer that starts " + target, !strings.HasPrefix(target, "tego-agent-restart@")})
+		have[n] = true
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+// timerTarget is the unit a timer file starts: its Unit= line, else the service of the timer's own name.
+func (e *uninstallEnv) timerTarget(name string) string {
+	if b, err := os.ReadFile(e.userUnitFile(name)); err == nil && len(b) <= 64<<10 {
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "Unit="); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return strings.TrimSuffix(name, ".timer") + ".service"
+}
+
+// scanOwnUnitsThatRunTego names the unit files in ~/.config/systemd/user that are not Tego's examples but start Tego's
+// installed programs (ExecStart=%h/.local/bin/tego ...): the person's own. They are never removed here, so while one
+// exists the programs they start stay, and the closing lines name them.
+func (e *uninstallEnv) scanOwnUnitsThatRunTego(p *uninstallPlan) {
+	dir := filepath.Join(e.home, ".config", "systemd", "user")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, d := range ents {
+		n := d.Name()
+		if !strings.HasSuffix(n, ".service") || !d.Type().IsRegular() {
+			continue
+		}
+		if _, ours := exampleUnits[n]; ours && e.copyOfExample(n, filepath.Join(dir, n)) {
+			continue
+		}
+		if e.unitFileRunsTego(filepath.Join(dir, n)) {
+			p.dependents = append(p.dependents, n)
+		}
+	}
+}
+
+// unitFileRunsTego reports whether an Exec line of the unit file starts this user's installed tego or tego-control: by
+// the path of ~/.local/bin (%h, $HOME, ~ or the home itself), or by the bare name, which that folder answers.
+func (e *uninstallEnv) unitFileRunsTego(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 64<<10 {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(l), "=")
+		if !ok || !strings.HasPrefix(key, "Exec") {
+			continue
+		}
+		val = strings.TrimLeft(strings.TrimSpace(val), "@-:+!|")
+		f := strings.Fields(val)
+		if len(f) == 0 {
+			continue
+		}
+		prog := f[0]
+		for _, r := range [][2]string{{"%h", e.home}, {"${HOME}", e.home}, {"$HOME", e.home}} {
+			prog = strings.ReplaceAll(prog, r[0], r[1])
+		}
+		if rest, ok := strings.CutPrefix(prog, "~/"); ok {
+			prog = filepath.Join(e.home, rest)
+		}
+		base := filepath.Base(prog)
+		if base != "tego" && base != "tego-control" {
+			continue
+		}
+		if !strings.Contains(prog, "/") || filepath.Clean(prog) == filepath.Join(e.home, ".local", "bin", base) {
+			return true
+		}
+	}
+	return false
 }
 
 // scanDropInDir plans the removal of the drop-in folder <unit>.d that the guide has the person make beside a copy of an
@@ -342,8 +460,14 @@ func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 			what = t.why + " in " + e.tilde(filepath.Join(e.home, t.rel))
 		}
 		t := t
-		p.appendStep(groupTego, "remove "+what+" (only that line; a backup is kept beside the file)", func(context.Context) error {
-			return editShellFile(rcHome, rcRel, t.line, t.fish)
+		shown := e.tilde(filepath.Join(e.home, t.rel))
+		p.appendStep(groupTego, "remove "+what+" (only what Tego added: that line and the blank line before it; a copy of the file is kept beside it)", func(context.Context) error {
+			res, err := editShellFile(rcHome, rcRel, t.line, t.fish)
+			if err != nil {
+				return err
+			}
+			p.noteShellEdit(e, shown, rcHome, t.rel == oldLineFile, res)
+			return nil
 		})
 	}
 }
@@ -377,45 +501,153 @@ func hasLine(data []byte, line string) bool {
 	return false
 }
 
-// editShellFile removes every line equal to line from the file, after a backup beside it. Every other byte stays. A file
-// that is Tego's own (fish) and holds nothing else afterwards is removed.
-func editShellFile(home, rel, line string, removeIfEmpty bool) error {
+// removeAddedLines takes out of data exactly what Tego added: each line equal to line, and the blank line Tego put
+// before it (`tego start` wrote "\n"+line+"\n", and the installer writes the same), but only when that blank line is
+// still the line directly before it. Every other byte stays, so the file is what it would be had Tego never added
+// anything, as far as that can be known. n counts the lines it took out.
+func removeAddedLines(data []byte, line string) (out []byte, n int) {
+	lines := strings.Split(string(data), "\n")
+	drop := make([]bool, len(lines))
+	for i, l := range lines {
+		if l != line {
+			continue
+		}
+		drop[i] = true
+		n++
+		if i > 0 && lines[i-1] == "" && !drop[i-1] {
+			drop[i-1] = true
+		}
+	}
+	if n == 0 {
+		return data, 0
+	}
+	kept := make([]string, 0, len(lines))
+	for i, l := range lines {
+		if !drop[i] {
+			kept = append(kept, l)
+		}
+	}
+	return []byte(strings.Join(kept, "\n")), n
+}
+
+// shellEdit is what editShellFile did to one start-up file.
+type shellEdit struct {
+	Backup string      // the copy made beside the file, relative to its folder; "" when none was needed
+	Mode   os.FileMode // the permission bits the file had when it was found, and still has
+	Gone   bool        // the file held only what Tego added, and was removed
+}
+
+// editShellFile removes what Tego added to a start-up file (removeAddedLines), after a copy of the file beside it. The
+// file keeps the permission bits and the group it was found with: a rewrite never narrows or widens them. A file that
+// held nothing but Tego's own lines (one the installer made, or the fish file of Tego's own) is removed instead.
+func editShellFile(home, rel, line string, removeIfEmpty bool) (shellEdit, error) {
+	var res shellEdit
 	data, err := readGuideData(home, rel, false)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return res, nil
 	}
 	if err != nil {
-		return err
+		return res, err
 	}
 	if !hasLine(data, line) {
-		return nil
+		return res, nil
 	}
 	full := filepath.Join(home, rel)
 	st, err := os.Stat(full)
 	if err != nil {
-		return err
+		return res, err
 	}
 	mode := st.Mode().Perm()
-	backup := rel + ".tego-backup"
-	for i := 1; fileExists(filepath.Join(home, backup)); i++ {
-		backup = fmt.Sprintf("%s.tego-backup-%d", rel, i)
+	res.Mode = mode
+	out, _ := removeAddedLines(data, line)
+	onlyOurs := len(out) == 0
+	if !onlyOurs {
+		backup := rel + ".tego-backup"
+		for i := 1; fileExists(filepath.Join(home, backup)); i++ {
+			backup = fmt.Sprintf("%s.tego-backup-%d", rel, i)
+		}
+		bf, err := publishGuideFile(home, backup, data, mode)
+		if err != nil {
+			return res, fmt.Errorf("could not write the backup, so %s is unchanged: %w", full, err)
+		}
+		_ = bf.Close()
+		res.Backup = backup
 	}
-	bf, err := publishGuideFile(home, backup, data, mode)
-	if err != nil {
-		return fmt.Errorf("could not write the backup, so %s is unchanged: %w", full, err)
+	if onlyOurs || (removeIfEmpty && strings.TrimSpace(string(out)) == "") {
+		res.Gone = true
+		return res, os.Remove(full)
 	}
-	_ = bf.Close()
-	var kept []string
-	for _, l := range strings.Split(string(data), "\n") {
-		if l != line {
-			kept = append(kept, l)
+	if err := replaceGuideFile(home, rel, out, mode); err != nil {
+		return res, err
+	}
+	keepGroup(full, st)
+	return res, nil
+}
+
+// noteShellEdit adds to the closing text what an edit of a start-up file left: the name of the copy it made (said here
+// once), and, for ~/.bashrc, that its mode was kept as found.
+func (p *uninstallPlan) noteShellEdit(e *uninstallEnv, shown, folder string, isBashrc bool, res shellEdit) {
+	switch {
+	case res.Gone:
+		p.after = append(p.after, shown+" held only what Tego added, so it is removed.")
+	case res.Backup != "":
+		p.after = append(p.after, shown+" is as it was before Tego added to it. Your file as it was is in "+e.tilde(filepath.Join(folder, res.Backup))+": delete it when you no longer need it.")
+	}
+	if isBashrc && !res.Gone && res.Mode&0o077 == 0 {
+		p.after = append(p.after, shown+" is readable only by you (mode "+fmt.Sprintf("%o", res.Mode)+"): an earlier Tego candidate made it so, and Tego keeps the mode it finds. The usual setting is: chmod 644 "+shown)
+	}
+}
+
+// scanBackups lists the copies of the person's start-up files that Tego made earlier (FILE.tego-backup, FILE.tego-backup-N,
+// by `tego start`, the installer or an earlier removal), so the records question can offer to delete them.
+func (e *uninstallEnv) scanBackups(p *uninstallPlan) {
+	var found []string
+	for _, rel := range []string{".bashrc", ".zshrc", ".bash_profile", ".bash_login", ".profile", ".config/fish/conf.d/tego.fish"} {
+		dir, base := filepath.Split(filepath.Join(e.home, rel))
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, d := range ents {
+			n := d.Name()
+			if !d.Type().IsRegular() || !strings.HasPrefix(n, base+".tego-backup") || !backupSuffix.MatchString(strings.TrimPrefix(n, base)) {
+				continue
+			}
+			if st, err := d.Info(); err != nil {
+				continue
+			} else if uid, ok := ownerOf(st); ok && uid != e.euid {
+				continue
+			}
+			found = append(found, filepath.Join(dir, n))
 		}
 	}
-	out := strings.Join(kept, "\n")
-	if removeIfEmpty && strings.TrimSpace(out) == "" {
-		return os.Remove(full)
+	sort.Strings(found)
+	for _, f := range found {
+		f := f
+		p.steps = append(p.steps, step{group: groupRecords, backup: true,
+			text: "delete " + e.tilde(f) + " (the copy of your file that Tego made before it changed it)",
+			do:   func(context.Context) error { return removeIfPresent(f) }})
 	}
-	return replaceGuideFile(home, rel, []byte(out), mode)
+}
+
+// backupSuffix is what follows a start-up file's name in the name of a copy of it.
+var backupSuffix = regexp.MustCompile(`^\.tego-backup(-[0-9]+)?$`)
+
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// keepGroup gives a rewritten file the group it had: the rewrite makes a new file, which would otherwise take the
+// writer's own. It is best effort: a group the person is not in cannot be given back, and the mode is already kept.
+func keepGroup(full string, before os.FileInfo) {
+	s, ok := before.Sys().(*syscall.Stat_t)
+	if !ok || s == nil || int(s.Gid) == os.Getegid() {
+		return
+	}
+	_ = os.Chown(full, -1, int(s.Gid))
 }
 
 // ---- state, records, programs ---------------------------------------------------------------------------------
@@ -567,8 +799,12 @@ func (e *uninstallEnv) scanPrograms(p *uninstallPlan) {
 			p.sudo = append(p.sudo, "sudo rm "+shellQuote(it))
 			continue
 		}
+		if len(p.dependents) > 0 {
+			p.heldPrograms = append(p.heldPrograms, it)
+			continue
+		}
 		what := "remove " + e.tilde(it) + " (the program Tego's installer put there)"
-		p.appendStep(groupTego, what, func(context.Context) error {
+		p.appendStep(groupPrograms, what, func(context.Context) error {
 			if err := os.Remove(it); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -677,12 +913,29 @@ func newRealUninstallEnv(stdout, stderr io.Writer) (*uninstallEnv, error) {
 	return &uninstallEnv{
 		home: home, self: self, euid: euid,
 		in: os.Stdin, out: stdout, errOut: stderr, interactive: tty, color: tty,
-		systemctl: userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns,
+		systemctl: userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns, linger: realLinger(euid),
 		systemPaths: []string{
 			"/etc/tego", "/etc/systemd/system/tego*.service", "/etc/systemd/system/tego*.timer",
 			"/usr/local/bin/tego", "/usr/local/bin/tego-control", "/usr/bin/tego", "/usr/bin/tego-control", "/opt/tego",
 		},
 	}, nil
+}
+
+// realLinger reads whether logind keeps the account's user manager running with nobody logged in: the file it makes for
+// the account's name in /var/lib/systemd/linger. The off command is the one the guide's own enable command names, turned
+// round, so both spell the account the same way.
+func realLinger(uid int) func() (bool, string) {
+	return func() (bool, string) {
+		enable := lingerCommand(uid)
+		name := strings.Trim(enable[strings.LastIndex(enable, " ")+1:], "'")
+		if name == "" || strings.Contains(name, "/") {
+			return false, ""
+		}
+		if _, err := os.Stat(filepath.Join("/var/lib/systemd/linger", name)); err != nil {
+			return false, ""
+		}
+		return true, strings.Replace(enable, "enable-linger", "disable-linger", 1)
+	}
 }
 
 // userSystemctl runs `systemctl --user args...` through the guide's reviewed process start (setup_guide.go).

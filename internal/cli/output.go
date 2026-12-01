@@ -39,3 +39,15 @@ func (w *outputWriter) failure() error {
 
 // shellQuote keeps a suggested command's argument literal in a POSIX shell.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// outputOf is w as a command's checked output: w itself when it already is one, else a new one over w. A command
+// re-entered inside a user scope is handed its parent's, and a second wrapper over it would hide the process's real
+// standard error from everything that asks whether it is a terminal, how wide it is, or whether the run's closing
+// lines may take their terminal form (quietRun): a run started from a shell outside the user manager's cgroup, every ssh
+// session's shell, said nothing a terminal's person was meant to see.
+func outputOf(w io.Writer) *outputWriter {
+	if ow, ok := w.(*outputWriter); ok {
+		return ow
+	}
+	return &outputWriter{dst: w}
+}

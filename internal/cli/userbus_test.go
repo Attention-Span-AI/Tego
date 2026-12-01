@@ -230,7 +230,7 @@ func TestStartDoesNotTryTheDashboardWithoutAUserBus(t *testing.T) {
 // tego doctor carries the same finding in its report and its JSON, and is silent where nothing is missing.
 func TestDoctorReportCarriesTheUserBusFinding(t *testing.T) {
 	fakeUserBus(t, stockDebian())
-	_, out, _ := run(t, "doctor", "--no-scope")
+	_, out, _ := run(t, "doctor", "--verbose", "--no-scope")
 	if !strings.Contains(out, "\nwarn dashboard service: ") || !strings.Contains(out, "sudo apt install dbus-user-session") {
 		t.Errorf("doctor's report lacks the finding:\n%s", out)
 	}
@@ -244,7 +244,7 @@ func TestDoctorReportCarriesTheUserBusFinding(t *testing.T) {
 	ok := stockDebian()
 	ok.Bus = true
 	fakeUserBus(t, ok)
-	if _, out, _ := run(t, "doctor", "--no-scope"); strings.Contains(out, "dashboard service") {
+	if _, out, _ := run(t, "doctor", "--verbose", "--no-scope"); strings.Contains(out, "dashboard service") {
 		t.Errorf("doctor warns on a machine with a bus:\n%s", out)
 	}
 }

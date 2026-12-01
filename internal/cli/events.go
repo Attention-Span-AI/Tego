@@ -135,14 +135,14 @@ func runEvents(ctx context.Context, ref string, f events.Filter, last, asJSON, c
 			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego events: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego events: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()
 	r.SkipNewerVersions()
 	defer func() { warnNewer(stderr, "events", dir, r.SkippedNewer()) }()
 	if err := needRunRecord(r, dir); err != nil {
-		message(stderr, "", 0, 0, "tego events: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego events: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 
@@ -199,7 +199,7 @@ func runFollow(ctx context.Context, ref string, f events.Filter, asJSON bool, st
 			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego events: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego events: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = fl.Close() }()
@@ -560,8 +560,14 @@ func needRunRecord(r *ledger.Reader, dir string) error {
 // readCode is the diagnostic code of a failure to read a run's ledger: [ledger-corrupt] for a line that
 // does not decode, and [io] for anything else, so a corrupt ledger never reads as a disk error.
 func readCode(err error) string {
+	if errors.Is(err, record.ErrNewerRecord) {
+		return codeNewerRecord
+	}
 	if errors.Is(err, ledger.ErrCorruptLedger) {
 		return codeUnverified
+	}
+	if _, root := ledger.AsOtherOwner(err); root {
+		return codeRootRun // root's run: not a fault of the ledger, and the message says how to read it
 	}
 	return codeIO
 }
@@ -573,7 +579,7 @@ func readFailed(stderr io.Writer, cmd string, err error) int {
 		message(stderr, "", 0, 0, "tego "+cmd+": interrupted", codeIO)
 		return identity.ExitError
 	}
-	message(stderr, "", 0, 0, "tego "+cmd+": "+err.Error(), readCode(err))
+	message(stderr, "", 0, 0, "tego "+cmd+": "+readText(err), readCode(err))
 	return identity.ExitError
 }
 

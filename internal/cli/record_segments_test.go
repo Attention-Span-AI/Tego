@@ -102,8 +102,13 @@ func (o outcome) named() outcome {
 // idleRE is how long a finished run has been idle, which status prints against the clock of the moment it runs.
 var idleRE = regexp.MustCompile(`\d+h\d+m\d+s|"idle_s":[0-9.]+`)
 
+// idlePadRE is the IDLE column's padding in status's table, in its heading and in a row: the column is as wide as the
+// widest idle time, so it grows by one when that time gains a digit between two runs of the command.
+var idlePadRE = regexp.MustCompile(`IDLE +`)
+
 func (o outcome) timeless() outcome {
 	o.out = idleRE.ReplaceAllString(o.out, "IDLE")
+	o.out = idlePadRE.ReplaceAllString(o.out, "IDLE ")
 	return o
 }
 

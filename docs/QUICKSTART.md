@@ -79,6 +79,24 @@ tego machine check
 ```
 
 ```text
+Ready: Tego can enforce your rules here at Basic protection (no root needed).
+  Checked: kernel, file rules, program and network rules, dashboard. All fine.
+  Optional, not available: Plus needs root; Max needs root and a kernel setting.
+  Next: tego machine test   (watch Tego refuse four harmless actions)
+  Every check with its reason: tego doctor --verbose
+```
+
+That is the whole answer in five lines at most: whether Tego is ready, what to know first, and the one next step. The levels
+are named as the dashboard names them: Basic is tier 1 (`landlock`) and needs no root, Plus is tier 2 (`cgroup`), Max is
+tier 3 (`bpflsm`). When the machine is not ready the first line says `Not ready` and the lines after it say why and
+what to do. Add `--verbose` for every check with its reason, the capability table and what each level above needs; that
+is the text below, and the text every script of Tego's reads (`--json` is unchanged):
+
+```sh
+tego machine check --verbose
+```
+
+```text
 tego=v0.0.0-<commit date>-<commit, 12 digits> commit=<commit, 40 digits> date=<commit date> go=go1.27.4 contract_schema=0 record_v=1
 ok   kernel: 6.8.0-147-generic (>= 5.14.0); without: Landlock ABI 5 (ioctl_dev) (6.10.0, device ioctls are not restricted), Landlock ABI 6 (scopes) (6.12.0, abstract unix sockets and signals are not scoped), Landlock ABI 7 (audit) (6.15.0, Landlock refusals are not in the audit log)
 ok   btf: /sys/kernel/btf/vmlinux (6103569 bytes); all 94 kernel types and fields the BPF programs read are present
@@ -108,15 +126,16 @@ fix: re-run as root for the tier-2 and tier-3 probes: <checked absolute path of 
 ok   dashboard: the dashboard can tell which run a connection comes from
 ```
 
-`machine check` tests the kernel features Tego uses. Its `summary:` line, after the checks, says which tier this machine gets
-and what each tier above it needs; the lines after the table say why, and the fix. Tier 1 (`landlock`) needs no root.
+`machine check --verbose` tests the kernel features Tego uses. Its `summary:` line, after the checks, says which tier this machine
+gets and what each tier above it needs; the lines after the table say why, and the fix. Tier 1 (`landlock`) needs no root.
 In a terminal it ends with one more line on stderr, `Ready: this shell can enforce at tier 1 (landlock), no root needed.`
-or `Not ready: ...`, and the next command to type.
+or `Not ready: ...`, and the next command to type. A row that passed but carries a warning (Windows' host reach, for one) is
+tagged `warn`, not `ok`.
 Without root, `machine check` cannot check everything, and it says what it could not check. The capability table is cut after five
 rows above; yours prints in full. On a stock Ubuntu you will see that tier 3 is unavailable, because `bpf` is not in the boot
 LSM list ([TIERS.md](TIERS.md)). That is a fact about the machine, not a fault. The last line warns only if the kernel
 cannot load the `inet_diag` and `tcp_diag` modules, which the dashboard needs.
-`sudo "$(command -v tego)" doctor` shows what tiers 2 and 3 would get. Automatic scope entry is built for
+`sudo "$(command -v tego)" doctor --verbose` shows what tiers 2 and 3 would get. Automatic scope entry is built for
 `tego run`, `tego watch` and `tego machine test`. SSH and console validation is **owed in a guest** on Ubuntu 24.04,
 AlmaLinux 9.8 and Fedora 44. These examples keep the previously checked manual step:
 
@@ -176,7 +195,7 @@ presets:
   tego/repo-only-writes@1: the agent writes only in the folders your contract names
   no-secrets passes only an allow-list of variables: an agent that needs its API key adds it to env.pass (the file says where)
   repo-only-writes: an agent that keeps state in your home (Claude Code's ~/.claude) needs --write for that folder too
-next, from /home/dana/demo (the contract's paths are relative to it): tego rules check agent.yaml; tego run agent.yaml; tego session show --last
+next, from /home/dana/demo (the rules file's paths are relative to it): tego rules check agent.yaml; tego run agent.yaml; tego receipt
 ```
 
 This makes `.tego/`, the `out/` folder and an `agent.yaml`, and adds `.tego/runs/` and `.tego/tmp/` to `.gitignore`. The contract starts from two built-in presets:
@@ -232,20 +251,30 @@ Nothing runs yet. The output above stops before the machine settings; yours prin
 tego run agent.yaml
 ```
 
-The agent prints its own output first. With stderr piped or `-v`, Tego then prints a detailed summary. For example,
-this excerpt from the piped-output fixture has two refusals and one denied ask; the demo's counts will differ.
-`<run>` stands for the full run id:
+The agent prints its own output first. In a terminal Tego then ends a run that went well in three plain lines:
+
+```text
+  ✓ Run finished: demo exited normally (code 0), under Basic protection.
+      Refused 1 action · asked you 0 times · wrote 1 file · record verified
+      Details, and what Basic does not count: tego receipt demo-hdcx
+```
+
+The demo's shell first says `now a write the rules refuse`, then prints `Permission denied` for it: that message is the
+refusal working, and the demo counts it once, as one refusal. The last line is the one limit of this level: Basic protection
+does not list reads of protected files one by one, so a read the rules refuse may be missing from the refusal count. It is
+a fact about the level, not a fault of the run, and the receipt (step 7) says it in full.
+
+With stderr piped, or with `-v`, Tego prints the detailed summary instead, and a run that needs more said (a nonzero exit,
+a gap in the record, a refusal told apart by its program) gets it in a terminal too. For example, this excerpt from the
+piped-output fixture has two refusals and one denied ask; the demo's counts will differ. `<run>` stands for the full run id:
 
 ```text
 tego run: <run> ended (exited with code 0) · tier landlock · refused 2 (fs.ask_read 1, not allowed by any rule 1) · asked 1 (0 approved, 1 denied) · wrote 1 file · chain verified
   more: tego receipt <run>
 ```
 
-This output is pinned in `internal/cli/testdata/run-421d678-pipe-stderr.golden`. Read-count limitations, missed
-actions or uncertain rules add disclosures. With terminal stderr and no `-v`, Tego prints a session start line with
-the rules path and dashboard page. It uses a short end line only for a successful, verified run with no disclosure;
-otherwise it keeps the detailed summary. This demo's default tier-1 recording does not list reads of protected files
-one by one, so its end summary says so, in one line under the run's own:
+This output is pinned in `internal/cli/testdata/run-421d678-pipe-stderr.golden`. At Basic protection the detailed summary has
+one more line under the run's own, which is the limit the third plain line names:
 
 ```text
   record: reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse may be missing from the refusal count (--record full lists them)
@@ -262,13 +291,18 @@ id, the tier it ran at (`landlock` is tier 1), the refusals its record holds, th
 ## 7. Read the receipt
 
 ```sh
-tego session show --last
+tego receipt
 ```
 
 ```text
 Receipt for run r-40c94c9f-0dmkbl68johzb-hdcxpr (demo)
-  Command: /bin/sh -c echo hello > './out/tego-hello.txt' && echo 'wrote ./out/tego-hello.txt: allowed'\n(echo …
+  Command: /bin/sh -c echo hello > './out/tego-hello.txt' && echo 'wrote ./out/tego-hello.txt: allowed'\necho '…
   Outcome: exited with code 0
+
+In short
+  Wrote 1 file: out/tego-hello.txt.
+  Refused 1 action: open tego-outside.txt (not allowed by any rule).
+  Asked you 0 times · connections: none · programs started: /bin/sh
 
 Time taken
   5ms.
@@ -277,53 +311,41 @@ Files written
   1 written, 0 created, 0 deleted, 0 renamed.
     Wrote out/tego-hello.txt
 
-Connections
-  None recorded.
-
 Programs run
   1 program, started 1 time.
     /bin/sh  1
 
 Sensitive files read
-  Not known: this run did not record every read, so a sensitive file may have been read.
+  Not listed. Basic protection does not record each file a run reads, so this receipt cannot show that no secret file was read. A stronger level records them, and so does tego run --record full.
   This run did not record the files it read, allowed or refused (record: full records them).
 
 Refused actions (times in UTC)
   Tego refused 1 action.
+  This run does not record refused reads, so a read it refused is not counted (see Sensitive files read).
        1  not allowed by any rule (write-outside-contract)
     01:05:26  open tego-outside.txt  not allowed by any rule (write-outside-contract)
 
-Refusals over time
-  Per minute from the start: 1
-
-Stall minutes
-  No quiet stretch of 5m 00s or more.
-  Partial: model traffic was not captured, so time spent waiting on the model counts as quiet.
-
-Tests result
-  Not recorded: no ledger line records a tests result yet.
-
-Times it asked you
-  It never asked.
-
-Tokens and model calls
-  Not recorded: model traffic capture was off for this run.
+Not recorded for this run: tests (no ledger line records a tests result yet); model calls and tokens (model traffic capture was off for this run).
 
 Coverage
   record: reads of protected or watched files are not listed one by one at this tier, so a read the rules refuse may be missing from the refusal count (--record full lists them).
 ```
 
+`tego receipt` with no run is the newest run; `tego session show --last` prints the same. It starts with an "In short" block,
+leaves out the sections that only say nothing happened (no connections, nothing asked, no stall, no tests result, no model
+calls: they are in the summary and the "Not recorded" line), and `tego receipt --verbose` prints every section.
+
 The receipt is the answer to "what did it do?", as far as the record can tell. It lists the time taken, the files written,
 the connections made, the programs run, any sensitive files read, the refusals the record holds with the rule that refused
-each, how often the agent asked, and the tokens used with an estimated cost. Its Coverage section says what the record could
-not cover, which depends on the tier.
+each, how often the agent asked, and the tokens used with an estimated cost (`--verbose` has each of them even when it
+says nothing). Its Coverage section says what the record could not cover, which depends on the tier.
 
 **At tier 1, a clean receipt says nothing about reads.** Under `record: summary`, the default, Tego is not told about reads.
 A read that `deny_read` refuses fails with `EACCES` and leaves no line, so `tego run` can print `refused 0`. The receipt then
 says "No recorded action was refused; this run does not record refused reads", never "Nothing was refused". To see reads, set `record: full` in the contract, which makes every open slower, or run at
 tier 2 or 3. To see only the refused ones, set `reason.reads: on` ([user/reason-channel.md](user/reason-channel.md)).
 
-`tego session show --last --verify` also checks the run's hash chain against its anchor in `~/.tego/chain.log`.
+`tego receipt --verify` also checks the run's hash chain against its anchor in `~/.tego/chain.log`.
 `tego events <run>` prints the record as a table, one row per event; the run id is in the summary from step 6. Its last
 characters are enough, four or more, when no other run's id ends with them: `tego events hdcxpr`. The record's format is in
 [../spec/record/v1/README.md](../spec/record/v1/README.md).
@@ -391,7 +413,7 @@ connected to. Without `--save` or `--out` it prints the proposal. `--save myagen
 shows in `tego run`'s summary; each read open is about 17 µs slower, and `--reads off` leaves it out.
 `--workspace` is the folder writes may be allowed under (default: the folder the run started in). `<run>` may be the
 last characters of the run id (four or more) when they name one run. In a terminal, `tego watch` and `tego rules learn` end with a `next:` line that names the command to type next.
-`tego run` shows `Details: tego session show <session>` after a short end line; when it needs the full summary, its
+`tego run` ends a run that went well in three plain lines, the last naming `tego receipt <run>`; when it needs the full summary, its
 next step follows that summary. Read the proposal before you use it: it
 allows only what that run did. Keep it outside the folder the agent writes in, because Tego refuses a contract its
 agent could rewrite. Its

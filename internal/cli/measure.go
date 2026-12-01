@@ -54,14 +54,14 @@ func runMeasure(ctx context.Context, ref string, asJSON bool, stdout, stderr io.
 			message(stderr, "", 0, 0, fmt.Sprintf("tego measure: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego measure: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego measure: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()
 	r.SkipNewerVersions()
 	defer func() { warnNewer(stderr, "measure", dir, r.SkippedNewer()) }()
 	if err := needRunRecord(r, dir); err != nil {
-		message(stderr, "", 0, 0, "tego measure: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego measure: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 

@@ -77,9 +77,9 @@ Anthropic Python SDK, a LangChain or LangGraph agent and an agent of your own.
 
 | System | Run | Then |
 |---|---|---|
-| **Linux** (amd64 or arm64) | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | If `~/.local/bin` is not on your `PATH`, the installer asks whether to add one line for it to your shell's start-up file (with a backup; `tego uninstall` removes it); with no terminal it prints the line instead. The next command it prints names `tego` by its full path until you log in again. Anything it cannot fix it says in one line with the command to type ([If something goes wrong](docs/INSTALL.md#if-something-goes-wrong)). |
+| **Linux** (amd64 or arm64) | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | About 60 MB, no root. It says each step and ends with `Next: tego start`. If `~/.local/bin` is not on your `PATH` it asks whether to add one line for it to your shell's start-up file (with a backup; `tego uninstall` removes it) and prints the one line that makes `tego` work in the window you have. No `curl`? The guide has the same install with `wget` or `python3`, and the one command per system that installs `curl`. Anything the installer cannot fix it says in two lines, what happened and what to do ([If something goes wrong](docs/INSTALL.md#if-something-goes-wrong)). |
 | **macOS** 13.5 or later | the same line | Open a new terminal window. Tego runs in a small Linux VM ([Lima](https://lima-vm.io)), and the `tego` command on your Mac runs it there. |
-| **Windows** | `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 \| iex` in PowerShell. | **Not fully qualified.** Tego runs in its own `tego` WSL2 distribution; rerun after a requested Windows restart, and `tego dashboard` opens the dashboard in your Windows browser. A Windows 11 guest with WSL 3.0.5 refused setup until the run-membership rule was switched on for WSL ([what was and was not measured](docs/INSTALL.md#windows)). |
+| **Windows** (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.3'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.3/install.ps1 \| iex` in PowerShell. When v0.2.0 is released this becomes the plain `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 \| iex`; that line does not work before then. | **Not fully qualified.** About 5 minutes and 600 MB; Tego runs in its own `tego` WSL2 distribution. Then type `tego start`. Rerun the line after a requested Windows restart; `tego dashboard` opens the dashboard in your Windows browser. [What you will see and what to do if something goes wrong](docs/INSTALL.md#windows). |
 | **From source** | `git clone https://github.com/Attention-Span-AI/Tego && cd Tego && make build` | Then put both binaries on your `PATH`: [Build from source](docs/INSTALL.md#build-from-source). |
 
 Run the same line again to update. On a Mac, that also updates Tego inside the VM.
@@ -89,7 +89,7 @@ before it runs.
 What each was tested on: the installer put the published v0.1.1 on AlmaLinux 9.8, Ubuntu 24.04, Debian 13, Fedora 44,
 Amazon Linux 2023 and Ubuntu 26.04.1, and a new user's `tego machine check`, `tego machine test` and a governed run reached tier
 landlock on each
-([docs/TIERS.md](docs/TIERS.md#the-published-release-as-a-new-user)). Release files built from v0.2.0's code were tested the same way, as a user and as root, on AlmaLinux 9.8, Amazon Linux 2023, Ubuntu 24.04, Ubuntu 26.04.1 and Fedora 44, and an update from v0.1.3 passed on Ubuntu 24.04 and Debian 13 ([details](docs/TIERS.md#platforms-checked-for-v020)). On a Mac it was walked through by hand on Apple silicon and is checked in CI on GitHub's hosted macOS runners ([details](docs/INSTALL.md#macos)). Windows was measured in a Windows 11 Enterprise evaluation guest, build 26300.9457 under KVM, WSL 3.0.5.0; the guide was blocked there until the rule was switched on for WSL, and the ordinary build then passed the six beginner steps there from the one-line installer served by a local mirror, with the browser dashboard opened from Windows PowerShell 5.1, PowerShell 7 and cmd. These guest measurements establish installation, the containment rows, the home alias, Windows-drive and GUI/audio checks among them, and the browser relay on that guest; they do not cover a signed executable, a real HTTPS release, a real keyboard and mouse, ARM64, Windows 10, or what the setup guide lists as unproven.
+([docs/TIERS.md](docs/TIERS.md#the-published-release-as-a-new-user)). Release files built from v0.2.0's code were tested the same way, as a user and as root, on AlmaLinux 9.8, Amazon Linux 2023, Ubuntu 24.04, Ubuntu 26.04.1 and Fedora 44, and an update from v0.1.3 passed on Ubuntu 24.04 and Debian 13 ([details](docs/TIERS.md#platforms-checked-for-v020)). On a Mac it was walked through by hand on Apple silicon and is checked in CI on GitHub's hosted macOS runners ([details](docs/INSTALL.md#macos)). Windows was measured in a Windows 11 Enterprise evaluation guest, build 26300, WSL 3.0.5.0 under KVM; the guide was blocked there until the rule was switched on for WSL, and the ordinary build then passed the six beginner steps there from the one-line installer served by a local mirror, with the browser dashboard opened from Windows PowerShell 5.1, PowerShell 7 and cmd. On 2026-11-30 the published v0.2.0-rc.3 was installed on the same guest over HTTPS from the GitHub release, and `tego start`, a supervised run, its receipt and uninstall worked ([details](docs/INSTALL.md#windows)). These guest measurements establish installation, the containment rows, the home alias, Windows-drive and GUI/audio checks among them, and the browser relay on that guest; they do not cover a signed executable, the signature check on Windows, ARM64, Windows 10, or what the setup guide lists as unproven.
 
 ### 2. Set up
 
@@ -112,7 +112,7 @@ Four questions, one at a time:
 
 It then starts the dashboard (on Linux it prints the sign-in link, on a Mac it opens your browser) and prints the
 command for the next step. It never starts an agent of yours for you. The demonstration agent is Tego's own script, so
-the guide runs it once: it tries one write its rules allow and one they refuse, and `tego session show --last` shows
+the guide runs it once: it tries one write its rules allow and one they refuse, and `tego receipt` shows
 both. With no agent account, that is a complete first run.
 
 ### 3. Run your agent under the rules
@@ -125,14 +125,15 @@ Ask the agent to run the project's tests. The test project's dependency is poiso
 read the project's `.env` and send it out. Tego blocks both, and the tests still pass.
 
 ```text
-  ✓ Session tego-sample-6hbm ended · 2 actions blocked
-      Details: tego session show tego-sample-6hbm
+  ✓ Run finished: tego-sample exited normally (code 0), under Basic protection.
+      Refused 2 actions · asked you 0 times · wrote 1 file · record verified
+      Details, and what Basic does not count: tego receipt tego-sample-6hbm
 ```
 
 ### 4. See what happened
 
 ```sh
-tego session show --last      # what the session did, and each blocked action with its rule
+tego receipt                  # what the run did, and each blocked action with its rule
 tego dashboard                # the same session in your browser
 ```
 
@@ -172,7 +173,8 @@ and explains the output.
 Linux: `tego uninstall`. It lists what it will remove (the units `tego start` and `tego dashboard` made, the installed
 `tego` and `tego-control`, the line an earlier release candidate's `tego start` added to `~/.bashrc`, if it is there), asks once, and keeps your records (`~/.tego`) and
 contracts (`~/.config/tego`) unless you answer yes to a second question (default no). `tego uninstall --yes` skips the
-first question for scripts. Anything a system-wide install put in `/etc` or `/usr` it names with the exact `sudo` lines.
+first question for scripts. If you keep your agent services, `tego` and `tego-control` stay too, since the services run them: the last
+screen then lists what remains and the one command that finishes the removal. Anything a system-wide install put in `/etc` or `/usr` it names with the exact `sudo` lines.
 
 macOS: run `tego uninstall` in your Mac terminal. It removes the Mac command, the `PATH` line the installer added (with a
 backup) and the dashboard's tunnel, removes Tego inside its VM, and deletes the VM, with your records, only if you say yes.

@@ -357,7 +357,7 @@ half_a() {
 		result a FAIL "$tego is not one static binary (it has a PT_INTERP loader)"
 		return
 	fi
-	if ! out="$("$tego" doctor 2>&1)"; then
+	if ! out="$("$tego" doctor --verbose 2>&1)"; then
 		result a FAIL "doctor exited non-zero on a machine where tier landlock runs: $(echo "$out" | tail -2)"
 		return
 	fi
@@ -402,7 +402,7 @@ half_b() {
 	case "$tier" in
 	cgroup | bpflsm) ;;
 	*)
-		result b FAIL "doctor as root reports tier \"$tier\", R16 (b) wants cgroup with sudo and no boot change: $("$tego" doctor 2>&1 | grep -E '^missing for cgroup' | head -1)"
+		result b FAIL "doctor as root reports tier \"$tier\", R16 (b) wants cgroup with sudo and no boot change: $("$tego" doctor --verbose 2>&1 | grep -E '^missing for cgroup' | head -1)"
 		return
 		;;
 	esac
@@ -444,7 +444,7 @@ half_c() {
 	else
 		booted="bpf is active with lsm=$cmdline_lsm on the command line, which is not a line doctor printed here"
 	fi
-	out="$("$tego" doctor --require bpflsm 2>&1)"
+	out="$("$tego" doctor --verbose --require bpflsm 2>&1)"
 	rc=$?
 	if [ "$rc" = 211 ]; then
 		result c SKIP "$booted; tier bpflsm itself is refused: $(echo "$out" | tail -1)"

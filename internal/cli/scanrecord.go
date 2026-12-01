@@ -138,7 +138,9 @@ func probeReason(err error) (bool, string) {
 	if errors.Is(err, errScanRecordNotLive) {
 		return false, "not-live"
 	}
-	if errors.Is(err, errScanRecordStart) || errors.Is(err, ledger.ErrCorruptLedger) {
+	if errors.Is(err, errScanRecordStart) || errors.Is(err, ledger.ErrCorruptLedger) || errors.Is(err, record.ErrNewerRecord) {
+		// A record this build cannot parse. A newer Tego's is whole, but its first line says nothing this scan may take for
+		// evidence (the scan is told no reason a person reads; the commands that read the record word it, readText).
 		return false, "syntax"
 	}
 	return false, scan.RecordReadReason(err)

@@ -87,11 +87,16 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 	// not a failed listing: it is named with the reason, the others are listed, and the exit is 125 because the table is
 	// missing a run (as `tego status --all` does). Only when there is nothing to list is the listing itself the failure.
 	var damaged []string
+	var rootRuns []*ledger.OtherOwnerError
 	bad := 0
 	if err != nil {
 		for _, e := range joinedErrors(err) {
 			if len(snaps) > 0 && errors.Is(e, os.ErrNotExist) {
 				continue // a run directory with no record recorded nothing
+			}
+			if o, ok := ledger.AsOtherOwner(e); ok {
+				rootRuns = append(rootRuns, o) // root's run: listed as that below, no fault of the listing
+				continue
 			}
 			message(stderr, "", 0, 0, "tego session list: "+e.Error(), codeIO)
 			bad++
@@ -99,9 +104,13 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 				damaged = append(damaged, id)
 			}
 		}
-		if len(snaps) == 0 {
+		if len(snaps) == 0 && bad > 0 {
 			return identity.ExitError
 		}
+	}
+	if len(snaps) == 0 && len(rootRuns) > 0 {
+		writeRootRuns(stdout, rootRuns)
+		return identity.ExitOK
 	}
 	if len(snaps) == 0 {
 		fmt.Fprintln(stdout, "No sessions yet. Start one: tego run AGENT")
@@ -137,6 +146,7 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		message(stderr, "", 0, 0, "tego session list: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
+	writeRootRuns(stdout, rootRuns)
 	if bad > 0 {
 		return identity.ExitError
 	}

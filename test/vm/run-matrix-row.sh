@@ -160,7 +160,7 @@ fi
 doctor_check() {
 	local name="$1" want="$2" who="$3" out rc tier
 	echo "== $name"
-	out="$(with_iso "$who" "$tego" doctor 2>&1)"
+	out="$(with_iso "$who" "$tego" doctor --verbose 2>&1)"
 	rc=$?
 	echo "$out"
 	[ "$name" != doctor-root ] || note_facts "$out"
@@ -221,7 +221,7 @@ tier3() {
 		;;
 	esac
 	echo "== doctor-bpflsm"
-	out="$(with_iso root "$tego" doctor --require bpflsm 2>&1)"
+	out="$(with_iso root "$tego" doctor --verbose --require bpflsm 2>&1)"
 	rc=$?
 	echo "$out"
 	note_facts "$out"
@@ -252,7 +252,7 @@ doctor_refusal() {
 	fi
 	rc=$?
 	cat "$log"
-	[ "$who" != root ] || note_facts "$(with_iso root "$tego" doctor 2>&1)"
+	[ "$who" != root ] || note_facts "$(with_iso root "$tego" doctor --verbose 2>&1)"
 	detail="$(grep -E '^(PASS|FAIL):' "$log" | tail -1 | cut -c1-300)"
 	verdict=PASS
 	[ "$rc" = 0 ] || { verdict=FAIL; failed=1; }

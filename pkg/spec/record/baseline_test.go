@@ -5,6 +5,7 @@ package record
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -285,5 +286,38 @@ func TestDeclaredMinorsAndUnsupportedBusinessRevision(t *testing.T) {
 	}
 	if MinorDeployment != 32 || MinorSecrets != 33 || MinorShares != 34 || MinorStoppedBy != 35 || MinorBaseline != 39 {
 		t.Fatal("revision allocation moved")
+	}
+}
+
+// TestANewerRevisionIsANewerTegoNotDamage: a run_start whose record_minor is above the highest this build reads was written
+// by a newer Tego. The refusal says so (ErrNewerRecord, the revision, the build that wrote it) and keeps its code and its
+// words; the reserved revisions below it (36 and 38) stay a plain refusal that is no newer Tego's.
+func TestANewerRevisionIsANewerTegoNotDamage(t *testing.T) {
+	e, p := baselineStartFixture(t)
+	p.Baseline, p.EffectiveHash = nil, ""
+	p.TegoVersion = "v0.2.0-rc.9"
+	for _, tc := range []struct {
+		minor int
+		newer bool
+	}{{Minor + 1, true}, {Minor + 57, true}, {38, false}, {36, false}} {
+		p.RecordMinor = tc.minor
+		if err := e.SetPayload(p); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := e.MarshalLine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, derr := Decode(raw)
+		if FieldCode(derr) != "record-minor" || !strings.Contains(derr.Error(), "unsupported revision") {
+			t.Fatalf("revision %d: refusal changed: %v", tc.minor, derr)
+		}
+		rev, by, ok := NewerRecord(derr)
+		if ok != tc.newer || errors.Is(derr, ErrNewerRecord) != tc.newer {
+			t.Fatalf("revision %d: newer = %v / %v, want %v", tc.minor, ok, errors.Is(derr, ErrNewerRecord), tc.newer)
+		}
+		if tc.newer && (rev != tc.minor || by != "v0.2.0-rc.9") {
+			t.Errorf("revision %d: got revision %d by %q", tc.minor, rev, by)
+		}
 	}
 }

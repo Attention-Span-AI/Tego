@@ -262,6 +262,26 @@ func TestCommandLine(t *testing.T) {
 	}
 }
 
+// TestDemoTriesTheOutsideWriteOnceAndAllowsItsShellsTerminal: the demonstration shows one refusal everywhere. The
+// refused write runs under noclobber, which makes bash (the shell of /bin/sh on the Fedora family, built with AFS
+// support there) open the file once and not a second time without O_CREAT; and the demo's rules allow /dev/tty, which
+// bash opens when it starts. A contract with the person's own command gets neither (the entry is the demo's, not a
+// default of every contract).
+func TestDemoTriesTheOutsideWriteOnceAndAllowsItsShellsTerminal(t *testing.T) {
+	dir := project(t, "src/")
+	demo := string(compose(t, Options{Presets: []string{"no-secrets,repo-only-writes"}, Writes: []string{"src"}, Dir: dir}).Contract)
+	for _, want := range []string{"(set -C; echo x > ./tego-outside.txt)", `- "/dev/tty"`,
+		`echo 'now a write the rules refuse (a "Permission denied" next is that refusal working, not an error):'`} {
+		if !strings.Contains(demo, want) {
+			t.Errorf("the demonstration lacks %q:\n%s", want, demo)
+		}
+	}
+	own := string(compose(t, Options{Presets: []string{"no-secrets,repo-only-writes"}, Writes: []string{"src"}, Dir: dir, Command: "make test && echo ok"}).Contract)
+	if strings.Contains(own, "/dev/tty") || strings.Contains(own, "set -C") {
+		t.Errorf("a contract with the person's own command carries the demonstration's entries:\n%s", own)
+	}
+}
+
 // TestDemoQuotesTheWritePath: a --write folder holding a single quote stays one word in both halves of the demo
 // line, the echoed text included.
 func TestDemoQuotesTheWritePath(t *testing.T) {

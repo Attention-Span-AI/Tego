@@ -79,7 +79,7 @@ done
 """ % {"w": work})
 os.chmod(os.path.join(work, "agent.sh"), 0o755)
 
-rc, doc = sh(tego, "doctor")
+rc, doc = sh(tego, "doctor", "--verbose")
 open(os.path.join(work, "doctor.txt"), "w").write(doc)
 facts["doctor_head"] = doc[:1500]
 

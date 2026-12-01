@@ -26,6 +26,7 @@ fs:
   write:
     - "./src/"         # --write
     - "./.tego/tmp/"   # TMPDIR: the agent's temporary files stay in the project
+    - "/dev/tty"       # the demo's shell opens the terminal when it starts
 
 # The hosts the agent may reach. no-prod refuses every other host.
 net:

@@ -405,7 +405,7 @@ jobs:
           ls -l /sys/kernel/btf/vmlinux 2>&1 || true
           grep -E '^CONFIG_(BPF_JIT|BPF_LSM|BPF_SYSCALL|DEBUG_INFO_BTF|FUNCTION_ERROR_INJECTION|DYNAMIC_FTRACE_WITH_[A-Z_]+|LTO_CLANG|SECURITY_LANDLOCK|FANOTIFY_ACCESS_PERMISSIONS|CGROUP_BPF|LOCKDOWN_LSM|PREEMPT[A-Z_]*)=' \
             "/boot/config-$(uname -r)" 2>&1 || true
-          sudo ./bin/tego doctor 2>&1 || true
+          sudo ./bin/tego doctor --verbose 2>&1 || true
       # Every program through the verifier, and the decision plane: each mode's hook set loads and
       # attaches, and the step A hooks refuse inside a scratch cgroup and allow outside it. A mode this kernel lacks is
       # a skipped subtest, and a test whose subtests all skip passes, so the second loop names a cell of fmod_ret mode,

@@ -3,11 +3,15 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/attention-span-ai/tego/internal/platform/peer"
 )
@@ -113,6 +117,52 @@ func writeDashboardCheck(w io.Writer, c dashboardCheck) error {
 	}
 	if _, err := fmt.Fprintln(w, line); err != nil {
 		return fmt.Errorf("doctor: write dashboard: %w", err)
+	}
+	return nil
+}
+
+// dashboardUnitCheck is doctor's answer to whether the dashboard's own unit is in the failed state: killed (SIGKILL, the
+// kernel's memory killer) or crashed. The dashboard is then not running, and nothing else says so.
+type dashboardUnitCheck struct {
+	// Failed is true when systemd holds tego-dashboard.service as failed.
+	Failed bool `json:"failed"`
+	// Detail is what doctor prints after "dashboard unit: ".
+	Detail string `json:"detail"`
+	// Fix is the one command that puts it right.
+	Fix string `json:"fix"`
+}
+
+// The words of dashboardUnitCheck.
+const (
+	dashboardUnitFailed = "tego-dashboard was killed or crashed, so the dashboard is not running"
+	dashboardUnitFix    = "tego dashboard (it clears the failed unit and starts the dashboard again)"
+)
+
+// probeDashboardUnit asks the user's service manager whether the dashboard's unit failed; a variable so a test says.
+var probeDashboardUnit = realDashboardUnitFailed
+
+func realDashboardUnitFailed() bool {
+	if os.Geteuid() == 0 {
+		return false // root has no user manager of the person's to ask
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := userSystemctl(ctx, "is-failed", unitDashboard)
+	return err == nil && strings.TrimSpace(out) == "failed"
+}
+
+// checkDashboardUnit is nil unless the dashboard's unit is failed.
+func checkDashboardUnit() *dashboardUnitCheck {
+	if !probeDashboardUnit() {
+		return nil
+	}
+	return &dashboardUnitCheck{Failed: true, Detail: dashboardUnitFailed, Fix: dashboardUnitFix}
+}
+
+// writeDashboardUnitCheck writes the check in the shape of the dashboard line: a warning, never doctor's exit.
+func writeDashboardUnitCheck(w io.Writer, c dashboardUnitCheck) error {
+	if _, err := fmt.Fprintf(w, "\nwarn dashboard unit: %s; fix: %s\n", c.Detail, c.Fix); err != nil {
+		return fmt.Errorf("doctor: write dashboard unit: %w", err)
 	}
 	return nil
 }

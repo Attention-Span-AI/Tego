@@ -169,6 +169,30 @@ func gapObjects(cs []gaps.Count) []gapJSON {
 // statusListJSON is the --all shape: still one JSON object per invocation (R31).
 type statusListJSON struct {
 	Runs []statusJSON `json:"runs"`
+	// RootRuns are the runs under the ledger root that belong to root (a root-tier run, going or lost) and so are not
+	// listed in runs: each with the sentence and the command that reads it. Absent when there is none.
+	RootRuns []rootRunJSON `json:"root_runs,omitempty"`
+}
+
+// rootRunJSON is one run of root's the caller may not read.
+type rootRunJSON struct {
+	Run  string `json:"run"`
+	Note string `json:"note"`
+}
+
+func rootRunObjects(rs []*ledger.OtherOwnerError) []rootRunJSON {
+	var out []rootRunJSON
+	for _, o := range rs {
+		out = append(out, rootRunJSON{Run: filepath.Base(o.Dir), Note: o.Error()})
+	}
+	return out
+}
+
+// writeRootRuns names, under a listing, each run the caller may not read because it is root's.
+func writeRootRuns(w io.Writer, rs []*ledger.OtherOwnerError) {
+	for _, o := range rs {
+		fmt.Fprintln(w, o.Error())
+	}
 }
 
 // runStatus is the in-process body of status.
@@ -201,7 +225,7 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 			message(stderr, "", 0, 0, "tego status: "+err.Error(), codeUsage)
 			return identity.ExitUsage // R25: usage error
 		}
-		message(stderr, "", 0, 0, "tego status: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego status: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	if agentName != "" {
@@ -214,11 +238,19 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 	// E26: a run this command could not read is reported as itself — one diagnostic line naming the
 	// run and the errno — never folded into a shorter table or into "no runs", which would read as
 	// "there is nothing there". §6 case 8 still holds: the runs that could be read are printed below.
+	// A run that belongs to root (a root-tier run, going or lost) is not this user's to read: it is listed as root's, with
+	// the command that reads it, and never fails the listing of the others (it is no fault of theirs, nor of this
+	// command's). A command that names that one run still fails with the same sentence.
+	var rootRuns []*ledger.OtherOwnerError
 	for _, e := range skipped {
 		if errors.Is(e, os.ErrNotExist) {
 			continue // a run directory with no ledger recorded nothing: not a fault (see unreadable)
 		}
-		message(stderr, "", 0, 0, "tego status: "+e.Error(), readCode(e))
+		if o, ok := ledger.AsOtherOwner(e); ok {
+			rootRuns = append(rootRuns, o)
+			continue
+		}
+		message(stderr, "", 0, 0, "tego status: "+readText(e), readCode(e))
 		logOwn("status: " + e.Error())
 	}
 	for _, s := range snaps {
@@ -235,10 +267,14 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 		// --json is always JSON (R31): an empty listing, never the table's words, which a jq pipeline
 		// cannot parse.
 		if asJSON {
-			if err := writeJSON(stdout, statusListJSON{Runs: []statusJSON{}}); err != nil {
+			if err := writeJSON(stdout, statusListJSON{Runs: []statusJSON{}, RootRuns: rootRunObjects(rootRuns)}); err != nil {
 				message(stderr, "", 0, 0, "tego status: "+err.Error(), codeIO)
 				return identity.ExitError
 			}
+			return identity.ExitOK
+		}
+		if len(rootRuns) > 0 {
+			writeRootRuns(stdout, rootRuns)
 			return identity.ExitOK
 		}
 		fmt.Fprintln(stdout, "no runs")
@@ -259,7 +295,7 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 			bad++
 		}
 	}
-	if err := writeStatus(stdout, snaps, pauses, asJSON, all || runID == ""); err != nil {
+	if err := writeStatus(stdout, snaps, pauses, rootRuns, asJSON, all || runID == ""); err != nil {
 		message(stderr, "", 0, 0, "tego status: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
@@ -368,7 +404,7 @@ func runIDsNewestFirst(root string) ([]string, error) {
 func unreadable(skipped []error) int {
 	n := 0
 	for _, err := range skipped {
-		if !errors.Is(err, os.ErrNotExist) {
+		if _, root := ledger.AsOtherOwner(err); !errors.Is(err, os.ErrNotExist) && !root {
 			n++
 		}
 	}
@@ -407,12 +443,12 @@ func statusExit(snaps []*status.Snapshot, pauses map[string]pauseFact) int {
 
 // writeStatus renders the snapshots as one aligned table, or as JSON (R31). pauses is each live run's pause by run
 // id (runPauses); a run it does not name is not paused.
-func writeStatus(w io.Writer, snaps []*status.Snapshot, pauses map[string]pauseFact, asJSON, list bool) error {
+func writeStatus(w io.Writer, snaps []*status.Snapshot, pauses map[string]pauseFact, rootRuns []*ledger.OtherOwnerError, asJSON, list bool) error {
 	if asJSON {
 		if !list && len(snaps) == 1 {
 			return writeJSON(w, statusObject(snaps[0], pauses[snaps[0].Run]))
 		}
-		out := statusListJSON{Runs: make([]statusJSON, 0, len(snaps))}
+		out := statusListJSON{Runs: make([]statusJSON, 0, len(snaps)), RootRuns: rootRunObjects(rootRuns)}
 		for _, s := range snaps {
 			out.Runs = append(out.Runs, statusObject(s, pauses[s.Run]))
 		}
@@ -431,6 +467,7 @@ func writeStatus(w io.Writer, snaps []*status.Snapshot, pauses map[string]pauseF
 	if err := tw.Flush(); err != nil {
 		return err
 	}
+	writeRootRuns(w, rootRuns)
 	if err := writeLostPaused(w, snaps, pauses); err != nil {
 		return err
 	}

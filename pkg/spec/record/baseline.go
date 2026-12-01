@@ -153,7 +153,7 @@ func ValidateRunStartBaseline(raw []byte) error {
 		return err
 	}
 	if !SupportsMinor(minor) {
-		return fieldErr("record-minor", "run_start.record_minor", "unsupported revision %d", minor)
+		return unsupportedRevision("run_start.record_minor", minor, fieldsBuild(fields))
 	}
 	relevant := minor == MinorBaseline // the revision made for the baseline requires it; a later one carries it when it has one
 	for _, member := range fields {
@@ -214,7 +214,7 @@ func (p *RunStartPayload) UnmarshalJSON(raw []byte) error {
 func (p *RunStartPayload) ValidateBaseline() error {
 	fail := func(fact, why string) error { return fieldErr("baseline", "run_start."+fact, "%s", why) }
 	if !SupportsMinor(p.RecordMinor) {
-		return fieldErr("record-minor", "run_start.record_minor", "unsupported revision %d", p.RecordMinor)
+		return unsupportedRevision("run_start.record_minor", p.RecordMinor, p.TegoVersion)
 	}
 	present := p.Baseline != nil || p.EffectiveHash != ""
 	if p.RecordMinor < MinorBaseline {

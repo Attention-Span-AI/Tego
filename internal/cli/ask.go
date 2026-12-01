@@ -132,7 +132,7 @@ func runAskCommand(ctx context.Context, name, ref, id string, approve, always, a
 			message(errs, "", 0, 0, fmt.Sprintf("tego %s: %s: %v under %s; %s", name, runID, errRunNotFound, root, listRunsHint), codeUsage)
 			return identity.ExitUsage
 		}
-		message(errs, "", 0, 0, "tego "+name+": "+err.Error(), readCode(err))
+		message(errs, "", 0, 0, "tego "+name+": "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	return askAt(ctx, name, runID, dir, id, approve, always, asJSON, alternate, out, errs, ownerOnly)
@@ -186,7 +186,7 @@ func runAskByID(ctx context.Context, name, id string, approve, always, asJSON bo
 func askByIDUnder(ctx context.Context, root, name, id string, approve, always, asJSON bool, alternate string, out, errs io.Writer, ownerOnly ...bool) int {
 	runID, dir, skipped, err := findAsk(ctx, root, id)
 	if err != nil {
-		message(errs, "", 0, 0, "tego "+name+": "+err.Error(), readCode(err))
+		message(errs, "", 0, 0, "tego "+name+": "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	if runID == "" {
@@ -289,7 +289,7 @@ func noAskSocket(err error) bool {
 func askAcross(ctx context.Context, root string, asJSON bool, out, errs io.Writer) int {
 	runs, err := runningRuns(root)
 	if err != nil {
-		message(errs, "", 0, 0, "tego ask: "+err.Error(), readCode(err))
+		message(errs, "", 0, 0, "tego ask: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	all := []askPending{}

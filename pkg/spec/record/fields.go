@@ -110,7 +110,16 @@ type FieldError struct {
 	Code  string
 	Field string
 	Why   string
+	// Newer is the revision of a record written by a newer Tego than this one (a record_minor above Minor), and 0 for
+	// every other refusal; By is the Tego build that wrote it when its run_start says so. Such an error is also an
+	// ErrNewerRecord (errors.Is), which readers word apart from a record that is damaged.
+	Newer int
+	By    string
 }
+
+// ErrNewerRecord is a record whose revision (its run_start's record_minor) is above the highest this build reads: it
+// was written by a newer Tego. It is not damage: the record is whole, and a Tego that is up to date reads it.
+var ErrNewerRecord = errors.New("record written by a newer Tego")
 
 func (e *FieldError) Error() string {
 	return "record: invalid field " + e.Field + ": " + e.Why + " [" + e.Code + "]"
@@ -118,6 +127,30 @@ func (e *FieldError) Error() string {
 
 // Unwrap makes every FieldError an ErrInvalidEvent.
 func (e *FieldError) Unwrap() error { return ErrInvalidEvent }
+
+// Is makes a FieldError for a newer revision an ErrNewerRecord too.
+func (e *FieldError) Is(target error) bool { return target == ErrNewerRecord && e.Newer > 0 }
+
+// NewerRecord reports whether err is a refusal of a record written by a newer Tego, with the revision it carries and the
+// build that wrote it ("" when the line did not say).
+func NewerRecord(err error) (revision int, by string, ok bool) {
+	var fe *FieldError
+	if errors.As(err, &fe) && fe.Newer > 0 {
+		return fe.Newer, fe.By, true
+	}
+	return 0, "", false
+}
+
+// unsupportedRevision is the refusal of a revision this build does not read. One above Minor is a newer Tego's (the
+// revisions between are reserved or belong to other branches, and stay a plain refusal). by is the build that wrote the
+// run_start when it is known.
+func unsupportedRevision(field string, minor int, by string) error {
+	fe := &FieldError{Code: "record-minor", Field: field, Why: fmt.Sprintf("unsupported revision %d", minor)}
+	if minor > Minor {
+		fe.Newer, fe.By = minor, by
+	}
+	return fe
+}
 
 // FieldCode returns the code of the FieldError in err's chain, or "" when there is none.
 func FieldCode(err error) string {
@@ -487,7 +520,7 @@ func IsMVPField(k Kind, key string) bool {
 // each line it reads.
 func (e *Event) ValidateAt(minor int) error {
 	if !SupportsMinor(minor) {
-		return fieldErr("record-minor", "record_minor", "unsupported revision %d", minor)
+		return unsupportedRevision("record_minor", minor, e.runStartBuild())
 	}
 	if err := e.Validate(); err != nil {
 		return err
@@ -1023,4 +1056,33 @@ func (a *AppliedLimits) validate() error {
 // holds none when the run had no baseline, which a reader treats as a ledger with no baseline snapshot.
 func (p *RunStartPayload) BaselineRecorded() bool {
 	return p.RecordMinor >= MinorBaseline && p.Baseline != nil
+}
+
+// fieldsBuild is the tego_version member of a run_start's payload members, "" when there is none or it is not a short
+// string: the build that wrote the record, for the sentence that says a newer one did. It is read for display only and
+// never decides anything.
+func fieldsBuild(fields []field) string {
+	for _, f := range fields {
+		if f.key != "tego_version" {
+			continue
+		}
+		var s string
+		if jsonv2.Unmarshal(f.val, &s) != nil || len(s) > 64 {
+			return ""
+		}
+		return s
+	}
+	return ""
+}
+
+// runStartBuild is fieldsBuild of e's payload when e is a run_start, else "".
+func (e *Event) runStartBuild() string {
+	if e.Kind != KindRunStart || len(bytes.TrimSpace(e.Payload)) == 0 {
+		return ""
+	}
+	fields, err := objectFields(e.Payload)
+	if err != nil {
+		return ""
+	}
+	return fieldsBuild(fields)
 }

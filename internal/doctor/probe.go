@@ -395,6 +395,8 @@ func writeResults(w io.Writer, rs []Result, off func(Result) bool, fold *repeatF
 	for _, r := range rs {
 		state := "FAIL"
 		switch {
+		case r.OK && strings.Contains(r.Detail, warningMarker):
+			state = "warn" // a probe that passed and says WARNING is no plain ok
 		case r.OK:
 			state = "ok  "
 		case r.Skipped:

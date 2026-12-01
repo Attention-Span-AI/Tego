@@ -71,6 +71,8 @@ func TestMain(m *testing.M) {
 	// No test asks this machine whether its user manager has a bus: the default is a machine without systemd as its
 	// init, which the check says nothing about; a test that wants the state names its own (userbus_test.go).
 	userBusProbe = func() userBusFacts { return userBusFacts{} }
+	// Nor does a test ask this machine's service manager whether the dashboard's unit failed (doctordashboard.go).
+	probeDashboardUnit = func() bool { return false }
 	// This binary is one process that runs every command in turn: a command that made it undumpable would leave it so
 	// for every test after. undumpable_test.go's tests give makeUndumpable their own recorder, and the integration
 	// test re-executes this binary as the process that really does it (undumpableHelper, below).

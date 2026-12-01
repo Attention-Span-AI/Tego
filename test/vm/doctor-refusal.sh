@@ -87,7 +87,7 @@ mkdir -p "$work/log-home"
 export TEGO_CONFIG="$work/config.yaml" TEGO_TEST_CHAIN_ANCHOR="$work/chain.log" TEGO_TEST_OWN_LOG_HOME="$work/log-home" HISTFILE=/dev/null
 
 # doctor's own answer, as text.
-out="$("$tego" doctor 2>&1)"
+out="$("$tego" doctor --verbose 2>&1)"
 rc=$?
 tier_line="$(grep -E '^tier: ' <<<"$out" | tail -1)"
 case "$tier_line" in
@@ -116,7 +116,7 @@ grep -qE '^FAIL landlock: .*; fix: ' <<<"$out" || problem "doctor's landlock lin
 grep -qE '^missing for landlock: ' <<<"$out" || problem "doctor does not say what is missing for landlock"
 
 # --require landlock: 211 and the sentence.
-req="$("$tego" doctor --require landlock 2>&1)"
+req="$("$tego" doctor --require landlock --verbose 2>&1)"
 rrc=$?
 [ "$rrc" = 211 ] || problem "doctor --require landlock exited $rrc, want 211"
 grep -q 'required tier landlock is not available on this machine' <<<"$req" ||

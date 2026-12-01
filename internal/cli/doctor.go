@@ -40,6 +40,8 @@ type doctorReport struct {
 	Rings *cgroupenforce.RingUse `json:"rings,omitempty"`
 	// Dashboard is whether the kernel can tell which run a dashboard connection comes from (doctordashboard.go).
 	Dashboard dashboardCheck `json:"dashboard"`
+	// DashboardUnit is set when the dashboard's own unit is in the failed state (doctordashboard.go); absent otherwise.
+	DashboardUnit *dashboardUnitCheck `json:"dashboard_unit,omitempty"`
 	// UserBus is what tego dashboard and tego start cannot do without the user's message bus (userbus.go); absent when
 	// nothing is missing.
 	UserBus *userBusCheck `json:"user_bus,omitempty"`
@@ -73,14 +75,15 @@ func init() { register(cmdDoctor) }
 // (doctordashboard.go, never the exit). After it, on stderr, the Ready or Not ready line and the next step
 // (writeDoctorVerdict). Exit 0 when a tier runs, 211 when --require named a tier this machine cannot reach (R25).
 func cmdDoctor() Command {
-	var asJSON, noScope bool
+	var asJSON, noScope, verbose bool
 	var require string
 	return Command{
 		Name:    "doctor",
 		Summary: "check the machine: kernel, BTF, cgroup v2, Landlock, seccomp, LSM, programs, fanotify, swap",
-		Usage:   "[--json] [--no-scope] [--require <landlock|cgroup|bpflsm>]",
+		Usage:   "[--verbose] [--json] [--no-scope] [--require <landlock|cgroup|bpflsm>]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&asJSON, "json", false, "one JSON object")
+			fs.BoolVar(&verbose, "verbose", false, "every check with its reason, the capability matrix and what each protection level above this one needs (the default says only whether Tego is ready, and one next step)")
 			fs.BoolVar(&noScope, "no-scope", false, "check this shell without rehearsing entry into a user scope")
 			fs.StringVar(&require, "require", "", "exit 211 unless this tier is available (landlock|cgroup|bpflsm)")
 		},
@@ -89,13 +92,16 @@ func cmdDoctor() Command {
 				message(stderr, "", 0, 0, "tego doctor: takes no arguments", codeUsage)
 				return identity.ExitUsage // R25: usage error
 			}
-			return runDoctor(ctx, asJSON, require, noScope, stdout, stderr)
+			return runDoctorMode(ctx, asJSON, verbose, require, noScope, stdout, stderr)
 		},
 	}
 }
 
-// runDoctor is the in-process body of doctor.
-func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, stdout, stderr io.Writer) int {
+// runDoctorMode is the in-process body of doctor. Without verbose, its text is the brief (doctor.Report.Lines): the
+// verdict, what to know first and one next step, in at most five lines, on standard output. With verbose the text is
+// the full report, byte for byte what doctor printed before the brief existed, and the verdict and next step follow it
+// on standard error as they did. --json is the same either way, and so is the exit status.
+func runDoctorMode(ctx context.Context, asJSON, verbose bool, require string, noScope bool, stdout, stderr io.Writer) int {
 	var tier backend.Tier
 	if require != "" {
 		t, err := backend.ParseTier(require)
@@ -131,6 +137,7 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 		rings = ringUse(builds, m)
 	}
 	dash := checkDashboard()
+	dunit := checkDashboardUnit()
 	ub := checkUserBus()
 	mc := checkMulticall()
 	rc := checkRouting(hostaddr.ReadLocalTable)
@@ -142,7 +149,8 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 		a := doctor.ReadMachineAnswer(rep.Kernel, uid)
 		machine = &a
 	}
-	if asJSON {
+	switch {
+	case asJSON:
 		baseline := &doctorBaseline{Known: m.BaselineKnown()}
 		for _, layer := range m.LayerSources() {
 			if layer.State == config.LayerUnknown {
@@ -150,10 +158,16 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 			}
 		}
 		err = writeJSON(stdout, doctorReport{Version: buildInfo(debug.ReadBuildInfo), Report: rep, Ledger: lc, Builds: builds,
-			Rings: rings, MachineAnswer: machine, Dashboard: dash, UserBus: ub, Multicall: mc, Routing: rc, Baseline: baseline, RunMembership: membership})
-	} else {
+			Rings: rings, MachineAnswer: machine, Dashboard: dash, DashboardUnit: dunit, UserBus: ub, Multicall: mc, Routing: rc, Baseline: baseline, RunMembership: membership})
+	case !verbose:
+		err = writeDoctorBrief(stdout, stderr, rep, doctor.Brief{Extra: briefExtras(dash, dunit, ub, lc)})
+	default:
 		if _, err = fmt.Fprintln(stdout, buildInfo(debug.ReadBuildInfo).Line()); err == nil {
 			err = rep.WriteText(stdout)
+		}
+		if err == nil {
+			// The note a run used to print before it started (deny-read-frozen): its fact, said once, here.
+			_, err = fmt.Fprint(stdout, doctorFrozenFact)
 		}
 		if err == nil && membership != "" {
 			_, err = fmt.Fprintln(stdout, membership)
@@ -169,6 +183,9 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 		}
 		if err == nil {
 			err = writeDashboardCheck(stdout, dash)
+		}
+		if err == nil && dunit != nil {
+			err = writeDashboardUnitCheck(stdout, *dunit)
 		}
 		if err == nil && ub != nil {
 			err = writeUserBusCheck(stdout, *ub)
@@ -186,7 +203,11 @@ func runDoctor(ctx context.Context, asJSON bool, require string, noScope bool, s
 	}
 	if !asJSON {
 		noteOldLoginLine(m.Home, stderr)
-		writeDoctorVerdict(stderr, rep)
+		if verbose {
+			writeDoctorVerdict(stderr, rep)
+		} else {
+			writeDoctorNext(stderr, rep, true)
+		}
 	}
 	return rep.ExitCode()
 }
@@ -205,15 +226,32 @@ func writeDoctorVerdict(stderr io.Writer, rep *doctor.Report) {
 	if !hintsOn(stderr) {
 		return
 	}
-	line, fix := rep.Verdict()
+	line, _ := rep.Verdict()
 	_, _ = io.WriteString(stderr, "\n"+line+"\n")
-	text, command := "see Tego refuse four harmless actions on decoy files:", "tego machine test"
+	writeDoctorNext(stderr, rep, false)
+}
+
+// doctorReadyNext is the next step of a machine where a tier runs: the test that shows Tego refuse four harmless
+// actions, by the root command for a root report.
+func doctorReadyNext(rep *doctor.Report) (text, command string) {
+	text, command = "see Tego refuse four harmless actions on decoy files:", "tego machine test"
 	if rep.Root {
 		var why string
 		if command, why = sudoTego("test"); why != "" {
 			text = why
 		}
 	}
+	return text, command
+}
+
+// writeDoctorNext is the next: block after the verdict, when the guidance lines are on: the verbose report's, and the
+// brief's for a machine that is not ready (a ready machine's next step is a line of the brief itself).
+func writeDoctorNext(stderr io.Writer, rep *doctor.Report, brief bool) {
+	if !hintsOn(stderr) || brief && rep.ExitCode() == identity.ExitOK {
+		return
+	}
+	_, fix := rep.Verdict()
+	text, command := doctorReadyNext(rep)
 	if rep.ExitCode() != identity.ExitOK {
 		if rep.OutsideUserManager && (rep.Require == "" || rep.Require == backend.TierLandlock) {
 			outsideHint(stderr, "run tego setup there")
@@ -481,3 +519,55 @@ func writeLedgerCheck(w io.Writer, lc tegoruntime.LedgerCheck) error {
 	}
 	return nil
 }
+
+// writeDoctorBrief is the default text of tego doctor (doctor.Report.Lines). The next step of a machine that is ready is
+// one of its lines, when the guidance lines are on (TEGO_HINTS, a terminal); a machine that is not ready keeps the next:
+// block on standard error, which names the shell, the user manager or the root command its next step needs.
+func writeDoctorBrief(stdout, stderr io.Writer, rep *doctor.Report, b doctor.Brief) error {
+	if rep.ExitCode() == identity.ExitOK && hintsOn(stderr) {
+		b.NextText, b.NextCommand = forReader(doctorReadyNext(rep))
+		if b.NextCommand == "tego machine test" {
+			b.NextText = "watch Tego refuse four harmless actions" // shorter, to fit a line of 80 columns
+		}
+	}
+	// Broken at its words in a narrow terminal, as the receipt and the run's summary are (fitTerminal); to a pipe or a file
+	// the lines are what they are.
+	if _, err := io.WriteString(stdout, fitTerminal(stdout, strings.Join(rep.Lines(b), "\n")+"\n")); err != nil {
+		return fmt.Errorf("doctor: write brief: %w", err)
+	}
+	return nil
+}
+
+// briefExtras are the findings of the checks beside the nine probes, each as one sentence for the brief: the
+// dashboard's lookup, the user message bus, and runs in the ledger that no sweep has finished. A check that found
+// nothing says nothing.
+func briefExtras(dash dashboardCheck, dunit *dashboardUnitCheck, ub *userBusCheck, lc *tegoruntime.LedgerCheck) []string {
+	var out []string
+	if dunit != nil {
+		// The dashboard's process was killed and its unit is held as failed: the short report says so too, with the one command.
+		out = append(out, "the dashboard stopped unexpectedly: "+dunit.Detail+"; fix: "+dunit.Fix)
+	}
+	if !dash.OK {
+		s := "the dashboard cannot start here: " + dash.Detail
+		if dash.Fix != "" {
+			s += "; fix: " + dash.Fix
+		}
+		out = append(out, s)
+	}
+	if ub != nil {
+		s := "the dashboard service cannot start yet: " + ub.Detail
+		if ub.Fix != "" {
+			s += "; fix: " + ub.Fix
+		}
+		out = append(out, s)
+	}
+	if lc != nil {
+		out = append(out, "the record folder holds runs that no sweep has finished or that came from another machine (tego doctor --verbose lists them)")
+	}
+	return out
+}
+
+// doctorFrozenFact is the fact a run's note about the folders a deny_read lists at launch states (runtime.FrozenNote), said
+// once in the full report now that a terminal run no longer prints the note before every run.
+const doctorFrozenFact = "\nnote: a deny_read rule lists its folders once, when a run starts: a file or directory made directly in one of " +
+	"them during that run cannot be read until the run ends, and the next run lists them again; the receipt's Coverage names the folders\n"

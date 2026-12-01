@@ -362,6 +362,25 @@ The dashboard:
 
 ### Changed
 
+- `tego doctor` answers in at most five lines: whether Tego is ready and at which protection level (Basic, Plus or Max,
+  the names the dashboard uses), what to know first, one next step and where the rest is. `tego doctor --verbose` prints
+  everything it printed before, on both streams; `--json`, `--require` and the exit statuses are unchanged, and so is
+  `tego machine check`, which is the same command. A row that passed but carries a warning (Windows' host reach) is
+  tagged `warn`, not `ok`. The scripts and workflows of this repository that read doctor's text now pass `--verbose`.
+- A run that ends well in a terminal ends in three plain lines: that it finished and at which level, what Tego did
+  (`Refused 1 action · asked you 0 times · wrote 1 file · record verified`) and where the rest is. At Basic
+  protection the third line says what that level does not count (reads of protected files are not listed one by one) and
+  names `tego receipt`, where the full sentence stays; before, that limit kept the short ending from ever being printed
+  at Basic protection. A pipe, a file and `-v` print the detailed summary, as before.
+- `tego receipt` starts with an "In short" block and folds the sections that say nothing happened (no connection, nothing
+  asked, no stall, tests and model calls this run did not record) into it and one "Not recorded for this run" line;
+  `tego receipt --verbose` prints every section. The empty "Sensitive files read" list no longer says "a sensitive file
+  may have been read"; it says the same fact without the alarm: Basic protection does not record each file a run reads,
+  so the receipt cannot show that no secret file was read, and a stronger level, or `tego run --record full`, records them.
+  `--json` and `--verify` are unchanged.
+- The guide's closing sentence for the demonstration run is built from the run's own record, so it can no longer
+  disagree with the count the run printed. Its Next steps name `tego receipt` and say "run", not "session".
+
 - Record revision 42 (public issue 65): `exec.decision_lost` names only the losses that could have held the attempt's own
   decision (revision 41, written by v0.2.0-rc.1 and rc.2, named the run's), and revision 42 adds `exec.decision_unread` and
   `gap.lost_windows`. This build writes 42 and reads 41 with the old meaning. A v0.2.0-rc.1 or rc.2 build refuses a
@@ -485,9 +504,71 @@ The dashboard:
   same order, and a program that fails to load leaves nothing pinned and gives the first failing program's error every
   time. `tego doctor` says how each build in the kernel was loaded. Measured figures follow; until then this entry
   claims no saving, and the default stays serial until they show the gain, the equality and the memory use.
+- The Linux installer says what it does in plain steps, the way the Windows installer does (public issue 62). A first
+  install prints one opening line, what it installs and how much it downloads, one `OK` line for each step (this
+  system can run Tego, the download, its checksums, where it was installed), `Tego is installed.` and `Next: tego
+  start`. The words about signature tools, build provenance and service units, the addresses of the licence notices and
+  the Quickstart, and the note about running Tego as another account are no longer on that screen: when the release's
+  publisher was not checked it ends with one line pointing to the guide's section on checking who published a release,
+  and `TEGO_VERBOSE=1` prints all of them, with the words of a tool that failed. A download shows a percent line on a
+  terminal and nothing extra in a pipe or a file. A second run of the same version fetches only the release's list of
+  checksums, hashes the installed `tego` and `tego-control` and, when both are the release's, says `Already up to date`
+  and downloads nothing more; a changed or missing program is put right (`Already installed: repairing`), and when the
+  list cannot be fetched it says it could not check and does not claim it is up to date. An older install says
+  `Already installed: updating <old> to <new>`. When
+  something stops the install it says `X` what happened and `Do this:` the one action, and it still ends with the same
+  exit status. A retry is for what a retry can cure (a timeout, a lost connection, a server error), never for a missing
+  release or a refused download. When this window does not find `tego` yet, the installer prints the one line that
+  makes it work here. Every check the installer made is unchanged. The Mac setup's screen is unchanged.
 
 ### Fixed
 
+- The demonstration counted three refusals on AlmaLinux 9 and Amazon Linux 2023 (two on Fedora) where the guide said one
+  (public issue 123). The demonstration's shell is bash there, which opens `/dev/tty` when it starts and, built with AFS
+  support as the Red Hat family builds it, opens the file of a refused redirect a second time. The demonstration's rules
+  now allow `/dev/tty` (it holds no file) and its refused write runs with noclobber set, so the shell makes one attempt:
+  one write allowed, one refused, on every distribution. The refusal is still counted; nothing is hidden.
+- A run started from a shell outside your user manager's cgroup (every ssh session's shell) did not print the terminal's
+  start and end lines, the `next:` hints or the width fitting, and printed the note about the folders a `deny_read` lists
+  at launch before every run. Its output was wrapped twice, which hid the terminal from every check. In a terminal that
+  note is gone (the receipt's Coverage and `tego doctor --verbose` keep its fact); `-v` and a pipe print it as before.
+- Reading a record written by a newer Tego said "corrupt line 1 ... unsupported revision 43 [ledger-corrupt]", and
+  `tego events --verify` said the record does not verify (public issue 124). The record is whole. Every command that reads
+  a record now says that a newer Tego wrote it, names both builds and the revisions, says it is not damaged and gives
+  the line that updates Tego, with the code `[newer-record]` and exit status 125 (not 1, which says a record does not check out).
+- The last row of the guide's Next steps ran into its command ("Supervise an agent of your owntego start").
+- The demonstration labels its expected refusal, so the shell's "Permission denied" no longer reads as a failure.
+
+- `tego uninstall` left your services running and said "Tego is removed" (public issue 127). Answering Enter at every question
+  kept your `tego-agent@NAME` and `tego-gc` units and still removed the `tego` they run, so after a reboot the service sat in
+  "activating auto-restart" for ever. Tego is now removed with the services, or the services stay with the two programs they run: a
+  unit is never left to start a program that is gone, and a unit of your own in `~/.config/systemd/user` that runs `tego` keeps
+  the programs too. The last screen says "Tego is not fully removed" and lists what remains whenever anything of Tego still
+  starts or runs, with the one command that finishes the removal (`tego uninstall --stop-agents`); it says whether linger is
+  still on (it never switches it off) and names `sudo loginctl disable-linger`. Install guide: "What remains after removal".
+- `tego uninstall` removed `tego-gc.service` and left `tego-gc.timer` enabled (public issue 128). A service and its timer are
+  now listed, asked about and removed together, also when the timer is one you wrote yourself (the same name, or a `Unit=`
+  line that names the service), and the timer's own stamp file goes with it.
+- Removing Tego's line from `~/.bashrc` left the file changed (public issue 129). Exactly what Tego added is removed now: the
+  line and the blank line before it (only while that blank line is still directly before it), every other byte and the
+  file's permission bits stay, and a file that held only Tego's lines is removed. The copy Tego keeps beside it is named once,
+  and `tego uninstall` offers to delete the copies Tego made earlier (`<file>.tego-backup`) with your records. If your
+  `~/.bashrc` is owner-only (mode 600) because a release candidate made it so, `tego start` and `tego uninstall` say that they
+  left the mode as they found it and that `chmod 644 ~/.bashrc` is the usual setting.
+- After the dashboard was killed (by `kill -9`, or by the kernel when memory ran out), `tego dashboard` stopped working
+  (public issue 130). The unit stayed in the failed state and `tego dashboard` exited 125 until you ran
+  `systemctl --user reset-failed tego-dashboard`, while `tego doctor` said nothing. `tego dashboard` now clears a failed unit
+  of its own name before it starts, and so does the daily clean-up timer's start; `tego doctor` warns about a failed
+  dashboard unit with the one command (`tego dashboard`); and `tego dashboard --stop` stops the dashboard on Linux too.
+- A root-tier run made `tego status --all` and `tego session list` fail (public issue 131). While a root-tier run (`sudo "$(command -v tego)" run`) is going,
+  or after a power cut in the middle of one, its run folder in your records is root's, and `tego status --all`,
+  `tego session list`, `tego events`, `tego receipt` and `tego session show` ended with exit 125 and "belongs to uid 0" and
+  no next step. A listing now shows that run as "root's run" with the command that reads it (`sudo "$(command -v tego)" session show RUN`),
+  lists the others and exits as they say (`--json` carries it under `root_runs`); a command that names that run exits 125
+  with `[root-run]` and the same sentence, which also names `sudo "$(command -v tego)" gc`, the command that ends a run lost in a power cut and
+  hands its folder back to you. A folder that is not yours is still never read or written by your own `tego`.
+- `tego start` asked you to paste the Claude Code token without saying why on a machine with no `script` command (public issue
+  134). It now says in one clause that Tego reads the token through `script`, which the machine does not have.
 - Your own Claude Code (or another agent) asked you to log in every time after Tego was installed or removed (public
   issue 121). In the release candidates, saying yes to "Save the login for later sessions?" in `tego start` also added a
   line to `~/.bashrc` that loaded the saved login into every new terminal. Programs you started yourself, Claude Code
@@ -503,6 +584,10 @@ The dashboard:
 - The Windows installer meets more of the machines people have, and says what it cannot do (public issue 62). It reads `wsl.exe`'s output as bytes and decodes it (UTF-16 or UTF-8), so a non-English Windows no longer shows garbled text, and it decides from exit codes, the registry and digits, never from the words of a message; it quotes a profile path with spaces or non-ASCII letters. It stops first, with one line and nothing changed, on S mode, Constrained Language Mode, a Windows build below 19044 (it names the build) and too little disk on the install drive or the drive for temporary files. The native architecture comes from the registry, so an x64 PowerShell on an ARM64 PC gets the ARM64 files. Tested by the Linux stand-ins (a fake `wsl.exe` that writes UTF-16 and UTF-8, and mocks for the registry reads); the registry and S-mode reads were not yet run on a Windows PC.
 - The Windows installer's downloads retry and cross company networks (public issue 62). A dropped connection, a busy server or a timeout is tried up to three times with waits of 2 and 6 seconds, one line each; a missing file, a refusal and a distrusted certificate are not retried. Windows PowerShell 5.1 gets TLS 1.2 for the run (its setting is put back), reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` as well as the Windows proxy setting, and sends the signed-in user's credentials to the proxy. A failure now says the next step: a network that replaces secure connections, a proxy that wants a sign-in, GitHub's limit on the latest-version lookup (choose `TEGO_VERSION`), or a security program that removed the file. A downloaded file is still checked against the release checksums before use.
 - The Windows installer repairs what it can after asking (public issue 62). If Windows cannot start its virtual machine because the Virtual Machine Platform feature is off (the hexadecimal errors 0x80370102, 0x80370114 or 0x8007019e), or WSL is out of date (0x800701bc), it asks, runs the same administrator step as for a missing WSL, then imports again or prints the restart line. Where the Store or Windows Update is blocked, that step retries with `--web-download`. A cancelled administrator prompt (error 1223) says nothing was changed and what to ask an administrator to run. A `tego` distribution found on WSL 1 is converted to WSL 2 after a yes. An answer that is not y, yes, n or no is asked again. Nothing that changes the machine runs without a yes; with no console the one command is printed and the installer stops. Tested by the Linux stand-ins; not yet run on a Windows PC with each fault.
+- The Windows installer is short and plain on a first install (public issue 62). It says in two lines what Tego is and what it will do (about 600 MB, about 5 minutes), then prints one line per step (this PC can run it, what was downloaded and how big it was, that the download matches the release's checksums, that Tego's Linux is set up, where Tego is installed), a blank line, "Tego is installed." with the version, and the next command. A download over 20 MB shows its percent and megabytes, and the long Linux step shows its minutes so far, rewritten in place in a console window and one line a minute elsewhere. A second run says "Already installed: updated and checked" or "Already up to date". When the publisher was not checked the closing has one line pointing to the guide's new "Check the publisher" section; when it was, one step line says so. An error prints what happened in one sentence and "Do this:" with the one action; the server's page, the address and the system's own error text are no longer printed (`-Verbose`, or `$env:TEGO_VERBOSE='1'` before the pasted line, prints them, with every check and the Linux installer's own words). The same exit statuses and the same refusals and questions apply. Tested by the Pester suite against real downloads from a local server, and in a Windows 11 guest.
+- The Windows installer names a release that has no Windows files (public issue 119). Asked for v0.1.3 or older, or for the latest release when that is one of them, it used to retry and then print the whole web page as its error. It now stops at once with exit status 5: "Release v0.1.3 has no Windows installer: Windows support starts with v0.2.0", and the line to paste for the newest release that has Windows files (read from GitHub's releases list; v0.2.0 when the list cannot be read). A missing file is not tried again, and a missing release says so and where to choose another. Only a dropped connection, a timeout or a server error is tried again.
+- The Windows installer no longer writes `;;` into your user command path when the old value already ended in a semicolon (public issue 119).
+- The install guide and the README give a Windows line that works today (public issue 118). While v0.2.0 is not the latest release, the plain `releases/latest` line fetches GitHub's "Page not found" page; the guide now says that Windows support is in testing and gives the release candidate's own address with `TEGO_VERSION`, a "What you will see" block, and a row for each error a beginner can meet. The plain line returns when v0.2.0 is released.
 - The Windows installer brings the Linux installer's exit status and message through (public issue 62): "Linux installation did not finish (exit status N)" with the message above it, and the import and provision failures carry their status. Removal asks `wsl --list --quiet` whether `tego` is registered instead of reading an error name from the unregister output. The install guide has an "If something goes wrong" table.
 - With `kernel.ftrace_enabled=0`, Tego's kernel check no longer tries to attach programs that need ftrace: `tego doctor` and a root-tier run say that the fentry and fexit hooks and the decision plane's two modes are unavailable and why (an administrator set it; Tego does not change it), and name the fix, instead of attaching them.
 - Five lines of a container run read wrong. A second container's `tego doctor` said your earlier run was "minted on host X, not
@@ -840,6 +925,16 @@ The dashboard:
   kernel: from 6.8 on they say that the kernel has the call and something outside Tego hides it, such as a container
   runtime's seccomp filter, and the fix is to permit the call or expose `/sys/kernel/security/lsm`; before 6.8 they say
   the kernel is older and that only the file can answer. If the release cannot be read, both causes are named, as before.
+- The install line on a computer without `curl` (public issue 122). On Alpine, Debian slim and Ubuntu base images the
+  guide's line printed `curl: not found`, installed nothing, and the line as a whole exited 0, because the installer
+  itself was never downloaded. The guide now says, right under the line, what to do: the same install with `wget` or with
+  `python3` (each one line), and the one command per distribution family that installs `curl`; its "If something goes
+  wrong" table starts with that row. Each of those lines was run in the matching base image.
+- The installer run with `sudo` by an ordinary user (public issue 124). It still changes nothing, and the line it prints
+  to run again as yourself now keeps the `TEGO_VERSION` you chose and every other `TEGO_` setting you gave, including those
+  `sudo` took out of the environment, so a person installing a named release no longer lands on the latest one. A value is shown only when it is printable
+  ASCII without a `!`, and single-quoted when a shell would treat it specially; any other setting is left out of the line
+  and the message says it must be typed again.
 
 ### Removed
 

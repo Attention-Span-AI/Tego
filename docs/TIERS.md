@@ -286,6 +286,12 @@ the test passed in guests on seven kernels: the mainline builds 6.18, 6.19.3, 6.
 Granting `sudo` for `tego` is granting root. The root tiers are for machines whose `sudo` users are already their
 administrators ([OPERATIONS.md](OPERATIONS.md), "Privileged path"). `tego-control`, which runs the dashboard, never runs as root.
 
+A root-tier run leaves Tego's kernel programs loaded for five minutes after the last root-tier run ends (`bpf.linger`), so
+that the next run inside that time adopts them instead of loading them again (about 0.1 seconds against about 6 in the guest
+measured). Some of them hang on hooks that every program on the host passes through (opening a file, starting a program);
+they decide only for Tego's own runs, and what they cost other programs meanwhile has not been measured.
+[INSTALL.md](INSTALL.md#check-the-machine) has the counts and how to remove them at once.
+
 ## Tier 3 on Ubuntu
 
 `bpf` is not in the boot LSM list on Ubuntu 24.04, 25.10 or 26.04. On Ubuntu this is one change

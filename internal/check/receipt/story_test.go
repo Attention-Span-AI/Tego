@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -587,7 +588,7 @@ func TestSensitiveReadsNoteSaysWhatTheRunKept(t *testing.T) {
 // default tier 1 run keeps no allowed read, so its empty list proves nothing, and neither does a ledger older than the
 // capability line.
 func TestNoSensitiveReadOnlyWhereReadsWereRecorded(t *testing.T) {
-	const none, unknown = "None: no file that looks like a secret", "Not known: this run did not record every read"
+	const none, unknown = "None: no file that looks like a secret", "cannot show that no secret file was read"
 	start := func(caps map[string]bool) []line {
 		return []line{{kind: record.KindRunStart, payload: record.RunStartPayload{Tier: "landlock", Capture: "off", Capabilities: caps}},
 			end(time.Second, 0)}
@@ -662,5 +663,73 @@ func TestSensitiveRefusedOnlyWithCallerContext(t *testing.T) {
 	rc := compute(t, events, Options{SensitivePath: func(p string) bool { return p == path }})
 	if len(rc.SensitiveReads) != 1 || rc.SensitiveReads[0].Path != path || rc.SensitiveReads[0].Verdicts.Refused != 1 {
 		t.Fatalf("context-sensitive refused-only reads: %+v", rc.SensitiveReads)
+	}
+}
+
+// TestUnlistedReadsSaysTheFactWithoutAlarm: the empty list of a run that did not record its reads used to say "a sensitive
+// file may have been read". It says the same fact, that the receipt cannot show that no secret file was read, and what to
+// do: at Basic protection it names the level and that a stronger one, or --record full, records reads; for any other
+// cause it names no level. Never more than the fact.
+func TestUnlistedReadsSaysTheFactWithoutAlarm(t *testing.T) {
+	caps := map[string]bool{string(backend.CapRecordExecOpenNet): true, string(backend.CapRecordReads): false}
+	for _, tc := range []struct {
+		tier, want string
+		not        []string
+	}{
+		{"landlock", "Not listed. Basic protection does not record each file a run reads, so this receipt cannot show that no secret file was read. A stronger level records them, and so does tego run --record full.", []string{"Not known", "may have been read", "Plus protection", "Max protection"}},
+		{"cgroup", "Not listed. Tego did not record each file this run read, so this receipt cannot show that no secret file was read. tego run --record full records them.", []string{"Basic protection", "stronger level"}},
+	} {
+		rc := compute(t, []line{{kind: record.KindRunStart, payload: record.RunStartPayload{Tier: tc.tier, Capture: "off", Capabilities: caps}}, end(time.Second, 0)}, Options{})
+		for _, render := range []func(io.Writer) error{rc.Text, rc.Short} {
+			var b bytes.Buffer
+			if err := render(&b); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(b.String(), "\nSensitive files read\n  "+tc.want+"\n") {
+				t.Errorf("%s: the section lacks %q:\n%s", tc.tier, tc.want, b.String())
+			}
+			for _, no := range tc.not {
+				if strings.Contains(b.String(), no) {
+					t.Errorf("%s: the text says %q:\n%s", tc.tier, no, b.String())
+				}
+			}
+		}
+	}
+}
+
+// TestShortReceiptFoldsWhatSaysNothingAndKeepsEverythingElse: the default layout has a summary on top and folds the
+// sections that say nothing happened; the full layout (tego receipt --verbose) keeps every section as it was. Every fact a
+// folded section held is in the summary or the one "Not recorded for this run" line.
+func TestShortReceiptFoldsWhatSaysNothingAndKeepsEverythingElse(t *testing.T) {
+	rc := compute(t, []line{{kind: record.KindRunStart, payload: record.RunStartPayload{Tier: "landlock", Capture: "off",
+		Capabilities: map[string]bool{string(backend.CapRecordExecOpenNet): true, string(backend.CapRecordReads): false}}}, end(time.Second, 0)}, Options{})
+	var short, full bytes.Buffer
+	if err := rc.Short(&short); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Text(&full); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\nIn short\n", "  Asked you 0 times · connections: none · programs started: none recorded\n",
+		"\nNot recorded for this run: tests (no ledger line records a tests result yet); model calls and tokens (model traffic capture was off for this run).\n"} {
+		if !strings.Contains(short.String(), want) {
+			t.Errorf("the short layout lacks %q:\n%s", want, short.String())
+		}
+	}
+	for _, folded := range []string{"\nTests result\n", "\nTokens and model calls\n", "\nStall minutes\n", "\nTimes it asked you\n", "\nRefusals over time\n", "\nConnections\n"} {
+		if strings.Contains(short.String(), folded) {
+			t.Errorf("the short layout still has the section %q:\n%s", folded, short.String())
+		}
+		if !strings.Contains(full.String(), folded) {
+			t.Errorf("the full layout lost the section %q:\n%s", folded, full.String())
+		}
+	}
+	for _, kept := range []string{"\nFiles written\n", "\nPrograms run\n", "\nSensitive files read\n", "\nRefused actions\n", "\nCoverage\n"} {
+		if !strings.Contains(short.String(), kept) {
+			t.Errorf("the short layout lost the section %q:\n%s", kept, short.String())
+		}
+	}
+	if len(strings.Split(short.String(), "\n")) >= len(strings.Split(full.String(), "\n"))+6 {
+		t.Errorf("the short layout is not shorter:\n%s", short.String())
 	}
 }

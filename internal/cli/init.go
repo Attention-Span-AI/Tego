@@ -340,7 +340,7 @@ func runInitLive(dir, name string, force bool, po *setup.Options, live agent.Liv
 		for _, n := range composed.Notes {
 			fmt.Fprintln(stdout, n)
 		}
-		fmt.Fprintf(stdout, "next, from %s (the contract's paths are relative to it): tego rules check agent.yaml; tego run agent.yaml; tego session show --last\n", abs)
+		fmt.Fprintf(stdout, "next, from %s (the rules file's paths are relative to it): tego rules check agent.yaml; tego run agent.yaml; tego receipt\n", abs)
 	}
 	if composed == nil && write {
 		// The starter's command is a placeholder: run as written in a project with no agent.py, the run ended on

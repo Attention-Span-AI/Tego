@@ -46,10 +46,10 @@ func TestRetentionRunsWithoutAnyRunStarting(t *testing.T) {
 	if !ensureRetentionTimer(t.Context(), machineWithGC(time.Hour), "/home/u/.local/bin/tego", "/home/u/always.yaml", f.run) {
 		t.Fatal("no timer made for a machine with gc_interval set")
 	}
-	if len(f.calls) != 2 {
-		t.Fatalf("calls %v, want the is-active probe and one systemd-run", f.calls)
+	if len(f.calls) != 3 {
+		t.Fatalf("calls %v, want the is-active probe, the clearing of a failed leftover and one systemd-run", f.calls)
 	}
-	got := f.calls[1].argv
+	got := f.calls[2].argv
 	if got[0] != "systemd-run" {
 		t.Fatalf("second call %v, want systemd-run", got)
 	}

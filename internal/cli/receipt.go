@@ -46,15 +46,16 @@ var receiptStamp = func() receipt.MadeBy {
 // (receipt.Check), never reading chain.log: exit 0 when they match, 1 when they do not, 2 for usage, 125 when it could
 // not check. It is a flag, not a subcommand: `tego receipt check` already names the run whose id ends in "check".
 func cmdReceipt() Command {
-	var asJSON, last, verify, requireEnded bool
+	var asJSON, last, verify, verbose, requireEnded bool
 	var check, statusFile, verifyCI, expect, checksums, trustedRoot, cosign, cosignHash, bundle string
 	return Command{
 		Name:    "receipt",
 		Summary: "what a run did: time, files, connections, secrets read, refusals, asks, tokens",
-		Usage:   "[<run> | --last] [--json] [--verify] | --check <receipt.json> <run folder> [--require-ended] [--status-file <path>] [--json] | --verify-ci <evidence> --expect <file> --checksums <file> [--json]",
+		Usage:   "[<run> | --last] [--verbose] [--json] [--verify] | --check <receipt.json> <run folder> [--require-ended] [--status-file <path>] [--json] | --verify-ci <evidence> --expect <file> --checksums <file> [--json]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&asJSON, "json", false, "one JSON object")
 			fs.BoolVar(&verify, "verify", false, "also check the run's hash chain and its chain.log anchor, as events --verify (exit 1 when it fails)")
+			fs.BoolVar(&verbose, "verbose", false, "the full layout: every section, with the ones that say nothing happened and the record's checks spelled out (the default folds them into a summary)")
 			fs.BoolVar(&last, "last", false, "the newest run under the ledger root (the same as giving no run)")
 			fs.StringVar(&check, "check", "", "compare this bound receipt (from receipt --json) with the run folder given, from the two files alone (exit 1 when they differ, 125 when it cannot check)")
 			fs.BoolVar(&requireEnded, "require-ended", false, "require run_end, confirmed teardown and complete recorded coverage with --check")
@@ -105,12 +106,12 @@ func cmdReceipt() Command {
 				message(stderr, "", 0, 0, "tego receipt: the run is an empty string; none (or --last) means the newest run", codeUsage)
 				return identity.ExitUsage
 			}
-			return runReceipt(ctx, fs.Arg(0), asJSON, verify, stdout, stderr)
+			return runReceipt(ctx, fs.Arg(0), asJSON, verify, verbose, stdout, stderr)
 		},
 	}
 }
 
-func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, stderr io.Writer) int {
+func runReceipt(ctx context.Context, ref string, asJSON, verify, verbose bool, stdout, stderr io.Writer) int {
 	mc := &machineOnce{stderr: stderr}
 	var dir string
 	var err error
@@ -129,7 +130,7 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 			message(stderr, "", 0, 0, fmt.Sprintf("tego receipt: no run record at %s", dir), codeIO)
 			return identity.ExitError
 		}
-		message(stderr, "", 0, 0, "tego receipt: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego receipt: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	defer func() { _ = r.Close() }()
@@ -160,7 +161,11 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify bool, stdout, st
 	write := func(w io.Writer) error {
 		// At a terminal the long sentences are broken at their words; to a pipe or a file the text is what it was.
 		var b strings.Builder
-		if err := rc.Text(&b); err != nil {
+		text := rc.Short
+		if verbose {
+			text = rc.Text
+		}
+		if err := text(&b); err != nil {
 			return err
 		}
 		_, err := io.WriteString(w, fitTerminal(w, b.String()))

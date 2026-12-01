@@ -445,7 +445,7 @@ func (r *Reader) Entries() iter.Seq2[Entry, error] {
 				continue
 			}
 			if err != nil {
-				yield(Entry{}, fmt.Errorf("%w %d: at byte offset %d: %w", ErrCorruptLedger, n, offset, err))
+				yield(Entry{}, corruptLine(n, offset, err))
 				return
 			}
 			offset += int64(len(line)) + 1
@@ -724,7 +724,7 @@ func (r *Reader) stateWithLockFree(free bool) (RunState, error) {
 			if derr == nil {
 				derr = errors.New("chain fields do not read")
 			}
-			return "", fmt.Errorf("%w: last line: %w", ErrCorruptLedger, derr)
+			return "", lastLineFailure(derr)
 		}
 		if kind == record.KindRunEnd {
 			return StateEnded, nil

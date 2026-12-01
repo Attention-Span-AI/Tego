@@ -265,7 +265,7 @@ func agentOfLine(line []byte) (string, error) {
 		return "", nil // a newer binary's run_start is no error: the contract copy names the agent
 	}
 	if derr != nil {
-		return "", fmt.Errorf("%w 1: at byte offset 0: %w", ErrCorruptLedger, derr)
+		return "", corruptLine(1, 0, derr)
 	}
 	return e.Agent, nil
 }

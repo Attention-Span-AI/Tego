@@ -320,7 +320,7 @@ func TestDoctorReadsTheMachineConfig(t *testing.T) {
 		t.Errorf("tier %q above the machine's ceiling", rep.Tier)
 	}
 	if rep.Tier == string(backend.TierLandlock) {
-		_, text, _ := run(t, "doctor")
+		_, text, _ := run(t, "doctor", "--verbose")
 		if !strings.Contains(text, "ceiling: the machine config caps every run at landlock") {
 			t.Errorf("no ceiling line:\n%s", text)
 		}
