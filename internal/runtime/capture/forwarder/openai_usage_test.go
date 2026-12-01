@@ -184,6 +184,10 @@ func TestAnAnthropicRunIsRecordedAsBefore(t *testing.T) {
 		m := meter(h)
 		drain(h.post("/v1/messages", []byte(`{"model":"claude-opus-5","max_tokens":64,"stream":true,"messages":[]}`), nil))
 		h.sink.waitFor(t, record.KindSSLResponse, 1)
+		// The exchange's last event is the decision line written after the response (this stream has no tool use the
+		// parser can read: unparsed, why schema). The record is compared whole, so it is read once that line is there:
+		// read a moment earlier, one run had it and the other did not (a hosted runner's race build showed that).
+		h.sink.waitFor(t, record.KindDecision, 1)
 		if got := m.reported(); len(got) != 0 {
 			t.Fatalf("reported %q", got)
 		}
