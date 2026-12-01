@@ -518,6 +518,17 @@ internal/cli TestUninstallNeverFollowsALinkedDropInFolder # the removal refuses 
 internal/cli TestUninstallLeavesAndNamesFilesTheGuideDidNotNameInTheDropInFolder # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallKeepsADropInTheGuideNamesButThePersonChanged # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallDropInFolderWithoutACopiedTemplateStillGoes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEnterAtEveryQuestionNeverLeavesAUnitWithoutItsProgram # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallKeepsTheProgramsForAUnitOfYoursThatRunsThem # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallLeavesBashrcAsItWasBeforeTegoTouchedIt # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallLeavesNoUnitWhoseProgramIsGone # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallLeavesTheGroupOfTheFileItRewrites # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallListsAServiceAndItsTimerTogether # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallOffersToDeleteTheCopiesItMade # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallRemovesAStartupFileThatHeldOnlyTheLinesTegoAdded # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallSaysWhetherLingerWasLeftOn # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallTakesOnlyTheBlankLineThatIsStillDirectlyBefore # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallYesToEverythingRemovesTheUnitsAndTheirProgramsTogether # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestStatusSaysHowToGiveBackATakenRunDirectory # root reads through any mode, so a taken run directory cannot be provoked; the unprivileged steps run it
 internal/cli TestLocalRolesCLIRefusesSameUID # as root the caller is the owner-only deciding role, so there is no other uid to refuse; the unprivileged steps run it
 internal/control/web TestLocalRolesDashboardRealBrokerRefusesNonRoot # the witness is this process's own kernel credentials, which as root are the deciding role's, so the broker refuses nobody; the unprivileged steps run it
