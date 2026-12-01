@@ -163,6 +163,11 @@ func sweepWith(ctx context.Context, root string, opts []SweepOption,
 	res.Orphaned = len(rep.Swept)
 	res.Deleted, res.Removed = len(rep.Deleted), rep.Deleted
 	for id, e := range rep.Errors {
+		// A run that belongs to another uid (root's, going or lost) is not this pass's to end or remove: say whose it is
+		// and the command that does, rather than only the refusal.
+		if o := ledger.OtherOwnerOf(filepath.Join(root, id)); o != nil {
+			e = fmt.Errorf("%w; %w", e, o)
+		}
 		res.Errs = append(res.Errs, fmt.Errorf("sweep: run %s: %w", id, e))
 	}
 	if err != nil {

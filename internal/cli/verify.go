@@ -79,9 +79,12 @@ func runVerify(ctx context.Context, ref string, asJSON bool, stdout, stderr io.W
 				return identity.ExitUsage
 			}
 			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
+		case errors.Is(verr, record.ErrNewerRecord):
+			// A record a newer Tego wrote is whole; this build cannot check it. Not a finding, not [ledger-corrupt].
+			message(stderr, "", 0, 0, "tego events: "+readText(verr), codeNewerRecord)
 		case verr != nil:
 			// A read failure says nothing about the ledger's integrity (E26): report it as ours.
-			message(stderr, "", 0, 0, "tego events: verify "+dir+": "+verr.Error(), codeIO)
+			message(stderr, "", 0, 0, "tego events: verify "+dir+": "+verr.Error(), readCode(verr))
 		default:
 			// A ledger with no run_start that no anchor line names (an empty events.jsonl, a torn line alone)
 			// verified as "0 lines": a check of nothing, where events, drift and measure answer no run record

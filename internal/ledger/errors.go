@@ -4,6 +4,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 	"github.com/attention-span-ai/tego/pkg/spec/record/chaincheck"
@@ -69,3 +70,21 @@ var (
 	// alone (handover.go): the directory's owner could have aimed it anywhere, so root refuses it.
 	ErrLinkRefused = errors.New("ledger: refusing to follow a symlink in a directory another user can change")
 )
+
+// corruptLine is the failure to read line n, at byte offset off, as ErrCorruptLedger wrapping why it failed, except for a
+// line a newer Tego wrote (record.ErrNewerRecord): that record is whole, and is passed as it is, so that nothing reads it
+// as damage. Its readers word it apart (the command line's readCode and readText).
+func corruptLine[N any](n N, off int64, err error) error {
+	if errors.Is(err, record.ErrNewerRecord) {
+		return err
+	}
+	return fmt.Errorf("%w %v: at byte offset %d: %w", ErrCorruptLedger, n, off, err)
+}
+
+// lastLineFailure is corruptLine for the last line of a ledger, whose position is not counted.
+func lastLineFailure(err error) error {
+	if errors.Is(err, record.ErrNewerRecord) {
+		return err
+	}
+	return fmt.Errorf("%w: last line: %w", ErrCorruptLedger, err)
+}

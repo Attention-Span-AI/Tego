@@ -59,6 +59,9 @@ func ensureRetentionTimer(ctx context.Context, m *config.Machine, self, configFi
 	if _, err := run(ctx, "systemctl", "--user", "is-active", "--quiet", retentionTimerUnit+".timer"); err == nil {
 		return false
 	}
+	// No active timer: a failed leftover of the same name (a pass that kept failing, which stops the timer too) would make
+	// systemd refuse the new one as "already loaded", and the daily pass would silently never run again.
+	_, _ = run(ctx, "systemctl", "--user", "reset-failed", retentionTimerUnit+".timer", retentionTimerUnit+".service")
 	if _, err := run(ctx, append([]string{"systemd-run"}, args...)...); err != nil {
 		logOwn("retention: the daily timer was not made: " + err.Error())
 		return false

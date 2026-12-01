@@ -109,6 +109,10 @@ func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
 	}
 	line := w.check.Chain.Len() // the number of the line in hand, which Add may count before it refuses it
 	_, newer, err := w.check.Add(l.Data)
+	if errors.Is(err, record.ErrNewerRecord) {
+		// A record a newer Tego wrote is whole, and this build cannot judge it: not a finding, so not ErrUnverified.
+		return true, err
+	}
 	if err != nil {
 		w.rep.AtLine, w.rep.BrokenLine = true, line
 		return true, fmt.Errorf("%w: %w", ErrUnverified, err)

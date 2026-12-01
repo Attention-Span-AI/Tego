@@ -35,13 +35,16 @@ func TestSudoSites(t *testing.T) {
 		"internal/cli/agents.go:sudoSelf":                    "Sudo",
 		"internal/cli/agents.go:agentsNext":                  "sudoSelf",
 		"internal/cli/compile_unknown.go:explain":            "sudoSelf",
-		"internal/cli/doctor.go:writeDoctorVerdict":          "sudoTego",
+		"internal/cli/doctor.go:doctorReadyNext":             "sudoTego",
+		"internal/cli/doctor.go:writeDoctorNext":             "sudoTego",
 		"internal/cli/doctor.go:sudoTego":                    "sudoSelf",
 		"internal/cli/hints.go:forReader":                    "ForReader",
 		"internal/cli/hints.go:writeHint":                    "",
 		"internal/cli/hints.go:outsideHint":                  "",
 		"internal/cli/privpath.go:guardPrivilege":            "sudoSelf",
 		"internal/cli/setup.go:refuseSetup":                  "sudoTego",
+		"internal/cli/rootrun_read.go:rootRunWords":          "sudoSelf",
+		"internal/cli/uninstall.go:closing":                  "", // prose: names the sudo lines listed above it, and linger's own off command; runs none
 		"internal/cli/uninstall.go:runUninstall":             "", // prose: prints the lines the scan made, runs none
 		"internal/cli/uninstall_scan.go:scanSystem":          "", // system tools only (rm, systemctl): no Tego program named
 		"internal/cli/uninstall_scan.go:scanPrograms":        "", // sudo rm <path>: deletes the file, never runs it

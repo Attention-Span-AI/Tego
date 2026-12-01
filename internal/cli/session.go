@@ -19,6 +19,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/registry"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -140,8 +141,8 @@ func sessionStarted(rt *agent.RuleTable, stderr io.Writer, quiet *runTerminal, n
 				// refuses; the Windows tego command opens the dashboard through its relay (ADR 0123).
 				where = "open it with: tego dashboard (from Windows)"
 			}
-			fmt.Fprintf(stderr, "\n  ✓ Started session %s%s\n      Watch it live: %s\n\n",
-				sessionName(name, string(s.ID)), quiet.rules, where)
+			_, _ = io.WriteString(stderr, fitTerminal(stderr, fmt.Sprintf("\n  ✓ Started run %s%s\n      Watch it live: %s\n\n",
+				sessionName(name, string(s.ID)), quiet.rules, where)))
 		}
 		if next != nil {
 			return next(s)
@@ -186,27 +187,69 @@ func quietRun(o runOptions, m *config.Machine, src *record.ContractSource, stder
 // chosenRulesLine is the line tego start writes into the rules files it makes (withRulesLine).
 var chosenRulesLine = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(rulesLinePrefix) + `(.+)$`)
 
-// ended is the end line: the session, how many actions Tego blocked, and the command that shows the rest.
+// ended is a run's closing lines in a terminal. An ordinary run that ended well says so in three plain lines: that it
+// finished and under which protection level, what Tego did (refused, asked, wrote, and that the record checks out),
+// and where the rest is. It is the calm form; any run that needs more than that said (it did not simply exit, its
+// record is incomplete or unchecked, a refusal needs a word of its own) gets the full summary instead, and ended returns
+// false so the caller adds its next step. The tier's declared blind spot (the record that does not list reads at Basic
+// protection) does not make a run uncalm: the third line names it and the receipt, where the full sentence is kept,
+// says it in full. With -v, a pipe or a file the summary below is what it always was.
 func (q *runTerminal) ended(stderr io.Writer, name string, sum *endSummary) bool {
-	// A check mark needs a complete, verified record and an ordinary successful exit.
-	// Keep the existing summary's facts whenever the abbreviated count needs qualification.
-	if sum.err != nil || sum.rc == nil || sum.chain != "chain verified" || sum.recordOff || sum.how != "" ||
-		!sum.rc.Ended || sum.rc.EndReason != record.RunEndExit || sum.rc.ExitCode == nil || *sum.rc.ExitCode != 0 || sum.readsLine() != "" || sum.disclosures() != "" {
+	limit, calm := sum.calm()
+	if !calm {
 		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.text()+sum.readsLineShown()))
 		return false
 	}
-	session := sessionName(name, sum.run)
-	what := "ended"
-	if sum.how != "" {
-		what = "ended: " + sum.how
+	session := record.Printable(sessionName(name, sum.run))
+	who := "the agent"
+	if name != "" {
+		who = record.Printable(name)
 	}
-	blocked := ""
-	if sum.rc != nil {
-		n := sum.rc.Refusals.Total
-		blocked = fmt.Sprintf(" · %d action%s blocked", n, map[bool]string{true: "", false: "s"}[n == 1])
+	under := ""
+	if t := sum.rc.Tier; t != "" {
+		under = ", under " + levelName(backend.Tier(t)) + " protection"
 	}
-	fmt.Fprintf(stderr, "\n  ✓ Session %s %s%s\n      Details: tego session show %s\n", record.Printable(session), what, blocked, record.Printable(session))
+	counts := []string{
+		fmt.Sprintf("Refused %d %s", sum.rc.Refusals.Total, pluralWord(sum.rc.Refusals.Total, "action", "actions")),
+		fmt.Sprintf("asked you %d %s", sum.rc.Asks.Asked, pluralWord(sum.rc.Asks.Asked, "time", "times")),
+	}
+	if sum.rc.Files.Recorded {
+		n := len(sum.rc.Files.Written)
+		counts = append(counts, fmt.Sprintf("wrote %d %s", n, pluralWord(n, "file", "files")))
+	}
+	counts = append(counts, "record verified")
+	more := "Details: tego receipt " + session
+	if limit {
+		more = "Details, and what " + levelName(backend.Tier(sum.rc.Tier)) + " does not count: tego receipt " + session
+	}
+	// Broken at its words in a narrow terminal, as the summary is (fitTerminal), so no line is cut in the middle of one.
+	_, _ = io.WriteString(stderr, fitTerminal(stderr, fmt.Sprintf("\n  ✓ Run finished: %s exited normally (code 0)%s.\n      %s\n      %s\n",
+		who, under, strings.Join(counts, " · "), more)))
 	return true
+}
+
+// calm reports whether the run ended so ordinarily that its closing lines are the three plain ones: a complete, verified
+// record, an ordinary exit with code 0, no budget end, and nothing to disclose beyond the tier's declared blind spot
+// (the record does not list reads at Basic protection). limit says that blind spot is present, so the closing lines name it.
+// Everything else a disclosure can hold (a refusal counted under another name, a /dev/null refusal, a record gap that is
+// not the tier's own, reads that were not recorded for another reason) keeps the full summary.
+func (s *endSummary) calm() (limit, ok bool) {
+	if s.err != nil || s.rc == nil || s.chain != "chain verified" || s.recordOff || s.how != "" || s.uncounted != nil ||
+		!s.rc.Ended || s.rc.EndReason != record.RunEndExit || s.rc.ExitCode == nil || *s.rc.ExitCode != 0 || s.readsLineShown() != "" {
+		return false, false
+	}
+	if sameFileLines(s.rc) != "" || devNullLine(s.rc) != "" {
+		return false, false
+	}
+	for _, g := range s.rc.Coverage.Gaps {
+		switch {
+		case g.Field == "record" && g.DeclaredTierLimit():
+			limit = true
+		case g.Field == "record" || g.Field == "refusals":
+			return false, false
+		}
+	}
+	return limit, true
 }
 
 // stderrIsTerminal reports whether standard error is a terminal; tests replace it.

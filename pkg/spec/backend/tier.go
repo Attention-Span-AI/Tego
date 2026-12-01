@@ -34,6 +34,21 @@ var tiers = [...]Tier{TierLandlock, TierCgroup, TierBPFLSM}
 // Tiers returns the selectable tiers in ascending rank (landlock, cgroup, bpflsm); a fresh slice.
 func Tiers() []Tier { return append([]Tier(nil), tiers[:]...) }
 
+// LevelName is the tier as a person reads it, and as the dashboard's glossary names it: Basic (landlock), Plus (cgroup)
+// and Max (bpflsm). Any other tier is named as it is. The tier's own name stays in --json, the record and --verbose.
+func LevelName(t Tier) string {
+	switch t {
+	case TierLandlock:
+		return "Basic"
+	case TierCgroup:
+		return "Plus"
+	case TierBPFLSM:
+		return "Max"
+	case TierObserve, TierAuto:
+	}
+	return string(t)
+}
+
 // Rank orders tiers for ceiling comparisons: landlock=1, cgroup=2, bpflsm=3, observe=0; -1 for
 // anything else (including the auto sentinel). Total order with no ties among defined values (I6).
 func (t Tier) Rank() int {

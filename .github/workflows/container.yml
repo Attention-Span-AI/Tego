@@ -114,11 +114,11 @@ jobs:
         shell: bash
         run: |
           echo "--- docker run, defaults"
-          docker run --rm "$TEGO_IMAGE" tego doctor || echo "exit $?"
+          docker run --rm "$TEGO_IMAGE" tego doctor --verbose || echo "exit $?"
           docker run --rm "$TEGO_IMAGE" tego run /usr/local/share/tego/hello.yaml || echo "exit $?"
           echo "--- docker run --privileged --cgroupns=private, TEGO_LAUNCHER=root"
           root=(docker run --rm --privileged --cgroupns=private -e TEGO_LAUNCHER=root "$TEGO_IMAGE")
-          "${root[@]}" tego doctor --require cgroup || echo "exit $?"
+          "${root[@]}" tego doctor --verbose --require cgroup || echo "exit $?"
           "${root[@]}" tego run --tier cgroup /usr/local/share/tego/hello.yaml || echo "exit $?"
           "${root[@]}" tego run --tier bpflsm /usr/local/share/tego/hello.yaml || echo "exit $?"
       - name: logs and cleanup

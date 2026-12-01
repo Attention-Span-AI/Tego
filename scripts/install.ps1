@@ -1,21 +1,101 @@
 # SPDX-License-Identifier: Apache-2.0
 # Requires Windows PowerShell 5.1 or PowerShell 7. No module installation.
 & {
-param([switch]$Yes, [switch]$Uninstall, [switch]$DisableWslg, [switch]$LoadOnly, [int]$LauncherPid = 0)
+param([switch]$Yes, [switch]$Uninstall, [switch]$DisableWslg, [switch]$LoadOnly, [switch]$Verbose, [int]$LauncherPid = 0)
 $ErrorActionPreference = 'Stop'
 $TegoRepository = 'Attention-Span-AI/Tego'
+# The one place the live line (a progress or "still working" line) is remembered: Active when one is on screen.
+$TegoLive = @{ Active = $false; Width = 0; LastLine = $null; LastPrint = $null; Clock = $null; Label = '' }
 
+# The words follow one style: plain, present tense, at most 90 columns, no specialist words. -Verbose (or TEGO_VERBOSE=1,
+# for the pasted line) adds what the short flow leaves out, and the raw detail of a failure.
+function Test-TegoVerbose { return [bool]($Verbose -or $env:TEGO_VERBOSE -eq '1') }
+# Write-TegoWrapped writes Text in lines of at most 90 columns: the first after First, the others after Rest. A wsl command
+# (wsl.exe --install --no-distribution) is kept whole on one line, so the person can copy it.
+function Write-TegoWrapped([string]$First, [string]$Text, [string]$Rest = '    ') {
+    $chunks = New-Object System.Collections.Generic.List[string]
+    $glue = $false
+    $values = 0
+    foreach ($word in @($Text -split '\s+' | Where-Object { $_ })) {
+        $bare = $word.TrimEnd('.', ',', ';', ':')
+        $ends = ($bare -ne $word)
+        if ($glue -and ($bare -match '^-{1,2}[A-Za-z][A-Za-z-]*$' -or $values -gt 0)) {
+            $chunks[$chunks.Count - 1] += ' ' + $word
+            if ($values -gt 0 -and $bare -notmatch '^-') { $values-- }
+        } else {
+            $chunks.Add($word)
+            $glue = ($bare -ceq 'wsl' -or $bare -ceq 'wsl.exe')
+            $values = 0
+        }
+        if ($bare -ceq '--set-version') { $values = 2 } elseif ($bare -cin @('--terminate','--unregister','--distribution','-d')) { $values = 1 }
+        if ($ends) { $glue = $false; $values = 0 }
+    }
+    $line = $First
+    $empty = $true
+    foreach ($chunk in $chunks) {
+        if (!$empty -and ($line.Length + 1 + $chunk.Length) -gt 90) { Write-Host $line; $line = $Rest + $chunk }
+        elseif ($empty) { $line += $chunk }
+        else { $line += ' ' + $chunk }
+        $empty = $false
+    }
+    Write-Host $line
+}
+function Write-TegoDetail([string]$Text) { if (Test-TegoVerbose) { Write-TegoWrapped '  ' $Text '  ' } }
+# A live line is rewritten in place on a real console window; anywhere else (a pipe, a log, an editor) it is a line of its own.
+function Test-TegoInPlace {
+    try { return ($Host.Name -eq 'ConsoleHost' -and ![Console]::IsOutputRedirected) } catch { return $false }
+}
+function Write-TegoLive([string]$Text) {
+    if (!(Test-TegoInPlace)) { return }
+    if ($Text.Length -gt $TegoLive.Width) { $TegoLive.Width = $Text.Length }
+    Write-Host ("`r" + $Text.PadRight($TegoLive.Width)) -NoNewline
+    $TegoLive.Active = $true
+}
+function Clear-TegoLive {
+    if ($TegoLive.Active) { Write-Host ("`r" + (' ' * $TegoLive.Width) + "`r") -NoNewline; $TegoLive.Active = $false }
+}
+function Write-TegoOk([string]$Text) { Clear-TegoLive; Write-Host "  OK $Text" }
+# Show-TegoWorking says that a long step is alive: the minutes so far, once a second in place, or a new line each minute.
+function Show-TegoWorking {
+    if (!$TegoLive.Label -or !$TegoLive.Clock) { return }
+    $elapsed = $TegoLive.Clock.Elapsed
+    $minutes = [int][Math]::Floor($elapsed.TotalMinutes)
+    if (Test-TegoInPlace) { Write-TegoLive ('  {0}... {1}:{2:00}' -f $TegoLive.Label, $minutes, $elapsed.Seconds) }
+    elseif ($minutes -ge 1 -and $minutes -ne $TegoLive.LastLine) {
+        $TegoLive.LastLine = $minutes
+        $word = 'minutes'; if ($minutes -eq 1) { $word = 'minute' }
+        Write-Host ('  {0}: {1} {2} so far' -f $TegoLive.Label, $minutes, $word)
+    }
+}
+function Start-TegoWorking([string]$Label) {
+    $TegoLive.Label = $Label
+    $TegoLive.LastLine = $null
+    $TegoLive.Clock = [Diagnostics.Stopwatch]::StartNew()
+    if (Test-TegoInPlace) { Show-TegoWorking } else { Write-Host "  $Label (this can take a few minutes)..." }
+}
+function Stop-TegoWorking { $TegoLive.Label = ''; $TegoLive.Clock = $null; Clear-TegoLive }
+
+# Stop-TegoInstall ends the run with the exit status Code. The screen gets "X what happened." and, when the message holds
+# " Next: ", "Do this: what to do." on the next line; the exception keeps the whole sentence for the tests and the callers.
 function Stop-TegoInstall([int]$Code, [string]$Message) {
-    Write-Host "  X $Message"
+    Stop-TegoWorking
+    $parts = @([regex]::Split($Message, ' Next: ', 2))
+    Write-TegoWrapped '  X ' $parts[0]
+    if ($parts.Count -gt 1) {
+        # A line to paste is written whole on a line of its own: a wrapped line would not paste.
+        if ($parts[1] -match '^(.*?)(\$env:.*\| iex|& ".*"(?: [A-Za-z -]+)?)\s*$') { Write-TegoWrapped '  Do this: ' ($Matches[1].Trim().TrimEnd(':') + ':'); Write-Host ('    ' + $Matches[2]) }
+        else { Write-TegoWrapped '  Do this: ' $parts[1] }
+    }
     $exception = New-Object System.Exception($Message)
     $exception.Data['TegoExitCode'] = $Code
     throw $exception
 }
 function Test-TegoInteractive { return !([Console]::IsInputRedirected -or ![Environment]::UserInteractive) }
 function Confirm-TegoStep([string]$Question, [string]$Command, [bool]$DefaultNo = $false, [bool]$Explicit = $false) {
+    Clear-TegoLive
     if ($TegoYes -and !$Explicit) {
         if ($DefaultNo) { Write-Host '  Skipped (optional). Nothing was changed.'; return $false }
-        Write-Host "    $Question yes"
+        Write-Host "  $Question yes"
         return $true
     }
     if (!(Test-TegoInteractive)) {
@@ -27,7 +107,7 @@ function Confirm-TegoStep([string]$Question, [string]$Command, [bool]$DefaultNo 
     if ($DefaultNo) { $hint = '[y/N]' }
     # Anything that is not clearly yes or no is asked again (up to three times), so "ja" or a typo is never taken for an answer.
     for ($ask = 0; $ask -lt 3; $ask++) {
-        $answer = (Read-Host "    $Question $hint").Trim()
+        $answer = (Read-Host "  $Question $hint").Trim()
         if ($answer -eq '') { return !$DefaultNo }
         if ($answer -match '^[yY](es)?$') { return $true }
         if ($answer -match '^[nN]o?$') { return $false }
@@ -108,7 +188,7 @@ function Invoke-TegoWsl([string[]]$Arguments, [string]$InputText) {
                 try { $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length); $process.StandardInput.BaseStream.Flush() } catch [IO.IOException] { }
             }
             try { $process.StandardInput.Close() } catch [IO.IOException] { }
-            $process.WaitForExit()
+            while (!$process.WaitForExit(1000)) { Show-TegoWorking }
             $outTask.Wait()
             $errTask.Wait()
             $nativeCode = $process.ExitCode
@@ -278,43 +358,100 @@ function Test-TegoTrustFailure($ErrorRecord) {
     }
     return $false
 }
+# Get-TegoHttpStatus is the status number the server answered with (404, 503), or 0 when it did not answer: PowerShell wraps
+# a .NET method's failure, so the WebException that holds the response is found down the chain.
+function Get-TegoHttpStatus($ErrorRecord) {
+    for ($x = $ErrorRecord.Exception; $x; $x = $x.InnerException) {
+        if ($x -is [Net.WebException] -and $x.Response) { return [int]$x.Response.StatusCode }
+    }
+    return 0
+}
 function Get-TegoDownloadHint($ErrorRecord, [string]$Url, [int]$Status) {
     $unreachable = $false
     for ($x = $ErrorRecord.Exception; $x; $x = $x.InnerException) {
         if ($x -is [Net.WebException] -and $x.Status -in @([Net.WebExceptionStatus]::NameResolutionFailure, [Net.WebExceptionStatus]::ConnectFailure, [Net.WebExceptionStatus]::Timeout, [Net.WebExceptionStatus]::ProxyNameResolutionFailure)) { $unreachable = $true }
     }
-    if (Test-TegoTrustFailure $ErrorRecord) { return 'Next: your network or a security program is replacing secure connections, so this computer does not trust the site. Ask whoever manages the network to allow github.com, or use another network.' }
+    if (Test-TegoTrustFailure $ErrorRecord) { return 'This computer does not trust the site: your network or a security program is replacing secure connections. Next: ask whoever manages the network to allow github.com, or use another network.' }
     if ($Status -eq 407) {
-        if ($env:HTTPS_PROXY -or $env:https_proxy -or $env:HTTP_PROXY -or $env:http_proxy) { return 'Next: the proxy named in HTTPS_PROXY wants a sign-in. Your Windows sign-in is not sent to it; if you choose, put your own credentials in its address (http://user:password@host:port) and run the installer again.' }
-        return 'Next: your network proxy wants a sign-in. Sign in to it in your browser, then run the installer again.'
+        if ($env:HTTPS_PROXY -or $env:https_proxy -or $env:HTTP_PROXY -or $env:http_proxy) { return 'The proxy named in HTTPS_PROXY wants a sign-in. Next: your Windows sign-in is not sent to it; if you choose, put your own credentials in its address (http://user:password@host:port) and run the same line again.' }
+        return 'Your network proxy wants a sign-in. Next: sign in to it in your browser, then run the same line again.'
     }
-    if ($Status -in @(403,429) -and $Url -match '/releases/latest$') { return 'Next: GitHub refused the lookup of the latest version (a limit shared by everyone on this network). Choose the version yourself, for example $env:TEGO_VERSION=''v0.2.0'', and run the installer again.' }
-    if ($unreachable) { return 'Next: this computer cannot reach the site. Check the internet connection, a VPN or a proxy, then run the installer again.' }
-    return 'Next: check your internet connection and run the installer again.'
+    if ($Status -in @(403,429) -and $Url -match '/releases/latest$') { return 'GitHub refused the lookup of the latest version (a limit shared by everyone on this network). Next: choose the version yourself, for example $env:TEGO_VERSION=''v0.2.0'', and run the same line again.' }
+    if ($Status -eq 403) { return 'The site refused the download. Next: try again in a few minutes; if it stays, a security program or network filter may be blocking it: ask whoever manages this PC.' }
+    if ($unreachable) { return 'This computer cannot reach the site. Next: check the internet connection, a VPN or a proxy, then run the same line again.' }
+    return 'The download kept breaking off before it finished. Next: check the internet connection (a VPN or a proxy can cut it), then run the same line again.'
+}
+# Save-TegoDownload fetches one URL to a file, in pieces, so a long download can show its progress. A failure is the
+# WebException (with its Response when the server answered) or an IOException, the same shapes for both PowerShell editions.
+function Save-TegoDownload([string]$Url, [string]$Destination, $Options, [string]$Label = '', [long]$Expected = 0) {
+    $request = [Net.HttpWebRequest][Net.WebRequest]::Create($Url)
+    $request.UserAgent = 'tego-installer'
+    $request.Timeout = 300000
+    $request.ReadWriteTimeout = 300000
+    if ($Options -and $Options.Proxy) {
+        $proxyUri = [Uri]$Options.Proxy
+        $proxy = New-Object Net.WebProxy($proxyUri.GetLeftPart([UriPartial]::Authority))
+        if ($proxyUri.UserInfo -match '^([^:]*):(.*)$') { $proxy.Credentials = New-Object Net.NetworkCredential([Uri]::UnescapeDataString($Matches[1]), [Uri]::UnescapeDataString($Matches[2])) }
+        elseif ($Options.ProxyUseDefaultCredentials) { $proxy.UseDefaultCredentials = $true }
+        $request.Proxy = $proxy
+    }
+    $response = $request.GetResponse()
+    try {
+        $total = $response.ContentLength
+        $size = $total
+        if ($size -le 0) { $size = $Expected }
+        $show = ($Label -and $size -ge 20MB)
+        $source = $response.GetResponseStream()
+        $target = [IO.File]::Create($Destination)
+        try {
+            $buffer = New-Object byte[] 65536
+            $written = [long]0
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $shown = -1.0
+            while (($count = $source.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $target.Write($buffer, 0, $count)
+                $written += $count
+                if ($show -and ($clock.Elapsed.TotalSeconds - $shown) -ge 1) {
+                    $shown = $clock.Elapsed.TotalSeconds
+                    $text = '  {0}: {1}% ({2} of {3} MB)' -f $Label, [Math]::Min(99, [int](100 * $written / $size)), [int]($written / 1MB), [int]($size / 1MB)
+                    if (Test-TegoInPlace) { Write-TegoLive $text }
+                    elseif ($null -eq $TegoLive.LastPrint -or ($clock.Elapsed.TotalSeconds - $TegoLive.LastPrint) -ge 8) { $TegoLive.LastPrint = $clock.Elapsed.TotalSeconds; Write-Host $text }
+                }
+            }
+        } finally { $target.Dispose(); $source.Dispose() }
+        if ($total -gt 0 -and $written -ne $total) { throw (New-Object IO.IOException('The connection closed before the whole file arrived.')) }
+        if ($show) { $TegoLive.LastPrint = $null }
+    } finally { $response.Dispose() }
 }
 # Receive-TegoFile downloads one file. A connection that drops or a server that is busy is tried up to three times (waits of
-# 2 and 6 seconds, one line each); a missing file, a refusal or a distrusted certificate is not retried.
-function Receive-TegoFile([string]$Url, [string]$Destination, [int]$MissingCode = 5) {
-    $ProgressPreference = 'SilentlyContinue'
+# 2 and 6 seconds, one line each); a missing file, a refusal or a distrusted certificate is not retried. What is printed never
+# holds the server's page or an exception text: that detail is for -Verbose.
+function Receive-TegoFile([string]$Url, [string]$Destination, [int]$MissingCode = 5, [string]$Label = '', [long]$Expected = 0, [string]$MissingText = '', [int]$FailCode = 6) {
     $options = Get-TegoWebOptions $Url
     $waits = @(2, 6)
     for ($attempt = 1; $true; $attempt++) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination -TimeoutSec 300 @options
+            Save-TegoDownload $Url $Destination $options $Label $Expected
             if (!(Test-Path -LiteralPath $Destination) -or (Get-Item -LiteralPath $Destination).Length -eq 0) {
-                Stop-TegoInstall 6 "The download of $Url finished but the file is missing or empty. A security program may have removed it. Next: allow the download in that program (or pause it for a few minutes) and run the installer again."
+                Stop-TegoInstall $FailCode 'A downloaded file is missing or empty. A security program may have removed it. Next: allow the download in that program (or pause it for a few minutes) and run the same line again.'
             }
             return
         } catch {
             if ($_.Exception.Data.Contains('TegoExitCode')) { throw }
-            $status = 0
-            if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
-            if ($status -in @(404,410)) { Stop-TegoInstall $MissingCode "Download failed: $Url. The file is not there. Next: check the version name, or try again later. Details: $_" }
+            Clear-TegoLive
+            $status = Get-TegoHttpStatus $_
+            $deep = $_.Exception
+            while ($deep.InnerException) { $deep = $deep.InnerException }
+            Write-TegoDetail "Download of $Url failed: $($deep.Message)"
+            if ($status -in @(404,410)) {
+                if (!$MissingText) { $MissingText = 'A file the installer needs is not on GitHub for this version. Next: check the version in TEGO_VERSION, or try again in a few minutes.' }
+                Stop-TegoInstall $MissingCode $MissingText
+            }
             $again = ($status -eq 0 -or $status -ge 500 -or $status -in @(408,429)) -and $attempt -le $waits.Count
             $hint = Get-TegoDownloadHint $_ $Url $status
             if (Test-TegoTrustFailure $_) { $again = $false }
-            if (!$again) { Stop-TegoInstall 6 "Download failed: $Url. $hint Details: $_" }
-            Write-Host "  Download interrupted; trying again in $($waits[$attempt - 1]) seconds ($attempt of 3)."
+            if (!$again) { Stop-TegoInstall $FailCode $hint }
+            Write-Host "  The download was interrupted. Trying again in $($waits[$attempt - 1]) seconds ($attempt of 3)."
             Start-Sleep -Seconds $waits[$attempt - 1]
             Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
         }
@@ -326,6 +463,39 @@ function Assert-TegoAsset([string]$Path, [string]$Name, [string]$Checksums) {
     $entries = [regex]::Matches($Checksums, ('(?m)^([0-9a-f]{64})  ' + [regex]::Escape($Name) + '\r?$'))
     if ($entries.Count -ne 1 -or (Get-TegoHash $Path) -ne $entries[0].Groups[1].Value) { Stop-TegoInstall 7 "Checksum mismatch or missing entry for $Name. No unchecked file was used. Next: retry the installer (a security program or a network filter can alter a download); if it repeats, report it at https://github.com/$TegoRepository/issues." }
 }
+# Get-TegoInstallLine is the one line a person pastes to install the release Tag: its own installer address, with the
+# version and any test setting it needs set first. The tag must pass Test-TegoVersionName before it is built into the line.
+function Get-TegoInstallLine([string]$Tag, [string]$Base) {
+    if (!$Tag.StartsWith('v')) { $Tag = 'v' + $Tag }
+    $settings = @()
+    foreach ($name in @('TEGO_BASE_URL','TEGO_TEST_HTTP','TEGO_CHECKSUMS_SHA256','TEGO_YES')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $settings += ('$env:' + $name + "='" + $value.Replace("'", "''") + "'") }
+    }
+    $settings += ('$env:TEGO_VERSION=' + "'" + $Tag + "'")
+    $url = $Base.TrimEnd('/') + '/' + $Tag + '/install.ps1'
+    return ($settings -join '; ') + "; irm '" + $url.Replace("'", "''") + "' | iex"
+}
+# Find-TegoWindowsRelease names the newest release that has Windows files (candidates included), from the releases list:
+# one anonymous request, never fatal. Empty when it cannot be told.
+function Find-TegoWindowsRelease([string]$Work) {
+    try {
+        $api = $env:TEGO_API_URL
+        if (!$api) { $api = "https://api.github.com/repos/$TegoRepository/releases/latest" }
+        $list = $api -replace '/latest$', '?per_page=15'
+        $path = Join-Path $Work 'releases.json'
+        # One plain try, nothing printed: a failed lookup only means the line below names the documented release.
+        Save-TegoDownload $list $path (Get-TegoWebOptions $list)
+        # Windows PowerShell 5.1 hands a JSON array over as one object: ForEach-Object unrolls it in both editions.
+        $parsed = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+        foreach ($release in @($parsed | ForEach-Object { $_ })) {
+            $name = [string]$release.tag_name
+            if ($release.draft -or !(Test-TegoVersionName $name)) { continue }
+            if (@($release.assets | Where-Object { $_.name -ceq 'install.ps1' }).Count -gt 0) { return $name }
+        }
+    } catch { Clear-TegoLive }
+    return ''
+}
 function Get-TegoRelease([string]$Work, [string]$Arch = 'AMD64') {
     $tag = $env:TEGO_VERSION
     $base = $env:TEGO_BASE_URL
@@ -334,43 +504,55 @@ function Get-TegoRelease([string]$Work, [string]$Arch = 'AMD64') {
     if (!$tag) {
         $api = $env:TEGO_API_URL
         if (!$api) { $api = "https://api.github.com/repos/$TegoRepository/releases/latest" }
-        Receive-TegoFile $api (Join-Path $Work 'latest.json')
+        Receive-TegoFile $api (Join-Path $Work 'latest.json') 5 '' 0 ('GitHub does not list a latest release. Next: choose one yourself: set $env:TEGO_VERSION to a release name such as v0.2.0, then run the same line again.')
         $tag = (Get-Content -Raw -LiteralPath (Join-Path $Work 'latest.json') | ConvertFrom-Json).tag_name
     }
     if (!$tag -or !(Test-TegoVersionName ([string]$tag))) { Stop-TegoInstall 5 'No valid release tag. Next: set TEGO_VERSION=vX.Y.Z to a published release.' }
     if (!$tag.StartsWith('v')) { $tag = 'v' + $tag }
     $sumName = 'tego_' + $tag.Substring(1) + '_checksums.txt'
     $sumPath = Join-Path $Work $sumName
-    Receive-TegoFile "$base/$tag/$sumName" $sumPath
+    $noRelease = 'There is no release named ' + $tag + '. Next: choose one from https://github.com/' + $TegoRepository + '/releases, set $env:TEGO_VERSION to its name, and run the same line again.'
+    Receive-TegoFile "$base/$tag/$sumName" $sumPath 5 '' 0 $noRelease
     $digest = Get-TegoHash $sumPath
     if ($env:TEGO_CHECKSUMS_SHA256 -and $digest -ne $env:TEGO_CHECKSUMS_SHA256) { Stop-TegoInstall 7 'Pinned checksums digest differs. Next: obtain the intended release again.' }
     $verify = $env:TEGO_VERIFY
     if (!$verify) { $verify = 'auto' }
     $cosign = Get-Command cosign -ErrorAction SilentlyContinue
+    $verified = $false
     if ($verify -eq 'cosign' -or ($verify -eq 'auto' -and $cosign)) {
         if (!$cosign) { Stop-TegoInstall 2 'TEGO_VERIFY=cosign needs cosign on PATH. Next: install cosign and retry.' }
         Receive-TegoFile "$base/$tag/$sumName.sigstore.json" "$sumPath.sigstore.json" 9
         $identity = "https://github.com/$TegoRepository/.github/workflows/release.yml@refs/tags/$tag"
         & cosign verify-blob --bundle "$sumPath.sigstore.json" --certificate-identity $identity --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' $sumPath
         if ($LASTEXITCODE -ne 0) { Stop-TegoInstall 9 'Release signature did not verify. Next: obtain an authentic release; installation stopped.' }
+        $verified = $true
     } elseif ($verify -in @('auto','sha256')) {
-        if ($base.StartsWith('https://')) { Write-Host '  Download checksums came over HTTPS. Who published them was not checked (advanced: install cosign).' }
+        if ($base.StartsWith('https://')) { Write-TegoDetail 'The release checksums came over HTTPS; who published them was not checked (install cosign to check).' }
         else { Write-Host '  TEST ONLY: HTTP mirror; publisher identity and transport were not verified.' }
     } else { Stop-TegoInstall 2 'TEGO_VERIFY must be auto, sha256 or cosign. Next: choose one and rerun.' }
     $checksums = Get-Content -Raw -LiteralPath $sumPath
     $binaryArch = 'amd64'
     if ($Arch -eq 'ARM64') { $binaryArch = 'arm64' }
     $launcher = 'tego_' + $tag.Substring(1) + '_windows_' + $binaryArch + '.exe'
+    # A release from before Windows support lists no Windows launcher: say so by name, with the line that works.
+    if (!([regex]::IsMatch($checksums, ('(?m)^[0-9a-f]{64}  ' + [regex]::Escape($launcher) + '\r?$')))) {
+        $newest = Find-TegoWindowsRelease $Work
+        $lead = "paste this line to install ${newest}, the newest release for Windows:"
+        if (!$newest) { $newest = 'v0.2.0'; $lead = 'paste this line to install v0.2.0:' }
+        Stop-TegoInstall 5 ("Release $tag has no Windows installer: Windows support starts with v0.2.0. Next: $lead " + (Get-TegoInstallLine $newest $base))
+    }
+    $downloaded = (Get-Item -LiteralPath $sumPath).Length
     foreach ($asset in @('install.sh','install.ps1','windows-provision.sh','windows-entry.py',$launcher)) {
         $path = Join-Path $Work $asset
-        Receive-TegoFile "$base/$tag/$asset" $path
+        Receive-TegoFile "$base/$tag/$asset" $path 5 'Downloading Tego'
         Assert-TegoAsset $path $asset $checksums
+        $downloaded += (Get-Item -LiteralPath $path).Length
     }
-    return @{ Tag = $tag; Base = $base; Digest = $digest; InstallerHash = (Get-TegoHash (Join-Path $Work 'install.sh')); Launcher = $launcher }
+    return @{ Tag = $tag; Base = $base; Digest = $digest; InstallerHash = (Get-TegoHash (Join-Path $Work 'install.sh')); Launcher = $launcher; Verified = $verified; Bytes = [long]$downloaded }
 }
 function Get-TegoWslConfigPath { return Join-Path $env:USERPROFILE '.wslconfig' }
 function Set-TegoWslg([string]$Root, [bool]$OptIn = $false) {
-    if (!$OptIn) { Write-Host '  Kept Linux windows and sound settings. Optional: -DisableWslg turns them off for ALL your Linux installations.'; return }
+    if (!$OptIn) { Write-TegoDetail 'Kept Linux windows and sound settings. Optional: -DisableWslg turns them off for ALL your Linux installations.'; return }
     try {
     $path = Get-TegoWslConfigPath
     $text = ''
@@ -433,6 +615,8 @@ function Set-TegoUserPath([string]$Bin, [bool]$Remove) {
             @{ Existed = ($key.GetValueNames() -contains 'Path'); Value = $value; Kind = [string]$kind } | ConvertTo-Json | Set-Content -LiteralPath $state -Encoding UTF8
         }
         $parts = @($value -split ';' | Where-Object { $_ -ne $Bin })
+        # An old value that ends in a semicolon must not give ';;': empty entries go when the folder is added.
+        if (!$Remove) { $parts = @($parts | Where-Object { $_ -ne '' }) }
         if (!$Remove -and $parts -notcontains $Bin) { $parts += $Bin }
         $updated = $parts -join ';'
         $delete = $false
@@ -461,16 +645,16 @@ function Stop-TegoRelay([string]$Root) {
         if ($p.Path -eq (Join-Path $Root 'bin\tego.exe') -and [string]$p.StartTime.ToFileTimeUtc() -eq [string]$relay.start) {
             Stop-Process -Id $p.Id -Force -ErrorAction Stop
             [void]$p.WaitForExit(10000)
-            Write-Host '  Stopped the dashboard relay.'
+            Write-Host '  Stopped the dashboard connection. tego dashboard starts it again.'
         }
     } catch {
-        Write-Host '  The dashboard relay was not running.'
+        Write-TegoDetail 'The dashboard connection was not running.'
     }
     Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
 }
 
 function Add-TegoCommand([string]$Work, [string]$Root, [string]$Launcher) {
-    if (!(Confirm-TegoStep 'Add the tego command so you can type tego in PowerShell?' 'run the installer again and accept the command step.')) {
+    if (!(Confirm-TegoStep 'Add the tego command to Windows, so you can type tego?' 'run the installer again and accept the command step.')) {
         Write-Host '  Skipped the command. Nothing was added to your Windows command path.'
         return $false
     }
@@ -489,7 +673,7 @@ function Add-TegoCommand([string]$Work, [string]$Root, [string]$Launcher) {
         if (Test-Path -LiteralPath $legacy) { Remove-Item -LiteralPath $legacy -Force }
     }
     Set-TegoUserPath $bin $false
-    Write-Host '  OK tego command added. New PowerShell windows will see the updated command path.'
+    Write-TegoOk "Installed in $Root"
     return $true
 }
 
@@ -503,16 +687,24 @@ function Test-TegoFromCmd {
     } catch { return $false }
 }
 
-# Get-TegoNextSteps is what the installer's closing lines say to type, for the window the person is in. PowerShell
-# takes & before a quoted path and cmd does not know it (& was unexpected at this time), so each shell gets its own
-# line, the one for the window the installer came from first. The command path is already updated for new windows.
-function Get-TegoNextSteps([string]$Exe, [bool]$FromCmd) {
-    $ps = '  PowerShell: & "' + $Exe + '" start'
-    $cmd = '  cmd:        "' + $Exe + '" start'
-    $here = @($ps, $cmd)
-    if ($FromCmd) { $here = @($cmd, $ps) }
-    return @('  Open a new terminal window and type: tego start',
-        '  Or, in this window, type the line for your shell:') + $here
+# Test-TegoWindowKeepsPath says whether the command path this installer sets is still there in the window the person
+# types in next: the pasted line runs in their own PowerShell window, which keeps it; a saved file or a line given to
+# powershell -Command at a prompt runs in a process that ends. Unknown is "no": the exact line is printed then.
+function Test-TegoWindowKeepsPath([bool]$FromFile) {
+    if ($FromFile) { return $false }
+    try {
+        $self = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $PID)
+        return !([string]$self.CommandLine -match '(?i)\s-(c|command|encodedcommand|ec|file|f)(\s|:|$)')
+    } catch { return $false }
+}
+# Get-TegoNextSteps is what the installer's closing lines say to type. PowerShell takes & before a quoted path and cmd does
+# not know it (& was unexpected at this time), so the line for this window is the one for the shell the installer came from.
+function Get-TegoNextSteps([string]$Exe, [bool]$FromCmd, [bool]$KeepsPath = $false) {
+    $lines = @('Next: tego start')
+    if ($KeepsPath) { return $lines }
+    $line = '  & "' + $Exe + '" start'
+    if ($FromCmd) { $line = '  "' + $Exe + '" start' }
+    return $lines + @('  This window does not know the command yet. Open a new window, or type:', $line)
 }
 
 # Move-TegoInterruptedImport sets aside the files of an import that did not finish, so the import can start again. A folder
@@ -637,7 +829,7 @@ if (Test-Path -LiteralPath '@ROOT@') { [Console]::Error.WriteLine('Tego removal 
     Write-Host '  OK Removed Tego, its projects, records and Windows command. WSL and your other Linux installations remain.'
 }
 
-function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [bool]$GlobalWslg = $false) {
+function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [bool]$GlobalWslg = $false, [bool]$FromFile = $false) {
     $TegoYes = $AcceptAll -or (!$Remove -and $env:TEGO_YES -eq '1')
     $TegoRemovalYes = $Remove -and $AcceptAll
     $work = $null
@@ -645,7 +837,9 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
     # Constrained Language Mode refuses method calls on most types and New-Object of most types. So this stop comes first,
     # outside the try, and uses only Write-Host and return; a test reads this path's syntax tree for anything the mode refuses.
     if ((Get-TegoLanguageMode) -ne 'FullLanguage') {
-        Write-Host '  X PowerShell is limited by a policy on this PC (Constrained Language Mode), which this installer cannot run in. Next: ask whoever manages this PC to allow it or to install WSL for you; nothing was changed.'
+        Write-Host '  X A policy limits PowerShell here (Constrained Language Mode), so this cannot run.'
+        Write-Host '  Do this: ask whoever manages this PC to allow it, or to install WSL for you.'
+        Write-Host '  Nothing was changed.'
         return 3
     }
     try {
@@ -657,16 +851,19 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
             if (@(Remove-TegoWindows $root) -contains $false) { return 2 }
             return 0
         }
-        Write-Host "  Tego keeps AI agents inside rules. It needs Linux; this installer sets up Tego's Linux, inside Windows."
-        Write-Host '  First setup downloads about 500 MB and needs at least 5 GB free. Allow about 5 to 10 minutes.'
+        $installedBefore = Test-Path -LiteralPath (Join-Path $root 'bin/tego.exe')
+        $versionFile = Join-Path $root 'installed-version'
+        Write-Host 'Tego keeps AI agents inside rules and records what they do.'
+        if ($installedBefore) { Write-Host 'Tego is already installed here. This checks it and updates it: about 2 minutes.' }
+        else { Write-Host 'This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minutes.' }
         if (Test-TegoElevated) { Write-Host '  Running as administrator is not needed; Tego is set up for this window''s account.' }
         if ($platform.Build -lt 19044) { Stop-TegoInstall 3 "Your Windows (build $($platform.Build)) is too old for WSL 2. Next: open Settings > Windows Update, install updates (Windows 10 needs version 21H2 or later), restart, and run this again." }
         if ($platform.SMode) { Stop-TegoInstall 3 'Windows is in S mode, which runs only Microsoft Store apps, so Tego cannot be installed. Next: open Settings > System > Activation, choose Switch out of S mode (free; it cannot be undone), then run this again.' }
-        Write-Host '  OK Windows is recent enough'
+        Write-TegoDetail "OK Windows build $($platform.Build) is recent enough"
         if ($platform.Arch -notin @('AMD64','ARM64')) { Stop-TegoInstall 4 'Tego supports x64 and arm64. Next: use a supported Windows machine.' }
-        Write-Host '  OK 64-bit PC'
+        Write-TegoDetail 'OK 64-bit PC'
         if (!$platform.Virtualization) { Stop-TegoInstall 3 'Your PC cannot run Linux yet. Next: enable Intel VT-x or AMD-V (SVM) in BIOS/UEFI setup, then restart and run this again; your PC maker has instructions.' }
-        Write-Host '  OK Virtualization is on'
+        Write-TegoDetail 'OK Virtualization is on'
         $version = Get-TegoWslVersion
         # Source-audited floor, not a claim that old flags first appeared here.
         if (!$version -or $version -lt [version]'2.6.3') {
@@ -674,29 +871,34 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
             $version = Get-TegoWslVersion
             if (!$version -or $version -lt [version]'2.6.3') { Stop-TegoInstall 2 'WSL is still unavailable or too old. Next: open Terminal (Admin) from Start and run wsl --update, then rerun this installer.' }
         }
-        Write-Host "  OK WSL (the Windows Linux feature) $version"
+        Write-TegoDetail "OK WSL (the Windows Linux feature) $version"
         $listed = Invoke-TegoWsl @('--list','--quiet')
-        if ($listed.Code -ne 0) { Stop-TegoInstall 8 "Cannot list distributions: $($listed.Text). Next: run wsl --status." }
+        if ($listed.Code -ne 0) { Stop-TegoInstall 8 'Windows could not list its Linux installations. Next: run wsl --status, then run the same line again.' }
         $exists = @($listed.Text -split '\r?\n' | ForEach-Object { $_.Trim() }) -contains 'tego'
         $marker = Join-Path $root 'installer-owned'
         if ($exists -and !(Test-TegoRegistration $root)) { Stop-TegoInstall 8 'The name tego belongs to another installation. Nothing was changed. Next: inspect wsl --list --verbose; wsl --unregister tego deletes it and ALL its files if you choose to remove it.' }
-        if (!(Confirm-TegoStep 'Set up or repair Tego now? Your other Linux installations are kept.' 'run the installer again in PowerShell when you are ready.')) { Write-Host '  Nothing was changed.'; return 2 }
+        Write-TegoOk 'Windows can run Tego'
+        $question = 'Set up Tego now? Your other Linux installations are kept.'
+        if ($exists) { $question = 'Update Tego now? Your other Linux installations are kept.' }
+        if (!(Confirm-TegoStep $question 'run the same line again in PowerShell when you are ready.')) { Write-Host '  Nothing was changed.'; return 2 }
         if ($exists -and !(Test-Path -LiteralPath $marker)) { [IO.File]::WriteAllText($marker, 'tego-windows-installer-v1') }
         if ($exists -and (Get-TegoDistroVersion) -eq 1) {
             Write-Host "  Tego's Linux is on WSL 1, which cannot run Tego's protection. It can be converted to WSL 2; your files are kept and it takes a few minutes."
             if (!(Confirm-TegoStep 'Convert it to WSL 2 now?' 'run: wsl --set-version tego 2, then rerun this installer.')) { Write-Host '  Nothing was changed.'; return 2 }
             $converted = Invoke-TegoWsl @('--set-version','tego','2')
-            if ($converted.Code -ne 0) { Stop-TegoInstall 8 "Converting to WSL 2 failed (exit status $($converted.Code)): $($converted.Text.Trim().TrimEnd('.')). Next: run wsl --set-version tego 2 yourself, then rerun this installer." }
-            Write-Host '  OK Tego now runs on WSL 2.'
+            if ($converted.Code -ne 0) { Write-TegoDetail "Windows said: $($converted.Text.Trim())"; Stop-TegoInstall 8 "Converting to WSL 2 failed (exit status $($converted.Code)). Next: run wsl --set-version tego 2 yourself, then run the same line again." }
+            Write-TegoOk 'Tego now runs on WSL 2'
         }
         # The Linux disk goes under the install folder (5 GB); the downloads go to the temp folder (1 GB), maybe another drive.
         foreach ($need in @(@{ Path = $root; Bytes = 5GB; Name = 'your Windows drive' }, @{ Path = [IO.Path]::GetTempPath(); Bytes = 1GB; Name = 'the drive for temporary files' })) {
             $free = Get-TegoFreeSpace $need.Path
-            if ($free -ge 0 -and $free -lt $need.Bytes) { Stop-TegoInstall 3 ("Tego needs at least {0} GB free on {1} ({2} GB is free). Next: free space there (Settings > System > Storage), then rerun this installer." -f ($need.Bytes / 1GB), $need.Name, [Math]::Round($free / 1GB, 1)) }
+            if ($free -ge 0 -and $free -lt $need.Bytes) { Stop-TegoInstall 3 ("Tego needs at least {0} GB free on {1} ({2} GB is free). Next: free space there (Settings > System > Storage), then run the same line again." -f ($need.Bytes / 1GB), $need.Name, [Math]::Round($free / 1GB, 1)) }
         }
         $work = Join-Path ([IO.Path]::GetTempPath()) ('tego-install-' + [Guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $work)
         $release = Get-TegoRelease $work $platform.Arch
+        $downloaded = [long]$release.Bytes
+        $image = $null
         if (!$exists) {
             $imageArch = 'amd64'
             $imageHash = 'bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e'
@@ -704,10 +906,19 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
             $image = Join-Path $work 'ubuntu.wsl'
             $imageUrl = "https://releases.ubuntu.com/24.04.5/ubuntu-24.04.5-wsl-amd64.wsl"
             if ($imageArch -eq 'arm64') { $imageUrl = 'https://cdimages.ubuntu.com/releases/24.04.5/release/ubuntu-24.04.5-wsl-arm64.wsl' }
-            Write-Host '  Downloading Linux (about 500 MB)...'
-            try { Receive-TegoFile $imageUrl $image }
-            catch { Stop-TegoInstall 5 ("The pinned Ubuntu Linux image could not be fetched. $($_.Exception.Message) If it repeats, report the Ubuntu image on the Tego issues page.") }
+            Receive-TegoFile $imageUrl $image 5 'Downloading Linux' 0 'The Linux image is not on its download site any more. Next: tell us at the Tego issues page.' 5
             if ((Get-TegoHash $image) -ne $imageHash) { Stop-TegoInstall 7 'Ubuntu image SHA-256 differs from the release pin. Next: retry; no distribution was imported.' }
+            $downloaded += (Get-Item -LiteralPath $image).Length
+        }
+        $label = 'Downloaded Tego'
+        if (!$exists) { $label = 'Downloaded Tego and Linux' }
+        Write-TegoOk ('{0} ({1} MB)' -f $label, [Math]::Max(1, [int][Math]::Round($downloaded / 1MB)))
+        if ($release.Verified) { Write-TegoOk "The publisher's signature on the release is valid" }
+        Write-TegoOk "The download matches the release's checksums"
+        $workLabel = "Setting up Linux"
+        if ($exists) { $workLabel = "Checking Tego's Linux" }
+        Start-TegoWorking $workLabel
+        if (!$exists) {
             [void](New-Item -ItemType Directory -Force -Path $root)
             Move-TegoInterruptedImport $root $marker
             [IO.File]::WriteAllText($marker, 'tego-windows-installer-v1', [Text.Encoding]::ASCII)
@@ -723,37 +934,43 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
                 Move-TegoInterruptedImport $root $marker
                 $result = Invoke-TegoWsl @('--import','tego',(Join-Path $root 'distro'),$image,'--version','2')
             }
-            if ($result.Code -ne 0) { Stop-TegoInstall 8 "Import failed (exit status $($result.Code)): $($result.Text.Trim().TrimEnd('.')). Next: if it names virtualization, turn it on in the BIOS/UEFI setup of this PC (VT-x or AMD-V; software cannot do that); otherwise run wsl --status, restart if requested, then rerun." }
+            if ($result.Code -ne 0) { Write-TegoDetail "Windows said: $($result.Text.Trim())"; Stop-TegoInstall 8 "Windows could not create Tego's Linux (exit status $($result.Code)). Next: if it names virtualization, turn it on in the BIOS/UEFI setup of this PC (VT-x or AMD-V; software cannot do that); otherwise run wsl --status, restart if requested, then run the same line again." }
         }
-        Write-Host "  OK Tego's own Linux is ready (your other Linux installations were kept)"
         $provision = Get-Content -Raw -LiteralPath (Join-Path $work 'windows-provision.sh')
         $entry = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $work 'windows-entry.py')))
         $needsRestart = $true
         if ($exists) {
             $running = Invoke-TegoWsl @('--list','--running','--quiet')
-            if ($running.Code -ne 0) { Stop-TegoInstall 8 'Cannot check running installations. Next: run wsl --status, then retry.' }
+            if ($running.Code -ne 0) { Stop-TegoInstall 8 'Windows could not say which Linux installations are running. Next: run wsl --status, then run the same line again.' }
             $wasRunning = @($running.Text -split '\r?\n' | ForEach-Object { $_.Trim() }) -contains 'tego'
             $check = Invoke-TegoWsl @('--distribution','tego','--user','root','--exec','bash','-s','--',$entry,'check') $provision
-            if ($check.Code -notin @(0,10)) { Stop-TegoInstall 8 "Cannot check repair settings: $($check.Text). Next: run wsl --status and retry." }
+            if ($check.Code -notin @(0,10)) { Write-TegoDetail "Linux said: $($check.Text.Trim())"; Stop-TegoInstall 8 'Tego could not check its Linux settings. Next: run wsl --status, then run the same line again.' }
             $needsRestart = $check.Code -eq 10
             if ($needsRestart -and $wasRunning -and !(Confirm-TegoStep 'This repair changes Linux startup settings and must stop all work running in Tego. Stop it now? Recommended: no.' 'save your work in Tego and rerun this installer.' $true $true)) {
                 Write-Host '  Nothing in Tego was changed.'; return 2
             }
         }
-        Write-Host '  Setting up Linux (a few minutes on the first run)...'
         $result = Invoke-TegoWsl @('--distribution','tego','--user','root','--exec','bash','-s','--',$entry) $provision
-        if ($result.Code -ne 0) { Stop-TegoInstall 8 "Provision failed (exit status $($result.Code)): $($result.Text.Trim().TrimEnd('.')). Next: rerun to repair tego." }
+        if ($result.Code -ne 0) { Write-TegoDetail "Linux said: $($result.Text.Trim())"; Stop-TegoInstall 8 "Setting up Linux failed (exit status $($result.Code)). Next: run the same line again; if it stops again, run it with `$env:TEGO_VERBOSE='1' set first to see why." }
         if ($needsRestart) {
-            Write-Host "  Restarting Tego's Linux to apply its startup settings."
+            Write-TegoDetail "Restarting Tego's Linux to apply its startup settings."
             $result = Invoke-TegoWsl @('--terminate','tego')
-            if ($result.Code -ne 0) { Stop-TegoInstall 8 "Could not restart Tego: $($result.Text). Next: run wsl --terminate tego, then rerun the installer." }
+            if ($result.Code -ne 0) { Write-TegoDetail "Windows said: $($result.Text.Trim())"; Stop-TegoInstall 8 'Tego could not restart its Linux. Next: run wsl --terminate tego, then run the same line again.' }
         }
         $fields = @($release.Tag,$release.Base,$release.Digest,$release.InstallerHash,([string]($env:TEGO_TEST_HTTP -eq '1')))
         $encoded = @($fields | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_)) })
         $result = Invoke-TegoWsl (@('--distribution','tego','--user','tego','--exec','/usr/local/lib/tego/windows-entry','--install') + $encoded)
-        if ($result.Text.Trim()) { Write-Host $result.Text } elseif ($result.Code -ne 0) { Write-Host '  (Linux gave no message.)' }
+        Stop-TegoWorking
+        # Tego's own words from Linux are shown when something is wrong (or with -Verbose); a success needs no extra line.
+        if ($result.Text.Trim() -and ($result.Code -ne 0 -or (Test-TegoVerbose))) { Write-Host $result.Text.Trim() } elseif ($result.Code -ne 0) { Write-Host '  (Linux gave no message.)' }
         $added = $false
         if ($result.Code -in @(0,211,212)) {
+            if ($result.Code -eq 0) {
+                $linuxLine = "Tego's Linux is set up"
+                if ($exists) { $linuxLine = 'Already installed: updated and checked' }
+                if ($exists -and (Test-Path -LiteralPath $versionFile) -and ((Get-Content -Raw -LiteralPath $versionFile).Trim() -eq $release.Tag)) { $linuxLine = 'Already up to date: checked' }
+                Write-TegoOk $linuxLine
+            }
             # Leave a verified, reachable diagnostics/removal command even when
             # Linux installed but a later capability or guide check refused.
             $added = Add-TegoCommand $work $root $release.Launcher
@@ -766,26 +983,36 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
         if ($added) { $next = '& "' + (Join-Path $root 'bin/tego.exe') + '" ' + $diagnostic }
         if ($result.Code -eq 211) { Stop-TegoInstall 8 ("The protection check found no usable level. Next: " + $next) }
         if ($result.Code -eq 212) { Stop-TegoInstall 8 ("The guide is not ready on this WSL setup. Next: " + $next) }
-        if ($result.Code -ne 0) { Stop-TegoInstall 8 "Linux installation did not finish (exit status $($result.Code)). Its message is printed above. Next: fix what it names (a download or a network error is the usual cause; a VPN or proxy can block Linux's own downloads) and rerun this installer in PowerShell." }
-        Write-Host '  OK Linux install, protection and guide checks completed'
+        if ($result.Code -ne 0) { Stop-TegoInstall 8 "Linux installation did not finish (exit status $($result.Code)). Its message is printed above. Next: fix what it names (a download or a network error is the usual cause; a VPN or proxy can block Linux's own downloads) and run the same line again." }
+        if ($added) { [IO.File]::WriteAllText($versionFile, [string]$release.Tag, [Text.Encoding]::ASCII) }
+        Write-Host ''
+        Write-Host ('Tego is installed. (' + $release.Tag + ')')
         if ($added) {
-            Write-Host '  Next steps: choose your agent and a safe test project.'
-            foreach ($line in (Get-TegoNextSteps (Join-Path $root 'bin/tego.exe') (Test-TegoFromCmd))) { Write-Host $line }
-        } else { Write-Host '  Next: wsl -d tego -u tego --exec /usr/local/lib/tego/windows-entry W10=' }
+            foreach ($line in (Get-TegoNextSteps (Join-Path $root 'bin/tego.exe') (Test-TegoFromCmd) (Test-TegoWindowKeepsPath $FromFile))) { Write-Host $line }
+        } else { Write-Host 'Next: wsl -d tego -u tego --exec /usr/local/lib/tego/windows-entry W10=' }
+        if (!$release.Verified -and $release.Base.StartsWith('https://')) {
+            Write-Host "Optional extra check of who published it: https://github.com/$TegoRepository/blob/main/docs/INSTALL.md#check-the-publisher-windows"
+            Write-TegoDetail 'To check it yourself, install cosign (https://docs.sigstore.dev) and run the installer with $env:TEGO_VERIFY=''cosign''.'
+        }
         return 0
     } catch {
         $stopCode = $_.Exception.Data['TegoExitCode']
         if ($null -ne $stopCode) { return [int]$stopCode }
-        Write-Host "  X Install failed: $_"
-        Write-Host '  Next: check the message above and rerun this installer in PowerShell; if it repeats, send that message to the Tego issues page.'
+        # Only Write-Host here: this block can run in a mode that refuses method calls.
+        Write-Host ''
+        Write-Host '  X The install stopped before it finished.'
+        Write-Host '  Do this: run the same line again. If it stops again, run it with $env:TEGO_VERBOSE=''1'' set'
+        Write-Host '    first and send what it prints to the Tego issues page.'
+        if ($Verbose -or $env:TEGO_VERBOSE -eq '1') { Write-Host "  Detail: $_" }
         return 8
     } finally {
+        Stop-TegoWorking
         if ($null -ne $tlsBefore) { [Net.ServicePointManager]::SecurityProtocol = $tlsBefore }
         if ($work -and (Test-Path -LiteralPath $work)) { Remove-Item -Recurse -Force -LiteralPath $work }
     }
 }
 if (!$LoadOnly) {
-    $code = Invoke-TegoInstall -AcceptAll ([bool]$Yes) -Remove ([bool]$Uninstall) -GlobalWslg ([bool]$DisableWslg)
+    $code = Invoke-TegoInstall -AcceptAll ([bool]$Yes) -Remove ([bool]$Uninstall) -GlobalWslg ([bool]$DisableWslg) -FromFile ([bool]$MyInvocation.MyCommand.ScriptBlock.File)
     if ($MyInvocation.MyCommand.ScriptBlock.File) { exit $code }
     $global:LASTEXITCODE = $code
 }

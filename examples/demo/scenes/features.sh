@@ -348,7 +348,7 @@ cmd_identity() {
 cmd_doctor() {
   need_tego
   say "Which tiers this machine has. Tier 1 (landlock) needs nothing; tiers 2 and 3 need root, tier 3 also the BPF LSM"
-  show "'$TEGO' doctor 2>&1 | grep -E '^(ok|off|FAIL|skip) +(kernel|landlock|seccomp|cgroupv2|lsm|fanotify)' | fold -s -w 150 || true"
+  show "'$TEGO' doctor --verbose 2>&1 | grep -E '^(ok|off|FAIL|skip) +(kernel|landlock|seccomp|cgroupv2|lsm|fanotify)' | fold -s -w 150 || true"
   echo "(a 'skip ... requires root' line is honest: run the same doctor command as root using this binary's absolute path to test the root tiers; this kit uses tier landlock)"
 }
 

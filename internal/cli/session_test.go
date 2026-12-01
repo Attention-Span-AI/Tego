@@ -17,12 +17,20 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	receiptspec "github.com/attention-span-ai/tego/pkg/spec/receipt"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // terminalRunOutput captures the command's actual stderr while selecting its terminal presentation.
 // The runtime remains the test's stand-in; no agent process is launched.
 func terminalRunOutput(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	return terminalRunOutputVia(t, false, args...)
+}
+
+// terminalRunOutputVia is terminalRunOutput, with the command handed its parent's checked output instead of the
+// process's own standard error when nested is set: how a run re-entered inside a user scope is started.
+func terminalRunOutputVia(t *testing.T, nested bool, args ...string) (int, string, string) {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "stderr")
 	if err != nil {
@@ -33,7 +41,11 @@ func terminalRunOutput(t *testing.T, args ...string) (int, string, string) {
 	os.Stderr, stderrIsTerminal = f, func() bool { return true }
 	defer func() { os.Stderr, stderrIsTerminal = oldErr, oldTTY }()
 	var out strings.Builder
-	code := mainWith(t.Context(), append([]string{"tego", "run"}, args...), &out, os.Stderr, []Command{cmdRun()})
+	var errs io.Writer = os.Stderr
+	if nested {
+		errs = &outputWriter{dst: os.Stderr}
+	}
+	code := mainWith(t.Context(), append([]string{"tego", "run"}, args...), &out, errs, []Command{cmdRun()})
 	b, err := os.ReadFile(f.Name())
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +122,12 @@ func TestTerminalRunEndDisclosures(t *testing.T) {
 				t.Fatalf("exit %d:\n%s", code, got)
 			}
 			if tc == "verified" {
-				want := "\n  ✓ Session " + sessionName("minimal", id) + " ended · 2 actions blocked\n      Details: tego session show " + sessionName("minimal", id) + "\n"
+				want := "\n  ✓ Run finished: minimal exited normally (code 0), under Basic protection.\n      Refused 2 actions · asked you 1 time · wrote 1 file · record verified\n" +
+					"      Details: tego receipt " + sessionName("minimal", id) + "\n"
 				if !strings.HasSuffix(got, want) {
 					t.Fatalf("verified footer changed:\n%s", got)
 				}
-			} else if strings.Contains(got, "✓ Session") || !strings.Contains(got, expected.text()+expected.readsLine()) {
+			} else if strings.Contains(got, "✓ Run finished") || !strings.Contains(got, expected.text()+expected.readsLine()) {
 				t.Fatalf("lost disclosure:\n%s\nwant:\n%s", got, expected.text()+expected.readsLine())
 			}
 		})
@@ -172,7 +185,7 @@ func TestTerminalRunAlwaysNamesRulesFile(t *testing.T) {
 		}
 		var b strings.Builder
 		err := sessionStarted(&agent.RuleTable{Contract: &agent.Contract{Name: "helper"}}, &b, q, nil)(tegoruntime.StartedRun{ID: identity.RunID("r-519c2703-0dmw7w54wuixg-naw97n")})
-		want := "\n  ✓ Started session helper-w97n · rules ~/edited.yaml (setup name from file comment: \"Base development rules\")\n      Watch it live: http://127.0.0.1:8484/runs/r-519c2703-0dmw7w54wuixg-naw97n\n\n"
+		want := "\n  ✓ Started run helper-w97n · rules ~/edited.yaml (setup name from file comment: \"Base development rules\")\n      Watch it live: http://127.0.0.1:8484/runs/r-519c2703-0dmw7w54wuixg-naw97n\n\n"
 		if err != nil || b.String() != want {
 			t.Fatalf("start: %v\ngot %q\nwant %q", err, b.String(), want)
 		}
@@ -386,5 +399,111 @@ func TestTerminalFooterSummaryDisclosures(t *testing.T) {
 				t.Fatalf("lost disclosure %q:\n%s\nfull summary:\n%s", tc.want, out.String(), want)
 			}
 		})
+	}
+}
+
+// calmSummary is the summary of an ordinary successful run at Basic protection, as the receipt reads it.
+func calmSummary() *endSummary {
+	code := 0
+	rc := &receipt.Receipt{}
+	rc.Tier, rc.Ended, rc.EndReason, rc.ExitCode = "landlock", true, record.RunEndExit, &code
+	rc.Refusals.Total = 1
+	rc.Files = receiptspec.Files{Recorded: true, Written: []string{"demo-out/tego-hello.txt"}}
+	rc.ReadsNotified = &record.ReadsNotified{Why: record.ReadsNotifiedWhyReasonOff}
+	return &endSummary{run: "r-c6ec8e04-0dn90w0zx2mro-hrwx5f", rc: rc, chain: "chain verified"}
+}
+
+// TestEndedIsCalmAtBasicProtectionAndNamesWhatItDoesNotCount: every Basic run with the built-in deny_read list records
+// the tier's declared gap, and that gap used to keep the closing lines from ever taking the calm form. It no longer does:
+// the three lines say what happened, and the third names the limit and where the full account is. The limit's own
+// sentence stays in the receipt (its Coverage) and in the summary of a pipe, -v or a run that needs the long form.
+func TestEndedIsCalmAtBasicProtectionAndNamesWhatItDoesNotCount(t *testing.T) {
+	sum := calmSummary()
+	sum.rc.Coverage.Gaps = []receiptspec.CoverageGap{{Field: "record", Code: receiptspec.CodeMissedActions, Class: receiptspec.ClassDeclaredTierLimit, Why: "unprivileged-tier"}}
+	var b strings.Builder
+	if !(&runTerminal{}).ended(&b, "tego-demo", sum) {
+		t.Fatalf("a run that ended well was not given the calm ending:\n%s", b.String())
+	}
+	want := "\n  ✓ Run finished: tego-demo exited normally (code 0), under Basic protection.\n" +
+		"      Refused 1 action · asked you 0 times · wrote 1 file · record verified\n" +
+		"      Details, and what Basic does not count: tego receipt tego-demo-wx5f\n"
+	if b.String() != want {
+		t.Errorf("calm ending\n got %q\nwant %q", b.String(), want)
+	}
+	// What the calm lines leave out is still said where the details are: the long summary.
+	if long := sum.text(); !strings.Contains(long, "ended (exited with code 0)") {
+		t.Errorf("the long summary lost its first line:\n%s", long)
+	}
+}
+
+// TestEndedKeepsTheLongSummaryWhenSomethingNeedsSaying: a gap that is not the tier's own blind spot, a refusal told apart
+// by its program, a nonzero exit or an incomplete record each keep the full closing lines and return false, so the caller
+// adds its next step. Nothing true is dropped to make a run look calm.
+func TestEndedKeepsTheLongSummaryWhenSomethingNeedsSaying(t *testing.T) {
+	for name, edit := range map[string]func(*endSummary){
+		"another record gap": func(s *endSummary) {
+			s.rc.Coverage.Gaps = []receiptspec.CoverageGap{{Field: "record", Code: receiptspec.CodeMissedActions, Why: "capture-lost"}}
+		},
+		"a refusals gap": func(s *endSummary) {
+			s.rc.Coverage.Gaps = []receiptspec.CoverageGap{{Field: "refusals", Code: receiptspec.CodeMissedActions, Why: "x"}}
+		},
+		"chain not checked": func(s *endSummary) { s.chain = "chain not checked (no chain anchor)" },
+		"nonzero exit":      func(s *endSummary) { n := 3; s.rc.ExitCode = &n },
+		"reads unknown":     func(s *endSummary) { s.rc.ReadsNotified = nil },
+		"record off":        func(s *endSummary) { s.recordOff = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			sum := calmSummary()
+			edit(sum)
+			var b strings.Builder
+			if (&runTerminal{}).ended(&b, "tego-demo", sum) || strings.Contains(b.String(), "✓") || !strings.HasPrefix(b.String(), "tego run: r-c6ec8e04") {
+				t.Errorf("got the calm ending where the long summary is owed:\n%s", b.String())
+			}
+		})
+	}
+}
+
+// TestQuietRunSeesThroughTheWrapperOfAReenteredCommand: a run started outside the user manager's cgroup (every ssh
+// session's shell) is re-entered inside a user scope, and its command is handed its parent's checked output. The
+// terminal form of its start and end lines, and every other answer about the process's own standard error, must hold
+// there as they do for a run that needs no scope.
+func TestQuietRunSeesThroughTheWrapperOfAReenteredCommand(t *testing.T) {
+	old := stderrIsTerminal
+	stderrIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stderrIsTerminal = old })
+	m := config.Builtin()
+	m.Home = t.TempDir()
+	outer := &outputWriter{dst: os.Stderr}
+	if quietRun(runOptions{}, m, nil, outputOf(outer)) == nil {
+		t.Error("the terminal form was lost for a re-entered command")
+	}
+	if got := outputOf(outer); got != outer {
+		t.Error("outputOf wrapped a checked output a second time")
+	}
+	var b strings.Builder
+	if quietRun(runOptions{}, m, nil, outputOf(&b)) != nil {
+		t.Error("a buffer was taken for the process's terminal")
+	}
+}
+
+// TestAReenteredTerminalRunSaysNoFrozenFolderNote: the eleven-folder note that said which folders a deny_read lists once at
+// launch was printed before every run started from an ssh session's shell, because the re-entered command's output hid the
+// terminal. In a terminal the note is gone (the receipt's Coverage and tego doctor --verbose keep its fact); with -v, or to
+// a pipe, it is printed as it always was.
+func TestAReenteredTerminalRunSaysNoFrozenFolderNote(t *testing.T) {
+	summaryHarness(t)
+	startRun = func(_ context.Context, _ *agent.RuleTable, _ []string, d tegoruntime.Deps) (tegoruntime.Result, error) {
+		d.Warn(tegoruntime.WarnDenyReadFrozen, "deny_read lists /, /home once, at launch")
+		return tegoruntime.Result{}, nil
+	}
+	for _, nested := range []bool{false, true} {
+		code, _, got := terminalRunOutputVia(t, nested, "testdata/minimal.yaml", "--offline")
+		if code != identity.ExitOK || strings.Contains(got, "deny_read lists") {
+			t.Errorf("nested %v: exit %d:\n%s", nested, code, got)
+		}
+	}
+	_, _, got := terminalRunOutputVia(t, true, "testdata/minimal.yaml", "--offline", "-v")
+	if !strings.Contains(got, "note: tego run: deny_read lists /, /home once, at launch [deny-read-frozen]") {
+		t.Errorf("-v lost the note:\n%s", got)
 	}
 }

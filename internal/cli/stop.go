@@ -160,7 +160,7 @@ func runStop(ctx context.Context, ref string, requested time.Duration, stdout, s
 			message(stderr, "", 0, 0, fmt.Sprintf("tego stop: %s: %v under %s; %s", runID, errRunNotFound, root, listRunsHint), codeUsage)
 			return identity.ExitUsage
 		}
-		message(stderr, "", 0, 0, "tego stop: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego stop: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	// An adoption (ADR 0055) is released, never stopped: its lock is its adopter's, which can be a

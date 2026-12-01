@@ -33,7 +33,7 @@ func TestDoctorPrintsRunMembership(t *testing.T) {
 	old := selfAnswer
 	t.Cleanup(func() { selfAnswer = old })
 	selfAnswer = func() runscope.Answer { return answertest.Recorded(runscope.CauseNoUserManager, 2) }
-	if _, out, _ := run(t, "doctor", "--no-scope"); !strings.Contains(out, "\n"+filtered+"\n") {
+	if _, out, _ := run(t, "doctor", "--verbose", "--no-scope"); !strings.Contains(out, "\n"+filtered+"\n") {
 		t.Errorf("doctor's report does not carry the membership line:\n%s", out)
 	}
 	_, out, _ := run(t, "doctor", "--no-scope", "--json")
@@ -44,7 +44,7 @@ func TestDoctorPrintsRunMembership(t *testing.T) {
 		t.Errorf("doctor --json run_membership %q (%v); want %q", rep.RunMembership, err, filtered)
 	}
 	selfAnswer = answertest.Outside
-	if _, out, _ := run(t, "doctor", "--no-scope"); strings.Contains(out, "run membership") {
+	if _, out, _ := run(t, "doctor", "--verbose", "--no-scope"); strings.Contains(out, "run membership") {
 		t.Errorf("an outside answer that recorded nothing printed a membership line:\n%s", out)
 	}
 }

@@ -173,15 +173,21 @@ func TestStartRemovesTheOldLine(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	got := readFileText(t, filepath.Join(home, ".bashrc"))
-	if want := strings.Replace(rc, releasedBashrcLine+"\n", "", 1); got != want {
+	// exactly what the old Tego added goes: the line and the blank line it put before it
+	if want := strings.Replace(rc, "\n"+releasedBashrcLine+"\n", "", 1); got != want {
 		t.Errorf("~/.bashrc after:\n%q\nwant\n%q", got, want)
 	}
 	if backup := readFileText(t, filepath.Join(home, ".bashrc.tego-backup")); backup != rc {
 		t.Errorf("the backup is not the file as it was:\n%q", backup)
 	}
-	if n := strings.Count(out, "~/.bashrc"); n != 1 {
-		t.Errorf("the guide named ~/.bashrc %d times, want one sentence:\n%s", n, out)
+	if n := strings.Count(out, ".tego-backup"); n != 1 {
+		t.Errorf("the guide named the backup %d times, want it said once:\n%s", n, out)
 	}
+	// the writer of the old line made the file owner-only: it is left as found, and the one line says what is usual
+	if fi, err := os.Stat(filepath.Join(home, ".bashrc")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the mode of ~/.bashrc changed: %v %v", fi, err)
+	}
+	wantAll(t, "mode line", out, "chmod 644 ~/.bashrc")
 	wantAll(t, "removal sentence", out, "older Tego", "Open a new terminal")
 	if got := savedLogin(home, "CLAUDE_CODE_OAUTH_TOKEN"); got == "" {
 		t.Errorf("the saved sign-in was removed with the line; only the line is the old Tego's")
@@ -300,7 +306,7 @@ func TestDoctorNamesTheOldLine(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(f.Home, ".bashrc"), rc)
 		var stdout, stderr bytes.Buffer
-		runDoctor(t.Context(), false, "", true, &stdout, &stderr)
+		runDoctorMode(t.Context(), false, true, "", true, &stdout, &stderr)
 		if n := strings.Count(stderr.String(), "older Tego"); n != map[bool]int{true: 1, false: 0}[withLine] {
 			t.Errorf("with the line=%v: %d lines about it on stderr:\n%s", withLine, n, &stderr)
 		}

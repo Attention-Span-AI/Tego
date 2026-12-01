@@ -87,7 +87,7 @@ func (r *Reader) Backward() iter.Seq2[Entry, error] {
 					yield(Entry{}, nerr)
 					return
 				}
-				yield(Entry{}, fmt.Errorf("%w %d: at byte offset %d: %w", ErrCorruptLedger, n, l.off, err))
+				yield(Entry{}, corruptLine(n, l.off, err))
 				return
 			}
 			if !yield(Entry{Line: l.data, Event: e}, nil) {

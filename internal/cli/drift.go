@@ -84,7 +84,7 @@ func runDrift(ctx context.Context, ref string, aggregate, asJSON bool, stdout, s
 			if errors.Is(e, fs.ErrNotExist) || errors.Is(e, errNeverStarted) {
 				continue
 			}
-			message(stderr, "", 0, 0, "tego drift: skipped "+e.Error(), readCode(e))
+			message(stderr, "", 0, 0, "tego drift: skipped "+readText(e), readCode(e))
 			logOwn("drift: " + e.Error())
 			skipped = append(skipped, e.run)
 		}
@@ -112,7 +112,7 @@ func driftError(stderr io.Writer, err error) int {
 		message(stderr, "", 0, 0, "tego drift: refusing to aggregate: "+err.Error(), codeUsage)
 		return identity.ExitUsage
 	}
-	message(stderr, "", 0, 0, "tego drift: "+err.Error(), readCode(err))
+	message(stderr, "", 0, 0, "tego drift: "+readText(err), readCode(err))
 	return identity.ExitError
 }
 

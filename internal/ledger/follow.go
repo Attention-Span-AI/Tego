@@ -335,7 +335,7 @@ func (s *follow) take(data []byte, terminated bool) (FollowEntry, bool, error) {
 	}
 	e, newer, err := s.check.Add(data)
 	if err != nil {
-		return FollowEntry{}, false, fmt.Errorf("%w %d: at byte offset %d: %w", ErrCorruptLedger, s.n, off, err)
+		return FollowEntry{}, false, corruptLine(s.n, off, err)
 	}
 	if newer {
 		if s.fl.skipNewer {
@@ -343,7 +343,7 @@ func (s *follow) take(data []byte, terminated bool) (FollowEntry, bool, error) {
 			return FollowEntry{}, false, nil
 		}
 		_, derr := record.Decode(data)
-		return FollowEntry{}, false, fmt.Errorf("%w %d: at byte offset %d: %w", ErrCorruptLedger, s.n, off, derr)
+		return FollowEntry{}, false, corruptLine(s.n, off, derr)
 	}
 	return FollowEntry{
 		Entry:  Entry{Line: data, Event: e},

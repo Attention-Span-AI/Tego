@@ -274,6 +274,13 @@ func Compose(o Options) (*Result, error) {
 	demo := false
 	if strings.TrimSpace(command) == "" {
 		command, demo = demoCommand(has, firstWrite), true
+		if len(writes) > 0 {
+			// bash, the shell of /bin/sh on the Fedora family, opens /dev/tty when it starts, with or without a
+			// terminal on its streams (check_dev_tty). Left to the default deny, every demonstration there counted a
+			// refusal the person never caused ("refused 3" where the guide says one). The device holds no file
+			// (ADR 0158 grants no terminal by default; a contract that names one is the author's word).
+			writes = appendEntry(writes, entry{"/dev/tty", "the demo's shell opens the terminal when it starts"})
+		}
 	}
 	var pass, askRead []entry
 	for _, v := range o.Pass {
@@ -722,6 +729,11 @@ func commandArgv(line string) []string {
 
 // demoCommand is the command init writes when --command is not given: a line per chosen preset that shows its
 // promise with sh alone. no-prod has no line: sh holds no network client, and tego test shows that channel.
+// The refused write runs with noclobber set (set -C) in its own subshell: a bash built with AFS support (the
+// AlmaLinux, RHEL and Amazon Linux packages) opens a redirect's file a second time, without O_CREAT, when the first
+// open is refused, so the one write the demonstration attempts was refused and counted twice there. With noclobber
+// the shell makes the one exclusive create and stops; dash (Debian, Ubuntu) does the same either way. The refusal
+// is real and counted: the demonstration tries one write, and the record holds one refusal.
 func demoCommand(has func(string) bool, firstWrite string) string {
 	var parts []string
 	if has("repo-only-writes") && firstWrite != "" {
@@ -731,7 +743,8 @@ func demoCommand(has func(string) bool, firstWrite string) string {
 		}
 		parts = append(parts,
 			fmt.Sprintf("echo hello > %s && echo %s", shQuote(in), shQuote("wrote "+in+": allowed")),
-			"(echo x > ./tego-outside.txt) && echo 'wrote ./tego-outside.txt: NOT refused' || echo 'write ./tego-outside.txt: refused by repo-only-writes'")
+			`echo 'now a write the rules refuse (a "Permission denied" next is that refusal working, not an error):'`,
+			"(set -C; echo x > ./tego-outside.txt) && echo 'wrote ./tego-outside.txt: NOT refused' || echo 'write ./tego-outside.txt: refused by repo-only-writes'")
 	}
 	if has("no-secrets") {
 		parts = append(parts, `[ -n "${AWS_SECRET_ACCESS_KEY}${GITHUB_TOKEN}${ANTHROPIC_API_KEY}${OPENAI_API_KEY}" ] && echo 'a secret variable reached the agent' || echo 'no secret variable reached the agent: no-secrets'`)

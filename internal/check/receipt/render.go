@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/askproto"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -53,9 +54,17 @@ func (rc *Receipt) JSON(w io.Writer) error {
 	return err
 }
 
-// Text writes the receipt's short terminal layout: plain sentences, one section per V1 field. Every string that
-// came from the ledger goes through record.Printable.
-func (rc *Receipt) Text(w io.Writer) error {
+// Text writes the receipt's full terminal layout: plain sentences, one section per V1 field, empty ones included. Every
+// string that came from the ledger goes through record.Printable.
+func (rc *Receipt) Text(w io.Writer) error { return rc.text(w, false) }
+
+// Short writes the layout `tego receipt` prints by default: Text with a summary on top, and the sections that say
+// nothing happened (no connection, nothing asked, a stall that never came, the tests and the model calls that this run
+// did not record) folded into that summary and one line, "Not recorded for this run". Every fact of a section it folds
+// is said there; `tego receipt --verbose` is Text.
+func (rc *Receipt) Short(w io.Writer) error { return rc.text(w, true) }
+
+func (rc *Receipt) text(w io.Writer, short bool) error {
 	var b strings.Builder
 	p := record.Printable
 	agent := rc.Agent
@@ -72,6 +81,9 @@ func (rc *Receipt) Text(w io.Writer) error {
 		b.WriteString("  Home folder: this run's record does not name one, so a path under a home folder prints whole, never as ~.\n")
 	}
 	b.WriteString(rc.BaselineText())
+	if short {
+		rc.summaryText(&b)
+	}
 	b.WriteString("\nTime taken\n")
 	fmt.Fprintf(&b, "  %s", Duration(rc.Time.Seconds))
 	if rc.Time.SoFar {
@@ -107,7 +119,7 @@ func (rc *Receipt) Text(w io.Writer) error {
 		}
 	}
 
-	rc.activityText(&b)
+	rc.activityText(&b, short)
 
 	loc := receiptClock()
 	rf := rc.Refusals
@@ -149,42 +161,56 @@ func (rc *Receipt) Text(w io.Writer) error {
 		fmt.Fprintf(&b, "  %s\n", p(l.words()))
 	}
 
-	b.WriteString("\nRefusals over time\n")
-	if rf.Total == 0 {
-		fmt.Fprintf(&b, "  %s\n", NoneOverTime)
-	} else {
-		fmt.Fprintf(&b, "  Per minute from the start: %s\n", overTime(rc.OverTime.Counts))
-	}
-
-	b.WriteString("\nStall minutes\n")
 	st := rc.Stall
-	if st.Windows == 0 {
-		fmt.Fprintf(&b, "  No quiet stretch of %s or more.\n", Duration(st.ThresholdSeconds))
-	} else {
-		fmt.Fprintf(&b, "  %s minutes quiet, in %d %s of %s or more.\n", strconv.FormatFloat(st.Minutes, 'f', -1, 64), st.Windows,
-			plural(st.Windows, "stretch", "stretches"), Duration(st.ThresholdSeconds))
-	}
-	if st.EndedByStall {
-		b.WriteString("  The stall limit ended the run.\n")
-	}
-	if st.Note != "" {
-		fmt.Fprintf(&b, "  Partial: %s.\n", st.Note)
+	// A refusal count of 0 or 1 has no shape over time, a stall that never came has no minutes, and a tests result no
+	// ledger line records says only that: the short layout leaves them to the summary and its one folded line.
+	if !short || rf.Total > 1 {
+		b.WriteString("\nRefusals over time\n")
+		if rf.Total == 0 {
+			fmt.Fprintf(&b, "  %s\n", NoneOverTime)
+		} else {
+			fmt.Fprintf(&b, "  Per minute from the start: %s\n", overTime(rc.OverTime.Counts))
+		}
 	}
 
-	b.WriteString("\nTests result\n")
-	fmt.Fprintf(&b, "  %s.\n", capital(rc.Tests.Note))
+	if !short || st.Windows > 0 || st.EndedByStall {
+		b.WriteString("\nStall minutes\n")
+		if st.Windows == 0 {
+			fmt.Fprintf(&b, "  No quiet stretch of %s or more.\n", Duration(st.ThresholdSeconds))
+		} else {
+			fmt.Fprintf(&b, "  %s minutes quiet, in %d %s of %s or more.\n", strconv.FormatFloat(st.Minutes, 'f', -1, 64), st.Windows,
+				plural(st.Windows, "stretch", "stretches"), Duration(st.ThresholdSeconds))
+		}
+		if st.EndedByStall {
+			b.WriteString("  The stall limit ended the run.\n")
+		}
+		if st.Note != "" {
+			fmt.Fprintf(&b, "  Partial: %s.\n", st.Note)
+		}
+	}
+
+	foldTests := short && !rc.Tests.Recorded
+	if !foldTests {
+		b.WriteString("\nTests result\n")
+		fmt.Fprintf(&b, "  %s.\n", capital(rc.Tests.Note))
+	}
 
 	if rc.LocalApprovalAuthority != nil {
 		b.WriteString("\nLocal approval authority: root-only\n  Only root may answer once; run the approval as root from a terminal outside any governed run.\n")
 	}
 	a := rc.Asks
-	if len(a.List) > 0 {
-		b.WriteString("\nTimes it asked you" + timesIn(a.List[0].TS, loc) + "\n")
-	} else {
-		b.WriteString("\nTimes it asked you\n")
+	// A run that never asked is said in the summary of the short layout ("Asked you 0 times"), not in a section.
+	if a.Asked > 0 || !short {
+		if len(a.List) > 0 {
+			b.WriteString("\nTimes it asked you" + timesIn(a.List[0].TS, loc) + "\n")
+		} else {
+			b.WriteString("\nTimes it asked you\n")
+		}
 	}
 	if a.Asked == 0 {
-		b.WriteString("  It never asked.\n")
+		if !short {
+			b.WriteString("  It never asked.\n")
+		}
 	} else {
 		fmt.Fprintf(&b, "  It asked %d %s: %d approved, %d denied, %d timed out, %d answered with another file, %d not answered.\n",
 			a.Asked, plural(a.Asked, "time", "times"), a.Approved, a.Denied, a.TimedOut, a.Alternates, a.Unanswered)
@@ -212,11 +238,18 @@ func (rc *Receipt) Text(w io.Writer) error {
 		}
 	}
 
-	b.WriteString("\nTokens and model calls\n")
 	t := rc.Tokens
-	if !t.Recorded {
+	foldTokens := short && !t.Recorded && t.CostText == ""
+	if foldTests || foldTokens {
+		fmt.Fprintf(&b, "\nNot recorded for this run: %s.\n", rc.notRecordedWords(foldTests, foldTokens))
+	}
+	switch {
+	case foldTokens:
+	case !t.Recorded:
+		b.WriteString("\nTokens and model calls\n")
 		fmt.Fprintf(&b, "  %s.\n", capital(t.Note))
-	} else {
+	default:
+		b.WriteString("\nTokens and model calls\n")
 		fmt.Fprintf(&b, "  %d model %s; tokens: %d in, %d out, %d cache read, %d cache write.\n", t.ModelCalls,
 			plural(t.ModelCalls, "call", "calls"), t.In, t.Out, t.CacheRead, t.CacheWrite)
 		if t.Note != "" {
@@ -610,12 +643,17 @@ func under(p, dir string) (string, bool) {
 }
 
 // activityText writes the Connections, Programs run and Sensitive files read sections.
-func (rc *Receipt) activityText(b *strings.Builder) {
+func (rc *Receipt) activityText(b *strings.Builder, short bool) {
 	p := record.Printable
-	b.WriteString("\nConnections\n")
 	// The routine counts are neither a place the run connected to; the dashboard's Receipt tab prints the same words.
-	if none := rc.NoConnectionWords(); none != "" {
-		fmt.Fprintf(b, "  %s\n", none)
+	none := rc.NoConnectionWords()
+	if !short || none == "" || rc.ConnectionsNote != "" {
+		b.WriteString("\nConnections\n")
+	}
+	if none != "" {
+		if !short || rc.ConnectionsNote != "" {
+			fmt.Fprintf(b, "  %s\n", none)
+		}
 	} else {
 		fmt.Fprintf(b, "  %s\n", rc.ConnectionSummary())
 		for _, c := range rc.Connections {
@@ -648,7 +686,7 @@ func (rc *Receipt) activityText(b *strings.Builder) {
 	b.WriteString("\nSensitive files read\n")
 	switch {
 	case len(rc.SensitiveReads) == 0 && rc.SensitiveReadsUnknown:
-		b.WriteString("  Not known: this run did not record every read, so a sensitive file may have been read.\n")
+		fmt.Fprintf(b, "  %s\n", rc.UnlistedReadsWords())
 	case len(rc.SensitiveReads) == 0:
 		b.WriteString("  None: no file that looks like a secret, and none a read rule guards.\n")
 	default:
@@ -788,4 +826,79 @@ func (rc *Receipt) ProgramSummary() string {
 		s += fmt.Sprintf("; %d program starts beyond the identity limit", rc.ProgramsOverflowAttempts)
 	}
 	return s + "."
+}
+
+// UnlistedReadsWords is the first line of "Sensitive files read" for a run whose list is empty because the run did not
+// record every read. It says the one fact that is true, without alarm: the receipt cannot show that no secret file was
+// read (the list is empty because nothing was recorded, not because nothing was read). At Basic protection it says why and
+// what records reads; for any other cause it names no level.
+func (rc *Receipt) UnlistedReadsWords() string {
+	const cannotShow = "so this receipt cannot show that no secret file was read."
+	if rc.Tier == string(backend.TierLandlock) {
+		return "Not listed. " + backend.LevelName(backend.TierLandlock) + " protection does not record each file a run reads, " + cannotShow +
+			" A stronger level records them, and so does tego run --record full."
+	}
+	return "Not listed. Tego did not record each file this run read, " + cannotShow + " tego run --record full records them."
+}
+
+// summaryText is the top of the short layout: what the run did in three lines, each a count the sections below spell out.
+func (rc *Receipt) summaryText(b *strings.Builder) {
+	p := record.Printable
+	b.WriteString("\nIn short\n")
+	switch f := rc.Files; {
+	case !f.Recorded:
+		b.WriteString("  File writes are not recorded for this run.\n")
+	case len(f.Written) == 1 && len(f.Created)+len(f.Deleted)+len(f.Renamed) == 0:
+		fmt.Fprintf(b, "  Wrote 1 file: %s.\n", p(cutMiddle(rc.shortPath(f.Written[0]), 70)))
+	default:
+		fmt.Fprintf(b, "  Wrote %d %s, created %d, deleted %d, renamed %d.\n", len(f.Written), plural(len(f.Written), "file", "files"), len(f.Created), len(f.Deleted), len(f.Renamed))
+	}
+	rf := rc.Refusals
+	switch {
+	case rf.Total == 0:
+		fmt.Fprintf(b, "  Refused 0 actions. %s\n", rc.RefusedWords())
+	case rf.Total == 1 && len(rf.List) == 1:
+		r := rf.List[0]
+		fmt.Fprintf(b, "  Refused 1 action: %s %s (%s).\n", p(r.Op), p(cutMiddle(rc.shortTarget(r.Target), 70)), p(rc.refusalWords(r)))
+	default:
+		fmt.Fprintf(b, "  Refused %d actions.", rf.Total)
+		if g := rc.RefusalGroups(); len(g) > 0 {
+			fmt.Fprintf(b, " Most: %s (%d).", p(g[0].Words), g[0].Count)
+		}
+		b.WriteString("\n")
+	}
+	conn := "connections: none"
+	if rc.NoConnectionWords() == "" {
+		conn = "connections: " + strings.TrimSuffix(rc.ConnectionSummary(), ".")
+	}
+	prog := "programs started: none recorded"
+	if len(rc.Programs) > 0 {
+		var names []string
+		for i, g := range rc.Programs {
+			if i == 3 {
+				names = append(names, "...")
+				break
+			}
+			names = append(names, p(cutMiddle(rc.shortPath(g.Path), 40)))
+		}
+		prog = "programs started: " + strings.Join(names, ", ")
+	}
+	fmt.Fprintf(b, "  Asked you %d %s · %s · %s\n", rc.Asks.Asked, plural(rc.Asks.Asked, "time", "times"), conn, prog)
+}
+
+// notRecordedWords is what the short layout says in one line of the sections it folds when they are not recorded: the
+// tests result, and the model calls and tokens, each with its own reason.
+func (rc *Receipt) notRecordedWords(tests, tokens bool) string {
+	reason := func(note string) string {
+		note = strings.TrimPrefix(note, "not recorded: ")
+		return strings.TrimPrefix(note, "Not recorded: ")
+	}
+	var parts []string
+	if tests {
+		parts = append(parts, "tests ("+reason(rc.Tests.Note)+")")
+	}
+	if tokens {
+		parts = append(parts, "model calls and tokens ("+reason(rc.Tokens.Note)+")")
+	}
+	return strings.Join(parts, "; ")
 }

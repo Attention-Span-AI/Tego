@@ -759,7 +759,7 @@ un_home() { # un_home NAME: a fresh home with the command, a zsh start-up file a
 	mkdir -p "$uh/.local/bin" "$uh/.lima/tego" "$uh/tmp"
 	cp "$tmp/.local/bin/tego" "$uh/.local/bin/tego"
 	# shellcheck disable=SC2016 # the lines are written as is, for the shell that reads the start-up file to expand
-	printf '# mine\nalias ll="ls -l"\nexport PATH="$HOME/.local/bin:$PATH" # added by the Tego installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >"$uh/.zshrc"
+	printf '# mine\nalias ll="ls -l"\n\nexport PATH="$HOME/.local/bin:$PATH" # added by the Tego installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >"$uh/.zshrc"
 	printf '# tego-mac-provisioning: 1\nmounts: []\n' >"$uh/.lima/tego/lima.yaml"
 	printf 'master\n' >"$uh/.lima/tego/tego-dashboard.sock"
 	: >"$tmp/log"
@@ -793,10 +793,11 @@ grep -q 'limactl shell --workdir / tego sh -c .*uninstall .* tego --yes' "$tmp/l
 absent_log "uninstall --yes never deletes the VM" "limactl delete"
 [ ! -e "$tmp/un-keep/.local/bin/tego" ] || { echo "FAIL uninstall --yes: the command is still there"; fails=$((fails + 1)); }
 # shellcheck disable=SC2016 # compared as written
-printf '# mine\nalias ll="ls -l"\nexport PATH="$HOME/.local/bin:$PATH"\n' | cmp -s - "$tmp/un-keep/.zshrc" || { echo "FAIL uninstall --yes: .zshrc is not the original minus the one installer line"; fails=$((fails + 1)); }
+printf '# mine\nalias ll="ls -l"\nexport PATH="$HOME/.local/bin:$PATH"\n' | cmp -s - "$tmp/un-keep/.zshrc" || { echo "FAIL uninstall --yes: .zshrc is not the original minus the installer line and the blank line before it"; fails=$((fails + 1)); }
 cmp -s "$tmp/un-keep/.zshrc.tego-backup" - <<'ORIG' || { echo "FAIL uninstall --yes: the backup is not the original .zshrc"; fails=$((fails + 1)); }
 # mine
 alias ll="ls -l"
+
 export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer
 export PATH="$HOME/.local/bin:$PATH"
 ORIG

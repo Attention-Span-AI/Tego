@@ -226,9 +226,9 @@ func TestStartTestProjectWithClaude(t *testing.T) {
 		"Welcome to Tego", "1/4  Agent", "Which agent do you want to supervise?", "✓ Claude Code is installed",
 		"2/4  Login", "How do you want to log in to Claude Code?", "✓ Logged in to Claude Code", "Save the login for later sessions?",
 		"3/4  Project", "Which project should Claude Code work in?", "✓ Created ~/tego-sample", "Files: "+sampleURL,
-		"4/4  Rules", "Which rules should Claude Code follow?", "✓ Created agent tego-sample", "Presets: "+presetsDocURL,
+		"4/4  Rules", "Which rules should Claude Code follow?", "✓ Created agent tego-sample", "More ready-made rules: "+presetsDocURL,
 		"Ready", "Agent       tego-sample · Claude Code", "Rules       Base development", "Dashboard   tego dashboard opens it",
-		"Next steps", "cd "+filepath.Join(f.Home, guideSample)+" && tego run tego-sample", "tego session list", "tego session show --last",
+		"Next steps", "cd "+filepath.Join(f.Home, guideSample)+" && tego run tego-sample", "tego session list", "tego receipt",
 		"tego rules edit tego-sample")
 	if strings.Contains(out, "sk-test-123") {
 		t.Errorf("the token was printed:\n%s", out)
@@ -297,12 +297,29 @@ func TestStartSubscriptionNotSaved(t *testing.T) {
 		t.Errorf("Read-only review: the agent may change the project, or has no folder of its own:\n%s", rules)
 	}
 
-	// A login whose token can't be read: the guide asks for it.
+	// A login whose token can't be read: the guide asks for it, and when the reason is that this machine has no script(1)
+	// it says so in one clause (issue 134); with script present it does not blame it.
 	guideSetupToken = func(context.Context, string, string) (string, error) { return "", nil }
+	prevLook := guideLookPath
+	t.Cleanup(func() { guideLookPath = prevLook })
+	guideLookPath = func(name string) (string, error) {
+		if name == "script" {
+			return "", errors.New("not found")
+		}
+		return prevLook(name)
+	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	code, out, errs = runGuide(t, "2\n1\ntok-pasted\n2\n1\n2\n1\n")
 	if code != identity.ExitOK || !strings.Contains(out, "Paste the token Claude Code printed") {
 		t.Fatalf("fallback: exit %d\n%s\n%s", code, out, errs)
+	}
+	if !strings.Contains(out, "reads the token through script, which this machine does not have") {
+		t.Errorf("the guide does not say why it asks for the token:\n%s", out)
+	}
+	guideLookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	if _, out, _ := runGuide(t, "2\n1\ntok-pasted\n2\n1\n2\n1\n"); strings.Contains(out, "through script") {
+		t.Errorf("script is there, yet the guide blames it:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(f.Home, agentEnvRel)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a login the person did not save was saved: %v", err)

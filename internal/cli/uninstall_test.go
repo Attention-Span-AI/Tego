@@ -202,9 +202,15 @@ func TestUninstallYesKeepsRecordsContractsAndAgentServices(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	out := r.out.String()
-	for _, rel := range []string{".local/bin/tego", ".local/bin/tego-control", ".tego/dashboard.log", ".tego/setup-install.log", ".config/tego/agent.env", ".config/tego/last-project"} {
+	for _, rel := range []string{".tego/dashboard.log", ".tego/setup-install.log", ".config/tego/agent.env", ".config/tego/last-project"} {
 		if r.exists(rel) {
 			t.Errorf("%s is still there", rel)
+		}
+	}
+	// the kept service still runs the programs, so they stay (TestUninstallKeepsTheProgramsWhileAServiceThatRunsThemStays)
+	for _, rel := range []string{".local/bin/tego", ".local/bin/tego-control"} {
+		if !r.exists(rel) {
+			t.Errorf("%s is gone while a kept service runs it", rel)
 		}
 	}
 	for _, rel := range []string{".tego/chain.log", ".tego/tego.log", ".tego/runs/" + rigRunOne + "/ledger", ".tego/runs/" + rigRunTwo + "/ledger", ".config/tego/agents/claude.yaml"} {
@@ -220,14 +226,14 @@ func TestUninstallYesKeepsRecordsContractsAndAgentServices(t *testing.T) {
 	if !r.units.present["tego-agent@retriever.service"] || r.units.called("stop tego-agent@") || r.units.called("disable") {
 		t.Errorf("--yes touched the agent service: %v", r.units.calls)
 	}
-	for _, want := range []string{"Left running: your agent services", "Kept: your records", "Tego is removed. Your records and contracts stay"} {
+	for _, want := range []string{"Left running: your agent services", "Kept: your records", "Tego is not fully removed", "tego-agent@retriever.service", "tego uninstall --stop-agents"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 	// Only the one line went; everything else in the file is byte for byte as it was, and a backup holds the original.
 	after := r.read(".bashrc")
-	if strings.Contains(after, "added by tego start") || after != strings.Replace(before, releasedBashrcLine+"\n", "", 1) {
+	if strings.Contains(after, "added by tego start") || after != strings.Replace(before, "\n"+releasedBashrcLine+"\n", "", 1) {
 		t.Errorf(".bashrc after = %q", after)
 	}
 	if r.read(".bashrc.tego-backup") != before {
@@ -332,6 +338,9 @@ func TestUninstallTwiceIsSafe(t *testing.T) {
 	if code := r3.run(""); code != identity.ExitOK {
 		t.Fatal(code)
 	}
+	if code := r3.run(""); code != identity.ExitOK { // the copy of .bashrc the first run made goes with this one
+		t.Fatalf("second delete: exit %d\n%s", code, r3.out)
+	}
 	if code := r3.run(""); code != identity.ExitOK || !strings.Contains(r3.out.String(), "Nothing of Tego is installed") {
 		t.Fatalf("empty: exit %d\n%s", code, r3.out)
 	}
@@ -420,8 +429,13 @@ func TestUninstallOneFailedStopIsReportedTheRestIsDoneAndTheExitSaysSo(t *testin
 	if code != identity.ExitError || !strings.Contains(out, "1 step(s) did not finish") || !strings.Contains(out, "the other steps were done") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if r.units.present["tego-agent@beta.service"] || r.exists(".tego") || r.exists(".local/bin/tego") {
+	if r.units.present["tego-agent@beta.service"] || r.exists(".tego") {
 		t.Errorf("the failure of one stop kept the rest from being done")
+	}
+	// the unit that could not be stopped still starts the programs, so they stay, and the screen says so
+	if !r.exists(".local/bin/tego") || !r.exists(".local/bin/tego-control") || !strings.Contains(out, "Tego is not fully removed") ||
+		!strings.Contains(out, "tego-agent@alpha.service") {
+		t.Errorf("a unit that is still there lost its program:\n%s", out)
 	}
 }
 
@@ -469,8 +483,8 @@ func TestUninstallFishFileOfOurOwnGoesWhenOnlyTheLineWasInIt(t *testing.T) {
 	if code := r.run(""); code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	if r.exists(".config/fish/conf.d/tego.fish") || !r.exists(".config/fish/conf.d/tego.fish.tego-backup") {
-		t.Errorf("tego.fish should be removed, with a backup beside it")
+	if r.exists(".config/fish/conf.d/tego.fish") || r.exists(".config/fish/conf.d/tego.fish.tego-backup") {
+		t.Errorf("tego.fish held only Tego's own line, so it goes and no copy of it is needed")
 	}
 	if !r.exists(".config/fish/conf.d/mine.fish") {
 		t.Errorf("a fish file that is not Tego's was removed")

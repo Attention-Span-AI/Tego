@@ -128,8 +128,12 @@ func TestGuideFirstRunWithNoAccount(t *testing.T) {
 		"1/4  Agent", "Demonstration agent (recommended)", "2/4  Login", "Nothing to log in to: the demonstration agent runs on this machine, with no account and no network",
 		"3/4  Project", "✓ Created ~/tego-sample", "4/4  Rules", "✓ Created agent tego-demo", "Writes only in demo-out/ · never reads secrets · reaches no host",
 		"Ready", "Agent       tego-demo · Demonstration agent", "Rules       Demonstration rules",
-		"First run", "The demonstration run finished. One action was allowed and one refused",
-		"Next steps", "tego session show --last", "cd "+sample+" && tego run tego-demo", "tego rules edit tego-demo", "tego start")
+		"First run", `A "Permission denied" message beside "refused" is the refusal working: it is not an error.`, "The demonstration run finished. What it did is in its record: tego receipt.",
+		"Next steps", "tego receipt", "cd "+sample+" && tego run tego-demo", "tego rules edit tego-demo", "tego start")
+	// The longest Next steps label used to fill its column exactly, so its command ran into it ("...of your owntego start").
+	if !strings.Contains(out, "Supervise an agent of your own  tego start") {
+		t.Errorf("the last Next steps row has no gap before its command:\n%s", out)
+	}
 	for _, no := range []string{"How do you want to log in", "Which project", "Which rules", "Install "} {
 		if strings.Contains(out, no) {
 			t.Errorf("the demonstration asked %q:\n%s", no, out)
@@ -572,5 +576,53 @@ func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []str
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("terminal not restored: before %+v after %+v", before, after)
+	}
+}
+
+// TestDemoSentenceIsBuiltFromTheRunsFigures: the guide's closing sentence says what the record says. One write
+// allowed and one refused reads as the story; any other count is stated as it is, so the sentence and the run's
+// "refused N" cannot disagree; a record that cannot be read states no number.
+func TestDemoSentenceIsBuiltFromTheRunsFigures(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		out   demoOutcome
+		known bool
+		want  string
+		not   []string
+	}{
+		{"one and one", demoOutcome{refused: 1, wrote: 1, wroteKnown: true}, true,
+			"The demonstration run finished. It wrote one file, which the rules allow, and tried one write outside the project, which Tego refused. Both are in its record.", []string{"3", "refused 1"}},
+		{"three refusals", demoOutcome{refused: 3, wrote: 1, wroteKnown: true}, true,
+			"It wrote one file, which the rules allow. Tego refused 3 actions. Every one is in the record: tego receipt lists them.", []string{"one write outside"}},
+		{"nothing refused", demoOutcome{refused: 0, wrote: 1, wroteKnown: true}, true,
+			"Tego refused nothing, though the demonstration tries one write outside the project", []string{"which Tego refused"}},
+		{"files not listed", demoOutcome{refused: 1}, true,
+			"Tego refused one action. It is in the record: tego receipt.", []string{"wrote"}},
+		{"unreadable", demoOutcome{}, false,
+			"What it did is in its record: tego receipt.", []string{"refused", "wrote"}},
+	} {
+		got := demoFinishedSentence(tc.out, tc.known)
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q lacks %q", tc.name, got, tc.want)
+		}
+		for _, no := range tc.not {
+			if strings.Contains(got, no) {
+				t.Errorf("%s: %q holds %q", tc.name, got, no)
+			}
+		}
+	}
+}
+
+// TestGuideFirstRunSaysTheRunsOwnCount: with a run record that counts three refusals the guide says three, not "one".
+func TestGuideFirstRunSaysTheRunsOwnCount(t *testing.T) {
+	prev := guideDemoOutcome
+	t.Cleanup(func() { guideDemoOutcome = prev })
+	guideDemoOutcome = func(context.Context, string, time.Time) (demoOutcome, bool) {
+		return demoOutcome{refused: 3, wrote: 1, wroteKnown: true}, true
+	}
+	_, out := demoGuide(t, "1\n")
+	wantAll(t, "first run", out, "It wrote one file, which the rules allow. Tego refused 3 actions.")
+	if strings.Contains(out, "one write outside the project") {
+		t.Errorf("the sentence kept the one-refusal story for a run that counted three:\n%s", out)
 	}
 }

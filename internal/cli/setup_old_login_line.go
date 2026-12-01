@@ -50,17 +50,20 @@ func hasOldLoginLine(home string) bool {
 	return err == nil && hasLine(data, oldBashrcLine)
 }
 
-// removeOldLoginLine takes the old line out of ~/.bashrc: only that line, every other byte stays, and a copy of the file
-// stays beside it. It reports whether it removed one. Only a person in front of tego start reaches it.
-func removeOldLoginLine(home string) (removed bool, err error) {
+// removeOldLoginLine takes the old line out of ~/.bashrc: the line and the blank line Tego put before it, every other byte
+// stays, the file keeps the permission bits it has, and a copy of the file stays beside it. It reports whether it
+// removed one and what the edit did. Only a person in front of tego start reaches it.
+func removeOldLoginLine(home string) (res shellEdit, removed bool, err error) {
 	rcHome, rcRel, ok := resolveStartupFile(home, oldLineFile)
 	if !ok || !hasOldLoginLine(home) {
-		return false, nil
+		return shellEdit{}, false, nil
 	}
-	if err := editShellFile(rcHome, rcRel, oldBashrcLine, false); err != nil {
-		return false, err
+	res, err = editShellFile(rcHome, rcRel, oldBashrcLine, false)
+	if err != nil {
+		return res, false, err
 	}
-	return true, nil
+	res.Backup = filepath.Join(rcHome, res.Backup)
+	return res, true, nil
 }
 
 // oldLineNotice is the one line tego run and tego doctor print when the old line is there: they edit no start-up file.
@@ -74,14 +77,21 @@ func noteOldLoginLine(home string, out io.Writer) {
 	}
 }
 
-// startRemovesOldLoginLine is tego start's first act on the old line: it removes it and says so in one sentence, or says
-// in one line why it could not.
+// startRemovesOldLoginLine is tego start's first act on the old line: it removes it and says so in one sentence that
+// names the copy it made (once), or says in one line why it could not.
 func (g *walk) startRemovesOldLoginLine(home string) {
-	removed, err := removeOldLoginLine(home)
+	res, removed, err := removeOldLoginLine(home)
 	switch {
 	case err != nil:
 		g.todo("Couldn't remove the line an older Tego added to ~/.bashrc: " + err.Error())
 	case removed:
-		g.ok("Removed the line an older Tego added to ~/.bashrc (a copy of the file is beside it). Open a new terminal: this one still has your saved sign-ins.")
+		where := "beside it"
+		if res.Backup != "" {
+			where = tildeHome(res.Backup, home)
+		}
+		g.ok("Removed the line an older Tego added to ~/.bashrc (your file as it was is in " + where + "). Open a new terminal: this one still has your saved sign-ins.")
+		if res.Mode&0o077 == 0 {
+			g.detail("~/.bashrc is readable only by you (mode " + fmt.Sprintf("%o", res.Mode) + "): an earlier Tego candidate made it so, and Tego keeps the mode it finds. The usual setting is: chmod 644 ~/.bashrc")
+		}
 	}
 }

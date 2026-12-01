@@ -27,6 +27,7 @@ fs:
     - "./node_modules/"   # package.json: npm installs here
     - "./.venv/"          # pyproject.toml or requirements*.txt: the virtualenv
     - "./.tego/tmp/"      # TMPDIR: the agent's temporary files stay in the project
+    - "/dev/tty"          # the demo's shell opens the terminal when it starts
 
 env:
   # Variables tego sets for the agent, so its temporary files and caches land in folders it may write.

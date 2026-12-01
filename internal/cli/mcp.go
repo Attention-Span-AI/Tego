@@ -181,7 +181,7 @@ func mcpTools(ref string, asJSON bool, stdout, stderr io.Writer) int {
 	}
 	rows, err := mcpState(dir, run)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego mcp tools: "+err.Error(), readCode(err))
+		message(stderr, "", 0, 0, "tego mcp tools: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
 	if asJSON {

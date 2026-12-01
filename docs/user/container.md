@@ -481,11 +481,11 @@ running tego as root in a container (`TEGO_LAUNCHER=root`).
 | `... is not a cgroup v2 hierarchy` | A cgroup v1 or hybrid host | Boot the host with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) |
 | `tego run: ... clone3 is being filtered` | The seccomp profile refuses `clone3` | `CAP_SYS_ADMIN` in the container, or a profile that allows it |
 | `the host's security modules could not be read (lsm_list_modules(2) ...); a file open that tego checks and makes for the agent is refused ...` or `held-label-unavailable` in the record | The container can read neither `lsm_list_modules(2)` (Docker's default seccomp profile refuses it or does not know it; kernels before 6.8 lack it) nor `/sys/kernel/security/lsm` (a container's own `/sys` has no securityfs), and no list was handed in or the one named was refused (the note says why: another boot, writable by the agent, not root's, and so on) | [Held file opens and the list of security modules](#held-file-opens-and-the-list-of-security-modules): run the image's entrypoint as root with compose.yaml's settings, or bind the host's list |
-| `tego machine check`: `FAIL landlock` | The host kernel has no Landlock in its LSM list | Add `landlock` to the host's `lsm=` boot line |
-| `tego machine check`: `yama ptrace_scope=2 without CAP_SYS_PTRACE` | The host's Yama setting | Set the host's `kernel.yama.ptrace_scope` to 1 |
+| `tego machine check --verbose`: `FAIL landlock` | The host kernel has no Landlock in its LSM list | Add `landlock` to the host's `lsm=` boot line |
+| `tego machine check --verbose`: `yama ptrace_scope=2 without CAP_SYS_PTRACE` | The host's Yama setting | Set the host's `kernel.yama.ptrace_scope` to 1 |
 | `held-read stable identities/replacement events unavailable on filesystem 0x794c7630` | A secret the agent's write entry holds (a `.env` in the project) lies on the container's own layer (overlayfs, `0x794c7630`) or another unsupported filesystem | Put the project on a named volume or a bind mount of a local folder ([A secret inside the work folder](#a-secret-inside-the-work-folder)) |
 | The dashboard says 403 to your browser | The image's `tego` uid is not yours | Build with `TEGO_UID=$(id -u) TEGO_GID=$(id -g)` |
-| `tego machine check`: `warn dashboard: the kernel answers no TCP socket lookup` | The host has not loaded `inet_diag` and `tcp_diag`; tego-control refuses every dashboard action until it is loaded | On the host: `sudo modprobe tcp_diag` (and add it to /etc/modules-load.d) |
+| `tego machine check --verbose`: `warn dashboard: the kernel answers no TCP socket lookup` | The host has not loaded `inet_diag` and `tcp_diag`; tego-control refuses every dashboard action until it is loaded | On the host: `sudo modprobe tcp_diag` (and add it to /etc/modules-load.d) |
 
 
 Root tiers, which need root, also require the kernel's initial process-id namespace, as the backends already do. A
