@@ -316,7 +316,7 @@ type shellLine struct {
 
 func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 	targets := []shellLine{
-		{rel: ".bashrc", line: bashrcLine, why: "the line `tego start` added to load your saved agent sign-ins"},
+		{rel: ".bashrc", line: oldBashrcLine, why: "the line an older `tego start` added to load your saved agent sign-ins"},
 		{rel: ".zshrc", line: installerPathLine, pathLine: true},
 		{rel: ".bash_profile", line: installerPathLine, pathLine: true},
 		{rel: ".bash_login", line: installerPathLine, pathLine: true},
@@ -348,20 +348,9 @@ func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 	}
 }
 
-// resolveRC is the folder and name a start-up file really lives under, following a link the way saveLogin does.
+// resolveRC is the folder and name a start-up file really lives under (resolveStartupFile).
 func (e *uninstallEnv) resolveRC(rel string) (home, name string, ok bool) {
-	full := filepath.Join(e.home, rel)
-	if _, err := os.Lstat(full); err != nil {
-		return "", "", false
-	}
-	target, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		return "", "", false
-	}
-	if target == full {
-		return e.home, rel, true
-	}
-	return filepath.Dir(target), filepath.Base(target), true
+	return resolveStartupFile(e.home, rel)
 }
 
 // otherLocalBinEntries counts what else is in ~/.local/bin besides Tego's two programs.

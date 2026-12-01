@@ -220,6 +220,7 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 	}
 	warnUsersIgnored(stderr, o.cmdName(), m)
 	loadRunSavedLogins(o, m.Home, stderr)
+	noteOldLoginLine(m.Home, stderr)
 	rt, held, src, code := compileForRun(ctx, o, m, stderr)
 	if rt == nil {
 		return code

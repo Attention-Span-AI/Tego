@@ -108,6 +108,7 @@ to type. Running it again is always safe.
 | `sudo sh`, or `curl ... \| sudo sh` | Does nothing and says Tego installs into your own home and needs no sudo, with the line to run again without it; exit 2. Root never writes into a home that another account controls | Run the installer as yourself, without `sudo`. For a system-wide install as root: `TEGO_PREFIX=/usr/local/bin`, below |
 | Another `tego` comes first on the `PATH` | Names it, and names the one just installed by full path | `command -v tego`, then remove or reorder the other |
 | `tego doctor` finds a problem | Shows its first finding and makes `tego doctor` the next command; it changes nothing, since doctor's fixes need root, a service manager or a new login | `tego doctor` |
+| Claude Code (or another agent) asks you to log in every time, after Tego was installed or removed | Nothing: this installer and this `tego` add no line to your start-up files. A v0.2.0 release candidate's `tego start` did, when you saved a login: a line in `~/.bashrc` that loaded the saved token into every new terminal, where your own agent used it instead of its own login | `tego start` (it removes the old line and says so), or, without Tego, `sed -i.tego-backup --follow-symlinks '/# added by tego start$/d' ~/.bashrc` and `rm -f ~/.config/tego/agent.env`. Then open a new terminal: terminals that are already open keep the variable |
 | WSL 1, a 32-bit system, an unsupported architecture | Stops with exit 3 or 4 and says which | WSL 2 (`wsl --set-version <distribution> 2`); Tego ships amd64 and arm64 only |
 | IPv6-only network | GitHub has no IPv6 address: the connection fails as above | Use a NAT64 or a proxy |
 
@@ -826,8 +827,8 @@ It shows what it will remove and asks once (`[Y/n]`). It removes:
 - the user units `tego start` and `tego dashboard` made: `tego-dashboard`, and the clean-up timer and job `tego-gc`;
 - the installed `tego`, and the `tego-control` beside it when it is the one that `tego` was built with. Both are
   checked by name and by content first, and a program in a source checkout (a `go.mod` beside it) is left alone;
-- the line `tego start` added to `~/.bashrc` to load your saved agent sign-ins, and the installer's `PATH` line in a
-  shell start-up file if one exists. Only that exact line goes, after a copy of the file named `<file>.tego-backup`
+- the line an older `tego start` (a v0.2.0 release candidate) added to `~/.bashrc` to load your saved agent sign-ins,
+  if it is there, and the installer's `PATH` line in a shell start-up file if one exists. Only that exact line goes, after a copy of the file named `<file>.tego-backup`
   beside it; the `PATH` line stays while `~/.local/bin` still holds other files;
 - the dashboard's log, the guide's installer log, your saved sign-ins (`~/.config/tego/agent.env`) and the last-project
   note.
@@ -842,6 +843,21 @@ It keeps, and asks about separately, each defaulting to **no**:
 
 For a script, `tego uninstall --yes` answers the first question only. `--stop-agents` and `--delete-records` answer the
 other two. Run twice, it finds nothing more to do, and it works when the dashboard or the units are already gone.
+
+To remove Tego by hand, without `tego uninstall`:
+
+```sh
+systemctl --user stop tego-dashboard
+rm ~/.local/bin/tego ~/.local/bin/tego-control
+rm -f ~/.config/tego/agent.env
+sed -i.tego-backup --follow-symlinks '/# added by tego start$/d' ~/.bashrc
+```
+
+The first line stops the dashboard that `tego start` or `tego dashboard` started (it keeps running after its program is
+deleted; if you never started one, the command says the unit is not loaded, and you go on), the second removes the programs, the third your saved agent sign-ins,
+and the fourth, which changes nothing unless you used a v0.2.0 release candidate, the line that candidate's `tego start`
+added to `~/.bashrc` (a copy of the file stays as `~/.bashrc.tego-backup`). Open a new terminal afterwards. Your records and contracts stay in `~/.tego` and
+`~/.config/tego` until you delete them.
 
 If Tego was installed for the whole machine (files owned by root in `/usr/local/bin`, `/etc/tego`, units in
 `/etc/systemd/system`, or a `tego` in a folder you cannot write), `tego uninstall` does not use `sudo` for you. It

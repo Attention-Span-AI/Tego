@@ -825,6 +825,7 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	g.line("")
 	g.top(g.bold + "Welcome to Tego" + g.offEsc)
 	g.top("Four steps to supervise your first agent.")
+	g.startRemovesOldLoginLine(home)
 	pa, err := setupProbe(ctx, m)
 	mark := func(color, sign, s string) { g.line("%s%s%s%s %s", colTop, color, sign, g.offEsc, s) }
 	switch {
@@ -1354,9 +1355,6 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 // agentEnvRel is where a saved sign-in lives, under home: one VAR='value' line per variable, mode 0600.
 const agentEnvRel = ".config/tego/agent.env"
 
-// bashrcLine loads the saved sign-ins in every new shell, so tego run passes them to the agent.
-const bashrcLine = `[ -f "$HOME/.config/tego/agent.env" ] && { set -a; . "$HOME/.config/tego/agent.env"; set +a; } # added by tego start`
-
 // signIn makes sure the agent has its login: a saved one the person keeps, one from this shell, or by asking for it.
 func (g *walk) signIn(ctx context.Context, a guideAgent, home string) (int, error) {
 	var vars []string
@@ -1504,25 +1502,15 @@ func forgetLogins(home string, vars []string) error {
 	return replaceGuideFile(home, agentEnvRel, []byte(text), 0o600)
 }
 
-// saveLogin writes envVar's value to the agent.env file (mode 0600, replacing that variable's line) and adds the line
-// that loads it to ~/.bashrc, once.
+// saveLogin writes envVar's value to the agent.env file (mode 0600, replacing that variable's line). It touches no shell
+// start-up file: tego run reads the file itself (loadRunSavedLogins), so the sign-in reaches the agent Tego starts and no
+// other program.
 func saveLogin(home, envVar, value string) error {
 	if err := validToken(value); err != nil {
 		return err
 	}
-	// Validate both destinations before publishing the secret.
 	old, err := readGuideFile(home, agentEnvRel)
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errUnsafeGuideFile) {
-		return err
-	}
-	rcHome, rcRel := home, ".bashrc"
-	if target, resolveErr := filepath.EvalSymlinks(filepath.Join(home, rcRel)); resolveErr == nil {
-		rcHome, rcRel = filepath.Dir(target), filepath.Base(target)
-	} else if !errors.Is(resolveErr, os.ErrNotExist) {
-		return resolveErr
-	}
-	rc, err := readGuideData(rcHome, rcRel, false)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	var keep []string
@@ -1532,13 +1520,7 @@ func saveLogin(home, envVar, value string) error {
 		}
 	}
 	keep = append(keep, envVar+"='"+value+"'")
-	if err := replaceGuideFile(home, agentEnvRel, []byte(strings.Join(keep, "\n")+"\n"), 0600); err != nil {
-		return err
-	}
-	if strings.Contains(string(rc), bashrcLine) {
-		return nil
-	}
-	return replaceGuideFile(rcHome, rcRel, append(rc, []byte("\n"+bashrcLine+"\n")...), 0600)
+	return replaceGuideFile(home, agentEnvRel, []byte(strings.Join(keep, "\n")+"\n"), 0600)
 }
 
 // guideParent resolves the machine's directory layout, then pins the folder that holds the file.

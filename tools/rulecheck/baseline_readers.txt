@@ -815,8 +815,8 @@ internal/cli/dashboard_relay.go:relayServer.carry:untyped-context	1	tools/rulech
 internal/cli/doctor.go:declarations:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/doctor.go:declarations:evidence-tag	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/doctor.go:runDoctor:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/doctor.go:runDoctor:evidence-call	49	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/doctor.go:runDoctor:evidence-member	7	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/doctor.go:runDoctor:evidence-call	50	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/doctor.go:runDoctor:evidence-member	8	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/drift.go:contractTable:carrier-reference	1	internal/cli/baseline_ingress_test.go:TestBaselineRawOriginRefuses
 internal/cli/drift.go:contractTable:evidence-call	31	internal/cli/baseline_ingress_test.go:TestBaselineRawOriginRefuses
 internal/cli/drift.go:contractTable:evidence-field	2	internal/cli/baseline_ingress_test.go:TestBaselineRawOriginRefuses
@@ -972,8 +972,8 @@ internal/cli/run.go:runOptions.cmdName:carrier-reference	1	internal/cli/receipt_
 internal/cli/run.go:runPrices:evidence-call	4	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:runPrices:untyped-context	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:runRun:carrier-reference	3	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:runRun:evidence-call	150	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:runRun:evidence-member	6	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:runRun:evidence-call	151	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:runRun:evidence-member	7	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:selectBackend:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:selectBackend:evidence-call	34	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:selectBackend:evidence-member	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure

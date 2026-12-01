@@ -700,7 +700,7 @@ document is needed to read it):
 | the retention timer (`retain_timer.go`: `systemd-run --user --unit=tego-gc`, `systemctl --user is-active`) | the transient user timer `tego-gc`, which runs `<program> gc` daily in the person's own service manager | SAME USER (unchecked, as the dashboard's unit; the site says why) |
 | `tego uninstall` (`uninstall.go`, `uninstall_scan.go`) | nothing: it names Tego's user units, shell start-up lines and `/etc/systemd/system/tego*` files to find and remove them; `systemctl --user` stops units in the person's own manager | makes nothing (reads and removes) |
 | the sudo lines `tego uninstall` prints for a system-wide install (`sudo rm`, `sudo rm -r`, `sudo systemctl disable --now <unit>`, `sudo systemctl daemon-reload`) | text the person types; it runs none, and a unit name outside systemd's alphabet is quoted | no path to check: system tools, and `rm` only deletes the program's file |
-| saved sign-ins | one line in the person's own `~/.bashrc` that loads their `agent.env` | SAME USER (names no program) |
+| saved sign-ins | nothing: `tego start` writes `agent.env` and no start-up file, and `tego run` reads it as data. Only the removal of the one line an older `tego start` added to `~/.bashrc` remains (`setup_old_login_line.go`), after a backup, in front of a person | no program named; no line made |
 | the installer | one `PATH` line in the person's own shell profile | SAME USER |
 | a run's hook settings and its MCP relay entry | per-run settings naming the running program, read inside the run by the run's own user | SAME USER |
 | the shipped unit templates (`examples/systemd`) | user units a person copies into their own `~/.config/systemd/user` | SAME USER (a fixed `%h/.local/bin/tego`) |

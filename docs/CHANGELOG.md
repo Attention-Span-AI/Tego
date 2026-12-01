@@ -146,7 +146,9 @@ First run and everyday commands:
   steps list a `PATH` line when the agent was installed to `~/.local/bin` and your shell does not search it.
 - `tego run` uses the login that `tego start` saved (`~/.config/tego/agent.env`) for each variable that is not already
   set in its environment, so the first session works in the terminal the guide ran in. An exported variable wins. A
-  saved file that is not your own private file is ignored, with one line that says why.
+  saved file that is not your own private file is ignored, with one line that says why. Only the agents' own login
+  variables are read from it, as plain text. `tego start` writes the saved login to that file and to no shell
+  start-up file, so a saved login reaches the agent Tego starts and no other program.
 - Commands now have a git-style shape over the existing ones: `tego rules create|edit|check|learn`,
   `tego session list|show|stop|pause|resume`, `tego machine check|test` and `tego dashboard`. The older names still
   work. `tego help` lists the common commands and `tego help -a` every one. `tego --version` and `tego -V` print the
@@ -158,8 +160,8 @@ First run and everyday commands:
   `tego setup` accept `--no-scope` to check the current shell without rehearsing entry into a user scope.
 - `tego uninstall` removes Tego on Linux and macOS (Windows already had a way). It lists what it will remove and asks
   once (`--yes` for scripts): the `tego-dashboard` unit and the clean-up timer, the installed `tego` and the
-  `tego-control` beside it, the line `tego start` added to `~/.bashrc` and the installer's `PATH` line (only that
-  exact line, with a backup beside the file), and the dashboard's own files. Your records (`~/.tego`) and contracts
+  `tego-control` beside it, the line an earlier release candidate's `tego start` added to `~/.bashrc` and the installer's
+  `PATH` line (only that exact line, with a backup beside the file), and the dashboard's own files. Your records (`~/.tego`) and contracts
   (`~/.config/tego`) stay unless you answer yes to a second question, and your `tego-agent@` services unless you answer
   yes to a third. Both have their own flags (`--delete-records`, `--stop-agents`), so `--yes` never deletes proof or
   stops an agent. A system-wide install is never touched: the command prints the exact `sudo` lines.
@@ -486,6 +488,16 @@ The dashboard:
 
 ### Fixed
 
+- Your own Claude Code (or another agent) asked you to log in every time after Tego was installed or removed (public
+  issue 121). In the release candidates, saying yes to "Save the login for later sessions?" in `tego start` also added a
+  line to `~/.bashrc` that loaded the saved login into every new terminal. Programs you started yourself, Claude Code
+  among them, then used that saved token instead of their own login, and removing `tego` by hand left the line and the
+  file behind. `tego start` now writes the login only to `~/.config/tego/agent.env`, which `tego run` reads itself, and
+  touches no start-up file. If you used a release candidate, run `tego start`: it removes the old line, keeps a copy of
+  `~/.bashrc` beside it (`~/.bashrc.tego-backup`) and says so. Without Tego, run
+  `sed -i.tego-backup --follow-symlinks '/# added by tego start$/d' ~/.bashrc` and `rm -f ~/.config/tego/agent.env`.
+  Then open a new terminal, because terminals that are already open keep the variable. `tego run` and `tego doctor`
+  say so in one line while the old line is there, and `tego uninstall` removes it as before.
 - The Windows installer's administrator step (public issue 62). The helper that enables or updates WSL is passed whole to the elevated PowerShell in `-EncodedCommand` (about 1,850 characters, kept under 2,000), and its result is the exit code (0 done, 10 done and a restart is needed, 20 the WSL step failed, 21 the helper failed). A release name, from `TEGO_VERSION` or read from the network, must be `v`, three numbers and an optional pre-release part of letters, digits, dots and hyphens (no `+build`) before it goes into a URL, a file name or the line printed for after a restart. The Windows sign-in is sent only to the proxy from the Windows settings, never to one named in `HTTPS_PROXY` or `HTTP_PROXY`; a 407 from that one says how to give your own credentials.
 - The Windows installer's three faults from its first Windows walk (public issue 62). In Constrained Language Mode it prints its one line and returns exit status 3 with no PowerShell error after it: the stop now comes before anything the mode refuses, and the error handler makes no method call. Every path that prints a command instead of asking (WSL missing, set up or repair, convert from WSL 1, stop running Tego, removal) now returns status 2, not 0. A Tego Linux on WSL 1 is noticed: its version is read from the `wsl --list --verbose` row (the last number, any language) and, if that cannot be read, from the registry's `Flags` (bit 8 is WSL 2: 15 and 7 were seen on a Windows 11 guest, while its `Version` value stayed 2); when they differ the command wins. The administrator note is one line. Tested by Linux stand-ins and a syntax-tree check of the early path; the mode itself and the real registry were not entered on Linux.
 - The Windows installer meets more of the machines people have, and says what it cannot do (public issue 62). It reads `wsl.exe`'s output as bytes and decodes it (UTF-16 or UTF-8), so a non-English Windows no longer shows garbled text, and it decides from exit codes, the registry and digits, never from the words of a message; it quotes a profile path with spaces or non-ASCII letters. It stops first, with one line and nothing changed, on S mode, Constrained Language Mode, a Windows build below 19044 (it names the build) and too little disk on the install drive or the drive for temporary files. The native architecture comes from the registry, so an x64 PowerShell on an ARM64 PC gets the ARM64 files. Tested by the Linux stand-ins (a fake `wsl.exe` that writes UTF-16 and UTF-8, and mocks for the registry reads); the registry and S-mode reads were not yet run on a Windows PC.

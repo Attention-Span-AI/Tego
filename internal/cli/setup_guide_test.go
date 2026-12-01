@@ -261,9 +261,8 @@ func TestStartTestProjectWithClaude(t *testing.T) {
 	}
 	wantAll(t, "second run", out, "✓ Logged in to Claude Code", "✓ Using ~/tego-sample",
 		"Agent tego-sample already exists. Replace its rules?", "✓ Kept agent tego-sample")
-	b, _ := os.ReadFile(filepath.Join(f.Home, ".bashrc"))
-	if strings.Count(string(b), bashrcLine) != 1 {
-		t.Errorf(".bashrc holds the loading line %d times", strings.Count(string(b), bashrcLine))
+	if b, err := os.ReadFile(filepath.Join(f.Home, ".bashrc")); err == nil {
+		t.Errorf("tego start wrote a shell start-up file:\n%s", b)
 	}
 }
 
