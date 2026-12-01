@@ -66,7 +66,7 @@ func TestSeccompNotifyRoundTrip(t *testing.T) {
 		done <- s
 	}()
 
-	got := unix.Getppid()
+	got := heldGetppid()
 	if got != want {
 		t.Fatalf("getppid through CONTINUE = %d, want %d", got, want)
 	}
@@ -265,7 +265,7 @@ func TestSeccompListenerIsWaitKillable(t *testing.T) {
 		done <- s
 	}()
 
-	if got := unix.Getppid(); got != want {
+	if got := heldGetppid(); got != want {
 		t.Fatalf("getppid through CONTINUE = %d, want %d", got, want)
 	}
 	select {
@@ -279,4 +279,14 @@ func TestSeccompListenerIsWaitKillable(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("notification never served")
 	}
+}
+
+// heldGetppid is getppid made as a call the Go runtime knows is blocked. unix.Getppid is a raw system call: the runtime
+// counts its thread as running, so while the filter holds the call for the goroutine that answers it, a garbage
+// collection cannot stop the world, and that goroutine, stopped in an allocation, never answers. The race build of this
+// package stood still that way on a hosted runner until go test killed it. Through unix.Syscall the thread is known to be
+// in the kernel, and a collection goes on without it (the product's own probe makes its held call this way).
+func heldGetppid() int {
+	r, _, _ := unix.Syscall(unix.SYS_GETPPID, 0, 0, 0)
+	return int(r)
 }

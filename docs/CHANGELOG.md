@@ -7,6 +7,10 @@ Contract schema / Kernel minimums. Versions: [Semantic Versioning](https://semve
 
 ## v0.2.0 - 2026-11-26
 
+**Not released yet.** v0.2.0 is in testing as release candidates (the sections below this one, newest first), and the
+date in the heading is the day this section was first cut for testing, not a release day. The latest release is v0.1.3.
+This notice goes when v0.2.0 is published.
+
 This release adds a guided first run (`tego start`), a way to remove Tego (`tego uninstall`), a basic scan for agents
 (`tego scan`), a Windows installer, a rebuilt dashboard and a receipt for CI runs. It also closes a set of security
 problems found since v0.1.3 and adds two guards where no problem was shown. If you use v0.1.3 or an earlier release,
@@ -1136,6 +1140,33 @@ What this release does not do, or has not proved, in plain words.
   the wrong owner or mode, which now stops launch and compile commands. `tego rules check` tells you which.
 - Scripts. JSON `fix` and `next` fields name the new commands. Compare them with the new names, or keep calling the old
   commands, which still work.
+
+### Record `v`
+1 (`spec/record/v1`, record minor 42)
+
+### Contract schema
+0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
+
+### Kernel minimums
+Linux 5.14 with Landlock ABI 2 or newer, which is Linux 5.19 or a backport such as RHEL 9's 5.14; tested from 6.1 and on
+RHEL 9 and 10, as AlmaLinux 9.8 and 10.2, with what ran where in `docs/TIERS.md` (tier 1: ABI 1 is unsupported,
+and features are gated per ABI, see `spec/backend/CAPABILITIES.md`;
+tier 2 needs root and cgroup v2; tier 3 needs root and `bpf` in the LSM list). A unix socket under an `fs.write` path is
+admitted without a `unix:` entry only with the kernel's socket diagnostics for `AF_UNIX` (`CONFIG_UNIX_DIAG`, built in
+or the loadable `unix_diag` module); without them such a socket is refused `unix-origin-unread`, and `tego doctor` says so.
+Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
+or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
+
+## v0.2.0-rc.4 - 2026-12-01
+
+This is the fourth release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.3 it brings:
+a fix for a saved agent login that reached every new terminal (public issue 121: if you used an earlier candidate, run
+`tego start` once, or follow the install guide's row for an agent that asks to log in every time); installers for Linux
+and Windows that say what they do in a dozen plain lines, check and repair on a second run, and name the one thing to do
+when something goes wrong; a five-line `tego doctor` (the full report is `tego doctor --verbose`), a plain ending for
+every run and a receipt that starts with a summary; a `tego uninstall` that never leaves a service without its program
+and says what remains; a dashboard that starts again after it was killed; and a root-tier run that no longer makes your
+own listings fail. Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
 
 ### Record `v`
 1 (`spec/record/v1`, record minor 42)
