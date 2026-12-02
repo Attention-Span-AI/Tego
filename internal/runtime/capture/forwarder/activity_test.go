@@ -13,6 +13,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -246,10 +247,7 @@ func TestATunnelIsActivity(t *testing.T) {
 	if _, err := reader.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for log.calls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return log.calls.Load() != 0 }, "bytes from the upstream make an activity report")
 	if log.calls.Load() == 0 {
 		t.Fatal("bytes from the upstream through the tunnel made no activity report")
 	}
@@ -261,10 +259,7 @@ func TestATunnelIsActivity(t *testing.T) {
 	if _, err := upstream.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(time.Second)
-	for log.calls.Load() == before && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return log.calls.Load() != before }, "bytes from the agent make an activity report")
 	if log.calls.Load() == before {
 		t.Fatal("bytes from the agent through the tunnel made no activity report")
 	}

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/watch/procconn"
 	"github.com/attention-span-ai/tego/internal/watch/watcher"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -338,13 +339,7 @@ func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); retur
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, cond, "the condition the test waits for")
 }
 
 // agentsSelf stands in for the running tego's path: the installer puts it in ~/.local/bin, which sudo's PATH leaves out.

@@ -85,8 +85,9 @@ kernel code (every 7.0 kernel), the check that holds each exec to the decided co
 says exec rules on argv are best effort there and `exec.assurance: kernel` is refused. Doctor reads this from the
 running kernel's own symbols, not its version. Measured in the test kernels: the symbol it reads is present on RHEL 9's
 5.14.0-687, Amazon Linux 2023's 6.1.188, Debian 12's 6.1.176, Ubuntu 24.04's 6.8, Debian 13's 6.12, Ubuntu 25.10's
-6.17 and Fedora's 7.0 and 7.2, and absent on Ubuntu 22.04's 5.15; doctor ran on Amazon Linux 2023, Debian 12 and
-Fedora 7.0. Other vendor kernels, and older point releases of these, are not measured: run `sudo "$(command -v tego)" doctor` there.
+6.17 (that release reached end of life on 2026-07-09; the row is kept for its kernel) and Fedora's 7.0 and 7.2, and
+absent on Ubuntu 22.04's 5.15; doctor ran on Amazon Linux 2023, Debian 12 and Fedora 7.0.
+Other vendor kernels, and older point releases of these, are not measured: run `sudo "$(command -v tego)" doctor` there.
 Doctor states this listener-cleanup exposure where kernel code can be preempted or its preemption mode is unknown;
 an adoption reports detected skips without ending the agent. See [GAPS C53](GAPS.md).
 
@@ -294,8 +295,8 @@ they decide only for Tego's own runs, and what they cost other programs meanwhil
 
 ## Tier 3 on Ubuntu
 
-`bpf` is not in the boot LSM list on Ubuntu 24.04, 25.10 or 26.04. On Ubuntu this is one change
-to the kernel command line:
+`bpf` is not in the boot LSM list on Ubuntu 24.04 or 26.04 (nor was it on 25.10, which reached end of life on
+2026-07-09). On Ubuntu this is one change to the kernel command line:
 
 1. Run `sudo "$(command -v tego)" doctor`. Its `lsm` line prints the line to use, built from the list your machine runs now,
    so no other security module is dropped.

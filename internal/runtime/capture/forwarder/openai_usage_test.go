@@ -115,7 +115,7 @@ func TestOpenAIStreamedChatAnswers(t *testing.T) {
 	m = meter(h)
 	drain(h.post("/v1/chat/completions", []byte(notAsked), nil))
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	got := waitReported(m, 1)
+	got := waitReported(t, m, 1)
 	if len(got) != 1 || got[0] != "POST /v1/chat/completions: usage unreadable (stream without usage)" {
 		t.Fatalf("reported %q, want the stream-without-usage account", got)
 	}
@@ -152,7 +152,7 @@ func TestOpenAIStyleAnswersTheContractDidNotDeclareStayUnreadable(t *testing.T) 
 	m := meter(h)
 	drain(h.post("/v1/chat/completions", []byte(oaiChatRequest), nil))
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	if got := waitReported(m, 1); len(got) != 1 || got[0] != "POST /v1/chat/completions: usage unreadable" {
+	if got := waitReported(t, m, 1); len(got) != 1 || got[0] != "POST /v1/chat/completions: usage unreadable" {
 		t.Errorf("an undeclared provider: reported %q", got)
 	}
 	// A declared openai entry, a path that is not read (embeddings).
@@ -160,7 +160,7 @@ func TestOpenAIStyleAnswersTheContractDidNotDeclareStayUnreadable(t *testing.T) 
 	m = meter(h)
 	drain(h.post("/v1/embeddings", []byte(`{"model":"e","input":"x"}`), nil))
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	if got := waitReported(m, 1); len(got) != 1 || got[0] != "POST /v1/embeddings: usage unreadable" {
+	if got := waitReported(t, m, 1); len(got) != 1 || got[0] != "POST /v1/embeddings: usage unreadable" {
 		t.Errorf("embeddings: reported %q", got)
 	}
 	// A streamed answer the capture budget cut before its usage chunk.
@@ -170,7 +170,7 @@ func TestOpenAIStyleAnswersTheContractDidNotDeclareStayUnreadable(t *testing.T) 
 	m = meter(h)
 	drain(h.post("/v1/chat/completions", []byte(`{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[]}`), nil))
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	if got := waitReported(m, 1); len(got) != 1 || !strings.Contains(got[0], "usage unreadable") {
+	if got := waitReported(t, m, 1); len(got) != 1 || !strings.Contains(got[0], "usage unreadable") {
 		t.Errorf("a cut stream: reported %q", got)
 	}
 }
@@ -253,7 +253,7 @@ func TestOpenAIPostToTheRootIsUnreadableAndGetIsSilent(t *testing.T) {
 	m := meter(h)
 	drain(h.post("/?x=1", []byte(oaiChatRequest), nil))
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	if got := waitReported(m, 1); len(got) != 1 || got[0] != "POST /: usage unreadable" {
+	if got := waitReported(t, m, 1); len(got) != 1 || got[0] != "POST /: usage unreadable" {
 		t.Fatalf("POST /?x=1 with usage: reported %q, want the unreadable account", got)
 	}
 	req, err := http.NewRequest(http.MethodGet, h.listener.BaseURL()+"/", nil)
@@ -317,7 +317,7 @@ func TestAClientThatLeavesMidStreamEndsABudgetedRun(t *testing.T) {
 			if p.Usage != nil {
 				t.Fatalf("a cut stream was counted: usage %+v", p.Usage)
 			}
-			got := waitReported(m, 1)
+			got := waitReported(t, m, 1)
 			if len(got) != 1 || got[0] != "POST "+tc.path+": usage unreadable (answer cut off)" {
 				t.Fatalf("reported %q, want the cut stream reported unmetered once", got)
 			}

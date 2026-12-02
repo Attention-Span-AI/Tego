@@ -4,6 +4,7 @@ package forwarder
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -25,12 +27,10 @@ const r4Stream = "event: message_start\n" +
 	`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}` + "\n\n" +
 	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 
-// waitReported polls a metered sink until it has n reports or a second has passed.
-func waitReported(m *meteredSink, n int) []string {
-	deadline := time.Now().Add(2 * time.Second)
-	for len(m.reported()) < n && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+// waitReported waits until a metered sink has n reports (up to the tree's one wait ceiling) and returns them.
+func waitReported(t *testing.T, m *meteredSink, n int) []string {
+	t.Helper()
+	testutil.Eventually(t, func() bool { return len(m.reported()) >= n }, fmt.Sprintf("the metered sink has %d report(s)", n))
 	return m.reported()
 }
 
@@ -49,7 +49,7 @@ func TestUnansweredRequestIsReportedUnmetered(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindGap, 1)
-	if got := waitReported(m, 1); len(got) != 1 || !strings.Contains(got[0], "no response") {
+	if got := waitReported(t, m, 1); len(got) != 1 || !strings.Contains(got[0], "no response") {
 		t.Errorf("reported %q; want the unanswered model request reported unmetered once, as uprobe does", got)
 	}
 }
@@ -143,7 +143,7 @@ func TestLargeRequestCaseVariantGivesNoBound(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	if got := waitReported(m, 1); len(got) != 1 {
+	if got := waitReported(t, m, 1); len(got) != 1 {
 		t.Errorf("reported %q, want the unbounded cut stream reported unmetered once", got)
 	}
 }

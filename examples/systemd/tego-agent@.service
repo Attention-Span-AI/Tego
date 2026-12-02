@@ -40,6 +40,9 @@
 
 [Unit]
 Description=Tego agent %i
+# With the program gone (deleted by hand, or a removal that stopped halfway) systemd skips the start and the unit stays
+# inactive; without this line it would fail, and restart, for ever.
+ConditionPathExists=%h/.local/bin/tego
 StartLimitIntervalSec=30min
 StartLimitBurst=12
 

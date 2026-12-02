@@ -50,6 +50,60 @@ func previewWithin(f *changeFix, target string, bound time.Duration) (int, strin
 	return w.Code, unmarked(w.Body.String())
 }
 
+// starvedPreview says whether a governed Preview's answer is the product telling a person that its check did not
+// finish in the time it had, which a host with busy CPUs makes of any Preview, and not a Preview that lost the
+// change. There are exactly three such answers, each in the product's own words, and none may carry the rules
+// canary (the redacted change must never appear in one):
+//   - 422 "nothing was written", with the check's deadline ("context deadline exceeded") or the unfinished-compile
+//     explanation (contracts.CompileUnfinished): the check missed its deadline;
+//   - 503: no helper slot was free in its wait;
+//   - 200 with contracts.UnavailableLocation: on the new-contract route the form comes back with the banner that
+//     the location did not answer in its budget (a hosted runner gave that for Preview 3: public issue 116).
+//
+// A fourth shape is a finding: any other answer is held to showing the redacted change, so a Preview that lost it
+// fails the test whatever the host's load.
+func starvedPreview(code int, body string) bool {
+	if strings.Contains(body, rulesCanary) {
+		return false
+	}
+	switch code {
+	case http.StatusUnprocessableEntity:
+		return strings.Contains(body, "nothing was written") &&
+			(strings.Contains(body, "context deadline exceeded") || strings.Contains(body, contracts.CompileUnfinished))
+	case http.StatusServiceUnavailable:
+		return true
+	case http.StatusOK:
+		return strings.Contains(body, contracts.UnavailableLocation)
+	}
+	return false
+}
+
+// TestStarvedPreviewIsOnlyTheProductsOwnUnfinishedCheck holds the classifier to the three answers above and to nothing
+// else, without a loaded host: the classification decides whether a Preview that lost the redacted change fails.
+func TestStarvedPreviewIsOnlyTheProductsOwnUnfinishedCheck(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		code int
+		body string
+		want bool
+	}{
+		{"deadline", 422, "nothing was written: context deadline exceeded", true},
+		{"unfinished compile", 422, "nothing was written. " + contracts.CompileUnfinished, true},
+		{"no slot", 503, "busy", true},
+		{"location banner on the form", 200, `<form>` + contracts.UnavailableLocation + `</form>`, true},
+		{"422 for another reason", 422, "nothing was written: the value is not a path", false},
+		{"deadline words without the 422 wording", 422, "context deadline exceeded", false},
+		{"a plain 200 that lost the change", 200, "Preview: nothing here", false},
+		{"a 500", 500, "context deadline exceeded " + contracts.UnavailableLocation, false},
+		{"a starved answer that leaks the canary", 503, rulesCanary, false},
+		{"the banner with the canary", 200, contracts.UnavailableLocation + rulesCanary, false},
+	} {
+		if got := starvedPreview(c.code, c.body); got != c.want {
+			t.Errorf("%s: starvedPreview(%d, %q) = %v, want %v", c.name, c.code, c.body, got, c.want)
+		}
+	}
+}
+
 func TestBuilderGovernedPreviewsCannotEvictPersonsReview(t *testing.T) {
 	for _, route := range []string{"structured", "new"} {
 		t.Run(route, func(t *testing.T) {
@@ -109,15 +163,11 @@ func TestBuilderGovernedPreviewsCannotEvictPersonsReview(t *testing.T) {
 			for i := 0; i < 200 && time.Since(started) < loopBound; i++ {
 				attempted++
 				code, body = previewWithin(f, target, previewBound)
-				if (code == http.StatusUnprocessableEntity && strings.Contains(body, "nothing was written") && (strings.Contains(body, "context deadline exceeded") || strings.Contains(body, contracts.CompileUnfinished)) ||
-					code == http.StatusServiceUnavailable ||
-					code == http.StatusOK && strings.Contains(body, contracts.UnavailableLocation)) && !strings.Contains(body, rulesCanary) {
+				if starvedPreview(code, body) {
 					// A governed request's checks run at the lowest CPU priority by design (contracts.helperProcess), so on a
-					// host whose CPUs are busy with other work one can miss the check deadline (422: nothing was written),
-					// find no helper slot free in its wait (503), or, on the new-contract route, get the form back with the
-					// banner that the location did not answer in its budget (200: a hosted runner gave that for Preview 3,
-					// issue 116), which is the outcome this test holds for every Preview. It must still hand out nothing to
-					// Save: no acknowledgement of a reviewed change.
+					// host whose CPUs are busy with other work one comes back as the product's own statement that its check
+					// did not finish (see starvedPreview), which is the outcome this test holds for every Preview. It must
+					// still hand out nothing to Save: no acknowledgement of a reviewed change.
 					starved++
 					if strings.Contains(body, `name="ack"`) {
 						invalidResponses++

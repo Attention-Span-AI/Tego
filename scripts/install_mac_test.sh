@@ -34,6 +34,9 @@ stubs() {
 	mkdir -p "$b" "$b.lima"
 	printf '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n' >"$b/uname"
 	printf '#!/bin/sh\necho "${FAKE_MACOS:-15.1}"\n' >"$b/sw_vers"
+	# awk fails after a few bytes when FAKE_AWK_FAIL=1 (a full disk), and is the machine's own awk otherwise
+	printf '#!/bin/sh\n[ "${FAKE_AWK_FAIL:-}" != 1 ] || { echo partial; exit 1; }\nexec %s "$@"\n' "$(command -v awk)" >"$b/awk"
+	chmod +x "$b/awk"
 	printf '#!/bin/sh\necho "Filesystem 1K-blocks Used Available"\necho "/dev/x 1 1 ${FAKE_FREE_KB:-20971520}"\n' >"$b/df"
 	cat >"$b/stty" <<'EOF'
 #!/bin/sh
@@ -845,6 +848,13 @@ printf '\nfish_add_path "$HOME/.local/bin" # added by the Tego installer\n' >"$t
 un_run fish --yes
 check "uninstall removes Tego's own fish file with a backup" 0 "Removed the PATH line from"
 { [ ! -e "$tmp/un-fish/.config/fish/conf.d/tego.fish" ] && [ -e "$tmp/un-fish/.config/fish/conf.d/tego.fish.tego-backup" ]; } || { echo "FAIL uninstall fish file"; fails=$((fails + 1)); }
+
+# the rewrite of a start-up file that fails (awk could not write) stops there and leaves the file as it was
+un_home awkfail
+un_run awkfail --yes FAKE_AWK_FAIL=1
+check "uninstall says so when the start-up file could not be rewritten" 125 "could not rewrite" "Some steps did not finish"
+# shellcheck disable=SC2016 # compared as written
+printf '# mine\nalias ll="ls -l"\n\nexport PATH="$HOME/.local/bin:$PATH" # added by the Tego installer\nexport PATH="$HOME/.local/bin:$PATH"\n' | cmp -s - "$tmp/un-awkfail/.zshrc" || { echo "FAIL uninstall: .zshrc is not as it was after a failed rewrite"; fails=$((fails + 1)); }
 
 un_home fail
 un_run fail --yes FAKE_UNINSTALL_FAIL=1

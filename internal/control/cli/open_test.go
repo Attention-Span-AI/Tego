@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // fakeOpener is a script that writes its arguments to a file beside it, standing in for a browser.
@@ -27,13 +29,16 @@ func fakeOpener(t *testing.T) (script, out string) {
 
 func waitFile(t *testing.T, path string) string {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if b, err := os.ReadFile(path); err == nil {
-			return strings.TrimSpace(string(b))
+	var out string
+	testutil.EventuallyErr(t, func() error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
-	}
-	t.Fatalf("%s never appeared: the opener did not run", path)
-	return ""
+		out = strings.TrimSpace(string(b))
+		return nil
+	}, path+" appears (the opener runs)")
+	return out
 }
 
 // TestOpenURLStartsTheOpenerWithTheURL: $BROWSER's command gets the URL appended, or in place of %s, and a first

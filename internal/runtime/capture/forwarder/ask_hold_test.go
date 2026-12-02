@@ -4,6 +4,7 @@ package forwarder
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -380,27 +382,19 @@ func TestRequestAskReplayIsReleasedWhenItsRetryWindowEnds(t *testing.T) {
 		}
 		return len(a.entries), held, finished
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if n, held, finished := replayHeld(); finished && n == 1 && held >= 32<<10 {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("approved response not kept for retries: entries=%d held=%d finished=%v", n, held, finished)
+	testutil.EventuallyErr(t, func() error {
+		if n, held, finished := replayHeld(); !finished || n != 1 || held < 32<<10 {
+			return fmt.Errorf("approved response not kept for retries: entries=%d held=%d finished=%v", n, held, finished)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return nil
+	}, "the approved response is kept for retries")
 	// No further request asks: the end of the window alone gives the replay back.
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		n, held, _ := replayHeld()
-		if n == 0 && held == 0 {
-			break
+	testutil.EventuallyErr(t, func() error {
+		if n, held, _ := replayHeld(); n != 0 || held != 0 {
+			return fmt.Errorf("expired replay still pinned without another ask: entries=%d held=%d", n, held)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expired replay still pinned without another ask: entries=%d held=%d", n, held)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return nil
+	}, "the expired replay is given back")
 }
 
 func TestAskReplayPinsBudgetUntilLastReader(t *testing.T) {

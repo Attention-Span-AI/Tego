@@ -54,7 +54,7 @@ func TestRetentionRunsWithoutAnyRunStarting(t *testing.T) {
 		t.Fatalf("second call %v, want systemd-run", got)
 	}
 	for _, want := range []string{"--user", "--unit=tego-gc", "--on-calendar=daily", "--timer-property=Persistent=true",
-		"--property=Type=oneshot", "--setenv=TEGO_CONFIG=/home/u/always.yaml"} {
+		"--property=Type=oneshot", "--property=ConditionPathExists=/home/u/.local/bin/tego", "--setenv=TEGO_CONFIG=/home/u/always.yaml"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("systemd-run argv %v lacks %s", got, want)
 		}

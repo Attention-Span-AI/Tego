@@ -23,6 +23,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/modelroutes"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
 	"github.com/attention-span-ai/tego/internal/runtime/source"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/policy/modelroute"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -313,10 +314,7 @@ func TestManagerPollsRouteChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for len(routeChanges(t, sink)) == 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(routeChanges(t, sink)) != 0 }, "the route change line is written")
 	ch := routeChanges(t, sink)
 	if len(ch) != 1 || ch[0].Route != "corp" || ch[0].Authority != "proxy.example:8443" || ch[0].By != "uid:1 pid:2 dashboard" {
 		t.Fatalf("changes %+v", ch)
@@ -550,10 +548,7 @@ func TestRouteTransientReadErrorIsRetried(t *testing.T) {
 // waitChanges waits for n model-route-changed lines on s and returns them.
 func waitChanges(t *testing.T, s *fakeSink, n int) []record.ModelRouteChange {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for len(routeChanges(t, s)) < n && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(routeChanges(t, s)) >= n }, fmt.Sprintf("%d model-route-changed line(s) are written", n))
 	return routeChanges(t, s)
 }
 
@@ -777,15 +772,14 @@ func TestRoutedTunnelRefusalIsRecorded(t *testing.T) {
 			t.Fatalf("%s: %d %s", tc.op, resp.StatusCode, b)
 		}
 		var line *record.Event
-		deadline := time.Now().Add(3 * time.Second)
-		for line == nil && time.Now().Before(deadline) {
+		testutil.Eventually(t, func() bool {
 			for _, ev := range sink.of(record.KindNet) {
 				if payloadOf[record.NetPayload](t, ev).Op == tc.op {
 					line = ev
 				}
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return line != nil
+		}, "the "+tc.op+" net line is written")
 		if line == nil || line.Verdict != record.VerdictRefused || line.Reason != record.ReasonNetHTTP ||
 			line.Rule != record.ModelRouteRule(authority) {
 			t.Fatalf("%s: line %+v", tc.op, line)

@@ -518,6 +518,29 @@ internal/cli TestUninstallNeverFollowsALinkedDropInFolder # the removal refuses 
 internal/cli TestUninstallLeavesAndNamesFilesTheGuideDidNotNameInTheDropInFolder # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallKeepsADropInTheGuideNamesButThePersonChanged # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallDropInFolderWithoutACopiedTemplateStillGoes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRemovesWhatTegoMadeAndTheListLast # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingNeedsATerminalOrYes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsAChangedSampleFileAndNamesIt # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingAsksAgainAboutAChangedSampleFileAndKeepsOnEnter # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingNeverRemovesAFileOfTheirsInTheSampleFolder # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingNeverFollowsALinkOutOfTheHome # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRemovesTheCopiesItMadeOnlyWhileTheyAreAsMade # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingFoldersGoWhenEmptyAndStayNamedWhenNot # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff/found_off,_on_now:_turned_off # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff/found_off,_off_now:_nothing_to_do # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff/found_on:_Tego's_to_leave # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingNamesLingerItCouldNotTurnOff # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRemovesAProjectsTegoFolderOnlyWhenItHoldsNothingOfTheirs # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingWithNoListRemovesOnlyWhatCanBeShownAndAsksAboutTheRest # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallAsksTheLastQuestionOnlyWhenTheListHoldsSomething # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallKeepsTheListWhileOtherThingsAreDeletedAndTheDefaultRunHasNoListQuestionWithYes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallSavedSignInsStayWhileAServiceThatNeedsThemStaysAndSayWhy # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestReinstallAfterAnUninstallThatKeptTheRecords # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingTakesWhatTheSamplesOwnRunsMadeInIt # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsWhatTheSamplesRunsMadeThatIsYours # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestSampleGeneratedThingsAreRecordedOnlyForASampleTegoMadeWhole # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallReadsTheInstallersNoteButWritesNothingUntilTheAnswerIsYes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingLeavesASystemdFolderThatHoldsAnotherUnit # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallEnterAtEveryQuestionNeverLeavesAUnitWithoutItsProgram # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallKeepsTheProgramsForAUnitOfYoursThatRunsThem # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallLeavesNoUnitWhoseProgramIsGone # the removal refuses to run as root; the unprivileged steps run it
@@ -539,6 +562,16 @@ internal/cli TestUninstallTakesOnlyTheBlankLineThatIsStillDirectlyBefore/last_li
 internal/cli TestUninstallTakesOnlyTheBlankLineThatIsStillDirectlyBefore/no_blank_before # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallTakesOnlyTheBlankLineThatIsStillDirectlyBefore/twice # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallTakesOnlyTheBlankLineThatIsStillDirectlyBefore/two_blanks # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestDeleteRecordsRemovesALinkedConfigFolderAsALinkOnly # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestTheListIsReadWithASizeCap # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsAProjectFolderBehindALinkedParent # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRefusesNamesThatLeaveTheSampleFolder/absolute_file # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRefusesNamesThatLeaveTheSampleFolder/dot-dot_file # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRefusesNamesThatLeaveTheSampleFolder/dot-dot_folder # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRefusesNamesThatLeaveTheSampleFolder/nested_dot-dot_file # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingRefusesNamesThatLeaveTheSampleFolder/unclean_file # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallPrintsNamesFromDiskAsEscapes # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallRefusesProjectStatePathsThatAreNotWhatTegoWrote # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestStatusSaysHowToGiveBackATakenRunDirectory # root reads through any mode, so a taken run directory cannot be provoked; the unprivileged steps run it
 internal/cli TestLocalRolesCLIRefusesSameUID # as root the caller is the owner-only deciding role, so there is no other uid to refuse; the unprivileged steps run it
 internal/control/web TestLocalRolesDashboardRealBrokerRefusesNonRoot # the witness is this process's own kernel credentials, which as root are the deciding role's, so the broker refuses nobody; the unprivileged steps run it

@@ -202,10 +202,14 @@ func TestUninstallYesKeepsRecordsContractsAndAgentServices(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	out := r.out.String()
-	for _, rel := range []string{".tego/dashboard.log", ".tego/setup-install.log", ".config/tego/agent.env", ".config/tego/last-project"} {
+	for _, rel := range []string{".tego/dashboard.log", ".tego/setup-install.log", ".config/tego/last-project"} {
 		if r.exists(rel) {
 			t.Errorf("%s is still there", rel)
 		}
+	}
+	// the saved sign-ins are what the kept service logs in with: they stay while it does, and the last screen says so
+	if !r.exists(".config/tego/agent.env") || !strings.Contains(out, "Kept: ~/.config/tego/agent.env") {
+		t.Errorf("the saved sign-ins went while a service that needs them stays:\n%s", out)
 	}
 	// the kept service still runs the programs, so they stay (TestUninstallKeepsTheProgramsWhileAServiceThatRunsThemStays)
 	for _, rel := range []string{".local/bin/tego", ".local/bin/tego-control"} {

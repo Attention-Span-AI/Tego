@@ -17,6 +17,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
 	"github.com/attention-span-ai/tego/internal/runtime/limits"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -165,10 +166,7 @@ func TestBatchCreationIsReportedUnmetered(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	deadline := time.Now().Add(2 * time.Second)
-	for len(m.reported()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(m.reported()) != 0 }, "the first unmetered report is made")
 	got := m.reported()
 	if len(got) != 1 || !strings.Contains(got[0], "POST /v1/messages/batches") || strings.Contains(got[0], "beta") {
 		t.Fatalf("reported %q, want one report naming the route without its query", got)
@@ -218,10 +216,7 @@ func TestCutJSONResponseIsReportedUnmetered(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	deadline := time.Now().Add(2 * time.Second)
-	for len(m.reported()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(m.reported()) != 0 }, "the first unmetered report is made")
 	if got := m.reported(); len(got) != 1 {
 		t.Fatalf("reported %q, want the cut response once", got)
 	}
@@ -248,10 +243,7 @@ func TestStalledBodyTimesOut(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("status %d, want 400", resp.StatusCode)
 	}
-	deadline := time.Now().Add(time.Second)
-	for h.listener.budget.used.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return h.listener.budget.used.Load() == 0 }, "the cut upload's bytes go back to the budget")
 	if used := h.listener.budget.used.Load(); used != 0 {
 		t.Errorf("the abandoned upload still holds %d bytes", used)
 	}

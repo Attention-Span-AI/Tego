@@ -27,7 +27,7 @@ func TestInvalidStreamStartUsageStaysUnmetered(t *testing.T) {
 			if p.Usage != nil {
 				t.Fatalf("unreadable opening usage became a partial charge: %+v", p.Usage)
 			}
-			if got := waitReported(m, 1); len(got) != 1 {
+			if got := waitReported(t, m, 1); len(got) != 1 {
 				t.Fatalf("unreadable opening usage was not reported unmetered: %v", got)
 			}
 		})
@@ -58,7 +58,7 @@ func TestLaterDeltaDoesNotRestoreIncompleteAccounting(t *testing.T) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			h.sink.waitFor(t, record.KindSSLResponse, 1)
-			if got := waitReported(m, 1); len(got) != 1 {
+			if got := waitReported(t, m, 1); len(got) != 1 {
 				t.Fatalf("incomplete accounting became metered: %v", got)
 			}
 		})

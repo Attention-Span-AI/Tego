@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/nextrun"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"io"
 	"net"
@@ -143,17 +144,12 @@ func TestJoinedWithinGivesUpOnAGoroutineThatNeverReturns(t *testing.T) {
 
 func waitSlots(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.NewTimer(time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for len(slots) != n {
-		select {
-		case <-deadline.C:
-			t.Fatalf("slots %d want %d", len(slots), n)
-		case <-tick.C:
+	testutil.EventuallyErr(t, func() error {
+		if len(slots) != n {
+			return fmt.Errorf("slots %d want %d", len(slots), n)
 		}
-	}
+		return nil
+	}, fmt.Sprintf("the compiler holds %d slot(s)", n))
 }
 func TestCompilerTotalDeadline(t *testing.T) {
 	start := time.Now()

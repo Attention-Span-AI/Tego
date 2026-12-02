@@ -42,7 +42,7 @@ var advancedGroups = []helpGroup{
 	{"supervise other programs", []string{"watch", "adopt", "agents", "scan", "contracts"}},
 	{"tools for agents", []string{"mcp", "route", "dns"}},
 	{"older names", []string{"init", "compile", "learn", "receipt", "doctor", "test", "stop", "pause", "resume"}},
-	{"about Tego", []string{"setup", "serve", "version", "licenses", "uninstall"}},
+	{"about Tego", []string{"setup", "serve", "version", "licenses", "update", "uninstall"}},
 }
 
 // commonSummaries are the help pages' summaries of the one-word commands: verb first, in a person's words. A
@@ -77,6 +77,7 @@ var commonSummaries = map[string]string{
 	"serve":           "(tego-control) Start the dashboard server",
 	"version":         "Print the build's versions",
 	"licenses":        "Print the licence texts and third-party notices",
+	"update":          "Update Tego to the latest release (runs the installer's own line, after asking)",
 	"uninstall":       "Remove Tego from this machine (keeps your records unless you say so)",
 }
 

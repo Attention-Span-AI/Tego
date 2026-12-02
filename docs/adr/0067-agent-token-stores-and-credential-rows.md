@@ -209,3 +209,25 @@ already do.
   until the next. Tests: `TestBuiltInDenyReadCoversTheLongTail`, `TestAbsentLongTailRowsAreRecordedForLandlock`, and
   `TestLongTailStoresAreRefusedAtTierLandlock` (internal/runtime, tier landlock, unprivileged: stores made before the
   run and during it, one in `~/.local/share`).
+- 2026-12-01, amendment: Tego's own copy of the sign-ins was missing. `tego start` saves each agent sign-in it is given
+  (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CODEX_API_KEY`) in `~/.config/tego/agent.env` (mode 0600; `tego run`
+  reads it itself, and the guide no longer writes a line into `~/.bashrc`), and the list denied the vendors' stores of the same tokens but not this
+  file: "an agent under tego reads no harness's login" was true of the vendors' copies only. Every run in the v0.2.0
+  release candidates up to rc.4 could read every saved sign-in, and send it wherever its network rules allowed. Found by
+  reading the code on 2026-12-01 (a security review of the install and sign-in paths), then confirmed in a guest on the
+  published rc.4 at tier landlock and at tier cgroup: the open of the file was recorded `allow`, `unmatched`. Rows:
+  `.config/tego/agent.env`, a **file** row, family logins. Not the folder: `~/.config/tego` also holds the registry's
+  contracts, the project `tego start` set up last and the list of what Tego made, none a credential, and the registry's
+  contracts may be read by a program the agent starts (`tego compile <name>`, `tego rules check <name>`). The temporary copy `replaceGuideFile`
+  made beside the file (`.tego-save-<random>`, 0600, content written before the rename) is now made in `~/.tego`, which
+  every run read-denies (R6a), when that is the same file system: a copy in the folder would have been granted to a
+  run that started while a save was in flight, and the rename would then have handed that run the new file's inode.
+  The launcher reads the file as before. Two more changes in the same amendment: a run gets the saved sign-in of the
+  agent it starts (the contract's harness, resolved as compile resolves it) and any saved sign-in its own `env.pass`
+  names (the author's explicit rule, as this ADR already treats a secret named there), and no other, where every saved sign-in was
+  put in `tego run`'s environment, and a contract with no `env:` section passed all of them to the agent; and
+  `TestTegoWrittenSecrets` fails for any file Tego writes at mode 0600 or 0400 that is not classified, and for a
+  classified secret that no row or read-denied folder covers. Tests: `TestBuiltInDenyReadCoversTegoSaveSignIns`
+  (present or absent at compile, every enforcing tier), `TestRunSavedLoginsFollowTheRunsAgent`,
+  `TestSaveLoginIsStagedInTegoHome`, `TestTegoWrittenSecrets`, and `.config/tego/agent.env` in
+  `TestLongTailStoresAreRefusedAtTierLandlock` (internal/runtime, read refused and recorded refused by its row).

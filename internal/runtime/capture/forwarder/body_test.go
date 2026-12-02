@@ -22,6 +22,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -397,10 +398,7 @@ func TestGzipStreamCutByBudgetIsUnmetered(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
-	deadline := time.Now().Add(2 * time.Second)
-	for len(m.reported()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(m.reported()) != 0 }, "the first unmetered report is made")
 	if got := m.reported(); len(got) != 1 {
 		t.Fatalf("reported %q, want the budget-cut gzip stream reported unmetered once", got)
 	}
@@ -493,10 +491,7 @@ func TestTricklingBodyIsCutAtItsTotalDeadline(t *testing.T) {
 	if took := time.Since(began); took > 5*time.Second {
 		t.Errorf("answered after %v", took)
 	}
-	deadline := time.Now().Add(time.Second)
-	for h.listener.budget.used.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return h.listener.budget.used.Load() == 0 }, "the cut upload's bytes go back to the budget")
 	if used := h.listener.budget.used.Load(); used != 0 {
 		t.Errorf("the cut upload still holds %d bytes", used)
 	}

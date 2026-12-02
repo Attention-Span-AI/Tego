@@ -617,7 +617,8 @@ func sampleDisturbance(before, after sampleState, edge time.Duration) string {
 // 100 µs after 200 µs of work, and writing it must not block the thread: the stand-in is a memfd (schedStandIn)
 // rewritten in place with pwrite, where a file on disk rewritten with os.WriteFile blocked the thread in all five
 // tries in 53 runs of 200 while small fsync'd writes kept the filesystem's journal committing. The delay the sample
-// reads is exactly the stand-in's, and the first try that does not block is held to the figure.
+// reads is exactly the stand-in's, and the first try that does not block is held to the figure (a try that blocked is
+// made again, with the tree's one wait ceiling, EventuallyErr).
 func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -626,7 +627,12 @@ func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 	defer rq.close()
 	const delay = 100 * time.Microsecond
 	before, after := []byte("100 0005000 3\n"), []byte("200 0105000 4\n")
-	for try := range 10 {
+	// A try that blocked (a voluntary context switch the thread cannot avoid on a busy machine) says nothing about a
+	// nonblocking sample's formula and is tried again: the wait ends at the first try that did not block, up to the one
+	// ceiling of the tree's waits, not after a fixed number of tries that a loaded machine can all spend blocked.
+	try := 0
+	EventuallyErr(t, func() error {
+		try++
 		if _, err := syscall.Pwrite(fd, before, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -644,7 +650,7 @@ func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 			if s.own != s.wall {
 				t.Errorf("try %d blocked and measured %+v: want its own time the wall clock", try, s)
 			}
-			continue
+			return fmt.Errorf("try %d blocked: %+v", try, s)
 		}
 		if s.delay != delay {
 			t.Errorf("a sample over which the stand-in moved the run-queue delay by %v read %v: %+v", delay, s.delay, s)
@@ -655,9 +661,8 @@ func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 				"clock less the delay beyond the other threads' CPU time, and no more than the CPU time charged over it",
 				delay, s, want)
 		}
-		return
-	}
-	t.Error("no try ran without blocking")
+		return nil
+	}, "a try of the own-time sample that did not block")
 }
 
 // TestAccountedOwnBoundsByChargedCPU holds the two rules of a nonblocking sample's own time apart, on exact samples:

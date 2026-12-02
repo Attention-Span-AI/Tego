@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // notifyGetppidFilter notifies getppid and allows everything else, after an arch guard.
@@ -54,35 +56,30 @@ func TestSeccompNotifyRoundTrip(t *testing.T) {
 		valid bool
 		err   error
 	}
-	done := make(chan served, 1)
-	go func() {
-		var s served
+	var s served
+	answer := func(<-chan struct{}) {
 		if s.err = SeccompNotifRecv(fd, &s.n); s.err == nil {
 			s.valid, s.err = SeccompNotifIDValid(fd, s.n.ID)
 			if s.err == nil {
 				s.err = SeccompNotifSend(fd, &SeccompNotifResp{ID: s.n.ID, Flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE})
 			}
 		}
-		done <- s
-	}()
+	}
 
-	got := heldGetppid()
+	// The held call and its answer: HeldCall ends only once the answering goroutine has, so s is complete after it.
+	var got int
+	testutil.HeldCall(func() { got = heldGetppid() }, answer)
 	if got != want {
 		t.Fatalf("getppid through CONTINUE = %d, want %d", got, want)
 	}
-	select {
-	case s := <-done:
-		if s.err != nil {
-			t.Fatal(s.err)
-		}
-		if s.n.Data.Nr != unix.SYS_GETPPID || s.n.Pid != uint32(tid) || !s.valid {
-			t.Fatalf("notification %+v valid=%v: want nr=%d pid(tid)=%d valid", s.n, s.valid, unix.SYS_GETPPID, tid)
-		}
-		if s.n.Data.Arch != auditArch(t) {
-			t.Fatalf("arch %#x, want %#x", s.n.Data.Arch, auditArch(t))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("notification never served")
+	if s.err != nil {
+		t.Fatal(s.err)
+	}
+	if s.n.Data.Nr != unix.SYS_GETPPID || s.n.Pid != uint32(tid) || !s.valid {
+		t.Fatalf("notification %+v valid=%v: want nr=%d pid(tid)=%d valid", s.n, s.valid, unix.SYS_GETPPID, tid)
+	}
+	if s.n.Data.Arch != auditArch(t) {
+		t.Fatalf("arch %#x, want %#x", s.n.Data.Arch, auditArch(t))
 	}
 	// A second install on the same thread must fail EBUSY: the chain already has a listener (case 6).
 	if _, err := SeccompSetFilterNewListener(notifyGetppidFilter(t)); !errors.Is(err, unix.EBUSY) {
@@ -236,57 +233,45 @@ func TestSeccompListenerIsWaitKillable(t *testing.T) {
 		validAfterSignal bool
 		err              error
 	}
-	done := make(chan served, 1)
-	go func() {
-		var s served
+	var s served
+	answer := func(<-chan struct{}) {
 		var n SeccompNotif
 		if s.err = SeccompNotifRecv(fd, &n); s.err != nil {
-			done <- s
 			return
 		}
 		if s.err = unix.Tgkill(pid, tid, unix.SIGURG); s.err != nil {
-			done <- s
 			return
 		}
 		time.Sleep(100 * time.Millisecond) // the signal is delivered, or ignored, well inside this
 		if s.validAfterSignal, s.err = SeccompNotifIDValid(fd, n.ID); s.err != nil {
-			done <- s
 			return
 		}
 		if !s.validAfterSignal {
 			// Withdrawn: the kernel restarts getppid and notifies again. Answer that one so the thread
 			// is not left blocked with nobody serving it.
 			if s.err = SeccompNotifRecv(fd, &n); s.err != nil {
-				done <- s
 				return
 			}
 		}
 		s.err = SeccompNotifSend(fd, &SeccompNotifResp{ID: n.ID, Flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE})
-		done <- s
-	}()
+	}
 
-	if got := heldGetppid(); got != want {
+	var got int
+	testutil.HeldCall(func() { got = heldGetppid() }, answer)
+	if got != want {
 		t.Fatalf("getppid through CONTINUE = %d, want %d", got, want)
 	}
-	select {
-	case s := <-done:
-		if s.err != nil {
-			t.Fatal(s.err)
-		}
-		if !s.validAfterSignal {
-			t.Fatal("a non-fatal signal withdrew a received notification: the listener has no WAIT_KILLABLE_RECV")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("notification never served")
+	if s.err != nil {
+		t.Fatal(s.err)
+	}
+	if !s.validAfterSignal {
+		t.Fatal("a non-fatal signal withdrew a received notification: the listener has no WAIT_KILLABLE_RECV")
 	}
 }
 
-// heldGetppid is getppid made as a call the Go runtime knows is blocked. unix.Getppid is a raw system call: the runtime
-// counts its thread as running, so while the filter holds the call for the goroutine that answers it, a garbage
-// collection cannot stop the world, and that goroutine, stopped in an allocation, never answers. The race build of this
-// package stood still that way on a hosted runner until go test killed it. Through unix.Syscall the thread is known to be
-// in the kernel, and a collection goes on without it (the product's own probe makes its held call this way).
+// heldGetppid is getppid as a call the runtime counts as a system call (testutil.HeldSyscall), the form a call that a
+// notification holds for the goroutine that answers it must have. unix.Getppid is raw (see testutil.HeldCall).
 func heldGetppid() int {
-	r, _, _ := unix.Syscall(unix.SYS_GETPPID, 0, 0, 0)
+	r, _ := testutil.HeldSyscall(unix.SYS_GETPPID, 0, 0, 0)
 	return int(r)
 }

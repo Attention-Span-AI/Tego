@@ -11,6 +11,7 @@
 #   fd         tools/fdcheck's producers.txt, edges.txt and baseline.txt (never raised) and its F4 lists (lowered)
 #   readers    the baseline reader counts (tools/rulecheck/baseline_readers.txt)
 #   admission  the adoption admission call table
+#   sleeps     the per-file count of time.Sleep in test files (tools/rulecheck/baseline_sleeps.txt): lowered, never raised
 #   goldens    every golden file a test rewrites with -update (or a TEGO_UPDATE_* variable), found in the test files
 #   skiplists  entries of the skip lists for a test, a package or a duplicate that is gone
 #   deadcode   classifications the dead-code ratchet calls stale (needs the analyzer: about a minute)
@@ -238,6 +239,7 @@ flag_step sites update-sites "process-start rows and lint exclusions"
 add_step fd "descriptor ownership files" step_fd
 flag_step readers update-readers "baseline reader counts"
 flag_step admission update-admission "adoption admission call table"
+flag_step sleeps update-sleeps "time.Sleep counts in test files (lowered, never raised)"
 add_step goldens "golden files" step_goldens
 add_step skiplists "stale skip-list entries" step_skiplists
 add_step deadcode "stale dead-code classifications" step_deadcode

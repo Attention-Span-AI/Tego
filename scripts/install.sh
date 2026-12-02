@@ -60,6 +60,7 @@ set -eu
 
 repo_owner="Attention-Span-AI"
 repo_name="Tego"
+tego_note_name=".tego-created"
 
 # make_folder makes the folder $1 and any parent it lacks the way mkdir -p does, but a folder this makes is never group-
 # or other-writable, whatever the login umask: Ubuntu's is 0002, so a plain mkdir -p made ~/.local and ~/.local/bin mode
@@ -421,8 +422,20 @@ if [ "${1:-}" = uninstall ]; then
 			$0 == "" { held = 1; next }
 			$0 == l { next }
 			{ print }
-			END { if (held) print "" }' "$rl_file" >"$rl_tmp" || :
-		if [ "${3:-}" = fish ] && [ -z "$(tr -d ' \t\r\n' <"$rl_tmp")" ]; then rm -f "$rl_file"; else cat "$rl_tmp" >"$rl_file"; fi
+			END { if (held) print "" }' "$rl_file" >"$rl_tmp" || {
+			# a partial result must never replace the file (a full disk): stop here, the file is as it was
+			rm -f "$rl_tmp"
+			echo "tego: could not rewrite $rl_file; it is unchanged (a copy of it is in $rl_backup)" >&2
+			return 1
+		}
+		if [ "${3:-}" = fish ] && [ -z "$(tr -d ' \t\r\n' <"$rl_tmp")" ]; then
+			rm -f "$rl_file"
+		elif ! cat "$rl_tmp" >"$rl_file"; then
+			cat "$rl_backup" >"$rl_file" 2>/dev/null || :
+			rm -f "$rl_tmp"
+			echo "tego: could not rewrite $rl_file; its first copy is $rl_backup" >&2
+			return 1
+		fi
 		rm -f "$rl_tmp"
 	}
 	others=0
@@ -939,6 +952,68 @@ path_line_setup() {
 		detail "The line is removed again by tego uninstall."
 	fi
 	ok "$pl_said"
+}
+
+# tego_note leaves a small file beside the programs, ${prefix}/.tego-created, for tego to adopt into its own list of what it
+# made on this machine (internal/cli/created.go): the folders this install made (made_folders, one path per line), the copy
+# it made of a start-up file (pl_backup_made, with its SHA-256), and whether linger was off for this account when Tego was
+# installed (only a reading, never a change). The installer cannot write tego's own state: tego does not exist yet. Tab-separated
+# lines, appended (an earlier note tego has not adopted yet stays whole); tego reads only paths below the home and drops the
+# rest, and removes the note once it is adopted. A failure to write it changes nothing else.
+tego_note() {
+	tn_file="${prefix}/${tego_note_name}"
+	# Never append through a symbolic link at the note's name, or to anything that is not a plain file: a link planted there by a
+	# writer of this folder would carry the lines into whatever it points to.
+	if [ -L "$tn_file" ] || { [ -e "$tn_file" ] && [ ! -f "$tn_file" ]; }; then return 0; fi
+	tn_sysroot=${TEGO_TEST_SYSROOT:-}
+	tn_tab=$(printf '\t')
+	# tn_add KIND VALUE...: one line, unless the note already has exactly it (a repair run says nothing twice)
+	tn_add() {
+		tn_line=$(printf '%s' "$1"; shift; for tn_v in "$@"; do printf '%s%s' "$tn_tab" "$tn_v"; done)
+		[ ! -L "$tn_file" ] || return 0
+		grep -qxF -- "$tn_line" "$tn_file" 2>/dev/null || printf '%s\n' "$tn_line" >>"$tn_file"
+	}
+	printf '%s' "$made_folders" | while IFS= read -r tn_dir; do
+		[ -z "$tn_dir" ] || tn_add folder "$tn_dir"
+	done 2>/dev/null || :
+	if [ -n "$pl_backup_made" ]; then
+		case "$pl_backup_made" in *"$tn_tab"* | *"
+"*) ;; *)
+			tn_sum=$(sha256_of "$pl_backup_made" 2>/dev/null || :)
+			[ -z "$tn_sum" ] || tn_add backup "$pl_backup_made" "$tn_sum" 2>/dev/null || :
+			;;
+		esac
+	fi
+	# linger: logind keeps a file named for the account in /var/lib/systemd/linger while it is on
+	if [ -d "${tn_sysroot}/run/systemd/system" ] && [ -n "${id_name:-}" ]; then
+		case "$id_name" in */* | *" "*) ;; *)
+			if [ -e "${tn_sysroot}/var/lib/systemd/linger/${id_name}" ]; then
+				tn_add linger on "$id_name" 2>/dev/null || :
+			else
+				tn_add linger off "$id_name" 2>/dev/null || :
+			fi
+			;;
+		esac
+	fi
+	[ ! -e "$tn_file" ] || [ -s "$tn_file" ] || rm -f "$tn_file" 2>/dev/null || :
+}
+
+# records_note says, in one line, that the records of an earlier Tego are there and kept: the person removed Tego and kept
+# them (tego uninstall asks), or reinstalls over them. Said only for a first install of the programs, never for an update.
+records_note() {
+	[ "${have_file:-0}" = 0 ] || return 0
+	rn_runs=0
+	for rn_d in "$HOME/.tego/runs"/r-*; do
+		[ -d "$rn_d" ] && rn_runs=$((rn_runs + 1))
+	done
+	rn_what=""
+	if [ "${rn_runs:-0}" -gt 0 ] 2>/dev/null; then
+		if [ "$rn_runs" = 1 ]; then rn_what="the record of 1 earlier run"; else rn_what="the records of ${rn_runs} earlier runs"; fi
+	fi
+	if [ -d "$HOME/.config/tego/agents" ] && [ -n "$(ls "$HOME/.config/tego/agents" 2>/dev/null)" ]; then
+		if [ -n "$rn_what" ]; then rn_what="${rn_what} and your saved contracts"; else rn_what="your saved contracts"; fi
+	fi
+	[ -z "$rn_what" ] || ok "Found ${rn_what}: kept, and used again."
 }
 
 # Everything below runs from main, called on the script's last line. Piped into sh (`curl -fsSL .../install.sh | sh`,
@@ -2309,6 +2384,21 @@ except Exception:
 	}
 	# Nothing is changed when the same version is already installed, whole (prepare_release says so).
 	if [ "$already" != 1 ]; then
+		# The folders this install has to make, for the note tego adopts (see "tego_note" below): only for the default folder
+		# of an ordinary account, and only the ones below the home that do not exist yet.
+		made_folders=""
+		if [ "$default_prefix" = 1 ] && [ "${id_num:-}" != 0 ] && [ -n "${HOME:-}" ]; then
+			mf_dir=$prefix
+			while :; do
+				case "$mf_dir" in "$HOME"/*) ;; *) break ;; esac
+				{ [ -e "$mf_dir" ] || [ -L "$mf_dir" ]; } && break
+				case "$mf_dir" in *"	"* | *"
+"*) break ;; esac
+				made_folders="${made_folders}${mf_dir}
+"
+				mf_dir=$(dirname "$mf_dir")
+			done
+		fi
 		make_folder "$prefix" 2>/dev/null || { explain_folder "$prefix"; bail 8 "$ef_what" "$ef_do" "$ef_cmd"; }
 		# What a killed install leaves is swept, but only what this installer can show it made: its stage folder of an earlier
 		# run (a folder of this name, not a link, ours, whose pid is gone: only files named tego and tego-control in it, and
@@ -2445,6 +2535,12 @@ except Exception:
 			fi
 			;;
 	esac
+	pl_backup_made=""
+	if [ "$path_rc" = 0 ] && [ -n "${pl_backup:-}" ] && [ -f "$pl_backup" ]; then pl_backup_made=$pl_backup; fi
+	if [ "$already" != 1 ] && [ "$os" = linux ] && [ "$default_prefix" = 1 ] && [ "${id_num:-}" != 0 ] && [ -n "${HOME:-}" ]; then
+		tego_note
+		records_note
+	fi
 	tego_cmd=tego
 	# Another tego earlier on the PATH than this one is the surprise "tego version" shows later: say so, and name this one by
 	# its path.

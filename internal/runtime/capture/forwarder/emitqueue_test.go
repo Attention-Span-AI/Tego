@@ -15,6 +15,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -169,20 +170,16 @@ func TestEmitQueueOverflowIsAGapAndUnmetered(t *testing.T) {
 		}
 	}
 	// The last exchange's response is emitted after the client's read returns; wait for the drops to land.
-	deadline := time.Now().Add(5 * time.Second)
 	var dropped int64
-	for time.Now().Before(deadline) {
+	testutil.Eventually(t, func() bool {
 		dropped = 0
 		for _, g := range h.listener.Gaps() {
 			if g.What == record.GapCapture && g.Why == GapEmitQueueFull {
 				dropped = g.Count
 			}
 		}
-		if len(s.reported()) > 0 && dropped > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return len(s.reported()) > 0 && dropped > 0
+	}, "the drops land as a capture gap and a report")
 	if dropped == 0 {
 		t.Fatalf("gaps = %+v, want a capture gap why=%s", h.listener.Gaps(), GapEmitQueueFull)
 	}

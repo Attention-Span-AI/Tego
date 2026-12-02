@@ -51,7 +51,9 @@ const hostStateDir = "/run/tego"
 //
 // The agents' own token stores and the stores of the tools an agent runs beside follow (ADR 0067): an agent under
 // tego reads no harness's login, its own harness's included, which gets its credential from a variable its profile
-// passes instead. A row is here only where the tool's vendor names the location; docs/spec/builtin-deny-read.md
+// passes instead. Tego's own copy of the sign-ins it saves for those variables (~/.config/tego/agent.env) is a row too,
+// as the file, not the folder: the folder also holds the registry's contracts and the list of what Tego made, which
+// stay readable (TestTegoWrittenSecrets holds every file Tego writes with a secret in it to this list). A row is here only where the tool's vendor names the location; docs/spec/builtin-deny-read.md
 // cites each, and names the rows left out, for want of a citation or, as Maven's settings.xml, because the file
 // configures every build of its tool.
 //
@@ -73,6 +75,10 @@ var builtInDenyRead = []string{
 	".gem/credentials", ".local/share/gem/credentials", ".config/composer/auth.json", ".composer/auth.json",
 	".m2/settings-security.xml", ".config/doctl/config.yaml", ".config/hub", ".config/glab-cli/config.yml",
 	".fly/config.yml", ".supabase/access-token", ".oci",
+	// Tego's own copy of the sign-ins `tego start` saves (internal/cli agentEnvRel): one line per variable, so the
+	// file is the credential. ADR 0067's amendment of 2026-12-01: the vendors' stores above were denied and this
+	// copy of the same tokens was not.
+	".config/tego/agent.env",
 	".mozilla/firefox", ".config/google-chrome", ".config/chromium",
 	".config/BraveSoftware", ".config/microsoft-edge", ".config/vivaldi", ".config/opera",
 	// Other channels and packagings of the same browsers: Chrome beta and unstable, Edge beta and dev,

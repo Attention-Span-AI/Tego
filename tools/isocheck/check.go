@@ -769,8 +769,10 @@ var (
 	// chain anchor to verify the runs it names, reads the agent registries, and writes ~/.tego/state/check.json.
 	// `scan` reads live run records and writes ~/.tego/scan/last.json.
 	// `uninstall` removes the invoking user's own ~/.tego (records, chain anchor, own log) and ~/.config/tego when told to, and
-	// stops that user's units, so a harness that runs the real one removes what it must never touch.
-	subcommands = `(?:run|watch|gc|stop|events|status|ask|approve|deny|alternate|doctor|drift|learn|adopt|agents|measure|receipt|detect|compile|contracts|rule|rules|block|unblock|pause|resume|lift|grant|restore|test|dns|init|serve|control|inbox|people|role|access|whoami|alert|mcp|vault|route|setup|scan|start|dashboard|dashboard-relay|session|machine|uninstall)`
+	// stops that user's units, so a harness that runs the real one removes what it must never touch. `update` reads the
+	// ledger root to name the runs still going and writes the list of created things under ~/.config/tego (it adopts the
+	// installer's note), and runs the installer, which replaces the programs.
+	subcommands = `(?:run|watch|gc|stop|events|status|ask|approve|deny|alternate|doctor|drift|learn|adopt|agents|measure|receipt|detect|compile|contracts|rule|rules|block|unblock|pause|resume|lift|grant|restore|test|dns|init|serve|control|inbox|people|role|access|whoami|alert|mcp|vault|route|setup|scan|start|dashboard|dashboard-relay|session|machine|uninstall|update)`
 	// launches are the subcommands that start a run (agents with --adopt): each launch makes <XDG_RUNTIME_DIR>/tego
 	// and first removes the directories there whose launcher's lock is free (SH-7).
 	launches = `(?:run|watch|adopt|agents)`

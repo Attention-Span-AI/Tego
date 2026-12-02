@@ -16,6 +16,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -142,13 +143,12 @@ func TestEveryR1LetterOnTheForwarder(t *testing.T) {
 			resp.Body.Close()
 			// The exchange is derived once its answer has been relayed, or its failure returned: wait for its
 			// ssl_response, or the gap an unanswered one leaves, and then for a report.
-			deadline := time.Now().Add(5 * time.Second)
-			for len(h.sink.of(record.KindSSLResponse))+len(h.sink.of(record.KindGap)) == 0 && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
+			testutil.Eventually(t, func() bool {
+				return len(h.sink.of(record.KindSSLResponse))+len(h.sink.of(record.KindGap)) != 0
+			}, "the exchange's ssl_response or its gap is written")
 			var got []string
 			if row.reported {
-				got = waitReported(m, 1)
+				got = waitReported(t, m, 1)
 			} else {
 				time.Sleep(100 * time.Millisecond)
 				got = m.reported()

@@ -57,7 +57,7 @@ func TestScannedPlaceholderIsNeverCharged(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		h.sink.waitFor(t, record.KindSSLResponse, 1)
-		if got := waitReported(m, 1); len(got) != 1 {
+		if got := waitReported(t, m, 1); len(got) != 1 {
 			t.Errorf("reported %q, want the placeholder count reported unmetered once", got)
 		}
 	})

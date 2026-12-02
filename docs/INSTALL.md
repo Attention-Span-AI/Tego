@@ -7,7 +7,7 @@ source is the other way.
 |---|---|---|
 | Linux | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
 | macOS | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
-| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego start`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
+| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.5'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.5/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego start`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
 
 ## Requirements
 
@@ -32,7 +32,7 @@ When it ends it says `Next: tego start`. Type that; you can stop reading here.
 > While v0.2.0 is in testing, that line installs the latest release, v0.1.3, whose installer prints a longer screen than
 > the one below. To install the release candidate this page describes:
 >
-> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.sh | TEGO_VERSION=v0.2.0-rc.4 sh`
+> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.5/install.sh | TEGO_VERSION=v0.2.0-rc.5 sh`
 
 **What you will see** (a first install on Ubuntu 24.04, copied from the terminal; while it downloads, a percent line is
 rewritten in place and is gone when the step ends):
@@ -41,18 +41,18 @@ rewritten in place and is gone when the step ends):
 Tego keeps AI agents inside rules and records what they do.
 This installs Tego for your account in /home/tego/.local/bin: about 60 MB to download.
   OK This system can run Tego (Linux, 64-bit Intel or AMD)
-  OK Downloaded Tego v0.2.0-rc.4 (60 MB)
+  OK Downloaded Tego v0.2.0-rc.5 (60 MB)
   OK The download matches the release's checksums
   OK Installed in /home/tego/.local/bin
 
-Tego is installed. (v0.2.0-rc.4)
+Tego is installed. (v0.2.0-rc.5)
 Next: tego start
   This window does not find tego yet. Run this line first:
     export PATH="/home/tego/.local/bin:$PATH"
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher
 ```
 
-A second run of the same version fetches only the release's list of checksums and says `Already up to date (<version>): both
+`tego update` runs this line for you ([Update](#update)). A second run of the same version fetches only the release's list of checksums and says `Already up to date (<version>): both
 programs match the release's checksums`, or, when `tego` or `tego-control` differs or is missing, `Already installed: repairing
 <version>` and puts both right. An older install gives `Already installed: updating <old> to <new>`. Then it ends the same way. Put
 `TEGO_VERBOSE=1` in front of `sh` (as in [Settings](#settings-and-exit-statuses)) to see every step.
@@ -376,7 +376,7 @@ with stand-ins for Homebrew, Lima, SSH and the browser.
 PowerShell 5.1 or PowerShell 7, from Start). It installs the newest release candidate, and it works today:
 
 ```powershell
-$env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 | iex
+$env:TEGO_VERSION='v0.2.0-rc.5'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.5/install.ps1 | iex
 ```
 
 When v0.2.0 is released, this changes to the plain line `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 | iex`.
@@ -402,7 +402,7 @@ This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minute
   Add the tego command to Windows, so you can type tego? [Y/n]:
   OK Installed in C:\Users\you\AppData\Local\Tego
 
-Tego is installed. (v0.2.0-rc.4)
+Tego is installed. (v0.2.0-rc.5)
 Next: tego start
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
 ```
@@ -445,7 +445,7 @@ the release lists; it does not show who published the release. To check who did,
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then run the line with `TEGO_VERIFY` set:
 
 ```powershell
-$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.4'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.4/install.ps1 | iex
+$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.5'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.5/install.ps1 | iex
 ```
 
 The installer then checks the signature on the checksums file against the release workflow of this repository, and stops
@@ -621,9 +621,31 @@ tego uninstall -Yes
 ```
 
 A saved installer also accepts `-Uninstall -Yes`. An install-time `TEGO_YES=1` does not answer removal.
-WSL itself and your other Linux installations remain. Tego's installation folder and command-path entry are
-removed. The running native command exits before a short cleanup process deletes its executable.
-Later edits to global settings are kept with an explanation.
+`tego uninstall` removes Tego's Linux with its projects and run records, Tego's installation folder
+(`%LocalAppData%\Tego`, whole), its Start Menu shortcut and its entry in your user command path. WSL itself, your other Linux
+installations and `%UserProfile%\.wslconfig` remain. If you changed your user command path after installing Tego, your
+changes stay and only Tego's entry is taken out (the command says so); if you did not, the path is written back exactly as
+it was before the install, a trailing `;` included. Later edits to global settings are kept with an explanation.
+
+A running program cannot be deleted on Windows, but it can be moved. So `tego uninstall` first moves the running `tego.exe`
+out of the folder to one file named `tego-removed-` and 32 letters and digits, `.exe`, in your temp folder, deletes the whole
+folder, and looks. The last line says "Removed" only when the folder is gone. The one moved file is deleted a moment after the
+command ends, by a small helper that deletes that file and nothing else; the command prints where the file is, and you may
+delete it yourself. If the folder cannot be removed (a program holds a file in it open), the command names what is left,
+says what to do and exits with status 8; it never says "Removed" then.
+
+**If you removed Tego with v0.2.0-rc.4 or an earlier release candidate.** Its `tego uninstall` printed "Removed" and could leave
+`%LocalAppData%\Tego` behind: `bin\tego.exe` and five small files, about 7 MB, and your user command path without its last
+`;`. In a Windows 11 guest the folder stayed when the remote session ended as soon as the command returned, and was removed
+when the session stayed open for 30 seconds: the cleanup program that deleted the folder ended with the session. The leftover
+does no harm. To delete it, paste this in PowerShell; it does nothing when the folder is not there, and it leaves an installed
+Tego alone (a working install has a `distro` folder in it):
+
+```powershell
+$d = Join-Path $env:LOCALAPPDATA 'Tego'; if ((Test-Path -LiteralPath $d) -and !(Test-Path -LiteralPath (Join-Path $d 'distro'))) { Remove-Item -LiteralPath $d -Recurse -Force }
+```
+
+Running the install line again also cleans such a leftover, with the installer's own marker in it, before it installs.
 
 ### Arguments at the Windows shell boundary
 
@@ -992,6 +1014,39 @@ When you pass a release binary on, keep `tego_<version>_licenses.tar.gz` with it
 third-party notices that `NOTICE` refers to. `install.sh` prints where that archive is. The `tego` and `tego-control` binaries carry the same texts, and `tego licenses` and
 `tego-control licenses` print them.
 
+## Update
+
+```sh
+tego update
+```
+
+It says which Tego is installed and where, prints the installer's own line for your system (the line this page gives, with the
+version you are on), asks, and runs it. The installer does everything that matters: it checks the checksums and who published
+the release, runs the new program once, and only then replaces the old one. `tego update` adds no check of its own and weakens
+none; running the line yourself does the same thing. The one difference is that `tego update` downloads the installer script first
+and runs it only when all of it arrived: a failed or empty download changes nothing and says `Not updated: the download failed`
+(a non-zero status), where the line typed by hand could run half a script. Installer settings found in your environment
+(`TEGO_BASE_URL`, `TEGO_API_URL`, `TEGO_VERIFY`, `TEGO_CHECKSUMS_SHA256`, `TEGO_YES`) are shown before the question and passed on, so a
+mirror keeps working; other `TEGO_` variables are not passed. A `TEGO_VERSION` left exported stops `tego update` with a line telling
+you to name the version (`tego update --version vX.Y.Z`) or unset it. `tego update --check` only reports and changes nothing. With
+no terminal it prints the line and stops with exit status 2, since a person must type it.
+
+- **Which version.** On a release it installs the latest release. On a release candidate (a name like `v0.2.0-rc.4`) it runs
+  nothing by itself, because the latest release can be older than the candidate you have. You name the version: for example
+  `tego update --version v0.2.0-rc.5`, or `tego update --version v0.2.0` once it is released. The versions are listed at
+  <https://github.com/Attention-Span-AI/Tego/releases>. A version older than the Tego you have is installed only after you
+  type `yes`.
+- **What stays.** Your records, contracts, saved sign-ins, services and the list of what Tego made are not touched; the installer
+  replaces the two programs by rename.
+- **Runs that are going.** A run keeps the build that started it. After an update `tego update` names the runs still going on the
+  old build; each keeps it until you restart it (`tego stop <run>`, then start it again). Nothing is interrupted.
+- **If it fails.** The installer's own words say why (its exit statuses are in [Settings and exit statuses](#settings-and-exit-statuses)),
+  and the old Tego is left as it was. Running the line again is safe: a second run of the same version only checks the files and
+  says `Already up to date`, or repairs them.
+- **Reinstall.** After `tego uninstall` that kept your records, the install line finds them and says so in one line
+  (`Found the records of 3 earlier runs and your saved contracts: kept, and used again.`); the list of what Tego made is kept with them, so a
+  later `tego uninstall --everything` still takes it all out. After `tego uninstall --everything` the next install is a first install.
+
 ## Uninstall
 
 ### Linux
@@ -1012,8 +1067,8 @@ It shows what it will remove and asks once (`[Y/n]`). It removes:
   line, and the blank line it put before it when that blank line is still directly before it. Every other byte and the
   file's permission bits stay as they are, and a copy of the file as it was is kept beside it as `<file>.tego-backup`,
   named once on the last screen. The `PATH` line stays while `~/.local/bin` still holds other files;
-- the dashboard's log, the guide's installer log, your saved sign-ins (`~/.config/tego/agent.env`) and the last-project
-  note.
+- the dashboard's log, the guide's installer log, your saved sign-ins (`~/.config/tego/agent.env`, which stay while a
+  service of yours that logs in with them stays) and the last-project note.
 
 It keeps, and asks about separately, each defaulting to **no**:
 
@@ -1033,23 +1088,56 @@ For a script, `tego uninstall --yes` answers the first question only. `--stop-ag
 other two (`--delete-records` also deletes the copies of your start-up files). Run twice, it finds nothing more to do, and it
 works when the dashboard or the units are already gone.
 
+#### Remove everything
+
+```sh
+tego uninstall --everything
+```
+
+This is the way back to the machine as it was before Tego (add `--yes` in a script). It does what the two flags above do, and
+then removes what Tego itself made outside its own folders. Tego keeps a list of those things, `~/.config/tego/created.json`
+(mode 600), and writes each one into it when it makes it; the installer, which runs before Tego exists, leaves a small file beside
+the programs, `~/.local/bin/.tego-created`, which `tego` adds to the list the first time it runs. Without the flag, `tego uninstall`
+asks one more question at the end (default **no**) about the same things. It removes, and nothing else:
+
+- the sample project `~/tego-sample`, file by file, while each file is still as Tego wrote it (it keeps a fingerprint of what it
+  wrote). A file you changed is named and asked about again (default: keep, and with `--yes` it is kept). A file Tego did not write
+  is never touched, and then the folder stays;
+- the copies `<file>.tego-backup` of your start-up files, while they are as Tego made them (a copy you edited is kept and named);
+- folders Tego had to create (`~/.local/bin`, or `~/.local` when it did not exist either), once they are empty, and the empty
+  `~/.config/systemd/user` and `~/.local/share/systemd/timers` that only unit files and timer stamps live in;
+- the `.tego` folder `tego init` made in a project, when it holds only what a run writes for itself (`cache`, `tmp`); each one is
+  named, and one with a contract of yours in it stays;
+- linger, turned back off when it was off at install (Tego asks the system the way you could; if the system wants a password,
+  the last screen gives the `sudo loginctl disable-linger` line);
+- and last, the list itself, when nothing it names is left.
+
+It never follows a link out of your home and never removes a file it cannot show it made. An install from before the list has none
+of this to go by: `--everything` then removes only what it can show is Tego's (its own copy names, the empty unit folders) and
+asks, default keep, about the sample project and `~/.local/bin`. The last screen says exactly what remains: `Nothing that Tego
+made remains on this machine.`, or each thing that stays and why.
+
 #### What remains after removal
 
-When the last screen says "Tego is removed", nothing of Tego starts or runs for you. What is still on the machine:
+After `tego uninstall --everything` nothing that Tego made remains, and the last screen says so; what it lists instead is what
+stays and why (a file you changed, a folder with your files in it, linger the system would not turn off). After the plain
+`tego uninstall`, when the last screen says "Tego is removed", nothing of Tego starts or runs for you. What is still on the machine:
 
 - your records and contracts in `~/.tego` and `~/.config/tego`, unless you said to delete them (by design: they are the
-  proof of what your agents did);
+  proof of what your agents did), and with them `~/.config/tego/created.json`, the list of what Tego made, so that
+  `tego uninstall --everything` still works after a reinstall;
+- your saved sign-ins (`~/.config/tego/agent.env`), while a service of yours that logs in with them stays;
 - `~/.local/bin`, the folder, empty of Tego. On Ubuntu, Debian and Fedora your distribution's start-up file puts an existing
   `~/.local/bin` first on the `PATH` of every new login shell, so the folder and that effect stay (a program you put there
-  later is found before the system's). Delete the folder yourself if you want neither;
-- the sample project `~/tego-sample`, if `tego start` made it: delete the folder when you no longer need it;
+  later is found before the system's). `tego uninstall --everything` removes it when the installer made it;
+- the sample project `~/tego-sample`, if `tego start` made it;
 - your user's message bus (D-Bus), where Tego was the first to need it in this login (Fedora): `tego start` and `tego dashboard`
   talk to your service manager through it, systemd starts it for you (`dbus-broker` or `dbus-daemon`, as you), and it ends when you
   log out;
-- the empty folders `~/.local/share/systemd/timers` and `~/.local/share/systemd`, if you enabled the clean-up timer: systemd
-  made them for the timer's stamp, and they are yours to delete;
-- linger, if you turned it on for a service as the guide said (`loginctl enable-linger`): Tego never switches it off. The last
-  screen says it is on and names `sudo loginctl disable-linger <you>`;
+- the empty folders `~/.config/systemd/user` and `~/.local/share/systemd/timers`, if you copied the example units or enabled the
+  clean-up timer: they are only emptied by the plain removal;
+- linger, if it is on for your account: Tego's guide asks you to turn it on for a service. The plain removal never switches it off
+  and the last screen names `sudo loginctl disable-linger <you>`;
 - the copies `<file>.tego-backup` of start-up files, offered for deletion with the records;
 - until you log out or reboot: empty cgroups named `tego.slice` in your user manager and the folders `/run/user/<uid>/tego`;
   after a root-tier run, Tego's kernel programs for five minutes ([Check the machine](#check-the-machine)), and until the next
@@ -1072,7 +1160,8 @@ rm -f ~/.config/tego/agent.env ~/.config/tego/last-project ~/.tego/dashboard.log
 sed -i.tego-backup --follow-symlinks -e '/^$/{N;/\n.*# added by tego start$/d}' -e '/# added by tego start$/d' ~/.bashrc
 ```
 
-The first line stops the dashboard and the clean-up timer and job that `tego start` or `tego dashboard` started. The next
+If you only delete the two programs and nothing else, the example units you copied do not fail or restart for ever: they start
+only while `~/.local/bin/tego` exists, so systemd skips them quietly. The first line stops the dashboard and the clean-up timer and job that `tego start` or `tego dashboard` started. The next
 two show and disable the services you set up, and the three `rm` lines and the reload remove their unit files
 and the timer's stamp. Then come the programs, your saved sign-ins and the guide's logs, and, last, the line a v0.2.0 release
 candidate's `tego start` added to `~/.bashrc` (it changes nothing unless you used one; the blank line before it goes with it,
@@ -1100,8 +1189,10 @@ whether the VM may be deleted) is unproven there.
 
 ### Windows
 
-`tego uninstall` in PowerShell removes Tego's Linux and everything in it, records included ([Repair and
-removal](#repair-and-removal)).
+`tego uninstall` in PowerShell removes Tego's Linux and everything in it, records included, Tego's folder
+`%LocalAppData%\Tego`, its Start Menu shortcut and its entry in your user command path; WSL, your other Linux installations
+and `.wslconfig` stay ([Repair and removal](#repair-and-removal), with what it prints and the one line for a folder an older
+release left behind).
 
 ## Containers
 

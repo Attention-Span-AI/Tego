@@ -250,6 +250,10 @@ func runInitLive(dir, name string, force bool, po *setup.Options, live agent.Liv
 		}
 	}
 	done, err := ensureDir(filepath.Join(abs, initDir))
+	if done && err == nil {
+		// the .tego folder is Tego's, made in the person's project: the list names it, so tego uninstall --everything can
+		recordCreated(ownLogHomeOf(os.Geteuid()), createdThing{Kind: createdProject, Path: filepath.Join(abs, initDir)})
+	}
 	if !step("created "+initDir+"/", done, err, initDir) {
 		if errors.Is(err, errInitDirTaken) {
 			return identity.ExitFinding // R25: a finding: the path is something else

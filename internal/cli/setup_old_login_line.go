@@ -62,7 +62,12 @@ func removeOldLoginLine(home string) (res shellEdit, removed bool, err error) {
 	if err != nil {
 		return res, false, err
 	}
-	res.Backup = filepath.Join(rcHome, res.Backup)
+	if res.Backup != "" {
+		res.Backup = filepath.Join(rcHome, res.Backup)
+		if underHome(home, res.Backup) {
+			recordBackup(home, res.Backup)
+		}
+	}
 	return res, true, nil
 }
 

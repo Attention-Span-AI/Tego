@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -75,10 +76,7 @@ func TestOutsidersDoNotTakeTheRunsConnectionSlots(t *testing.T) {
 		dialOutsider(t, addr)
 	}
 	// The outsiders past DefaultMaxOutsiders are refused as they are read, which the server does asynchronously.
-	deadline := time.Now().Add(5 * time.Second)
-	for l.refused.Load() < 4 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return l.refused.Load() >= 4 }, "the 4 outsiders past DefaultMaxOutsiders are refused")
 	if n := l.refused.Load(); n != 4 {
 		t.Errorf("refused = %d, want the 4 outsiders past DefaultMaxOutsiders (%d)", n, DefaultMaxOutsiders)
 	}

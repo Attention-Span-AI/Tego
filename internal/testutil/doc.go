@@ -62,6 +62,25 @@
 // cannot hide. CPU time alone would never see a regression that only waits. MinOf on ThreadCPU alone is for relative
 // bounds, two sizes of the same code.
 //
+// Eventually, EventuallyErr, Never and WaitCeiling are how a test waits for something to happen: Eventually polls a condition
+// from the test's own goroutine until it is true, EventuallyErr until it returns nil and says in its failure what it
+// last returned, and a failure names the event, the last state seen and the ceiling. The ceiling is one for the whole
+// tree: WaitCeiling, never under 10 seconds, three times that in a race build, times the number in the environment
+// variable WaitFactorEnv (TEGO_TEST_WAIT_FACTOR) for a machine known to be slow. A wait ends the moment its event
+// happens, so the ceiling costs nothing in a passing run. These helpers never assert how long a wait took and offer
+// no way to: a test that holds the product to a deadline it documents measures that deadline itself. Never is for the
+// claim that something does not happen, over a window the caller names (the one wait on the wall clock), after the
+// event that shows it could have. A test waits for
+// the event it asserts (a line written, a process gone), never for a time, and never with a fixed sleep.
+//
+// HeldCall and HeldSyscall are how a test makes a call that stays blocked in the kernel until a goroutine of its own
+// answers a notification (a seccomp user notification, a fanotify permission event): HeldCall runs the call while the
+// answer is served, with the collector turned off and a collection run to completion before the answering goroutine
+// exists (a collection that cannot stop a thread held in a call it counts as running, and a goroutine it has stopped
+// that would answer it, hung three hosted runs for 44 minutes), and HeldSyscall makes the call through unix.Syscall,
+// which the runtime counts as a system call. A test file outside this package that calls RawSyscall, or Getppid
+// (a raw call), is a finding of tools/rulecheck unless the check's allow-list names it with its reason.
+//
 // BaselineCases supplies raw required-member mutations for independent record readers.
 //
 // Imports: pkg/spec/record, the standard library, golang.org/x/sys/unix and internal/realtego (which imports only the standard

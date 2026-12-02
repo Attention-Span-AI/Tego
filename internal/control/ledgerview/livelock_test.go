@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -62,14 +63,11 @@ func startLauncher(t *testing.T, dir string) (kill func()) {
 	var once sync.Once
 	kill = func() { once.Do(func() { _ = cmd.Process.Kill(); <-done }) }
 	t.Cleanup(kill)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if held, err := ledger.LockHeld(dir); err == nil && held {
-			return kill
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the helper never held the run's lock")
-		}
-	}
+	testutil.Eventually(t, func() bool {
+		held, err := ledger.LockHeld(dir)
+		return err == nil && held
+	}, "the helper holds the run's lock")
+	return kill
 }
 
 // setProbeAge sets lockProbeAge until the test ends.
@@ -188,6 +186,10 @@ func TestTheLockProbeNeverDelaysALauncher(t *testing.T) {
 	stop, first := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var wg sync.WaitGroup
+	// The probes end with the test whichever way it ends: a wait that fails (t.Fatalf) must not leave them reading a
+	// root the test is about to remove.
+	stopProbes := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	t.Cleanup(stopProbes)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -224,9 +226,22 @@ func TestTheLockProbeNeverDelaysALauncher(t *testing.T) {
 		if err := w.WriteRunStart(start); err != nil {
 			return err
 		}
-		if r, err := s.Run(id); err != nil || r.State() != "running" {
-			return fmt.Errorf("launch %d while its writer holds the lock: %v %v, want running", i, r, err)
-		}
+		// The writer holds the lock from here to its Close, so the store reads the run as running at its next look. Not
+		// at this very read: a page's snapshot that took the live index before the run was listed can apply that older
+		// view after this read has (the store keeps what the last reader to apply saw, until the next look), which
+		// failed this test in 7 of 100 runs under 16 busy loops, every time with running at the very next read. It is
+		// the product's own one-look lag, not a launcher met by a probe, which is what this test is about: the wait is
+		// for the store to settle on running, up to the tree's one wait ceiling.
+		testutil.EventuallyErr(t, func() error {
+			r, err := s.Run(id)
+			if err != nil {
+				return err
+			}
+			if r.State() != "running" {
+				return fmt.Errorf("launch %d while its writer holds the lock: %s, want running", i, r.State())
+			}
+			return nil
+		}, fmt.Sprintf("launch %d reads as running while its writer holds the lock", i))
 		if err := w.Close(record.RunEndPayload{Reason: "exit"}); err != nil {
 			return err
 		}
@@ -242,8 +257,7 @@ func TestTheLockProbeNeverDelaysALauncher(t *testing.T) {
 	for i := 0; i < 20 && err == nil; i++ {
 		err = launch(i)
 	}
-	close(stop)
-	wg.Wait()
+	stopProbes()
 	if err != nil {
 		t.Fatal(err)
 	}

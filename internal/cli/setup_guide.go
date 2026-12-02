@@ -398,6 +398,7 @@ type walk struct {
 	tty                                         bool   // a person at a terminal (not a test's plain input)
 	accessible                                  bool   // Huh's plain prompts: no terminal drawing (tests, TERM=dumb)
 	col                                         string // where results and questions start: colStep in the guide
+	dcol                                        string // where detail and command lines start; empty is colDetail, under the guide's step text
 	green, red, yellow, cyan, dim, bold, offEsc string
 }
 
@@ -431,8 +432,17 @@ func (g *walk) step(n int, title string) {
 func (g *walk) ok(s string)     { g.line("%s%s✓%s %s", g.col, g.green, g.offEsc, s) }
 func (g *walk) bad(s string)    { g.line("%s%s✗%s %s", g.col, g.red, g.offEsc, s) }
 func (g *walk) todo(s string)   { g.line("%s%s!%s %s", g.col, g.yellow, g.offEsc, s) }
-func (g *walk) detail(s string) { g.line("%s%s%s%s", colDetail, g.dim, s, g.offEsc) }
-func (g *walk) cmd(s string)    { g.line("%s%s%s%s", colDetail, g.bold, s, g.offEsc) }
+func (g *walk) detail(s string) { g.line("%s%s%s%s", g.detailCol(), g.dim, s, g.offEsc) }
+func (g *walk) cmd(s string)    { g.line("%s%s%s%s", g.detailCol(), g.bold, s, g.offEsc) }
+
+// detailCol is where a detail or a command line starts: under the guide's step text, or where a screen with no step
+// column (tego update) asked for it.
+func (g *walk) detailCol() string {
+	if g.dcol != "" {
+		return g.dcol
+	}
+	return colDetail
+}
 
 // question is a question as every input shows it: a cyan ? and the words.
 func (g *walk) question(q string) string { return g.cyan + "?" + g.offEsc + " " + q }
@@ -820,6 +830,7 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	g.line("")
 	g.top(g.bold + "Welcome to Tego" + g.offEsc)
 	g.top("Four steps to supervise your first agent.")
+	adoptInstallNoteNextToSelf(home)
 	g.startRemovesOldLoginLine(home)
 	pa, err := setupProbe(ctx, m)
 	mark := func(color, sign, s string) { g.line("%s%s%s%s %s", colTop, color, sign, g.offEsc, s) }
@@ -934,14 +945,16 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 		return code, err
 	}
 	rememberProject(home, abs)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: name, agentName: agentName, abs: abs, rc: rc})
+	recordSampleGenerated(home, abs)
+	return g.guideRecap(ctx, home, host, guideOutcome{name: name, agentName: agentName, abs: abs, rc: rc, home: home})
 }
 
 // guideOutcome is what the four steps decided, for the recap and the next steps.
 type guideOutcome struct {
 	name, agentName, abs string
 	rc                   rulesChoice
-	demo                 bool // the demonstration agent: the guide runs it once, as the first governed run
+	demo                 bool   // the demonstration agent: the guide runs it once, as the first governed run
+	home                 string // the person's home, for the list of what Tego made
 }
 
 // demonstration is the three steps after the demonstration agent is picked: nothing to log in to, the test project, and
@@ -964,7 +977,8 @@ func (g *walk) demonstration(ctx context.Context, m *config.Machine, home string
 		return code, err
 	}
 	rememberProject(home, dir)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true})
+	recordSampleGenerated(home, dir)
+	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true, home: home})
 }
 
 // guideRecap is the recap, the dashboard and what to type next. The person starts the session: Tego never starts the agent
@@ -1064,6 +1078,7 @@ func (g *walk) firstRun(ctx context.Context, o guideOutcome) (int, error) {
 	// The sentence is built from the run's own record: the same refused count the run's closing line shows.
 	out, known := guideDemoOutcome(ctx, o.agentName, began)
 	g.ok(demoFinishedSentence(out, known))
+	recordSampleGenerated(o.home, o.abs) // what the demonstration agent wrote in the sample is Tego's too
 	return identity.ExitOK, nil
 }
 
@@ -1452,7 +1467,7 @@ func (g *walk) signIn(ctx context.Context, a guideAgent, home string) (int, erro
 	_ = os.Setenv(login.envVar, token)
 	g.ok("Logged in to " + a.label)
 	pick, err := g.chooseOne("Save the login for later sessions?",
-		yesNoItems("Stays on this machine, readable only by you", "Asks again next time", true))
+		yesNoItems("Stays on this machine, readable only by you and by no agent Tego runs", "Asks again next time", true))
 	if err != nil {
 		return 0, err
 	}
@@ -1508,7 +1523,7 @@ func forgetLogins(home string, vars []string) error {
 	if len(keep) > 0 {
 		text = strings.Join(keep, "\n") + "\n"
 	}
-	return replaceGuideFile(home, agentEnvRel, []byte(text), 0o600)
+	return replaceGuideSecret(home, agentEnvRel, []byte(text))
 }
 
 // saveLogin writes envVar's value to the agent.env file (mode 0600, replacing that variable's line). It touches no shell
@@ -1529,7 +1544,7 @@ func saveLogin(home, envVar, value string) error {
 		}
 	}
 	keep = append(keep, envVar+"='"+value+"'")
-	return replaceGuideFile(home, agentEnvRel, []byte(strings.Join(keep, "\n")+"\n"), 0600)
+	return replaceGuideSecret(home, agentEnvRel, []byte(strings.Join(keep, "\n")+"\n"))
 }
 
 // guideParent resolves the machine's directory layout, then pins the folder that holds the file.
@@ -1608,6 +1623,12 @@ func readGuideFile(home, rel string) ([]byte, error) {
 }
 
 func readGuideData(home, rel string, secret bool) ([]byte, error) {
+	return readGuideDataMax(home, rel, secret, 0)
+}
+
+// readGuideDataMax is readGuideData that refuses a file longer than max bytes (0: no limit), so a file somebody else can
+// grow is never read whole into memory.
+func readGuideDataMax(home, rel string, secret bool, max int64) ([]byte, error) {
 	dir, err := guideParent(home, rel, false)
 	if err != nil {
 		return nil, err
@@ -1632,10 +1653,20 @@ func readGuideData(home, rel string, secret bool) ([]byte, error) {
 		if secret && st.Mode&0044 != 0 {
 			return fmt.Errorf("%w: %s is readable by group or others", errUnsafeGuideFile, rel)
 		}
+		if max > 0 && st.Size > max {
+			return fmt.Errorf("%s is too large (over %d bytes)", rel, max)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if max > 0 {
+		b, err := io.ReadAll(io.LimitReader(f, max+1))
+		if err == nil && int64(len(b)) > max {
+			err = fmt.Errorf("%s is too large (over %d bytes)", rel, max)
+		}
+		return b, err
 	}
 	return io.ReadAll(f)
 }
@@ -1666,6 +1697,41 @@ func replaceGuideFile(home, rel string, text []byte, mode os.FileMode) error {
 }
 
 func publishGuideFile(home, rel string, text []byte, mode os.FileMode) (*os.File, error) {
+	return publishGuideFileVia(home, rel, text, mode, "")
+}
+
+// replaceGuideSecret is replaceGuideFile for a file that holds a credential (mode 0600): its temporary copy is made
+// where guideStage says.
+func replaceGuideSecret(home, rel string, text []byte) error {
+	f, err := publishGuideFileVia(home, rel, text, 0o600, guideStage(rel))
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// guideStage is the folder, under home, in which the temporary copy of rel is made before it is renamed into place: ""
+// for the folder rel is in, and ~/.tego for a saved sign-in. Every run read-denies ~/.tego (R6a), so a copy there is
+// never a second readable file of a credential; one made beside agent.env would be granted to a run that started while
+// a save was in flight (the ruleset grants each name the folder has at that moment), and the rename would then hand
+// that run the new file.
+func guideStage(rel string) string {
+	if rel == agentEnvRel {
+		return ".tego"
+	}
+	return ""
+}
+
+// guideRenameat is unix.Renameat, a variable so a test sees which folder the copy is renamed from.
+var guideRenameat = func(oldDir *os.File, old string, newDir *os.File, name string) error {
+	return sys.FileDo(oldDir, func(from int) error {
+		return sys.FileDo(newDir, func(to int) error { return unix.Renameat(from, old, to, name) })
+	})
+}
+
+// publishGuideFileVia makes rel's temporary copy in the folder stage names under home ("" for rel's own folder) and
+// renames it over rel. A stage on another file system (rename says EXDEV) is given up for rel's own folder.
+func publishGuideFileVia(home, rel string, text []byte, mode os.FileMode, stage string) (*os.File, error) {
 	dir, err := guideParent(home, rel, true)
 	if err != nil {
 		return nil, err
@@ -1680,7 +1746,16 @@ func publishGuideFile(home, rel string, text []byte, mode os.FileMode) (*os.File
 		return nil, err
 	}
 	tmp := ".tego-save-" + hex.EncodeToString(random[:])
-	f, err := openGuideAt(dir, tmp, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
+	from := dir
+	if stage != "" {
+		sd, err := guideParent(home, filepath.Join(stage, name), true)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = sd.Close() }()
+		from = sd
+	}
+	f, err := openGuideAt(from, tmp, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
 	if err != nil {
 		return nil, err
 	}
@@ -1690,7 +1765,7 @@ func publishGuideFile(home, rel string, text []byte, mode os.FileMode) (*os.File
 			_ = f.Close()
 		}
 	}()
-	defer func() { _ = sys.FileDo(dir, func(fd int) error { return unix.Unlinkat(fd, tmp, 0) }) }()
+	removeTmp := func(d *os.File) { _ = sys.FileDo(d, func(fd int) error { return unix.Unlinkat(fd, tmp, 0) }) }
 	err = f.Chmod(mode)
 	if err == nil {
 		_, err = f.Write(text)
@@ -1699,12 +1774,20 @@ func publishGuideFile(home, rel string, text []byte, mode os.FileMode) (*os.File
 		err = f.Sync()
 	}
 	if err != nil {
+		removeTmp(from)
 		return nil, err
 	}
 	if err := validateGuideDestination(dir, name); err != nil {
+		removeTmp(from)
 		return nil, err
 	}
-	if err := sys.FileDo(dir, func(fd int) error { return unix.Renameat(fd, tmp, fd, name) }); err != nil {
+	if err := guideRenameat(from, tmp, dir, name); err != nil {
+		removeTmp(from)
+		if from != dir && errors.Is(err, unix.EXDEV) {
+			_ = f.Close()
+			published = true // closed here; the retry makes its own file
+			return publishGuideFileVia(home, rel, text, mode, "")
+		}
 		return nil, err
 	}
 	published = true
@@ -1755,12 +1838,19 @@ func (g *walk) project(name, home string, host guideHost) (string, bool, error) 
 	return abs, false, nil
 }
 
-// sampleProject makes the test project under home, or fills in what is missing, and says which it did.
+// sampleProject makes the test project under home, or fills in what is missing, and says which it did. What it makes is
+// written into the list of what Tego created (created.go) as it is made: the folder when it did not exist, each file with a
+// digest of what was written, so that a removal can tell the files that are still Tego's from the ones the person changed.
 func (g *walk) sampleProject(home string) (string, error) {
 	dir := filepath.Join(home, guideSample)
 	_, statErr := os.Stat(dir)
-	if err := makeSample(dir); err != nil {
+	made, err := makeSampleRecorded(dir)
+	if err != nil {
 		return "", fmt.Errorf("making the test project: %w", err)
+	}
+	made.Kind, made.Path, made.MadeDir = createdSample, dir, statErr != nil
+	if len(made.Files) > 0 || len(made.Dirs) > 0 || made.MadeDir {
+		recordCreated(home, made)
 	}
 	if statErr == nil {
 		g.ok("Using " + tildeHome(dir, home))
@@ -2148,16 +2238,26 @@ func rememberProject(home, dir string) {
 // guideSample is the test project's folder, under home.
 const guideSample = "tego-sample"
 
-// makeSample creates the test project at dir from setup.Sample, or fills in what is missing; it never replaces a file.
-func makeSample(dir string) error {
+// makeSampleRecorded creates the test project at dir from setup.Sample, or fills in what is missing (it never replaces a file),
+// and says what it made: the folders that did not exist (relative to dir) and each file it
+// created with the SHA-256 of the bytes it wrote. A file that was already there is not listed: it is the person's.
+func makeSampleRecorded(dir string) (createdThing, error) {
 	src := setup.Sample()
-	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+	made := createdThing{Files: map[string]string{}}
+	err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		dst := filepath.Join(dir, filepath.FromSlash(p))
 		if d.IsDir() {
-			return os.MkdirAll(dst, 0o755)
+			_, statErr := os.Lstat(dst)
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return err
+			}
+			if statErr != nil && p != "." {
+				made.Dirs = append(made.Dirs, p)
+			}
+			return nil
 		}
 		b, err := fs.ReadFile(src, p)
 		if err != nil {
@@ -2174,8 +2274,12 @@ func makeSample(dir string) error {
 		if cerr := f.Close(); werr == nil {
 			werr = cerr
 		}
+		if werr == nil {
+			made.Files[p] = sha256Hex(b)
+		}
 		return werr
 	})
+	return made, err
 }
 
 // dashboardStep starts the dashboard when a person is at the terminal, and returns its link; with no user bus to start

@@ -6,11 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +18,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // A thread in uninterruptible sleep (state D, what a wait for the disk is), made with no disk, no load tool and no
@@ -84,27 +84,15 @@ func stayInUninterruptibleSleep(ctx context.Context, d time.Duration) error {
 			done <- err
 			return
 		}
-		// The vfork is a raw system call: the Go runtime counts the thread as running, so a garbage collection cannot stop
-		// the world or scan this goroutine until the fork returns, and the answer that ends the fork is made by a goroutine
-		// that a stopped world cannot run and that a collection in progress holds in its first allocation. So no collection
-		// may be in progress or start while the hold lasts: the heap and memory-limit triggers are turned off, and
-		// runtime.GC then waits out a collection that a goroutine had already decided on (it checked the trigger before the
-		// line above and starts its collection after it: on a hosted runner the answering goroutine did exactly that, and the
-		// race build's whole test binary stood still until go test killed it). Only then is the answering goroutine made.
-		defer debug.SetGCPercent(debug.SetGCPercent(-1))
-		defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
-		runtime.GC()
-		stop, answerEnded := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer close(answerEnded)
-			answerExec(ctx, fd, d, stop)
-		}()
-		// The child dies with this thread (Pdeathsig fires when the thread that made it ends, which a vfork form allows:
-		// it is set in the child before its exec, which the filter does not touch), so a held child cannot outlive the
-		// process whose thread is holding it.
-		_, _ = syscall.ForkExec("/bin/true", []string{"true"}, &syscall.ProcAttr{Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}})
-		close(stop)
-		<-answerEnded
+		// The hold is a vfork, a raw system call the Go runtime counts the thread as running, and the answer that ends it
+		// is made by another goroutine: testutil.HeldCall turns the collector off, runs a collection to completion and only
+		// then makes that goroutine (the order that, made by hand here, ended a 44-minute hang of the race build).
+		testutil.HeldCall(func() {
+			// The child dies with this thread (Pdeathsig fires when the thread that made it ends, which a vfork form allows:
+			// it is set in the child before its exec, which the filter does not touch), so a held child cannot outlive the
+			// process whose thread is holding it.
+			_, _ = syscall.ForkExec("/bin/true", []string{"true"}, &syscall.ProcAttr{Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}})
+		}, func(stop <-chan struct{}) { answerExec(ctx, fd, d, stop) })
 		_ = unix.Close(fd) // every path closes our listener; the child's own copy ends with the child
 		done <- nil
 	}()
@@ -267,20 +255,17 @@ func killDescendantsHeld() {
 	}
 }
 
-// noHeldDescendants waits, bounded, for the held children of this test binary to be gone, ends any that stay by their exact
-// pid, and fails the test that left them.
+// noHeldDescendants waits (up to the tree's one wait ceiling) for the held children of this test binary to be gone, ends
+// any that stay by their exact pid, and fails the test that left them.
 func noHeldDescendants(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(heldDescendants()) == 0 {
-			return
+	defer killDescendantsHeld() // whatever the wait found: nothing of the test is left in the seccomp wait
+	testutil.EventuallyErr(t, func() error {
+		if left := heldDescendants(); len(left) != 0 {
+			return fmt.Errorf("held children %v are still in the seccomp wait after the test", left)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	left := heldDescendants()
-	killDescendantsHeld()
-	t.Errorf("held children %v were still in the seccomp wait 10 s after the test; ended by pid", left)
+		return nil
+	}, "the held children of this test binary are gone")
 }
 
 // Each refusal that means the state cannot be made here is a skip with its reason; anything else is a failure. The
@@ -328,23 +313,19 @@ func TestUninterruptibleSleepIsStateD(t *testing.T) {
 			killDescendantsHeld()
 		}
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if threads, err := procScheduler(os.Getpid(), 0); err == nil && anyUninterruptible(threads) {
-			cancel()
-			select {
-			case err := <-ended:
-				if err != nil {
-					t.Fatal(err)
-				}
-				return
-			case <-time.After(10 * time.Second):
-				t.Fatal("the wait did not end when asked to")
-			}
+	testutil.Eventually(t, func() bool {
+		threads, err := procScheduler(os.Getpid(), 0)
+		return err == nil && anyUninterruptible(threads)
+	}, "a thread of this process is in state D while the wait is held")
+	cancel()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(testutil.WaitCeiling()):
+		t.Fatal("the wait did not end when asked to")
 	}
-	t.Fatal("no thread of this process was in state D while the wait was held")
 }
 
 // A held child that nobody answers is ended by its pid and leaves nothing in the wait: the cleanup works when the answer
@@ -353,27 +334,20 @@ func TestHeldChildIsEndedByItsPidAndNothingIsLeft(t *testing.T) {
 	requireDiskWait(t)
 	ended := make(chan error, 1)
 	go func() { ended <- stayInUninterruptibleSleep(context.Background(), time.Hour) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for len(heldDescendants()) == 0 {
-		if time.Now().After(deadline) {
-			killDescendantsHeld()
-			t.Fatal("no held child appeared")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	t.Cleanup(killDescendantsHeld) // a wait that fails leaves no held child
+	testutil.Eventually(t, func() bool { return len(heldDescendants()) != 0 }, "a held child appears")
 	killDescendantsHeld()
 	select {
 	case <-ended:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testutil.WaitCeiling()):
 		t.Fatal("the vfork did not return after its child was ended")
 	}
-	for range 200 {
-		if len(heldDescendants()) == 0 {
-			return
+	testutil.EventuallyErr(t, func() error {
+		if left := heldDescendants(); len(left) != 0 {
+			return fmt.Errorf("held children %v are left after being ended", left)
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("held children %v are left after being ended", heldDescendants())
+		return nil
+	}, "no held child is left after being ended")
 }
 
 // A helper that is killed while it holds a child leaves no child in the wait: the child is made to die with the thread that
@@ -392,30 +366,22 @@ func TestKilledHelperLeavesNoHeldChild(t *testing.T) {
 	exchanged := make(chan error, 1)
 	go func() { _, err := HelperExchange(ctx, "test-disk-wait", []byte("1h "+pidfile)); exchanged <- err }()
 	var helper, child int
-	deadline := time.Now().Add(15 * time.Second)
-	for child == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the helper never held a child")
-		}
+	testutil.Eventually(t, func() bool {
 		if helper = helperPidOf(pidfile); helper != 0 {
 			if kids := childrenOf(helper); len(kids) > 0 {
 				child = kids[0]
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return child != 0
+	}, "the helper holds a child")
 	if err := syscall.Kill(helper, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
-		if _, err := readParsedStat(child); err != nil {
-			break
-		}
-	}
-	if st, err := readParsedStat(child); err == nil {
-		_ = syscall.Kill(child, syscall.SIGKILL)
-		t.Fatalf("the held child %d (parent %d) outlived the helper that was killed", child, st)
-	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) }) // a child that outlives the helper is ended by its pid
+	testutil.Eventually(t, func() bool {
+		_, err := readParsedStat(child)
+		return err != nil
+	}, fmt.Sprintf("the held child %d is gone after the helper that held it was killed (it dies with its thread)", child))
 	select {
 	case <-exchanged:
 	case <-time.After(30 * time.Second):

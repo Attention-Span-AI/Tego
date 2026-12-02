@@ -19,11 +19,28 @@ that started it.
 
 ### Security
 
-Each entry below describes code that is in v0.1.3. Earlier releases were not checked one by one: treat them as
-affected too. Two entries, the new namespaces and the approval-socket peer, are guards where no run is shown to have
+Each entry below, except the first, describes code that is in v0.1.3. Earlier releases were not checked one by one:
+treat them as affected too. Two entries, the new namespaces and the approval-socket peer, are guards where no run is shown to have
 been affected. Where an entry names a virtual-machine run, it says what that run showed. Where it says unit-tested,
 no virtual-machine run has shown it. An entry that says neither makes no claim about a virtual-machine run.
 
+- A run could read the sign-ins you saved with `tego start`, and a run of one agent was given the others' sign-ins.
+  This is in the v0.2.0 release candidates only, up to and including v0.2.0-rc.4; v0.1.3 and earlier have no
+  `tego start` and are not affected. `tego start` saves each sign-in you give it (a Claude Code token or API key, a
+  Codex API key) in `~/.config/tego/agent.env`. A run's rules refused the agents' own login files but not that one, so
+  an agent, or any program it started, could read every saved sign-in and send it anywhere the run's network rules
+  allowed, and a run whose rules had no `env:` section was also handed all of them in its environment. That file is now
+  refused to every run at every tier, and the copy `tego start` writes it from is made in `~/.tego`, which every run
+  already refuses, so no second copy sits beside it. A run is handed a saved sign-in only when it starts that
+  sign-in's agent (Claude Code or Codex) or when its rules name the variable in `env.pass`; a run of any other program
+  whose rules name none gets none. Its first lines name the saved sign-ins it did not pass and say how to pass one on
+  purpose (name it in `env.pass`, or export it in your own shell). In an Ubuntu 24.04 guest, on
+  v0.2.0-rc.4 an agent read the file at tier landlock and, run as root, at tier cgroup (the record shows the open as
+  allowed), and a stand-in Claude Code and a stand-in Codex each held both sign-ins; on this build the same reads are
+  refused and recorded as refused, and each stand-in holds only its own. What to do: update (run the install line again)
+  and start your runs again. If you ran an agent, or code you do not fully trust, while a sign-in was saved, assume it
+  could have read the saved sign-ins: make new ones (`claude setup-token` for a Claude Code token, or a new API key
+  from the Anthropic console or from OpenAI), save them with `tego start`, and revoke the old ones with the vendor.
 - The program that holds your secrets could be read by other programs of your user. `tego run`, `watch`, `adopt`,
   `start` and `setup` held your environment, your saved logins and the keys they unseal in a process that another
   program of the same user, an agent included, could read through `/proc/<pid>/environ`, `/proc/<pid>/mem`, `ptrace`
@@ -169,6 +186,30 @@ First run and everyday commands:
   (`~/.config/tego`) stay unless you answer yes to a second question, and your `tego-agent@` services unless you answer
   yes to a third. Both have their own flags (`--delete-records`, `--stop-agents`), so `--yes` never deletes proof or
   stops an agent. A system-wide install is never touched: the command prints the exact `sudo` lines.
+- `tego uninstall --everything` takes away what Tego itself made on your machine, so that it is as it was before Tego (public
+  issue 62). Tego now keeps a small list of what it makes outside its own folders, written when it makes each thing: the sample
+  project `tego start` creates (with a fingerprint of every file it wrote), the copies it makes of your start-up files, a
+  folder it had to create, a project's `.tego` folder made by `tego init`, and whether linger was off when you installed. With
+  `--everything` (and `--yes` in a script), or with a yes to one more question at the end of `tego uninstall` (default no), it removes
+  your records, contracts and services as well, then: the sample project while its files are as Tego wrote them (a file you
+  changed is named and asked about again, default keep, and a file Tego did not write is never touched), the copies, folders
+  Tego made once they are empty, a project's `.tego` folder when it holds nothing of yours, and linger back to off when it was off
+  at install (if the system asks for a password, the last screen gives the `sudo` line). It never follows a link out of your
+  home, and the list goes last. The list is checked again when it is used: a name inside the sample's entry that leaves its
+  folder, or a project path that is not clean, is not under your home or is Tego's own `~/.tego`, is skipped and named on the last
+  screen. The last screen says "Nothing that Tego made remains on this machine", or lists each thing that
+  stays and why. When `~/.config/tego` is a link into your own dotfiles, `--delete-records` removes the link only and says the
+  folder it pointed to is left as it is. Names read from disk are shown with control characters written as escapes. An install from before the list removes only what it can show is its own and asks about the rest, default keep.
+- `tego update` updates Tego (public issue 62). It says which Tego is installed and where, shows the installer's own line for your
+  system, asks, and runs it: every check stays the installer's, `tego update` adds none and weakens none. It downloads the
+  installer script itself and runs it only when all of it arrived, so a failed or empty download says "Not updated: the download
+  failed" with a non-zero status and changes nothing. Installer settings found in your environment (`TEGO_BASE_URL`, `TEGO_API_URL`,
+  `TEGO_VERIFY`, `TEGO_CHECKSUMS_SHA256`, `TEGO_YES`) are shown before the question and passed on; other `TEGO_` variables are
+  not, and an exported `TEGO_VERSION` with no `--version` stops it. With no
+  terminal it prints the line and exits with status 2 (a person must type it); `tego update --check` only reports. After an
+  update it names the runs still going on the old build, which keep it until restarted. From a release candidate it runs
+  nothing until you name the version (`tego update --version vX.Y.Z`), because the latest release can be older than the
+  candidate; a version older than the Tego you have needs a typed yes.
 - One dashboard per configuration. `tego dashboard` and `tego start` reuse a running dashboard only after it proves
   that it holds its sign-in link and serves the same ledger and machine configuration. Its log and a saved agent
   login are private files (mode 0600) from the moment they exist.
@@ -527,6 +568,12 @@ The dashboard:
 
 ### Fixed
 
+- On Windows, `tego uninstall` said it had removed everything and left `%LocalAppData%\Tego` behind, with `tego.exe` and five small
+  files, and it dropped the `;` that ended your user command path (public issue 141). It now deletes the whole folder before it
+  says so, checks that the folder is gone, and says what is left, and what to do, when it cannot; the command path comes back
+  exactly as it was when you changed nothing else after installing. A second run of the install line no longer asks again to add
+  the command when it is already there, and an install over what an older uninstall left cleans those files first. If you
+  removed Tego with v0.2.0-rc.4 or earlier and the folder is still there, the install guide has one line that deletes it.
 - The demonstration counted three refusals on AlmaLinux 9 and Amazon Linux 2023 (two on Fedora) where the guide said one
   (public issue 123). The demonstration's shell is bash there, which opens `/dev/tty` when it starts and, built with AFS
   support as the Red Hat family builds it, opens the file of a refused redirect a second time. The demonstration's rules
@@ -549,7 +596,17 @@ The dashboard:
   unit is never left to start a program that is gone, and a unit of your own in `~/.config/systemd/user` that runs `tego` keeps
   the programs too. The last screen says "Tego is not fully removed" and lists what remains whenever anything of Tego still
   starts or runs, with the one command that finishes the removal (`tego uninstall --stop-agents`); it says whether linger is
-  still on (it never switches it off) and names `sudo loginctl disable-linger`. Install guide: "What remains after removal".
+  still on and names `sudo loginctl disable-linger` (only `tego uninstall --everything` turns it back off, and only when it
+  was off when Tego was installed). Install guide: "What remains after removal".
+- `tego uninstall` removed your saved sign-ins (`~/.config/tego/agent.env`) while a service of yours that logs in with them stayed
+  (public issue 62). They now stay with that service, and the last screen says so; `tego uninstall --stop-agents` removes both.
+- Deleting the two programs by hand left your `tego-agent@` service and `tego-gc` job failing, or restarting, for ever after the
+  next reboot (public issue 62). The example units, and the daily clean-up timer `tego start` makes, now start only while
+  `~/.local/bin/tego` exists: with the program gone systemd skips them quietly and nothing is marked failed. Copy the example
+  units again to give an existing copy the line.
+- Installing Tego again over records you kept now says so in one line ("Found the records of 3 earlier runs and your saved contracts: kept,
+  and used again"), and the installer leaves a small note beside the programs naming the folders and the start-up file copy it
+  made, which Tego adds to its own list the first time it runs (public issue 62).
 - `tego uninstall` removed `tego-gc.service` and left `tego-gc.timer` enabled (public issue 128). A service and its timer are
   now listed, asked about and removed together, also when the timer is one you wrote yourself (the same name, or a `Unit=`
   line that names the service), and the timer's own stamp file goes with it.
@@ -1157,6 +1214,34 @@ or the loadable `unix_diag` module); without them such a socket is refused `unix
 Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
 or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
 
+## v0.2.0-rc.5 - 2026-12-02
+
+This is the fifth release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.4 it brings:
+a security fix: a run could read the sign-ins saved with `tego start`, and a run of one agent was handed the others'
+(the first entry under Security above says who is affected and what to do); `tego uninstall --everything`, which also
+removes what Tego made outside its own folders, so that the machine is as it was before Tego (public issue 138);
+`tego update`; a reinstall that finds your earlier records; services that are skipped, not failed, when the two programs
+were deleted by hand; and on Windows a `tego uninstall` that deletes its folder before it says so and puts your command
+path back exactly as it was (public issue 141: on v0.2.0-rc.4 the folder could stay when the window or session ended at
+once; installing this candidate over it cleans it). Use v0.1.3, or wait for v0.2.0, unless you are testing the release
+itself.
+
+### Record `v`
+1 (`spec/record/v1`, record minor 42)
+
+### Contract schema
+0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
+
+### Kernel minimums
+Linux 5.14 with Landlock ABI 2 or newer, which is Linux 5.19 or a backport such as RHEL 9's 5.14; tested from 6.1 and on
+RHEL 9 and 10, as AlmaLinux 9.8 and 10.2, with what ran where in `docs/TIERS.md` (tier 1: ABI 1 is unsupported,
+and features are gated per ABI, see `spec/backend/CAPABILITIES.md`;
+tier 2 needs root and cgroup v2; tier 3 needs root and `bpf` in the LSM list). A unix socket under an `fs.write` path is
+admitted without a `unix:` entry only with the kernel's socket diagnostics for `AF_UNIX` (`CONFIG_UNIX_DIAG`, built in
+or the loadable `unix_diag` module); without them such a socket is refused `unix-origin-unread`, and `tego doctor` says so.
+Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
+or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
+
 ## v0.2.0-rc.4 - 2026-12-01
 
 This is the fourth release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.3 it brings:
@@ -1167,6 +1252,9 @@ when something goes wrong; a five-line `tego doctor` (the full report is `tego d
 every run and a receipt that starts with a summary; a `tego uninstall` that never leaves a service without its program
 and says what remains; a dashboard that starts again after it was killed; and a root-tier run that no longer makes your
 own listings fail. Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
+
+A security problem in this candidate is fixed in v0.2.0-rc.5 (a run could read the sign-ins saved with `tego start`: the
+first entry under Security in the v0.2.0 section). Use v0.2.0-rc.5 or later.
 
 ### Record `v`
 1 (`spec/record/v1`, record minor 42)
