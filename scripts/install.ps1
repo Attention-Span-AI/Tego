@@ -849,37 +849,72 @@ function Restore-TegoWslg([string]$Root) {
 }
 # The folder Windows keeps a running image in must be emptied first: Get-TegoMoveTarget names a file for it on its own volume
 # (the temp folder when that is the same drive, else beside the install folder), unguessable (a random name), never an existing file.
-function Get-TegoMoveTarget([string]$Root) {
+function Get-TegoMoveTarget([string]$Root, [bool]$Beside = $false) {
     $name = 'tego-removed-' + [Guid]::NewGuid().ToString('N') + '.exe'
     $temp = [IO.Path]::GetTempPath()
     $dir = Split-Path $Root -Parent
-    if ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Root)) -ieq [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($temp))) { $dir = $temp }
+    if (!$Beside -and ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Root)) -ieq [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($temp)))) { $dir = $temp }
     return Join-Path $dir $name
 }
+# Move-TegoFile is the one place a file is moved, so a test can stand in for Windows refusing it.
+function Move-TegoFile([string]$From, [string]$To) { [IO.File]::Move($From, $To) }
 # Move-TegoLauncherAway moves the installed launcher out of the folder and returns what the helper needs to know it again
 # (path, size, SHA-256), or $null when it is not there or cannot be moved (the folder removal then says what is left).
 function Move-TegoLauncherAway([string]$Root) {
+    $script:TegoMoveError = ''
+    $script:TegoLauncherSeen = $null
     $exe = Join-Path $Root 'bin/tego.exe'
     if (!(Test-Path -LiteralPath $exe)) { return $null }
-    $target = Get-TegoMoveTarget $Root
     try {
         $size = (Get-Item -LiteralPath $exe -Force).Length
         $hash = Get-TegoHash $exe
-        [IO.File]::Move($exe, $target)
-    } catch { return $null }
-    return @{ Path = $target; Size = [long]$size; Hash = [string]$hash }
+    } catch { $script:TegoMoveError = $_.Exception.Message; return $null }
+    $script:TegoLauncherSeen = @{ Size = [long]$size; Hash = [string]$hash }
+    # A scanner can hold the file for a moment, and a temporary folder can refuse it. So the move is tried for about three
+    # seconds: into the temporary folder first, then beside the install folder.
+    for ($i = 0; $i -lt 12; $i++) {
+        $target = Get-TegoMoveTarget $Root ($i -ge 6)
+        try {
+            Move-TegoFile $exe $target
+            return @{ Path = $target; Size = [long]$size; Hash = [string]$hash }
+        } catch {
+            $script:TegoMoveError = $_.Exception.Message
+            Write-TegoDetail "Windows said: $($_.Exception.Message)"
+            if ($i -lt 11) { Start-Sleep -Milliseconds 250 }
+        }
+    }
+    return $null
 }
 # Remove-TegoFolder deletes the folder, tries again for a moment (a scanner can hold a file briefly), then looks. It returns the
 # paths still there: none when the folder is gone.
 function Remove-TegoFolder([string]$Root) {
+    $script:TegoRemoveError = ''
     for ($i = 0; $i -lt 5; $i++) {
-        try { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop } catch { Write-TegoDetail "Windows said: $($_.Exception.Message)" }
+        try { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop } catch { $script:TegoRemoveError = $_.Exception.Message; Write-TegoDetail "Windows said: $($_.Exception.Message)" }
         if (!(Test-Path -LiteralPath $Root)) { return @() }
         if ($i -lt 4) { Start-Sleep -Milliseconds 400 }
     }
-    $left = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    # The folder as a whole would not go. Delete what can be deleted, deepest first, so that only what is truly held stays.
+    foreach ($item in @(Get-TegoFolderItems $Root)) {
+        if ($item.PSIsContainer) { try { [IO.Directory]::Delete($item.FullName, $false) } catch { } ; continue }
+        # Only a file's own refusal is the reason worth showing: a folder that will not go is just not empty yet.
+        try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch { $script:TegoRemoveError = $_.Exception.Message }
+    }
+    try { [IO.Directory]::Delete($Root, $false) } catch { }
+    if (!(Test-Path -LiteralPath $Root)) { return @() }
+    $left = @(Get-TegoFolderItems $Root | Where-Object { !$_.PSIsContainer } | ForEach-Object { $_.FullName })
     if ($left.Count -eq 0) { $left = @($Root) }
     return $left
+}
+# Get-TegoFolderItems lists what is in a folder, deepest first. It never looks inside a link to another folder: the link
+# itself is listed, and deleting it leaves what it points to.
+function Get-TegoFolderItems([string]$Dir) {
+    $out = @()
+    foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
+        if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $out += @(Get-TegoFolderItems $item.FullName) }
+        $out += $item
+    }
+    return $out
 }
 # Get-TegoMovedCleanupScript is the helper's whole program. It deletes ONE literal file, the one this run moved, and only while
 # it is still that file (a plain file with that name pattern, the same size and SHA-256); anything else is left alone. It
@@ -906,6 +941,44 @@ for ($i=0; $i -lt 120; $i++) {
 # terminal or remote session), else as an ordinary hidden process. It returns 'cim', 'process' or '' (not started).
 function Start-TegoMovedCleanup($Moved, [int]$ProcessId, [long]$Start) {
     try { $script = Get-TegoMovedCleanupScript $Moved.Path $Moved.Size $Moved.Hash $ProcessId $Start } catch { return '' }
+    return Start-TegoCleanupProcess $script
+}
+# Get-TegoInPlaceCleanupScript is the helper for a launcher that could not be moved aside: it waits for the exact launcher to
+# end, deletes that ONE file where it is (the installed tego.exe, and only while it has the same size and SHA-256), then
+# removes its folder and the install folder when each is empty. It deletes nothing else and follows no link.
+function Get-TegoInPlaceCleanupScript([string]$Root, [long]$Size, [string]$Hash, [int]$ProcessId, [long]$Start) {
+    if ($Hash -cnotmatch '^[0-9a-f]{64}$') { throw 'not a SHA-256' }
+    $script = @'
+$ErrorActionPreference='SilentlyContinue'
+$p=Get-Process -Id @PID@
+if ($p -and $p.StartTime.ToFileTimeUtc() -eq @START@) { [void]$p.WaitForExit(900000) }
+$root=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('@ROOT@'))
+$bin=Join-Path $root 'bin'
+$f=Join-Path $bin 'tego.exe'
+$ours=$true
+for ($i=0; $i -lt 120; $i++) {
+    $item=Get-Item -LiteralPath $f -Force
+    if (!$item) { break }
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne @SIZE@) { $ours=$false; break }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ine '@HASH@') { $ours=$false; break }
+    try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+}
+if ($ours) {
+    foreach ($d in @($bin, $root)) {
+        $item=Get-Item -LiteralPath $d -Force
+        if ($item -and $item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and @(Get-ChildItem -LiteralPath $d -Force).Count -eq 0) { [IO.Directory]::Delete($d, $false) }
+    }
+}
+'@
+    return $script.Replace('@PID@', [string]$ProcessId).Replace('@START@', [string]$Start).Replace('@SIZE@', [string]$Size).Replace('@HASH@', $Hash).Replace('@ROOT@', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Root)))
+}
+function Start-TegoInPlaceCleanup([string]$Root, $Seen, [int]$ProcessId, [long]$Start) {
+    if (!$Seen) { return '' }
+    try { $script = Get-TegoInPlaceCleanupScript $Root $Seen.Size $Seen.Hash $ProcessId $Start } catch { return '' }
+    return Start-TegoCleanupProcess $script
+}
+# Start-TegoCleanupProcess starts a helper script outside this window's job where it can, else as an ordinary hidden process.
+function Start-TegoCleanupProcess([string]$script) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
     $exe = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     try {
@@ -967,10 +1040,27 @@ function Remove-TegoWindows([string]$Root) {
     $left = @(Remove-TegoFolder $Root)
     $helper = ''
     if ($moved) { $helper = Start-TegoMovedCleanup $moved $LauncherPid $start }
+    $launcher = [IO.Path]::GetFullPath((Join-Path $Root 'bin/tego.exe'))
+    if (!$moved -and $LauncherPid -gt 0 -and $left.Count -eq 1 -and [IO.Path]::GetFullPath($left[0]) -ieq $launcher) {
+        # Windows would not let the running program be moved either. Everything else is gone; the program and its folder go
+        # once this command has ended, by a helper that deletes that one file and the two folders when they are empty.
+        $helper = Start-TegoInPlaceCleanup $Root $script:TegoLauncherSeen $LauncherPid $start
+        Write-Host '  OK Removed Tego''s Linux, its projects and records, and the tego command from your command path. WSL and your other Linux installations remain.'
+        $why = ''
+        if ($script:TegoMoveError) { $why = " (Windows said: $($script:TegoMoveError))" }
+        Write-TegoWrapped '  ' ("The running tego.exe could not be moved aside$why, so it is still here until this command ends:")
+        Write-Host ('    ' + $launcher)
+        if ($helper -ne '') { Write-TegoWrapped '  ' 'It and its folder go away by themselves a moment later. If they are still there, run:' }
+        else { Write-TegoWrapped '  ' 'Once this window is closed, run:' }
+        Write-Host ('    ' + (Get-TegoRemoveLine $Root))
+        return
+    }
     if ($left.Count -gt 0) {
         $shown = (@($left | Select-Object -First 8) -join ', ')
         if ($left.Count -gt 8) { $shown += (" and {0} more" -f ($left.Count - 8)) }
-        Stop-TegoInstall 8 ("Tego's Linux and its command are removed, but the folder $Root is still there. Left: $shown. Next: close any window or program that uses them, then run: " + (Get-TegoRemoveLine $Root))
+        $said = ''
+        if ($script:TegoRemoveError) { $said = " Windows said: $($script:TegoRemoveError)" }
+        Stop-TegoInstall 8 ("Tego's Linux and its command are removed, but the folder $Root is still there. Left: $shown.$said Next: close any window or program that uses them, then run: " + (Get-TegoRemoveLine $Root))
     }
     Write-Host '  OK Removed Tego, its projects, records and Windows command. WSL and your other Linux installations remain.'
     # The moved file's path stands on a line of its own, whole and without a full stop after it, so it can be copied.
