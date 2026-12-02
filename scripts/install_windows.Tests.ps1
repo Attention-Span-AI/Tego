@@ -505,19 +505,75 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
             $script:Said | Should -Contain ('    ' + $script:Helper.Path)
             Remove-Item -LiteralPath $script:Helper.Path -Force
         }
-        It 'never says Removed when the folder is still there: it names the path, what to do, and exits 8' {
-            Mock Remove-Item { throw 'The process cannot access the file because it is being used by another process.' } -ParameterFilter { $LiteralPath -eq $script:Root }
+        It 'never says Removed when a file in the folder is held: it names the file, Windows'' reason, what to do, and exits 8' {
+            # The folder as a whole will not go, and one file in it is held by another program: everything else is deleted.
+            Mock Remove-Item { throw 'The process cannot access the file because it is being used by another process.' } -ParameterFilter { $LiteralPath -eq $script:Root -or $LiteralPath -like '*ext4.vhdx' }
             $LauncherPid = 4242
             Invoke-TegoInstall $true $true | Should -Be 8
             $text = $script:Said -join "`n"
             $flat = $text -replace '\s+', ' '
             $text | Should -Not -Match 'OK Removed'
             $flat | Should -Match "X Tego's Linux and its command are removed, but the folder .* is still there\. Left: "
+            $flat | Should -Match 'Windows said: The process cannot access the file because it is being used by another process\.'
             $flat | Should -Match 'Do this: close any window or program that uses them, then run:'
             $text | Should -Match ("(?m)^    Remove-Item -LiteralPath '" + [regex]::Escape($script:Root) + "' -Recurse -Force$")
             $flat | Should -Match 'ext4\.vhdx'
-            Test-Path -LiteralPath $script:Root | Should -BeTrue
+            $flat | Should -Not -Match 'installed-version' -Because 'what could be deleted was deleted, so only the held file is named'
+            Test-Path -LiteralPath (Join-Path $script:Root 'distro/ext4.vhdx') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $script:Root 'install.ps1') | Should -BeFalse
             if ($script:Helper) { Remove-Item -LiteralPath $script:Helper.Path -Force -ErrorAction SilentlyContinue }
+        }
+        It 'tries the move again when Windows refuses it for a moment, the temporary folder first and then beside the install folder' {
+            $script:Moves = New-Object 'System.Collections.Generic.List[string]'
+            Mock Move-TegoFile {
+                $script:Moves.Add($To)
+                if ($script:Moves.Count -lt 8) { throw 'The process cannot access the file because it is being used by another process.' }
+                [IO.File]::Move($From, $To)
+            }
+            $LauncherPid = 4242
+            $code = Invoke-TegoInstall $true $true
+            $code | Should -Be 0 -Because ($script:Said -join " | ")
+            Test-Path -LiteralPath $script:Root | Should -BeFalse
+            $script:Moves.Count | Should -Be 8
+            $beside = [IO.Path]::GetFullPath((Split-Path $script:Root -Parent)).TrimEnd('\', '/')
+            [IO.Path]::GetFullPath([IO.Path]::GetDirectoryName($script:Moves[7])).TrimEnd('\', '/') | Should -Be $beside
+            ($script:Said -join "`n") | Should -Match 'OK Removed Tego, its projects, records and Windows command'
+            Remove-Item -LiteralPath $script:Helper.Path -Force
+        }
+        It 'when the running launcher cannot be moved at all: removes everything else, says so with Windows'' reason, and leaves only the launcher to a helper' {
+            Mock Move-TegoFile { throw 'Access to the path is denied.' }
+            # The launcher is held as a running image is: neither the folder as a whole nor that one file can be deleted.
+            Mock Remove-Item { throw 'in use' } -ParameterFilter { $LiteralPath -eq $script:Root -or $LiteralPath -like '*tego.exe' }
+            $script:InPlace = $null
+            Mock Start-TegoInPlaceCleanup { $script:InPlace = @{ Root = $Root; Seen = $Seen; ProcessId = $ProcessId; Start = $Start }; return 'cim' }
+            $LauncherPid = 4242
+            $code = Invoke-TegoInstall $true $true
+            $code | Should -Be 0 -Because ($script:Said -join " | ")
+            foreach ($gone in @('install.ps1', 'installed-version', 'installer-owned', 'path-before.json', 'relay.log', 'distro')) {
+                Test-Path -LiteralPath (Join-Path $script:Root $gone) | Should -BeFalse -Because "$gone is not the running program"
+            }
+            Test-Path -LiteralPath (Join-Path $script:Root 'bin/tego.exe') | Should -BeTrue
+            $flat = ($script:Said -join ' ') -replace '\s+', ' '
+            $flat | Should -Match "OK Removed Tego's Linux, its projects and records, and the tego command from your command path"
+            $flat | Should -Match 'The running tego\.exe could not be moved aside \(Windows said: Access to the path is denied\.\), so it is still here until this command ends:'
+            $flat | Should -Match 'It and its folder go away by themselves a moment later\. If they are still there, run:'
+            $script:Said | Should -Contain ("    Remove-Item -LiteralPath '" + $script:Root + "' -Recurse -Force")
+            $flat | Should -Not -Match 'X Tego'
+            $script:InPlace.Root | Should -Be $script:Root
+            $script:InPlace.ProcessId | Should -Be 4242
+            $script:InPlace.Seen.Hash | Should -Match '^[0-9a-f]{64}$'
+            $script:InPlace.Seen.Size | Should -Be ('running launcher image'.Length)
+            Should -Invoke Start-TegoMovedCleanup -Times 0
+        }
+        It 'says to remove the folder by hand when that helper could not be started either' {
+            Mock Move-TegoFile { throw 'Access to the path is denied.' }
+            Mock Remove-Item { throw 'in use' } -ParameterFilter { $LiteralPath -eq $script:Root -or $LiteralPath -like '*tego.exe' }
+            Mock Start-TegoInPlaceCleanup { return '' }
+            $LauncherPid = 4242
+            Invoke-TegoInstall $true $true | Should -Be 0
+            $flat = ($script:Said -join ' ') -replace '\s+', ' '
+            $flat | Should -Match 'Once this window is closed, run:'
+            $flat | Should -Not -Match 'go away by themselves'
         }
         It 'keeps every ownership check: a caller that is not the installed command removes nothing' {
             Mock Get-Process { return [pscustomobject]@{ Path = (Join-Path $TestDrive 'other.exe'); StartTime = $script:LauncherStart; Id = 4242 } }
@@ -733,6 +789,45 @@ Describe 'starting the helper outside the window, with a plain process as the fa
         Mock Invoke-CimMethod { throw 'not available' }
         Mock Start-Process { throw 'blocked' }
         Start-TegoMovedCleanup $script:Moved 4242 5 | Should -Be ''
+    }
+}
+
+Describe 'the helper for a launcher that could not be moved deletes that one file and then the two folders when empty' {
+    It 'is built from the install folder, the size, the SHA-256 and the launcher, with the folder passed as data' {
+        $root = "C:\Users\O’Brien\AppData\Local\Tego"
+        $script = Get-TegoInPlaceCleanupScript $root 42 ('ab' * 32) 4242 7
+        $script | Should -Match ([regex]::Escape([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($root))))
+        $script | Should -Not -Match 'O.Brien' -Because 'the folder is never placed in the script as text'
+        $script | Should -Match '\$item\.Length -ne 42'
+        $script | Should -Match ("-ine '" + ('ab' * 32) + "'")
+        $script | Should -Match 'Get-Process -Id 4242'
+        $script | Should -Not -Match '-Recurse'
+    }
+    It 'refuses a hash that is not a SHA-256' {
+        { Get-TegoInPlaceCleanupScript 'C:\x\Tego' 1 'zz' 1 1 } | Should -Throw
+    }
+    It 'run on a folder that holds only the launcher, it deletes the launcher and both folders; on a different file it deletes nothing' {
+        $root = Join-Path $TestDrive 'Tego-inplace'
+        [void](New-Item -ItemType Directory -Force (Join-Path $root 'bin'))
+        $exe = Join-Path $root 'bin/tego.exe'
+        [IO.File]::WriteAllText($exe, 'launcher image')
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+        # a different file under the same name is not ours to delete
+        & ([scriptblock]::Create((Get-TegoInPlaceCleanupScript $root 14 ('00' * 32) 999999 1)))
+        Test-Path -LiteralPath $exe | Should -BeTrue
+        & ([scriptblock]::Create((Get-TegoInPlaceCleanupScript $root 14 $hash 999999 1)))
+        Test-Path -LiteralPath $root | Should -BeFalse
+    }
+    It 'leaves a folder that holds anything else' {
+        $root = Join-Path $TestDrive 'Tego-inplace2'
+        [void](New-Item -ItemType Directory -Force (Join-Path $root 'bin'))
+        $exe = Join-Path $root 'bin/tego.exe'
+        [IO.File]::WriteAllText($exe, 'launcher image')
+        Set-Content (Join-Path $root 'notes.txt') 'the person put this here'
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+        & ([scriptblock]::Create((Get-TegoInPlaceCleanupScript $root 14 $hash 999999 1)))
+        Test-Path -LiteralPath $exe | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $root 'notes.txt') | Should -BeTrue
     }
 }
 

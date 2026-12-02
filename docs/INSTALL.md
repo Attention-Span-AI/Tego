@@ -631,8 +631,11 @@ A running program cannot be deleted on Windows, but it can be moved. So `tego un
 out of the folder to one file named `tego-removed-` and 32 letters and digits, `.exe`, in your temp folder, deletes the whole
 folder, and looks. The last line says "Removed" only when the folder is gone. The one moved file is deleted a moment after the
 command ends, by a small helper that deletes that file and nothing else; the command prints where the file is, and you may
-delete it yourself. If the folder cannot be removed (a program holds a file in it open), the command names what is left,
-says what to do and exits with status 8; it never says "Removed" then.
+delete it yourself. The move is tried for a few seconds, into your temp folder and then beside the install folder. If
+Windows still refuses it, everything else in the folder is removed at once, the command says that the program is still at
+its place and why (Windows' own words), and the same helper deletes that one file and its two empty folders a moment after
+the command ends. If the folder cannot be removed for another reason (a program holds a file in it open), the command
+names what is left and Windows' reason, says what to do and exits with status 8; it never says "Removed" then.
 
 **If you removed Tego with v0.2.0-rc.4 or an earlier release candidate.** Its `tego uninstall` printed "Removed" and could leave
 `%LocalAppData%\Tego` behind: `bin\tego.exe` and five small files, about 7 MB, and your user command path without its last
