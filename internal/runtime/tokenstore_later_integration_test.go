@@ -265,9 +265,10 @@ func TestLongTailStoresAreRefusedAtTierLandlock(t *testing.T) {
 		{".s3cfg", ".s3cfg"}, {".my.cnf", ".my.cnf"}, {".boto", ".boto"},
 		{".config/composer/auth.json", ".config/composer/auth.json"}, {".fly/config.yml", ".fly/config.yml"},
 		{".local/share/keyrings/login.keyring", ".local/share/keyrings"}, {".oci/oci_api_key.pem", ".oci"},
+		{".config/tego/agent.env", ".config/tego/agent.env"},
 	}
 	keep := []string{".fly/bin/flyctl", ".config/composer/vendor/autoload.php", ".m2/settings.xml",
-		".gradle/gradle.properties", ".local/share/applications/editor.desktop"}
+		".gradle/gradle.properties", ".local/share/applications/editor.desktop", ".config/tego/agents/a.yaml"}
 	later := []struct{ path, row string }{
 		{".local/share/kwalletd/kdewallet.kwl", ".local/share/kwalletd"},
 		{".supabase/access-token", ".supabase/access-token"},

@@ -25,6 +25,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/ledger/runstart"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/registry"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -179,7 +180,9 @@ func lifecycleChild(stage, base, blocked string) int {
 		if _, err := os.Stdin.Read(signal[:]); err != nil {
 			return 25
 		}
-		timer := time.NewTimer(3 * time.Second)
+		// The released worker finishes its pathname call and frees its slot when the machine lets it: the wait is for that
+		// event, ended at the tree's one wait ceiling (a fixed 3 s was the machine's speed, not the product's).
+		timer := time.NewTimer(testutil.WaitCeiling())
 		defer timer.Stop()
 		for range cap(processWorkers) {
 			select {

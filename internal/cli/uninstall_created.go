@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/attention-span-ai/tego/pkg/spec/record"
+)
+
+// The last group of tego uninstall: what Tego's list (created.go) says it made on this machine outside its own folders.
+// Rule of the group: a file is removed only when the list shows Tego wrote it and it is still as Tego wrote it; a link is
+// never followed; a folder goes only when it is empty; the list itself goes last, and only when nothing it names is left.
+
+// manyNames shows at most four names, then a count.
+func manyNames(names []string) string {
+	if len(names) <= 4 {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:4], ", ") + fmt.Sprintf(" and %d more", len(names)-4)
+}
+
+// printableName is a name read from disk as it may be printed: the tree's printable filter for text an agent could have chosen
+// (record.Printable) turns every control character into an escape, so a name never moves the cursor or forges a line.
+func printableName(name string) string { return record.Printable(name) }
+
+// printableNames is manyNames over names read from disk.
+func printableNames(names []string) string {
+	safe := make([]string, len(names))
+	for i, n := range names {
+		safe[i] = printableName(n)
+	}
+	return manyNames(safe)
+}
+
+// notWritten names a line of the list that failed the check made when it is used (ADR 0172), and leaves it where it is.
+func (e *uninstallEnv) notWritten(p *uninstallPlan, path string) {
+	p.left = append(p.left, printableName(e.tilde(path))+": not removed: the list's entry is not one Tego could have written")
+}
+
+// resolvedInsideHome reports whether path, with the links in its parent folders followed, is still inside the home
+// (also followed). A folder that is not there yet is inside when its string is: there is nothing to follow.
+func (e *uninstallEnv) resolvedInsideHome(path string) bool {
+	home, err := filepath.EvalSymlinks(e.home)
+	if err != nil {
+		home = e.home
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && strings.HasPrefix(filepath.Join(parent, filepath.Base(path)), home+"/")
+}
+
+func (p *uninstallPlan) forget(kind, path string) {
+	p.forgotten = append(p.forgotten, createdThing{Kind: kind, Path: path})
+}
+
+func (e *uninstallEnv) scanCreated(ctx context.Context, p *uninstallPlan) {
+	list, err := loadCreated(e.home)
+	if err != nil {
+		p.notes = append(p.notes, "Could not read the list of what Tego made ("+oneLine(err.Error())+"), so only what can be shown to be Tego's is offered.")
+		list = &createdList{Version: 1}
+	}
+	// the installer's note counts here, in memory: nothing is written until the person has said yes (adoptNote)
+	if e.self != "" {
+		for _, t := range readInstallNote(e.home, filepath.Dir(e.self)) {
+			if t.Kind == createdLingerAt && len(list.of(createdLingerAt)) > 0 {
+				continue
+			}
+			list.add(t)
+		}
+	}
+	p.list = list
+	e.planSamples(p, list)
+	e.planProjectStates(p, list)
+	e.planSystemdFolders(p)
+	e.planFolders(p, list)
+	e.planLinger(p, list)
+}
+
+// ---- the sample project --------------------------------------------------------------------------------------
+
+func (e *uninstallEnv) planSamples(p *uninstallPlan, list *createdList) {
+	listed := map[string]bool{}
+	for _, t := range list.of(createdSample) {
+		t := t
+		listed[t.Path] = true
+		if !underHome(e.home, t.Path) || !sampleNamesOK(t) || !e.resolvedInsideHome(t.Path) {
+			e.notWritten(p, t.Path)
+			continue
+		}
+		if st, err := os.Lstat(t.Path); err != nil || !st.IsDir() {
+			p.forget(createdSample, t.Path) // gone, or no longer a folder: nothing of it to remove
+			continue
+		}
+		s := inspectSample(t)
+		shown := printableName(e.tilde(t.Path))
+		what := fmt.Sprintf("remove the sample project %s (%d file%s Tego wrote there, as it wrote them)", shown, len(s.same), plural(len(s.same)))
+		if len(s.same) == 0 {
+			what = "remove the sample project " + shown + " (Tego wrote nothing there that is still unchanged)"
+		}
+		p.steps = append(p.steps, step{group: groupCreated, text: what, do: func(context.Context) error {
+			stays, err := removeSample(t, false)
+			e.sampleOutcome(p, t, stays, false)
+			return err
+		}})
+		if len(s.changed) > 0 {
+			names := printableNames(s.changed)
+			n := len(s.changed)
+			p.steps = append(p.steps, step{group: groupCreated,
+				text:     fmt.Sprintf("ask about %d file%s you changed in %s since Tego wrote %s (%s)", n, plural(n), shown, pronoun(n), names),
+				ask:      fmt.Sprintf("Also delete the %d file%s in %s that you changed since Tego wrote %s (%s)? This cannot be undone.", n, plural(n), shown, pronoun(n), names),
+				keepNote: fmt.Sprintf("%s: kept the %d file%s you changed (%s)", shown, n, plural(n), names),
+				do: func(context.Context) error {
+					stays, err := removeSample(t, true)
+					e.sampleOutcome(p, t, stays, true)
+					return err
+				}})
+		}
+	}
+	// a sample project from before Tego kept a list, or one the list lost: it cannot be shown to be unchanged (asked about
+	// only for --everything)
+	sample := filepath.Join(e.home, guideSample)
+	if st, err := os.Lstat(sample); err == nil && st.IsDir() && !listed[sample] && e.everything {
+		shown := printableName(e.tilde(sample))
+		p.steps = append(p.steps, step{group: groupCreated,
+			text:     "ask about " + shown + " (the sample project; Tego has no record of what it wrote there)",
+			ask:      "Delete " + shown + " and everything in it? Tego has no record of what it wrote there, so it cannot tell your changes from its own. This cannot be undone.",
+			keepNote: shown + ": kept (Tego has no record of making it, so it cannot show it is unchanged); delete the folder yourself when you no longer need it",
+			do: func(context.Context) error {
+				if st, err := os.Lstat(sample); err != nil || !st.IsDir() {
+					return nil
+				}
+				return os.RemoveAll(sample)
+			}})
+	}
+}
+
+func pronoun(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+// sampleOutcome says what a sample removal left: the files the person changed (named) and anything else in the folder.
+func (e *uninstallEnv) sampleOutcome(p *uninstallPlan, t createdThing, stays []string, includeChanged bool) {
+	shown := printableName(e.tilde(t.Path))
+	if len(stays) == 0 {
+		p.forget(createdSample, t.Path)
+		return
+	}
+	s := inspectSample(t)
+	if !includeChanged && len(s.changed) > 0 {
+		// the changed files are asked about by the step that follows; only the rest is said here
+		stays = s.extra
+	}
+	if len(stays) > 0 {
+		p.left = append(p.left, fmt.Sprintf("%s still holds %d file%s or folder%s Tego did not write (%s): they are yours, so they stay", shown, len(stays), plural(len(stays)), plural(len(stays)), printableNames(stays)))
+	}
+}
+
+// ---- the .tego folder of a project --------------------------------------------------------------------------
+
+// projectScratch are the places under a project's .tego that hold only what a run writes for itself.
+var projectScratch = map[string]bool{"cache": true, "tmp": true, "claude": true}
+
+func (e *uninstallEnv) planProjectStates(p *uninstallPlan, list *createdList) {
+	for _, t := range list.of(createdProject) {
+		t := t
+		if !underHome(e.home, t.Path) || filepath.Base(t.Path) != ".tego" || !e.resolvedInsideHome(t.Path) || e.isOwnTegoFolder(t.Path) {
+			e.notWritten(p, t.Path)
+			continue
+		}
+		st, err := os.Lstat(t.Path)
+		if err != nil || !st.IsDir() {
+			p.forget(createdProject, t.Path)
+			continue
+		}
+		p.steps = append(p.steps, step{group: groupCreated,
+			text: "remove " + printableName(e.tilde(t.Path)) + " (the folder `tego init` made in that project, when it holds nothing of yours)",
+			do: func(context.Context) error {
+				if mine := projectFilesOfTheirs(t.Path); len(mine) > 0 {
+					p.left = append(p.left, fmt.Sprintf("%s: kept, it holds %d file%s of yours (%s)", printableName(e.tilde(t.Path)), len(mine), plural(len(mine)), printableNames(mine)))
+					return nil
+				}
+				if err := os.RemoveAll(t.Path); err != nil {
+					return err
+				}
+				p.forget(createdProject, t.Path)
+				return nil
+			}})
+	}
+}
+
+// isOwnTegoFolder reports whether path is Tego's own ~/.tego, compared with the links in both followed.
+func (e *uninstallEnv) isOwnTegoFolder(path string) bool {
+	own := filepath.Join(e.home, ".tego")
+	if r, err := filepath.EvalSymlinks(filepath.Dir(own)); err == nil {
+		own = filepath.Join(r, ".tego")
+	}
+	if r, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(r, filepath.Base(path))
+	}
+	return path == own
+}
+
+// projectFilesOfTheirs lists the regular files in a project's .tego folder that are not in cache or tmp: contracts and
+// notes the person may have written or edited.
+func projectFilesOfTheirs(dir string) []string {
+	var out []string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		top := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+		if projectScratch[top] && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
+// ---- folders -----------------------------------------------------------------------------------------------
+
+// systemdFolders are the folders only unit files and timer stamps live in, which a copy of the example units and the clean-up
+// timer make, the two systemd folders above them last: each goes only when it is empty by then.
+var systemdFolders = []string{".config/systemd/user", ".local/share/systemd/timers", ".config/systemd", ".local/share/systemd"}
+
+func (e *uninstallEnv) planSystemdFolders(p *uninstallPlan) {
+	var present []string
+	for _, rel := range systemdFolders {
+		if st, err := os.Lstat(filepath.Join(e.home, rel)); err == nil && st.IsDir() {
+			present = append(present, e.tilde(filepath.Join(e.home, rel)))
+		}
+	}
+	if len(present) == 0 {
+		return
+	}
+	p.steps = append(p.steps, step{group: groupCreated,
+		text: "remove " + strings.Join(present, ", ") + " when empty by then (only unit files and timer stamps live there)",
+		do: func(context.Context) error {
+			for _, rel := range systemdFolders {
+				full := filepath.Join(e.home, rel)
+				if st, err := os.Lstat(full); err == nil && st.IsDir() {
+					_ = os.Remove(full) // only when empty
+				}
+			}
+			return nil
+		}})
+}
+
+func (e *uninstallEnv) planFolders(p *uninstallPlan, list *createdList) {
+	var folders []string
+	listed := map[string]bool{}
+	for _, t := range list.of(createdFolder) {
+		if underHome(e.home, t.Path) {
+			folders = append(folders, t.Path)
+			listed[t.Path] = true
+		}
+	}
+	sort.Slice(folders, func(i, j int) bool { return len(folders[i]) > len(folders[j]) })
+	for _, f := range folders {
+		f := f
+		st, err := os.Lstat(f)
+		if err != nil || !st.IsDir() {
+			p.forget(createdFolder, f)
+			continue
+		}
+		p.steps = append(p.steps, step{group: groupCreated,
+			text: "remove the folder " + printableName(e.tilde(f)) + " when empty by then (the installer made it)",
+			do: func(context.Context) error {
+				switch err := os.Remove(f); {
+				case err == nil || errors.Is(err, fs.ErrNotExist):
+					p.forget(createdFolder, f)
+				case fileExistsNonEmpty(f):
+					p.left = append(p.left, printableName(e.tilde(f))+": kept, it holds other files of yours")
+				default:
+					return err
+				}
+				return nil
+			}})
+	}
+	// a folder an install from before the list made: it may have been there before Tego (asked about only for --everything)
+	bin := filepath.Join(e.home, ".local", "bin")
+	if st, err := os.Lstat(bin); err == nil && st.IsDir() && !listed[bin] && p.hasGroup(groupPrograms) && e.everything {
+		p.steps = append(p.steps, step{group: groupCreated,
+			text:     "ask about the folder " + e.tilde(bin) + " if it is empty by then (Tego has no record of making it)",
+			ask:      "Remove " + e.tilde(bin) + " when it is empty? Tego has no record of whether it made it. On Ubuntu, Debian and Fedora an existing folder also puts it on your PATH.",
+			keepNote: e.tilde(bin) + ": kept (Tego has no record of making it)",
+			do: func(context.Context) error {
+				if fileExistsNonEmpty(bin) {
+					p.left = append(p.left, e.tilde(bin)+": kept, it holds other files of yours")
+					return nil
+				}
+				err := os.Remove(bin)
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
+			}})
+	}
+}
+
+// ---- linger -------------------------------------------------------------------------------------------------
+
+func (e *uninstallEnv) planLinger(p *uninstallPlan, list *createdList) {
+	found := list.of(createdLingerAt)
+	if len(found) == 0 || e.linger == nil {
+		return
+	}
+	on, offCmd := e.linger()
+	if found[0].Linger != "off" || !on {
+		return
+	}
+	p.steps = append(p.steps, step{group: groupCreated,
+		text: "turn linger back off for your account (it was off when Tego was installed)",
+		do: func(ctx context.Context) error {
+			p.lingerReported = true
+			if p.servicesStay {
+				p.left = append(p.left, "linger is still on for your account: the services above need it. To turn it off later: "+offCmd)
+				return nil
+			}
+			if e.lingerOff == nil {
+				p.left = append(p.left, "linger is still on for your account (Tego could not ask the system to turn it off). To turn it off: "+offCmd)
+				return nil
+			}
+			if err := e.lingerOff(ctx); err != nil {
+				p.left = append(p.left, "linger is still on for your account: the system did not let Tego turn it off ("+oneLine(err.Error())+"). To turn it off: "+offCmd)
+				return nil
+			}
+			p.lingerDone = true
+			p.forget(createdLingerAt, "")
+			return nil
+		}})
+}
+
+// ---- the list, last -----------------------------------------------------------------------------------------
+
+// adoptNote writes the installer's note into the list on disk and removes the note: after the person said yes.
+func (e *uninstallEnv) adoptNote() {
+	if e.self != "" {
+		adoptInstallNote(e.home, filepath.Dir(e.self))
+	}
+}
+
+// finishList writes what is left of the list, or removes it when nothing is. It runs after every other step.
+func (e *uninstallEnv) finishList(p *uninstallPlan, servicesStay bool) {
+	if p.list == nil {
+		return
+	}
+	c, err := loadCreated(e.home)
+	if err != nil {
+		return
+	}
+	for _, f := range p.forgotten {
+		if f.Kind == createdLingerAt {
+			c.Things = dropKind(c.Things, createdLingerAt)
+			continue
+		}
+		c.remove(f.Kind, f.Path)
+	}
+	if p.doAll {
+		// linger the installer found on is not Tego's to turn off; one it found off but that is off now needs no line
+		on, _ := e.lingerNow()
+		if f := c.of(createdLingerAt); len(f) > 0 && (f[0].Linger == "on" || !on || p.lingerDone) {
+			c.Things = dropKind(c.Things, createdLingerAt)
+		}
+	}
+	full := filepath.Join(e.home, createdRel)
+	if len(c.Things) == 0 {
+		if err := os.Remove(full); err == nil {
+			_ = os.Remove(filepath.Dir(full)) // only when it is now empty
+		}
+		return
+	}
+	if err := saveCreated(e.home, c); err != nil {
+		return
+	}
+	p.listStays = true
+	if p.doAll {
+		p.left = append(p.left, e.tilde(full)+": stays, it still names what is kept above")
+	} else {
+		p.after = append(p.after, "The list of what Tego made stays in "+e.tilde(full)+", so that tego uninstall --everything can remove it after a reinstall.")
+	}
+}
+
+func dropKind(in []createdThing, kind string) []createdThing {
+	out := in[:0]
+	for _, t := range in {
+		if t.Kind != kind {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (e *uninstallEnv) lingerNow() (bool, string) {
+	if e.linger == nil {
+		return false, ""
+	}
+	return e.linger()
+}

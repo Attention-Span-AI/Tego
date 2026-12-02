@@ -1,11 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
+# Tests that stand a shell script in for wsl.exe or run python3 are for a Linux host: they are skipped on Windows, where the real wsl.exe exists.
+$OnWindowsHost = ($PSVersionTable.PSEdition -eq 'Desktop') -or ($IsWindows -eq $true)
 BeforeAll {
     $source = Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
     $body = $source.Substring($source.IndexOf('& {') + 3)
     $body = $body.Substring(0, $body.LastIndexOf('} @args'))
     . ([scriptblock]::Create($body)) -LoadOnly
+    # Some tests set SystemRoot to a scratch folder: their Describe puts it back after each, or on Windows the next test cannot load its own libraries.
+    $script:OriginalSystemRoot = $env:SystemRoot
+    # The PowerShell that runs these tests starts the real-subprocess ones: powershell.exe in Windows PowerShell, pwsh in PowerShell 7.
+    $script:PsHost = Join-Path $PSHOME 'pwsh'
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { $script:PsHost = Join-Path $PSHOME 'powershell.exe' }
 }
 Describe 'dedicated Windows install state machine (Linux stand-ins)' {
+    AfterEach { $env:SystemRoot = $script:OriginalSystemRoot }
     BeforeEach {
         $script:Calls = New-Object 'System.Collections.Generic.List[string]'
         $script:Root = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
@@ -255,6 +263,7 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         Mock Start-Process {
             return @{ExitCode=0}
         }
+        $env:SystemRoot=$TestDrive
         Invoke-TegoInstall $true | Should -Be 0
         $script:Imports | Should -Be 2
         Should -Invoke Start-Process -Times 1 -ParameterFilter { $Verb -eq 'RunAs' }
@@ -396,6 +405,7 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
     }
     It 'does not overwrite the same native image during a rerun' {
         Invoke-TegoInstall $true | Should -Be 0
+        $script:Existing = $true
         Mock Copy-Item {} -ParameterFilter { $Destination -eq (Join-Path $script:Root 'bin/tego.exe') }
         Invoke-TegoInstall $true | Should -Be 0
         Should -Invoke Copy-Item -Times 0 -ParameterFilter { $Destination -eq (Join-Path $script:Root 'bin/tego.exe') }
@@ -444,10 +454,469 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         Set-Content (Join-Path $script:Root 'bin/keep.txt') 'keep'
         $script:Calls.Clear()
         $script:Existing=$true
-        Invoke-TegoInstall $true $true | Should -Be 0
+        $code = Invoke-TegoInstall $true $true
+        $code | Should -Be 0 -Because ($script:Said -join " | ")
         @($script:Calls | Where-Object { $_ -match '--unregister' }) | Should -Be @('--unregister tego')
         Test-Path (Join-Path $script:Root 'bin/tego.exe') | Should -BeFalse
         Test-Path $script:Root | Should -BeFalse
+    }
+    Context 'removal started by the running launcher (tego uninstall)' {
+        BeforeEach {
+            $script:Said = New-Object 'System.Collections.Generic.List[string]'
+            Mock Write-Host { $script:Said.Add([string]$Object) }
+            Mock Start-Sleep {}
+            $script:Existing = $true
+            [void](New-Item -ItemType Directory -Force (Join-Path $script:Root 'bin'))
+            [void](New-Item -ItemType Directory -Force (Join-Path $script:Root 'distro'))
+            Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+            Set-Content (Join-Path $script:Root 'install.ps1') 'saved installer'
+            Set-Content (Join-Path $script:Root 'installed-version') 'v0.2.0'
+            Set-Content (Join-Path $script:Root 'path-before.json') '{}'
+            Set-Content (Join-Path $script:Root 'relay.log') 'log'
+            Set-Content (Join-Path $script:Root 'distro/ext4.vhdx') 'disk'
+            [IO.File]::WriteAllText((Join-Path $script:Root 'bin/tego.exe'), 'running launcher image')
+            $script:LauncherStart = [datetime]'2026-12-01T10:00:00Z'
+            Mock Get-Process { return [pscustomobject]@{ Path = (Join-Path $script:Root 'bin/tego.exe'); StartTime = $script:LauncherStart; Id = 4242 } }
+            $script:Helper = $null
+            Mock Start-TegoMovedCleanup { $script:Helper = $Moved; return 'cim' }
+        }
+        It 'deletes the whole folder before it says Removed, moving only the running launcher to one literal file' {
+            $LauncherPid = 4242
+            $code = Invoke-TegoInstall $true $true
+            $code | Should -Be 0 -Because ($script:Said -join " | ")
+            Test-Path -LiteralPath $script:Root | Should -BeFalse
+            $script:Helper | Should -Not -BeNullOrEmpty
+            [IO.Path]::GetFileName($script:Helper.Path) | Should -Match '^tego-removed-[0-9a-f]{32}\.exe$'
+            [IO.File]::ReadAllText($script:Helper.Path) | Should -Be 'running launcher image'
+            $script:Helper.Size | Should -Be ('running launcher image'.Length)
+            ($script:Said -join "`n") | Should -Match 'OK Removed Tego, its projects, records and Windows command'
+            (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'The running tego\.exe was moved to this file\. It goes away by itself a moment after this command ends; you can also delete it:'
+            $script:Said | Should -Contain ('    ' + $script:Helper.Path)
+            Should -Invoke Start-TegoMovedCleanup -Times 1 -ParameterFilter { $ProcessId -eq 4242 -and $Start -eq $script:LauncherStart.ToFileTimeUtc() }
+            Remove-Item -LiteralPath $script:Helper.Path -Force
+        }
+        It 'says where the file is, and to delete it, when the helper could not be started' {
+            Mock Start-TegoMovedCleanup { $script:Helper = $Moved; return '' }
+            $LauncherPid = 4242
+            $code = Invoke-TegoInstall $true $true
+            $code | Should -Be 0 -Because ($script:Said -join " | ")
+            ($script:Said -join "`n") | Should -Match 'OK Removed Tego'
+            (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'moved to this file\. Delete it once this window is closed:'
+            $script:Said | Should -Contain ('    ' + $script:Helper.Path)
+            Remove-Item -LiteralPath $script:Helper.Path -Force
+        }
+        It 'never says Removed when the folder is still there: it names the path, what to do, and exits 8' {
+            Mock Remove-Item { throw 'The process cannot access the file because it is being used by another process.' } -ParameterFilter { $LiteralPath -eq $script:Root }
+            $LauncherPid = 4242
+            Invoke-TegoInstall $true $true | Should -Be 8
+            $text = $script:Said -join "`n"
+            $flat = $text -replace '\s+', ' '
+            $text | Should -Not -Match 'OK Removed'
+            $flat | Should -Match "X Tego's Linux and its command are removed, but the folder .* is still there\. Left: "
+            $flat | Should -Match 'Do this: close any window or program that uses them, then run:'
+            $text | Should -Match ("(?m)^    Remove-Item -LiteralPath '" + [regex]::Escape($script:Root) + "' -Recurse -Force$")
+            $flat | Should -Match 'ext4\.vhdx'
+            Test-Path -LiteralPath $script:Root | Should -BeTrue
+            if ($script:Helper) { Remove-Item -LiteralPath $script:Helper.Path -Force -ErrorAction SilentlyContinue }
+        }
+        It 'keeps every ownership check: a caller that is not the installed command removes nothing' {
+            Mock Get-Process { return [pscustomobject]@{ Path = (Join-Path $TestDrive 'other.exe'); StartTime = $script:LauncherStart; Id = 4242 } }
+            $LauncherPid = 4242
+            Invoke-TegoInstall $true $true | Should -Be 8
+            Test-Path -LiteralPath (Join-Path $script:Root 'bin/tego.exe') | Should -BeTrue
+            @($script:Calls | Where-Object { $_ -match '--unregister' }).Count | Should -Be 0
+            $script:Helper | Should -BeNullOrEmpty
+        }
+        It 'removes a folder without a launcher to move (a saved installer run by hand) and starts no helper' {
+            Remove-Item -LiteralPath (Join-Path $script:Root 'bin/tego.exe') -Force
+            $code = Invoke-TegoInstall $true $true
+            $code | Should -Be 0 -Because ($script:Said -join " | ")
+            Test-Path -LiteralPath $script:Root | Should -BeFalse
+            $script:Helper | Should -BeNullOrEmpty
+        }
+    }
+    Context 'a leftover folder from an older uninstall (no registered distribution)' {
+        BeforeEach {
+            $script:Said = New-Object 'System.Collections.Generic.List[string]'
+            Mock Write-Host { $script:Said.Add([string]$Object) }
+            Mock Test-TegoUserPathHas { return $false }
+            Mock Test-TegoRegistration { return $false }
+            [void](New-Item -ItemType Directory -Force (Join-Path $script:Root 'bin'))
+            Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+            Set-Content (Join-Path $script:Root 'install.ps1') 'old saved installer'
+            Set-Content (Join-Path $script:Root 'installed-version') 'v0.2.0-rc.4'
+            Set-Content (Join-Path $script:Root 'path-before.json') '{"stale":true}'
+            Set-Content (Join-Path $script:Root 'relay.log') 'old relay log'
+            [IO.File]::WriteAllText((Join-Path $script:Root 'bin/tego.exe'), 'old launcher')
+        }
+        It 'treats it as its own: cleans the six files and installs, replacing them with this release' {
+            Invoke-TegoInstall $true | Should -Be 0
+            ($script:Said -join "`n") | Should -Match 'OK Cleaned the files an earlier removal left in '
+            Test-Path (Join-Path $script:Root 'relay.log') | Should -BeFalse
+            Test-Path (Join-Path $script:Root 'path-before.json') | Should -BeFalse
+            (Get-Content -Raw (Join-Path $script:Root 'bin/tego.exe')) | Should -Be 'native fixture'
+            (Get-Content -Raw (Join-Path $script:Root 'installed-version')).Trim() | Should -Be 'v0.2.0'
+            (Get-Content -Raw (Join-Path $script:Root 'install.ps1')) | Should -Not -Be 'old saved installer'
+            @($script:Calls | Where-Object { $_ -match '--import tego' }).Count | Should -Be 1
+            ($script:Said -join "`n") | Should -Not -Match 'Tego is already installed here'
+        }
+        It 'keeps the saved path value while Tego is still on the path, and never touches a file that is not one of the six' {
+            Mock Test-TegoUserPathHas { return $true }
+            Set-Content (Join-Path $script:Root 'notes.txt') 'mine'
+            Invoke-TegoInstall $true | Should -Be 0
+            Test-Path (Join-Path $script:Root 'path-before.json') | Should -BeTrue
+            (Get-Content -Raw (Join-Path $script:Root 'notes.txt')).Trim() | Should -Be 'mine'
+        }
+        It 'leaves a folder without the installer marker, and one with an interrupted import, alone' {
+            Remove-Item (Join-Path $script:Root 'installer-owned')
+            Clear-TegoLeftover $script:Root
+            Test-Path (Join-Path $script:Root 'relay.log') | Should -BeTrue
+            Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+            [void](New-Item -ItemType Directory -Force (Join-Path $script:Root 'distro'))
+            Clear-TegoLeftover $script:Root
+            Test-Path (Join-Path $script:Root 'relay.log') | Should -BeTrue
+        }
+    }
+    Context 'a second run of the install line' {
+        BeforeEach {
+            $script:Said = New-Object 'System.Collections.Generic.List[string]'
+            Mock Write-Host { $script:Said.Add([string]$Object) }
+        }
+        It 'does not ask to add the command when it is on the user path: one OK line instead' {
+            Mock Test-TegoUserPathHas { return $true }
+            Invoke-TegoInstall $true | Should -Be 0
+            Should -Invoke Confirm-TegoStep -Times 0 -ParameterFilter { $Question -match 'Add the tego command' }
+            ($script:Said -join "`n") | Should -Match 'OK The tego command is already on your Windows command path\.'
+            Test-Path (Join-Path $script:Root 'bin/tego.exe') | Should -BeTrue
+            $script:Calls | Should -Contain 'path:False'
+        }
+        It 'still asks when the command is not on the path' {
+            Mock Test-TegoUserPathHas { return $false }
+            Invoke-TegoInstall $true | Should -Be 0
+            Should -Invoke Confirm-TegoStep -Times 1 -ParameterFilter { $Question -match 'Add the tego command' }
+            ($script:Said -join "`n") | Should -Not -Match 'already on your Windows command path'
+        }
+    }
+}
+
+Describe 'the helper that deletes the one moved launcher file' {
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory $script:Dir)
+        $script:Moved = Join-Path $script:Dir ('tego-removed-' + ('a1' * 16) + '.exe')
+        [IO.File]::WriteAllText($script:Moved, 'launcher image')
+        $script:Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $script:Moved).Hash.ToLowerInvariant()
+        $script:Neighbour = Join-Path $script:Dir ('tego-removed-' + ('b2' * 16) + '.exe')
+        [IO.File]::WriteAllText($script:Neighbour, 'launcher image')
+        $script:Ghost = 2147483646
+        function script:Invoke-Helper([string]$Path, [long]$Size, [string]$Hash) {
+            & ([scriptblock]::Create((Get-TegoMovedCleanupScript $Path $Size $Hash $script:Ghost 1)))
+        }
+    }
+    It 'deletes exactly that file and nothing beside it' {
+        Invoke-Helper $script:Moved 14 $script:Hash
+        Test-Path -LiteralPath $script:Moved | Should -BeFalse
+        Test-Path -LiteralPath $script:Neighbour | Should -BeTrue
+    }
+    It 'leaves a file that is no longer the one that was moved (other bytes, same size or other size)' {
+        [IO.File]::WriteAllText($script:Moved, 'LAUNCHER IMAGE')
+        Invoke-Helper $script:Moved 14 $script:Hash
+        Test-Path -LiteralPath $script:Moved | Should -BeTrue
+        [IO.File]::WriteAllText($script:Moved, 'launcher image, longer')
+        Invoke-Helper $script:Moved 14 $script:Hash
+        Test-Path -LiteralPath $script:Moved | Should -BeTrue
+    }
+    It 'leaves a folder or a link that took the name' {
+        Remove-Item -LiteralPath $script:Moved
+        [void](New-Item -ItemType Directory $script:Moved)
+        Set-Content (Join-Path $script:Moved 'inside.txt') 'keep'
+        Invoke-Helper $script:Moved 14 $script:Hash
+        Test-Path -LiteralPath (Join-Path $script:Moved 'inside.txt') | Should -BeTrue
+        $unix = -not ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop')
+        if (-not $unix) { return }
+        Remove-Item -LiteralPath $script:Moved -Recurse -Force
+        [void](New-Item -ItemType SymbolicLink -Path $script:Moved -Target $script:Neighbour)
+        Invoke-Helper $script:Moved 14 $script:Hash
+        Test-Path -LiteralPath $script:Neighbour | Should -BeTrue
+        Test-Path -LiteralPath $script:Moved | Should -BeTrue
+    }
+    It 'is not made for a name that is not a moved launcher, or a hash that is not a SHA-256' {
+        { Get-TegoMovedCleanupScript (Join-Path $script:Dir 'tego.exe') 14 $script:Hash 1 1 } | Should -Throw
+        { Get-TegoMovedCleanupScript (Join-Path $script:Dir 'tego-removed-abc.exe') 14 $script:Hash 1 1 } | Should -Throw
+        { Get-TegoMovedCleanupScript $script:Moved 14 'abc' 1 1 } | Should -Throw
+    }
+    It 'keeps a quote in the path inside the one literal string' {
+        $quoted = Join-Path $script:Dir "o'brien"
+        [void](New-Item -ItemType Directory $quoted)
+        $file = Join-Path $quoted ('tego-removed-' + ('c3' * 16) + '.exe')
+        [IO.File]::WriteAllText($file, 'launcher image')
+        Invoke-Helper $file 14 $script:Hash
+        Test-Path -LiteralPath $file | Should -BeFalse
+    }
+}
+
+Describe 'a path with a typographic apostrophe or another quote-like character in the helper and in the lines a person pastes' {
+    BeforeAll {
+        $script:Tricky = @("O$([char]0x2019)Brien", "a$([char]0x2018)b", "a$([char]0x201A)b", "a$([char]0x201B)b", "o'brien", "it$([char]0x2019)s $([char]0x2018)ok$([char]0x2019)", 'dollar $HOME `tick` (x)', 'two  spaces')
+    }
+    It 'quotes any value so that PowerShell reads exactly it back' -ForEach @(0..7) {
+        $value = $script:Tricky[$_]
+        $text = ConvertTo-TegoQuoted $value
+        $text | Should -Match "^'.*'$"
+        $back = & ([scriptblock]::Create('return ' + $text))
+        $back | Should -BeExactly $value
+    }
+    It 'deletes the moved launcher when its folder has such a name' -ForEach @(0..7) {
+        $dir = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N') + $script:Tricky[$_])
+        [void](New-Item -ItemType Directory $dir)
+        $file = Join-Path $dir ('tego-removed-' + ('c3' * 16) + '.exe')
+        [IO.File]::WriteAllText($file, 'launcher image')
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+        & ([scriptblock]::Create((Get-TegoMovedCleanupScript $file 14 $hash 2147483646 1)))
+        Test-Path -LiteralPath $file | Should -BeFalse
+    }
+    It 'does not put the path inside single quotes in the helper at all' {
+        $file = Join-Path $TestDrive ("O$([char]0x2019)Brien/tego-removed-" + ('c3' * 16) + '.exe')
+        $script = Get-TegoMovedCleanupScript $file 14 ('ab' * 32) 1 1
+        $script.Contains('Brien') | Should -BeFalse
+        $script.Contains($file) | Should -BeFalse
+    }
+    It 'prints a removal line that PowerShell runs as written, for a folder with such a name' -ForEach @(0..7) {
+        $dir = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N') + $script:Tricky[$_])
+        [void](New-Item -ItemType Directory $dir)
+        [IO.File]::WriteAllText((Join-Path $dir 'x'), 'x')
+        $line = Get-TegoRemoveLine $dir
+        $line | Should -Match '^Remove-Item -LiteralPath .* -Recurse -Force$'
+        Invoke-Expression $line
+        Test-Path -LiteralPath $dir | Should -BeFalse
+    }
+    It 'builds the install line a person pastes with such a value in a setting' {
+        $saved = $env:TEGO_BASE_URL
+        $want = "https://mirror.example/O$([char]0x2019)Brien"
+        try {
+            $env:TEGO_BASE_URL = $want
+            $line = Get-TegoInstallLine 'v0.2.0' 'https://example.invalid/base'
+            $settingsOnly = $line.Substring(0, $line.LastIndexOf('; irm '))
+            $env:TEGO_BASE_URL = $null
+            & ([scriptblock]::Create($settingsOnly))
+            $env:TEGO_BASE_URL | Should -BeExactly $want
+        } finally { $env:TEGO_BASE_URL = $saved }
+    }
+}
+
+Describe 'starting the helper outside the window, with a plain process as the fallback' {
+    BeforeAll {
+        if (!(Get-Command Invoke-CimMethod -ErrorAction SilentlyContinue)) { function global:Invoke-CimMethod { [CmdletBinding()] param($ClassName, $MethodName, $Arguments) } ; $script:FakedCim = $true }
+    }
+    AfterAll {
+        if ($script:FakedCim) { Remove-Item function:global:Invoke-CimMethod -ErrorAction SilentlyContinue }
+    }
+    AfterEach { $env:SystemRoot = $script:SavedRoot }
+    BeforeEach {
+        $script:SavedRoot = $env:SystemRoot
+        $env:SystemRoot = (Join-Path $TestDrive 'winroot')
+        $script:Moved = @{ Path = (Join-Path $TestDrive ('tego-removed-' + ('d4' * 16) + '.exe')); Size = 14; Hash = ('e5' * 32) }
+        Mock Start-Process { return @{ Id = 1 } }
+    }
+    It 'starts it through WMI, so it belongs to no window, terminal or remote session' {
+        Mock Invoke-CimMethod { return [pscustomobject]@{ ReturnValue = 0; ProcessId = 99 } }
+        Start-TegoMovedCleanup $script:Moved 4242 5 | Should -Be 'cim'
+        Should -Invoke Invoke-CimMethod -Times 1 -ParameterFilter { $ClassName -eq 'Win32_Process' -and $MethodName -eq 'Create' -and $Arguments.CommandLine -match '-EncodedCommand ' }
+        Should -Invoke Start-Process -Times 0
+    }
+    It 'falls back to a hidden process when WMI is not available or refuses' -ForEach @(@{ How = 'throws' }, @{ How = 'refuses' }) {
+        if ($How -eq 'throws') { Mock Invoke-CimMethod { throw 'not available' } } else { Mock Invoke-CimMethod { return [pscustomobject]@{ ReturnValue = 2 } } }
+        Start-TegoMovedCleanup $script:Moved 4242 5 | Should -Be 'process'
+        Should -Invoke Start-Process -Times 1
+    }
+    It 'says it was not started when both fail' {
+        Mock Invoke-CimMethod { throw 'not available' }
+        Mock Start-Process { throw 'blocked' }
+        Start-TegoMovedCleanup $script:Moved 4242 5 | Should -Be ''
+    }
+}
+
+Describe 'the user command path comes back byte for byte' {
+    BeforeAll {
+        $script:Bin = 'C:\Users\you\AppData\Local\Tego\bin'
+        function script:Plan($beforeValue, $beforeKind, $existed, $afterValue, $afterKind) {
+            $saved = @{ Existed = $existed; Value = $beforeValue; Kind = $beforeKind }
+            Get-TegoPathPlan @{ Existed = $true; Value = $afterValue; Kind = $afterKind } $saved $script:Bin $true
+        }
+    }
+    It 'writes back the saved value and kind when the person changed nothing else' -ForEach @(
+        @{ Name = 'a trailing semicolon'; Before = 'C:\A;C:\Apps;'; Kind = 'ExpandString'; After = 'C:\A;C:\Apps;C:\Users\you\AppData\Local\Tego\bin' }
+        @{ Name = 'no trailing semicolon'; Before = 'C:\A;C:\Apps'; Kind = 'ExpandString'; After = 'C:\A;C:\Apps;C:\Users\you\AppData\Local\Tego\bin' }
+        @{ Name = 'a plain string (REG_SZ)'; Before = 'C:\A;C:\Apps;'; Kind = 'String'; After = 'C:\A;C:\Apps;C:\Users\you\AppData\Local\Tego\bin' }
+        @{ Name = 'an unexpanded variable'; Before = '%USERPROFILE%\bin;%SystemRoot%;'; Kind = 'ExpandString'; After = '%USERPROFILE%\bin;%SystemRoot%;C:\Users\you\AppData\Local\Tego\bin' }
+        @{ Name = 'empty entries inside'; Before = 'C:\A;;C:\B;'; Kind = 'ExpandString'; After = 'C:\A;C:\B;C:\Users\you\AppData\Local\Tego\bin' }
+        @{ Name = 'a different letter case in the entry'; Before = 'C:\A;'; Kind = 'ExpandString'; After = 'c:\a;c:\users\YOU\appdata\local\tego\BIN\' }
+    ) {
+        $plan = Plan $Before $Kind $true $After $Kind
+        $plan.Action | Should -Be 'set'
+        $plan.Value | Should -BeExactly $Before
+        $plan.Kind | Should -Be $Kind
+        $plan.Restored | Should -BeTrue
+    }
+    It 'deletes the value when there was none before the install' {
+        $plan = Plan '' 'ExpandString' $false $script:Bin 'ExpandString'
+        $plan.Action | Should -Be 'delete'
+        $plan.Restored | Should -BeTrue
+    }
+    It 'keeps what the person added after the install and takes out only the tego entry, saying so' {
+        $plan = Plan 'C:\A;C:\Apps;' 'ExpandString' $true ('C:\A;C:\Apps;' + $script:Bin + ';C:\Mine') 'ExpandString'
+        $plan.Action | Should -Be 'set'
+        $plan.Value | Should -BeExactly 'C:\A;C:\Apps;C:\Mine'
+        $plan.Restored | Should -BeFalse
+        $plan = Plan 'C:\A;' 'ExpandString' $true 'C:\A;C:\Gone' 'ExpandString'
+        $plan.Value | Should -BeExactly 'C:\A;C:\Gone'
+        $plan.Restored | Should -BeFalse
+    }
+    It 'with no saved value, or a value that was not there and something added since, takes out only the tego entry' {
+        $plan = Get-TegoPathPlan @{ Existed = $true; Value = ('C:\A;' + $script:Bin + ';'); Kind = 'ExpandString' } $null $script:Bin $true
+        $plan.Value | Should -BeExactly 'C:\A;'
+        $plan = Plan '' 'ExpandString' $false ($script:Bin + ';C:\New') 'ExpandString'
+        $plan.Action | Should -Be 'set'
+        $plan.Value | Should -BeExactly 'C:\New'
+        $plan = Get-TegoPathPlan @{ Existed = $true; Value = $script:Bin; Kind = 'ExpandString' } @{ Existed = $false; Value = ''; Kind = 'ExpandString' } $script:Bin $true
+        $plan.Action | Should -Be 'delete'
+    }
+    It 'takes a saved kind only when it is ExpandString or String, and says so when it keeps the current one' -ForEach @(
+        @{ Kind = 'DWord' }, @{ Kind = 'Binary' }, @{ Kind = 'None' }, @{ Kind = 'nonsense' }, @{ Kind = '' }, @{ Kind = 'expandstring' }
+    ) {
+        $plan = Plan 'C:\A;' $Kind $true ('C:\A;' + $script:Bin) 'String'
+        $plan.Action | Should -Be 'set'
+        $plan.Kind | Should -BeExactly 'String'
+        $plan.KindIgnored | Should -BeTrue
+    }
+    It 'keeps a saved kind that Windows uses for a command path' -ForEach @(@{ Kind = 'ExpandString' }, @{ Kind = 'String' }) {
+        $plan = Plan 'C:\A;' $Kind $true ('C:\A;' + $script:Bin) 'ExpandString'
+        $plan.Kind | Should -BeExactly $Kind
+        $plan.KindIgnored | Should -BeFalse
+    }
+    It 'deletes the value only when it was not there before and nothing but the tego entry is left' {
+        # a saved file that says "not there before" while it lists the person's entries is not believed
+        $plan = Plan 'C:\Mine;C:\Other' 'ExpandString' $false ('C:\Mine;C:\Other;' + $script:Bin) 'ExpandString'
+        $plan.Action | Should -Be 'set'
+        $plan.Value | Should -BeExactly 'C:\Mine;C:\Other'
+        $plan.Restored | Should -BeFalse
+        $plan = Plan '' 'ExpandString' $false ($script:Bin + ';') 'ExpandString'
+        $plan.Action | Should -Be 'delete'
+        $plan = Plan '' 'ExpandString' $false ($script:Bin + ';C:\New') 'ExpandString'
+        $plan.Action | Should -Be 'set'
+    }
+    It 'adds the entry without an empty one, and leaves the value alone when the entry is there' {
+        $plan = Get-TegoPathPlan @{ Existed = $true; Value = 'C:\one;C:\two;'; Kind = 'String' } $null $script:Bin $false
+        $plan.Value | Should -BeExactly (('C:\one;C:\two;' -replace ';$', '') + ';' + $script:Bin)
+        $plan.Kind | Should -Be 'String'
+        (Get-TegoPathPlan @{ Existed = $true; Value = ('C:\one;;' + $script:Bin.ToUpperInvariant()); Kind = 'String' } $null $script:Bin $false).Action | Should -Be 'keep'
+        $plan = Get-TegoPathPlan @{ Existed = $false; Value = ''; Kind = 'ExpandString' } $null $script:Bin $false
+        $plan.Value | Should -BeExactly $script:Bin
+    }
+}
+
+Describe 'the user command path in the real registry (Windows only)' {
+    BeforeAll {
+        $script:OnWindows = ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop')
+        function script:Get-RawPath {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+            try {
+                if ($key.GetValueNames() -notcontains 'Path') { return @{ Existed = $false; Value = ''; Kind = 'None' } }
+                return @{ Existed = $true; Value = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); Kind = [string]$key.GetValueKind('Path') }
+            } finally { $key.Dispose() }
+        }
+        function script:Set-RawPath($state) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+            try { if ($state.Existed) { $key.SetValue('Path', $state.Value, [Enum]::Parse([Microsoft.Win32.RegistryValueKind], $state.Kind)) } else { $key.DeleteValue('Path', $false) } } finally { $key.Dispose() }
+        }
+        if ($script:OnWindows) { $script:Original = Get-RawPath }
+    }
+    AfterAll { if ($script:OnWindows) { Set-RawPath $script:Original } }
+    It 'round-trips install then removal: <Name>' -ForEach @(
+        @{ Name = 'trailing semicolon, REG_EXPAND_SZ'; Existed = $true; Value = 'C:\one;%SystemRoot%\bin;'; Kind = 'ExpandString' }
+        @{ Name = 'no trailing semicolon, REG_EXPAND_SZ'; Existed = $true; Value = 'C:\one;%SystemRoot%\bin'; Kind = 'ExpandString' }
+        @{ Name = 'trailing semicolon, REG_SZ'; Existed = $true; Value = 'C:\one;C:\two;'; Kind = 'String' }
+        @{ Name = 'no value before'; Existed = $false; Value = ''; Kind = 'None' }
+    ) {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'the user path lives in the Windows registry'; return }
+        $bin = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N') + '/Tego/bin')
+        [void](New-Item -ItemType Directory -Force $bin)
+        Set-RawPath @{ Existed = $Existed; Value = $Value; Kind = $Kind }
+        Mock Write-Host {}
+        Set-TegoUserPath $bin $false
+        (Get-RawPath).Value | Should -Match ([regex]::Escape($bin) + '$')
+        Set-TegoUserPath $bin $true
+        $after = Get-RawPath
+        $after.Existed | Should -Be $Existed
+        $after.Value | Should -BeExactly $Value
+        $after.Kind | Should -Be $Kind
+        Should -Invoke Write-Host -Times 0
+    }
+    It 'keeps an entry the person added after the install' {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'the user path lives in the Windows registry'; return }
+        $bin = Join-Path $TestDrive 'Tego2/bin'
+        [void](New-Item -ItemType Directory -Force $bin)
+        Set-RawPath @{ Existed = $true; Value = 'C:\one;'; Kind = 'ExpandString' }
+        $script:Said = New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { $script:Said.Add([string]$Object) }
+        Set-TegoUserPath $bin $false
+        Set-RawPath @{ Existed = $true; Value = ((Get-RawPath).Value + ';C:\mine'); Kind = 'ExpandString' }
+        Set-TegoUserPath $bin $true
+        (Get-RawPath).Value | Should -BeExactly 'C:\one;C:\mine'
+        ($script:Said -join "`n") | Should -Match 'changed after Tego was installed, so only the tego entry was taken out'
+    }
+    It 'does not add the entry twice on a second run' {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'the user path lives in the Windows registry'; return }
+        $bin = Join-Path $TestDrive 'Tego3/bin'
+        [void](New-Item -ItemType Directory -Force $bin)
+        Set-RawPath @{ Existed = $true; Value = 'C:\one;'; Kind = 'ExpandString' }
+        Set-TegoUserPath $bin $false
+        $once = (Get-RawPath).Value
+        Set-TegoUserPath $bin $false
+        (Get-RawPath).Value | Should -BeExactly $once
+        Test-TegoUserPathHas $bin | Should -BeTrue
+    }
+}
+
+Describe 'a running program cannot be deleted but can be moved, and a held file is reported (Windows only)' {
+    BeforeAll { $script:OnWindows = ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') }
+    It 'moves a running launcher out of the folder, then the folder can be deleted and the moved file after the program ends' {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'only Windows keeps a running image open'; return }
+        $root = Join-Path $TestDrive 'Tego'
+        [void](New-Item -ItemType Directory -Force (Join-Path $root 'bin'))
+        $exe = Join-Path $root 'bin/tego.exe'
+        Copy-Item (Join-Path ([Environment]::GetFolderPath('System')) 'ping.exe') $exe
+        Set-Content (Join-Path $root 'install.ps1') 'saved'
+        $proc = Start-Process -FilePath $exe -ArgumentList @('-n', '30', '127.0.0.1') -PassThru -WindowStyle Hidden
+        try {
+            { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop } | Should -Throw
+            $moved = Move-TegoLauncherAway $root
+            $moved | Should -Not -BeNullOrEmpty
+            Test-Path -LiteralPath $exe | Should -BeFalse
+            @(Remove-TegoFolder $root).Count | Should -Be 0
+            Test-Path -LiteralPath $root | Should -BeFalse
+            Test-Path -LiteralPath $moved.Path | Should -BeTrue
+            $script = Get-TegoMovedCleanupScript $moved.Path $moved.Size $moved.Hash $proc.Id $proc.StartTime.ToFileTimeUtc()
+            Stop-Process -Id $proc.Id -Force
+            $proc.WaitForExit(10000) | Should -BeTrue
+            & ([scriptblock]::Create($script))
+            Test-Path -LiteralPath $moved.Path | Should -BeFalse
+        } finally { if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force } }
+    }
+    It 'reports a file another program holds open, by path, and does not call the folder gone' {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'a file held open blocks deletion only on Windows'; return }
+        $root = Join-Path $TestDrive 'Tego-held'
+        [void](New-Item -ItemType Directory -Force $root)
+        $held = Join-Path $root 'relay.log'
+        Set-Content $held 'x'
+        Mock Start-Sleep {}
+        $stream = [IO.File]::Open($held, 'Open', 'ReadWrite', 'None')
+        try {
+            $left = @(Remove-TegoFolder $root)
+            $left | Should -Contain $held
+            Test-Path -LiteralPath $root | Should -BeTrue
+        } finally { $stream.Dispose() }
+        @(Remove-TegoFolder $root).Count | Should -Be 0
     }
 }
 Describe 'real confirmation and digest functions' {
@@ -645,7 +1114,7 @@ if (Get-Command Stop-TegoInstall -ErrorAction SilentlyContinue) { throw 'install
 if (Get-Variable TegoRepository,Yes,Uninstall,LoadOnly -ErrorAction SilentlyContinue) { throw 'installer variable escaped' }
 'SCOPE_OK'
 '@
-        $output = & (Join-Path $PSHOME 'pwsh') -NoLogo -NoProfile -NonInteractive -Command $probe
+        $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -Command $probe
         $LASTEXITCODE | Should -Be 0
         $output | Should -Contain 'SCOPE_OK'
     }
@@ -655,7 +1124,7 @@ if (Get-Variable TegoRepository,Yes,Uninstall,LoadOnly -ErrorAction SilentlyCont
         $source=$source.Replace('if (!$LoadOnly) {',$probe+'if (!$LoadOnly) {')
         $file=Join-Path $TestDrive 'observed-install.ps1'
         [IO.File]::WriteAllText($file,$source)
-        $output=& (Join-Path $PSHOME 'pwsh') -NoLogo -NoProfile -NonInteractive -File $file -Yes -Uninstall -DisableWslg -LoadOnly -LauncherPid 321
+        $output=& $script:PsHost -NoLogo -NoProfile -NonInteractive -File $file -Yes -Uninstall -DisableWslg -LoadOnly -LauncherPid 321
         $LASTEXITCODE | Should -Be 0
         $values=($output -join "`n") | ConvertFrom-Json
         $values.Yes | Should -BeTrue
@@ -673,7 +1142,7 @@ if (Get-Variable TegoRepository,Yes,Uninstall,LoadOnly -ErrorAction SilentlyCont
         $env:TEGO_TEST_OBSERVED_INSTALLER=$file
         $driver=Join-Path $TestDrive 'containing-script.ps1'
         [IO.File]::WriteAllText($driver,'Get-Content -Raw $env:TEGO_TEST_OBSERVED_INSTALLER | Invoke-Expression')
-        $output=& (Join-Path $PSHOME 'pwsh') -NoLogo -NoProfile -NonInteractive -File $driver -Uninstall -Yes -DisableWslg -LauncherPid 321
+        $output=& $script:PsHost -NoLogo -NoProfile -NonInteractive -File $driver -Uninstall -Yes -DisableWslg -LauncherPid 321
         $LASTEXITCODE | Should -Be 0
         $values=($output -join "`n") | ConvertFrom-Json
         $values.Yes | Should -BeFalse
@@ -681,13 +1150,13 @@ if (Get-Variable TegoRepository,Yes,Uninstall,LoadOnly -ErrorAction SilentlyCont
         $values.DisableWslg | Should -BeFalse
         $values.LauncherPid | Should -Be 0
     }
-    It 'file switch binding returns the Linux rejection exit rather than falling through' {
-        & (Join-Path $PSHOME 'pwsh') -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'install.ps1') -Yes
+    It 'file switch binding returns the Linux rejection exit rather than falling through' -Skip:$OnWindowsHost {
+        & $script:PsHost -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'install.ps1') -Yes
         $LASTEXITCODE | Should -Be 3
     }
 }
 
-Describe 'wsl.exe output is decoded from bytes, whatever the language' {
+Describe 'wsl.exe output is decoded from bytes, whatever the language' -Skip:$OnWindowsHost {
     BeforeAll {
         $script:OldRoot = $env:SystemRoot
         $env:SystemRoot = Join-Path $TestDrive 'fakeroot'
@@ -878,6 +1347,7 @@ Describe 'the Constrained Language Mode stop uses only what that mode allows' {
 }
 
 Describe 'the administrator step passes the helper in the command line and answers by exit code' {
+    AfterEach { $env:SystemRoot = $script:OriginalSystemRoot }
     BeforeEach {
         $script:Said = New-Object 'System.Collections.Generic.List[string]'
         Mock Write-Host { $script:Said.Add([string]$Object) }
@@ -1146,7 +1616,7 @@ Describe 'the release with no Windows files, and a missing release' {
     }
 }
 
-Describe 'a download shows its progress and never prints a page' {
+Describe 'a download shows its progress and never prints a page' -Skip:$OnWindowsHost {
     BeforeAll {
         $script:ServerFolder = Join-Path $TestDrive 'srv'
         [void](New-Item -ItemType Directory $script:ServerFolder)
@@ -1255,7 +1725,7 @@ Describe 'the live line and the user command path' {
         try {
             [Environment]::SetEnvironmentVariable('Path', 'C:\one;C:\two;', 'User')
             Set-TegoUserPath $bin $false
-            [Environment]::GetEnvironmentVariable('Path', 'User') | Should -Be ('C:\one;C:\two;' -replace ';$', '') + ';' + $bin
+            [Environment]::GetEnvironmentVariable('Path', 'User') | Should -Be (('C:\one;C:\two;' -replace ';$', '') + ';' + $bin)
         } finally { [Environment]::SetEnvironmentVariable('Path', $before, 'User') }
     }
 }

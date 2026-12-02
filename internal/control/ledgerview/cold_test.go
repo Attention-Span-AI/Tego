@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -230,13 +231,7 @@ func TestLoadNowHandsOffBigReads(t *testing.T) {
 	if !s1.Partial || s1.Find(id).Lines != 20 {
 		t.Fatalf("LoadNow after a %d-line append: partial %v, %d lines", len(ls), s1.Partial, s1.Find(id).Lines)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for Open(root).Rev() == s0.Rev {
-		if time.Now().After(deadline) {
-			t.Fatal("the background read never published")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return Open(root).Rev() != s0.Rev }, "the background read publishes")
 	s2, err := LoadNow(root)
 	if err != nil || s2.Partial || s2.Find(id).Lines != 20+len(ls) {
 		t.Fatalf("after the background read: partial %v, %d lines, %v", s2.Partial, s2.Find(id).Lines, err)
@@ -265,24 +260,16 @@ func chainRun(t *testing.T, root, anchor, id string) {
 // waitNoFlight waits until no chain check of dir is running.
 func waitNoFlight(t *testing.T, dir string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		busy := false
+	testutil.Eventually(t, func() bool {
 		chainMu.Lock()
+		defer chainMu.Unlock()
 		for k := range chainFlights {
 			if k.dir == dir {
-				busy = true
+				return false
 			}
 		}
-		chainMu.Unlock()
-		if !busy {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("a chain check never ended")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return true
+	}, "the chain check of "+dir+" ends")
 }
 
 // TestChainStaleVerdictRecheckedInBackground: once a verdict's ten minutes ran out, the page gets it at once while

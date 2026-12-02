@@ -7,6 +7,10 @@ Developer tooling only, never imported by the binary, and exempt from checkexits
 - `rulecheck/`: fails on a broken relative Markdown link and on a Markdown file cited by a bare name the repository does
   not hold; where the rule specs are present, also on a duplicate rule ID or a reference to a lettered part or rule the
   named document does not define, and reports which rules no test mentions (CI's build-test; `go run ./tools/rulecheck`).
+  Its tests also hold the tree's test files to two rules. No `RawSyscall*` or `unix.Getppid` in a `_test.go` outside
+  `internal/testutil` (a call held under a notification goes through `testutil.HeldCall`; each exception is named, with its
+  reason, in `rawsyscall_test.go`). And the number of `time.Sleep` calls in them may only fall: `baseline_sleeps.txt` counts them
+  per file, and `scripts/regen.sh` (step `sleeps`) lowers it and refuses a rise; wait for an event with `testutil.Eventually`.
 - `affected/`: the change-scoped selection behind `make precommit-affected BASE=<rev>` (`go run ./tools/affected
   -base REV [-plan]`): the changed files since the merge base, classified (global input → the full gate, Markdown
   alone → the docs gate, else the packages the change reaches per build), plus the source scanners found by scanning

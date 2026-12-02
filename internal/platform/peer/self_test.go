@@ -22,6 +22,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/runscope"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/testutil/answertest"
 )
 
@@ -822,13 +823,7 @@ func TestProverDeadline(t *testing.T) {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testutil.Eventually(t, ok, what)
 }
 
 // gated is a WSL shell's reads with every fact holding, over a prover that holds no proof yet: what Self reads

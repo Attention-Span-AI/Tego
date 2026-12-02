@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 func testBroker(t *testing.T, mutate func(*Options)) (*Broker, string) {
@@ -42,19 +45,19 @@ func testRequest() Request {
 }
 func waitAsk(t *testing.T, dir string) Summary {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	var got Summary
+	testutil.EventuallyErr(t, func() error {
 		items, err := ListFor(context.Background(), dir, os.Getpid())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) == 1 {
-			return items[0]
+		if len(items) != 1 {
+			return fmt.Errorf("%d requests published, want 1", len(items))
 		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("request not published")
-	return Summary{}
+		got = items[0]
+		return nil
+	}, "the request is published")
+	return got
 }
 func TestBrokerRecordsBeforeApprovalAndSingleWinner(t *testing.T) {
 	var mu sync.Mutex

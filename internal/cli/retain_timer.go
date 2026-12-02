@@ -37,7 +37,9 @@ func retentionTimerArgv(self, configFile string) []string {
 	// manager runs `gc` as that person with no added authority, as the dashboard's unit does. A unit root or another
 	// account runs would be privileged and take the checked path.
 	args := []string{"--user", "--unit=" + retentionTimerUnit, "--quiet", "--on-calendar=daily",
-		"--timer-property=Persistent=true", "--property=Type=oneshot"}
+		"--timer-property=Persistent=true", "--property=Type=oneshot",
+		// with the program gone the daily pass is skipped quietly (the unit stays inactive, not failed)
+		"--property=ConditionPathExists=" + self}
 	if configFile != "" {
 		args = append(args, "--setenv="+config.EnvConfigVar+"="+configFile)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 func init() { register(cmdUninstall) }
@@ -32,15 +33,16 @@ func init() { register(cmdUninstall) }
 // the installer writes) handles `tego uninstall` itself, on the Mac, before the VM is asked (scripts/install.sh); the
 // Windows launcher has its own (cmd/tego-windows).
 func cmdUninstall() Command {
-	var yes, stopAgents, deleteRecords bool
+	var yes, stopAgents, deleteRecords, everything bool
 	return Command{
 		Name:    "uninstall",
 		Summary: "remove Tego from this machine",
-		Usage:   "[--yes] [--stop-agents] [--delete-records]",
+		Usage:   "[--yes] [--stop-agents] [--delete-records] [--everything]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&yes, "yes", false, "do not ask whether to remove Tego (for scripts); your records and agent services stay unless the two flags below say otherwise")
 			fs.BoolVar(&stopAgents, "stop-agents", false, "also stop and remove the tego-agent@ services you set up, without asking")
 			fs.BoolVar(&deleteRecords, "delete-records", false, "also delete your records (~/.tego), saved contracts (~/.config/tego) and the copies Tego made of your start-up files, without asking: the records are the proof of what your agents did")
+			fs.BoolVar(&everything, "everything", false, "remove everything Tego made on this machine: both flags above, and what Tego's own list names (the sample project if you did not change it, empty folders it made, linger as it found it, a project's .tego folder); with --yes for a script")
 		},
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			if fs.NArg() != 0 {
@@ -59,7 +61,7 @@ func cmdUninstall() Command {
 				message(stderr, "", 0, 0, "tego uninstall: "+err.Error(), codeUsage)
 				return identity.ExitError
 			}
-			env.yes, env.stopAgents, env.deleteRecords = yes, stopAgents, deleteRecords
+			env.yes, env.stopAgents, env.deleteRecords, env.everything = yes, stopAgents, deleteRecords, everything
 			return runUninstall(ctx, env)
 		},
 	}
@@ -93,6 +95,8 @@ type uninstallEnv struct {
 	color       bool
 
 	yes, stopAgents, deleteRecords bool
+	// everything is --everything: stop-agents and delete-records, and the things Tego's list says it created.
+	everything bool
 
 	// systemctl runs `systemctl --user args...` and returns its output. A variable so a test has a service manager
 	// of its own; nil when there is none to ask.
@@ -108,6 +112,9 @@ type uninstallEnv struct {
 	// guide asks the person to run for a service), and the command that turns it off. Nil when it cannot be asked.
 	// Tego never changes it.
 	linger func() (on bool, offCommand string)
+	// lingerOff asks logind to turn this account's linger off, as the person could, with no password prompt and no sudo
+	// (an answer of "interactive authentication required" is an error). Nil when it cannot be asked.
+	lingerOff func(ctx context.Context) error
 }
 
 // stepGroup is the question a step is answered by.
@@ -118,6 +125,7 @@ const (
 	groupServices                  // the person's own services (tego-agent@...): asked separately
 	groupRecords                   // the proof (and the copies Tego made of the person's files): asked separately, default no
 	groupPrograms                  // the installed tego and tego-control: asked with groupTego, kept while a unit still runs them
+	groupCreated                   // what Tego's list says it made outside its own folders: asked last, default no (--everything)
 )
 
 // step is one thing the command removes: what it says before, and what it does.
@@ -131,6 +139,11 @@ type step struct {
 	runsTego bool
 	// backup marks a step of the records group that deletes a copy Tego made of one of the person's files.
 	backup bool
+	// keepWithServices marks a step that removes something a kept service of the person's still uses.
+	keepWithServices bool
+	// ask is a question of its own for a step the list cannot vouch for or that changes the person's files: asked
+	// before the step, default no; with no terminal, or with --yes, the step is skipped and keepNote says what stays.
+	ask, keepNote string
 }
 
 // uninstallPlan is what the scan found: the steps to run, what stays, and what a system-wide install leaves for the
@@ -147,6 +160,21 @@ type uninstallPlan struct {
 	heldPrograms []string
 	// after are the lines a finished step adds to the closing text (a backup it made, a mode it kept).
 	after []string
+	// list is what Tego's list of created things held when the scan began (nil when there is none or it was unreadable).
+	list *createdList
+	// left are the things the removal found and kept, each with its reason: the last screen lists them.
+	left []string
+	// doAll says the person (or --everything) answered yes to the last question, so the steps of groupCreated run.
+	doAll bool
+	// forgotten are the list entries whose thing is gone: the list drops them, and itself when none is left.
+	forgotten []createdThing
+	// lingerDone says a step turned linger off, so the closing text does not say it is on; lingerReported says a
+	// step already said that it is still on.
+	lingerDone, lingerReported bool
+	// listStays says the list of created things was written back because something it names is still here.
+	listStays bool
+	// servicesStay says a service that runs Tego's programs stays (kept, or could not be stopped).
+	servicesStay bool
 }
 
 func (p *uninstallPlan) appendStep(g stepGroup, text string, do func(ctx context.Context) error) {
@@ -190,11 +218,14 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 		return identity.ExitUsage
 	}
 
+	if e.everything {
+		e.stopAgents, e.deleteRecords = true, true
+	}
 	plan := scanUninstall(ctx, e)
 	if len(plan.steps) == 0 && len(plan.sudo) == 0 && len(plan.dependents) == 0 && len(plan.heldPrograms) == 0 {
 		g.ok("Nothing of Tego is installed for you here: no program, units or start-up lines to remove.")
 		e.reportKept(g, plan)
-		e.reportLinger(g, false)
+		e.reportLinger(g, false, plan)
 		return identity.ExitOK
 	}
 
@@ -210,9 +241,10 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 	}
 	e.showGroup(g, plan, "Services you set up (stopped, disabled and removed only if you say so)", groupServices)
 	e.showGroup(g, plan, strings.ToUpper(plan.recordsWords()[:1])+plan.recordsWords()[1:]+" (kept unless you say so)", groupRecords)
+	e.showGroup(g, plan, "Everything else Tego made on this machine (kept unless you say so)", groupCreated)
 	e.reportKept(g, plan)
 	for _, n := range plan.notes {
-		g.line("%s%s%s%s", colTop, g.dim, n, g.offEsc)
+		g.line("%s%s%s%s", colTop, g.dim, record.Printable(n), g.offEsc)
 	}
 	if len(plan.dependents) > 0 {
 		g.line("")
@@ -263,9 +295,23 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 		}
 	}
 
+	if plan.hasGroup(groupCreated) {
+		switch {
+		case e.everything:
+			plan.doAll = true
+		case e.yes || !e.interactive:
+			g.detail("Kept: what Tego made on this machine (listed above). Add --everything to remove it.")
+		default:
+			ok, err := askYesNo(rd, e.out, "Also remove everything else Tego made on this machine (listed above)? Files you changed are asked about again.", false)
+			plan.doAll = err == nil && ok
+		}
+	}
+
+	e.adoptNote()
 	failed := 0
 	// A program stays while any unit that starts it stays: one the person kept, one that could not be stopped.
 	keepPrograms := plan.servicesRunTego() && !doServices
+	plan.servicesStay = keepPrograms
 	var heldUnits []string
 	for _, s := range plan.steps {
 		switch {
@@ -276,18 +322,36 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 			continue
 		case s.group == groupPrograms && keepPrograms:
 			continue
+		case s.group == groupCreated && !plan.doAll:
+			continue
+		case s.keepWithServices && keepPrograms:
+			plan.after = append(plan.after, "Kept: "+strings.TrimPrefix(strings.TrimPrefix(s.text, "remove "), "delete ")+": the services above use it. tego uninstall --stop-agents removes both.")
+			continue
+		}
+		if s.ask != "" {
+			if e.yes || !e.interactive {
+				plan.left = append(plan.left, s.keepNote)
+				continue
+			}
+			ok, err := askYesNo(rd, e.out, s.ask, false)
+			if err != nil || !ok {
+				plan.left = append(plan.left, s.keepNote)
+				continue
+			}
 		}
 		if err := s.do(ctx); err != nil {
 			failed++
-			g.bad(s.text + ": " + err.Error())
+			g.bad(record.Printable(s.text + ": " + err.Error()))
 			if s.runsTego {
 				keepPrograms = true
+				plan.servicesStay = true
 				heldUnits = append(heldUnits, s.unit)
 			}
 			continue
 		}
-		g.ok(doneText(s.text))
+		g.ok(record.Printable(doneText(s.text)))
 	}
+	e.finishList(plan, keepPrograms || len(heldUnits) > 0)
 	g.line("")
 	if failed > 0 {
 		g.bad(fmt.Sprintf("%d step(s) did not finish (marked above); the other steps were done. Run tego uninstall again, or do the marked ones yourself.", failed))
@@ -318,6 +382,13 @@ func (e *uninstallEnv) closing(g *walk, plan *uninstallPlan, keepPrograms bool, 
 	}
 	if len(remain) == 0 {
 		switch {
+		case plan.doAll && doRecords && len(plan.left) == 0 && !plan.listStays:
+			g.ok("Tego is removed. Nothing that Tego made remains on this machine.")
+		case len(plan.left) > 0:
+			g.ok("Tego is removed. What stays on this machine:")
+			for _, l := range plan.left {
+				g.detail("  - " + record.Printable(l))
+			}
 		case doRecords:
 			if dirs, _ := plan.recordSteps(); dirs == 0 {
 				g.ok("Tego is removed, with the copies it made of your files.")
@@ -332,7 +403,7 @@ func (e *uninstallEnv) closing(g *walk, plan *uninstallPlan, keepPrograms bool, 
 	} else {
 		g.todo("Tego is not fully removed. Still here:")
 		for _, r := range remain {
-			g.detail("  - " + r)
+			g.detail("  - " + record.Printable(r))
 		}
 		switch {
 		case len(held) > 0 || keepPrograms:
@@ -346,17 +417,20 @@ func (e *uninstallEnv) closing(g *walk, plan *uninstallPlan, keepPrograms bool, 
 		if plan.hasGroup(groupRecords) && !doRecords {
 			g.detail("Your records and contracts stay where they were.")
 		}
+		for _, l := range plan.left {
+			g.detail("  - " + record.Printable(l))
+		}
 	}
 	for _, a := range plan.after {
-		g.detail(a)
+		g.detail(record.Printable(a))
 	}
-	e.reportLinger(g, len(held) > 0 || keepPrograms)
+	e.reportLinger(g, len(held) > 0 || keepPrograms, plan)
 }
 
 // reportLinger says whether the account's linger was left on, and the command that turns it off. Tego's guide asks the
 // person to turn it on for a service, so it is said whatever else is left; Tego never changes it.
-func (e *uninstallEnv) reportLinger(g *walk, servicesStay bool) {
-	if e.linger == nil {
+func (e *uninstallEnv) reportLinger(g *walk, servicesStay bool, plan *uninstallPlan) {
+	if e.linger == nil || plan.lingerDone || plan.lingerReported {
 		return
 	}
 	on, off := e.linger()
@@ -448,7 +522,7 @@ func (p *uninstallPlan) recordSteps() (dirs, backups int) {
 // doneText is a step's text in the past tense of a result line: the steps are written as what they do ("remove X"),
 // and a finished line says it is so.
 func doneText(s string) string {
-	for _, p := range [][2]string{{"stop and remove ", "Stopped and removed "}, {"stop ", "Stopped "}, {"remove ", "Removed "}, {"delete ", "Deleted "}, {"reload ", "Reloaded "}} {
+	for _, p := range [][2]string{{"stop and remove ", "Stopped and removed "}, {"stop ", "Stopped "}, {"remove ", "Removed "}, {"delete ", "Deleted "}, {"reload ", "Reloaded "}, {"turn ", "Turned "}} {
 		if strings.HasPrefix(s, p[0]) {
 			return p[1] + strings.TrimPrefix(s, p[0])
 		}
@@ -472,7 +546,7 @@ func (e *uninstallEnv) showGroup(g *walk, p *uninstallPlan, title string, grps .
 			if grp == groupPrograms && p.servicesRunTego() && !e.stopAgents {
 				text += "; they stay if you keep your services"
 			}
-			g.line("%s  - %s", colTop, text)
+			g.line("%s  - %s", colTop, record.Printable(text))
 		}
 	}
 }
@@ -480,7 +554,7 @@ func (e *uninstallEnv) showGroup(g *walk, p *uninstallPlan, title string, grps .
 func (e *uninstallEnv) reportKept(g *walk, p *uninstallPlan) {
 	for _, k := range p.kept {
 		g.line("")
-		g.line("%s%s%s%s", colTop, g.dim, k, g.offEsc)
+		g.line("%s%s%s%s", colTop, g.dim, record.Printable(k), g.offEsc)
 	}
 }
 
@@ -490,7 +564,7 @@ func askYesNo(rd *bufio.Reader, out io.Writer, question string, def bool) (bool,
 	if def {
 		choices = "[Y/n]"
 	}
-	fmt.Fprintf(out, "  ? %s %s ", question, choices)
+	fmt.Fprintf(out, "  ? %s %s ", record.Printable(question), choices)
 	line, err := rd.ReadString('\n')
 	if err != nil && line == "" {
 		fmt.Fprintln(out)

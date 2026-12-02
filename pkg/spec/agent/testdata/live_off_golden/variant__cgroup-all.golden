@@ -310,6 +310,11 @@ table:
     "Resolved": "$HOME/.oci"
    },
    {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/tego/agent.env",
+    "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
     "At": "$HOME/.mozilla",
     "Path": "$HOME/.mozilla/firefox",
     "Resolved": "$HOME/.mozilla/firefox"
@@ -912,6 +917,10 @@ table:
    {
     "Pattern": "$HOME/.oci",
     "Rule": "fs.deny_read[$HOME/.oci]"
+   },
+   {
+    "Pattern": "$HOME/.config/tego/agent.env",
+    "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -2291,6 +2300,10 @@ table:
     {
      "Pattern": "$HOME/.oci",
      "Rule": "fs.deny_read[$HOME/.oci]"
+    },
+    {
+     "Pattern": "$HOME/.config/tego/agent.env",
+     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

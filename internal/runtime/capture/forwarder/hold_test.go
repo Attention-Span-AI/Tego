@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // The runtime finds the held-request hook by this interface; a renamed method would wire nothing silently.
@@ -80,13 +81,7 @@ func TestARequestTegoHoldsIsHeldUntilItsConnectionIsReady(t *testing.T) {
 		t.Fatal("the upstream never answered")
 	}
 	// The upstream has answered its headers and is silent: nothing of Tego's is in the way any more.
-	deadline := time.Now().Add(30 * time.Second)
-	for m.HoldingRequest() {
-		if time.Now().After(deadline) {
-			t.Fatal("a request already sent on is still reported held: a silent model would never stall")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return !m.HoldingRequest() }, "a request already sent on is no longer reported held (a silent model would never stall)")
 	r := <-done
 	if r.err != nil {
 		t.Fatal(r.err)
@@ -102,13 +97,7 @@ func TestAHeldRequestEndsWithItsExchange(t *testing.T) {
 	m := &Manager{listeners: []*Listener{h.listener}}
 	resp := h.post("/v1/messages", []byte(`{"model":"claude-test-1"}`), nil)
 	_ = resp.Body.Close()
-	deadline := time.Now().Add(30 * time.Second)
-	for m.HoldingRequest() {
-		if time.Now().After(deadline) {
-			t.Fatal("a request whose upstream leg failed is still reported held")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return !m.HoldingRequest() }, "a request whose upstream leg failed is no longer reported held")
 }
 
 type failingLeg struct{}

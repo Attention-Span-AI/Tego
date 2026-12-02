@@ -5,13 +5,14 @@ package forwarder
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -222,10 +223,7 @@ func TestAWriterThatFallsBehindCannotMakeCaptureHoldMore(t *testing.T) {
 		}
 		return sum
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for h.listener.budget.used.Load() != held() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return h.listener.budget.used.Load() == held() }, "the budget counts the bytes the sink holds")
 	copies, used := held(), h.listener.budget.used.Load()
 	if copies > limit {
 		t.Errorf("the sink holds %d bytes of body copies against a budget of %d: a writer that falls "+
@@ -258,14 +256,13 @@ func TestAShortTakeAsksForTheCollectionItIsWaitingOn(t *testing.T) {
 	if got := b.take(1, 1); got != 0 {
 		t.Fatalf("take(1) = %d with the whole budget held", got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for b.take(1, 1) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the budget still counts %d bytes for an array nothing has referenced for 5s: "+
+	testutil.EventuallyErr(t, func() error {
+		if b.take(1, 1) == 0 {
+			return fmt.Errorf("the budget still counts %d bytes for an array nothing references: "+
 				"capture waits on a collection nobody asked for", b.used.Load())
 		}
-		time.Sleep(time.Millisecond)
-	}
+		return nil
+	}, "capture takes a byte again without a collection being asked for")
 	if n := b.awaiting.Load(); n != 0 {
 		t.Errorf("%d bytes still awaiting the collector after the copy went back", n)
 	}
@@ -283,11 +280,13 @@ func TestACopyStaysCountedWhileItIsReachable(t *testing.T) {
 		t.Errorf("used = %d while the copy is still referenced, want %d", used, len(copyOfABody))
 	}
 	runtime.KeepAlive(copyOfABody)
-	deadline := time.Now().Add(5 * time.Second)
-	for b.used.Load() != 0 && time.Now().Before(deadline) {
+	testutil.Eventually(t, func() bool {
+		if b.used.Load() == 0 {
+			return true
+		}
 		runtime.GC()
-		time.Sleep(time.Millisecond)
-	}
+		return false
+	}, "the budget's bytes go back once the copy is unreachable")
 	if used := b.used.Load(); used != 0 {
 		t.Errorf("used = %d after the copy became unreachable, want 0", used)
 	}

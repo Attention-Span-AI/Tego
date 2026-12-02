@@ -219,7 +219,6 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		return identity.ExitConfig
 	}
 	warnUsersIgnored(stderr, o.cmdName(), m)
-	loadRunSavedLogins(o, m.Home, stderr)
 	noteOldLoginLine(m.Home, stderr)
 	rt, held, src, code := compileForRun(ctx, o, m, stderr)
 	if rt == nil {
@@ -848,6 +847,9 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 		}
 	}
 	ref, c := l.ref, l.contract
+	// The saved sign-ins of the agent this run starts, put in the environment before it is read below: the harness
+	// is the contract's, so this waits for the contract.
+	loadRunSavedLogins(o, m.Home, runHarness(c, o.command), c.Env.Pass, stderr)
 	if interruptedBeforeStart(ctx, o, stderr) {
 		return nil, nil, nil, identity.ExitLauncher
 	}

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -687,17 +688,10 @@ func sysData(nr int32, args ...uint64) sys.SeccompData {
 	return d
 }
 
-// waitFor polls cond until it holds or the test times out.
+// waitFor polls cond until it holds or the tree's one wait ceiling passes (testutil.Eventually).
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("condition never held")
+	testutil.Eventually(t, cond, "the condition the test waits for")
 }
 
 // TestAnImplicitEntryDoesNotReAllowADeniedRead: an implicit entry is a write guard that grants no read, so one

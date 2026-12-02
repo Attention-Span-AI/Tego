@@ -13,6 +13,8 @@
 
 [Unit]
 Description=Tego retention pass
+# With the program gone systemd skips the pass quietly instead of failing every day.
+ConditionPathExists=%h/.local/bin/tego
 
 [Service]
 Type=oneshot

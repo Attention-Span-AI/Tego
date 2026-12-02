@@ -4,12 +4,15 @@ package forwarder
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // A peer outside the run misses every cache and costs a search of every run process's descriptor table,
@@ -57,21 +60,18 @@ func TestOutsiderSearchesAreSharedAndPaced(t *testing.T) {
 	for i := range outsiders {
 		go outsider(uint16(2 + i))
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	releaseSearch := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseSearch) // a failed wait below must not leave the search held
+	testutil.EventuallyErr(t, func() error {
 		a.mu.Lock()
 		n := len(a.wait)
 		a.mu.Unlock()
-		if n == outsiders {
-			break
+		if n != outsiders {
+			return fmt.Errorf("%d of %d outsiders are waiting for a search", n, outsiders)
 		}
-		if time.Now().After(deadline) {
-			close(release)
-			t.Fatalf("%d of %d outsiders are waiting for a search", n, outsiders)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	close(release)
+		return nil
+	}, "every outsider waits for the search")
+	releaseSearch()
 	for range outsiders + 1 {
 		if err := <-refused; !errors.Is(err, ErrPeer) {
 			t.Errorf("an outsider: err %v, want ErrPeer", err)

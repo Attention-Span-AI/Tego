@@ -12,7 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // syntheticTable writes a /proc/net/tcp-shaped file of other rows other sockets and the listed peers' rows (each
@@ -88,23 +89,22 @@ func TestLookupsOfOneBurstShareTheTableReads(t *testing.T) {
 			got[i], errs[i] = peerSocketInode(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(ports[i])), listener)
 		}()
 		if i == 0 {
-			for reads.Load() == 0 { // the first lookup is reading before the rest arrive
-				time.Sleep(time.Millisecond)
-			}
+			// the first lookup is reading before the rest arrive
+			testutil.Eventually(t, func() bool { return reads.Load() != 0 }, "the first lookup is reading the table")
 		}
 	}
-	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); { // all of the others are waiting in the next batch
+	testutil.EventuallyErr(t, func() error { // all of the others are waiting in the next batch
 		tcpTables.mu.Lock()
 		waiting := 0
 		if b := tcpTables.next; b != nil {
 			waiting = len(b.wants)
 		}
 		tcpTables.mu.Unlock()
-		if waiting == n-1 {
-			break
+		if waiting != n-1 {
+			return fmt.Errorf("%d lookups wait in the next batch, want %d", waiting, n-1)
 		}
-		time.Sleep(time.Millisecond)
-	}
+		return nil
+	}, "every other lookup waits in the next batch")
 	close(release)
 	wg.Wait()
 	for i := range n {

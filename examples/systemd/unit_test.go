@@ -251,3 +251,33 @@ func TestExampleRestartHelper(t *testing.T) {
 		}
 	}
 }
+
+// TestUnitsThatStartTegoAreSkippedWhenItsProgramIsGone: a person who deletes the two programs by hand (or whose removal
+// stopped halfway) must not be left with a unit that fails, or restarts, for ever. Every example unit that starts
+// ~/.local/bin/tego says so in a condition on that very path: systemd then skips the start, quietly, and the unit is
+// inactive, not failed. The condition names the program the ExecStart= line starts, not another.
+func TestUnitsThatStartTegoAreSkippedWhenItsProgramIsGone(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".service") || strings.HasPrefix(name, "example-") {
+			continue
+		}
+		u := readUnit(t, name)
+		prog, _, _ := strings.Cut(u.value("Service", "ExecStart"), " ")
+		if !strings.HasPrefix(prog, "%h/.local/bin/tego") {
+			continue
+		}
+		checked++
+		if got := u["Unit"]["ConditionPathExists"]; !slices.Equal(got, []string{prog}) {
+			t.Errorf("%s starts %s but its [Unit] ConditionPathExists= is %q, want exactly that path once", name, prog, got)
+		}
+	}
+	if checked < 2 {
+		t.Errorf("only %d example units start tego: the units this test guards have moved", checked)
+	}
+}

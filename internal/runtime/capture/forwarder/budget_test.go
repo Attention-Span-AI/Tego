@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -17,8 +18,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -333,19 +334,15 @@ func TestCaptureBudgetBoundsEveryExchangeTogether(t *testing.T) {
 func waitForBudgetReturned(t *testing.T, h *harness) {
 	t.Helper()
 	b := h.listener.budget
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testutil.EventuallyErr(t, func() error {
 		h.sink.forget()
-		if b.used.Load() == 0 || time.Now().After(deadline) {
-			break
+		if used := b.used.Load(); used != 0 {
+			runtime.GC()
+			return fmt.Errorf("%d bytes still reserved after every exchange ended and its events were let go; "+
+				"a leak here turns capture off for the rest of the run", used)
 		}
-		runtime.GC()
-		time.Sleep(time.Millisecond)
-	}
-	if used := b.used.Load(); used != 0 {
-		t.Errorf("%d bytes still reserved after every exchange ended and its events were let go; "+
-			"a leak here turns capture off for the rest of the run", used)
-	}
+		return nil
+	}, "every reserved byte goes back to the budget")
 }
 
 // An exchange Close already claimed is left alone (#28) — but the response buffer the

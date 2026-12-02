@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/reason"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -429,16 +430,20 @@ func TestLastRefusalIsRewrittenNotAppended(t *testing.T) {
 func waitReason(t *testing.T, dir string, ok func(*reason.File) bool) (*reason.File, []byte) {
 	t.Helper()
 	var b []byte
-	for deadline := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
+	var got *reason.File
+	testutil.EventuallyErr(t, func() error {
 		b, _ = os.ReadFile(filepath.Join(dir, LastRefusalFile))
 		f, err := reason.Decode(bytes.NewReader(b))
-		if err == nil && ok(f) {
-			return f, b
+		if err != nil {
+			return fmt.Errorf("last-refusal.json in %s: %v: %s", dir, err, b)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("last-refusal.json in %s: %v: %s", dir, err, b)
+		if !ok(f) {
+			return fmt.Errorf("last-refusal.json in %s does not hold what is waited for: %s", dir, b)
 		}
-	}
+		got = f
+		return nil
+	}, "the last-refusal file is written")
+	return got, b
 }
 
 // legacy is the file as a reader of its pre-v1 shape, a RefusedPayload, reads it.

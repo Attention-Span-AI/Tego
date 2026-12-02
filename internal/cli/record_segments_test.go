@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,17 +100,40 @@ func (o outcome) named() outcome {
 	return o
 }
 
-// idleRE is how long a finished run has been idle, which status prints against the clock of the moment it runs.
+// idleRE is how long a finished run has been idle, which status prints against the clock of the moment it runs
+// (status reads the time itself, so a test cannot give it one: the field is normalised instead).
 var idleRE = regexp.MustCompile(`\d+h\d+m\d+s|"idle_s":[0-9.]+`)
 
 // idlePadRE is the IDLE column's padding in status's table, in its heading and in a row: the column is as wide as the
-// widest idle time, so it grows by one when that time gains a digit between two runs of the command.
+// widest idle time, so it grows by one when that time gains a digit between two runs of the command, and the columns
+// after it move with it.
 var idlePadRE = regexp.MustCompile(`IDLE +`)
 
+// timeless is o with everything that follows the moment the command ran taken out: the idle times, and the width of
+// the column that holds them.
 func (o outcome) timeless() outcome {
 	o.out = idleRE.ReplaceAllString(o.out, "IDLE")
 	o.out = idlePadRE.ReplaceAllString(o.out, "IDLE ")
 	return o
+}
+
+// TestTimelessIgnoresTheIdleColumnAndNothingElse: two prints of status that differ only by the idle time and by the
+// width that time gives its column compare equal, and a print that differs anywhere else does not, so the comparisons
+// above still see a change in any other figure.
+func TestTimelessIgnoresTheIdleColumnAndNothingElse(t *testing.T) {
+	table := func(idle string, events int) outcome {
+		pad := strings.Repeat(" ", 12-len(idle))
+		return outcome{0, "RUN  AGENT  STATE  IDLE" + strings.Repeat(" ", 12-len("IDLE")) + "STEP  EVENTS\nr-1  a      ended  " + idle + pad + "3     " + strconv.Itoa(events) + "\n", ""}
+	}
+	if a, b := table("0h0m9s", 7).timeless(), table("0h0m10s", 7).timeless(); a != b {
+		t.Errorf("an idle time that gained a digit reads as a change:\n%q\n%q", a.out, b.out)
+	}
+	if a, b := table("0h0m9s", 7).timeless(), table("0h0m9s", 8).timeless(); a == b {
+		t.Errorf("a different event count reads as no change: %q", a.out)
+	}
+	if got := (outcome{0, `{"idle_s":12.5,"events":4}`, ""}).timeless(); got.out != `{IDLE,"events":4}` {
+		t.Errorf("the JSON idle figure is not taken out: %q", got.out)
+	}
 }
 
 func (f segmentedFixture) expand(args []string) []string {

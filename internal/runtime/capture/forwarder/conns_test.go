@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 	"golang.org/x/sys/unix"
@@ -120,8 +121,7 @@ func TestConnectionCapRefusesTheOneOverAndRecordsAGap(t *testing.T) {
 	}
 	// A slot comes back when a connection closes, which the server sees asynchronously.
 	_ = held[0].Close()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	testutil.EventuallyErr(t, func() error {
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
@@ -129,15 +129,12 @@ func TestConnectionCapRefusesTheOneOverAndRecordsAGap(t *testing.T) {
 		held = append(held, c)
 		_, _ = fmt.Fprintf(c, "HEAD %s HTTP/1.1\r\nHost: x\r\n\r\n", HelloPath)
 		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-		if err == nil {
-			_ = resp.Body.Close()
-			break
+		if err != nil {
+			return err
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("a slot freed by a closed connection was never served again")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		_ = resp.Body.Close()
+		return nil
+	}, "a slot freed by a closed connection is served again")
 }
 
 // truncationDeriver records whether each response derive is handed was cut, by the request's path.
@@ -214,10 +211,7 @@ func TestStalledClientGivesItsCaptureBack(t *testing.T) {
 		conns = append(conns, c)
 		_, _ = fmt.Fprintf(c, "POST /v1/stall HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for started.Load() < stalled && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return started.Load() >= stalled }, "every stalled exchange has started")
 	// Past the stall timeout several times over: every stalled relay is blocked on its client by now, and has
 	// given its copy back.
 	time.Sleep(time.Second)
@@ -229,10 +223,7 @@ func TestStalledClientGivesItsCaptureBack(t *testing.T) {
 	resp := h.post("/v1/small", []byte(`{}`), nil)
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	deadline = time.Now().Add(3 * time.Second)
-	for len(d.of("/v1/small")) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(d.of("/v1/small")) != 0 }, "the exchange beside the stalled ones is recorded")
 	if got := d.of("/v1/small"); len(got) != 1 || got[0] {
 		t.Errorf("the exchange beside the stalled ones was recorded cut=%v, want one whole copy", got)
 	}
@@ -255,10 +246,7 @@ func TestStalledClientGivesItsCaptureBack(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	deadline = time.Now().Add(3 * time.Second)
-	for len(d.of("/v1/stall")) < stalled && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, func() bool { return len(d.of("/v1/stall")) >= stalled }, "every stalled exchange is recorded")
 	for i, cut := range d.of("/v1/stall") {
 		if !cut {
 			t.Errorf("stalled exchange %d recorded whole; its copy was given back and has to be marked cut", i)

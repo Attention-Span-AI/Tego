@@ -1145,6 +1145,9 @@ linters:
       - path: ^internal/selftest/checks\.go$
         linters: [forbidigo]
         text: reviewed process-start site
+      - path: ^internal/cli/update\.go$
+        linters: [forbidigo]
+        text: reviewed process-start site
       # The dashboard's forbidigo rules: tests may build expected markup (a trusted template value); the edge's socket ban holds only in the edge's packages,
       # outside their tests and the journeys.
       - path: _test\.go$

@@ -23,6 +23,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/handoff"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // installerPathLine and installerFishLine are the lines scripts/install.sh adds to a shell's start-up file on a Mac
@@ -65,10 +66,13 @@ func scanUninstall(ctx context.Context, e *uninstallEnv) *uninstallPlan {
 	e.scanRecords(ctx, p)
 	e.scanPrograms(p)
 	e.scanSystem(p)
+	e.scanCreated(ctx, p)
 	return p
 }
 
-func (e *uninstallEnv) tilde(path string) string { return tildeHome(path, e.home) }
+// tilde is a path as it is printed: ~ for the home, and every control character of a name read from disk written as an escape
+// (record.Printable), so no name can move the cursor or forge a line on the screen.
+func (e *uninstallEnv) tilde(path string) string { return record.Printable(tildeHome(path, e.home)) }
 
 // ---- user units ------------------------------------------------------------------------------------------------
 
@@ -466,6 +470,17 @@ func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 			if err != nil {
 				return err
 			}
+			if res.Backup != "" {
+				full := filepath.Join(rcHome, res.Backup)
+				switch {
+				case p.doAll && underHome(e.home, full) && removeIfPresent(full) == nil:
+					// --everything: the copy this very run made goes with the rest; the file is as it was before Tego
+					res.Backup, res.CopyRemoved = "", true
+				case underHome(e.home, full) && fileExists(filepath.Join(e.home, createdRel)):
+					// only into a list that is already there: a removal does not start one
+					recordBackup(e.home, full)
+				}
+			}
 			p.noteShellEdit(e, shown, rcHome, t.rel == oldLineFile, res)
 			return nil
 		})
@@ -535,6 +550,8 @@ type shellEdit struct {
 	Backup string      // the copy made beside the file, relative to its folder; "" when none was needed
 	Mode   os.FileMode // the permission bits the file had when it was found, and still has
 	Gone   bool        // the file held only what Tego added, and was removed
+	// CopyRemoved says the copy this edit made was removed again (tego uninstall --everything).
+	CopyRemoved bool
 }
 
 // editShellFile removes what Tego added to a start-up file (removeAddedLines), after a copy of the file beside it. The
@@ -590,6 +607,8 @@ func (p *uninstallPlan) noteShellEdit(e *uninstallEnv, shown, folder string, isB
 	switch {
 	case res.Gone:
 		p.after = append(p.after, shown+" held only what Tego added, so it is removed.")
+	case res.CopyRemoved:
+		p.after = append(p.after, shown+" is as it was before Tego added to it.")
 	case res.Backup != "":
 		p.after = append(p.after, shown+" is as it was before Tego added to it. Your file as it was is in "+e.tilde(filepath.Join(folder, res.Backup))+": delete it when you no longer need it.")
 	}
@@ -626,8 +645,30 @@ func (e *uninstallEnv) scanBackups(p *uninstallPlan) {
 		f := f
 		p.steps = append(p.steps, step{group: groupRecords, backup: true,
 			text: "delete " + e.tilde(f) + " (the copy of your file that Tego made before it changed it)",
-			do:   func(context.Context) error { return removeIfPresent(f) }})
+			do: func(context.Context) error {
+				// a copy the list vouches for is removed only while it is as Tego made it
+				for _, t := range e.listedBackups() {
+					if t.Path == f && t.Digest != "" && fileDigest(f) != t.Digest {
+						p.left = append(p.left, e.tilde(f)+": kept, it changed since Tego made it")
+						return nil
+					}
+				}
+				if err := removeIfPresent(f); err != nil {
+					return err
+				}
+				p.forget(createdBackup, f)
+				return nil
+			}})
 	}
+}
+
+// listedBackups are the copies the list of created things names (empty when it cannot be read).
+func (e *uninstallEnv) listedBackups() []createdThing {
+	c, err := loadCreated(e.home)
+	if err != nil {
+		return nil
+	}
+	return c.of(createdBackup)
 }
 
 // backupSuffix is what follows a start-up file's name in the name of a copy of it.
@@ -672,10 +713,20 @@ func (e *uninstallEnv) scanState(p *uninstallPlan) {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			_ = os.Remove(filepath.Dir(path)) // only when it is now empty
+			// only when it is now empty: a link to a folder is never "empty" (os.Remove unlinks it whatever it points to)
+			if dir := filepath.Dir(path); !isLink(dir) {
+				_ = os.Remove(dir)
+			}
 			return nil
 		})
+		// the saved sign-ins are what a service of the person's logs in with: they stay while that service stays
+		p.steps[len(p.steps)-1].keepWithServices = s.rel == ".config/tego/agent.env"
 	}
+}
+
+func isLink(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
 }
 
 // remainder counts what dir holds besides the state files this command removes.
@@ -689,6 +740,9 @@ func (e *uninstallEnv) remainder(dir string) (entries []os.DirEntry, present boo
 		if filepath.Join(e.home, filepath.Dir(s.rel)) == dir {
 			skip[filepath.Base(s.rel)] = true
 		}
+	}
+	if dir == filepath.Join(e.home, ".config", "tego") {
+		skip[filepath.Base(createdRel)] = true // the list of created things is kept to the end, whatever else is deleted
 	}
 	for _, d := range ents {
 		if !skip[d.Name()] {
@@ -724,7 +778,20 @@ func (e *uninstallEnv) scanRecords(ctx context.Context, p *uninstallPlan) {
 	p.kept = append(p.kept, "Kept: "+strings.Join(kept, " and ")+".")
 	for _, d := range dirs {
 		d := d
-		p.appendStep(groupRecords, "delete "+e.tilde(d)+" (cannot be undone)", func(ctx context.Context) error { return e.deleteRecordsDir(ctx, d) })
+		p.appendStep(groupRecords, "delete "+e.tilde(d)+" (cannot be undone)", func(ctx context.Context) error {
+			target, wasLink := "", false
+			if st, err := os.Lstat(d); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				target, _ = os.Readlink(d)
+				wasLink = true
+			}
+			if err := e.deleteRecordsDir(ctx, d); err != nil {
+				return err
+			}
+			if wasLink && !fileExistsLstat(d) {
+				p.after = append(p.after, e.tilde(d)+" was a link to "+record.Printable(target)+": Tego removed the link only, and the folder it pointed to is left as it is.")
+			}
+			return nil
+		})
 	}
 }
 
@@ -758,8 +825,30 @@ func (e *uninstallEnv) deleteRecordsDir(ctx context.Context, dir string) error {
 	if uid, ok := ownerOf(st); ok && uid != e.euid {
 		return errors.New("not owned by you")
 	}
+	if st.Mode()&os.ModeSymlink != 0 && dir == filepath.Join(e.home, ".config", "tego") {
+		// a link into a dotfiles tree (the person's own setup): the link goes, as it did when the whole folder was removed, and
+		// what it points to is theirs and is never emptied
+		return os.Remove(dir)
+	}
 	if dir != filepath.Join(e.home, ".tego") && dir != filepath.Join(e.home, ".config", "tego") {
 		return errors.New("not one of Tego's folders")
+	}
+	if dir == filepath.Join(e.home, ".config", "tego") {
+		// the list of what Tego made goes last, with its own step: everything else in the folder goes now
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, d := range ents {
+			if d.Name() == filepath.Base(createdRel) {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, d.Name())); err != nil {
+				return err
+			}
+		}
+		_ = os.Remove(dir) // only when nothing is left in it
+		return nil
 	}
 	return os.RemoveAll(dir)
 }
@@ -913,7 +1002,7 @@ func newRealUninstallEnv(stdout, stderr io.Writer) (*uninstallEnv, error) {
 	return &uninstallEnv{
 		home: home, self: self, euid: euid,
 		in: os.Stdin, out: stdout, errOut: stderr, interactive: tty, color: tty,
-		systemctl: userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns, linger: realLinger(euid),
+		systemctl: userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns, linger: realLinger(euid), lingerOff: realLingerOff(euid),
 		systemPaths: []string{
 			"/etc/tego", "/etc/systemd/system/tego*.service", "/etc/systemd/system/tego*.timer",
 			"/usr/local/bin/tego", "/usr/local/bin/tego-control", "/usr/bin/tego", "/usr/bin/tego-control", "/opt/tego",
@@ -935,6 +1024,27 @@ func realLinger(uid int) func() (bool, string) {
 			return false, ""
 		}
 		return true, strings.Replace(enable, "enable-linger", "disable-linger", 1)
+	}
+}
+
+// realLingerOff asks logind to turn the account's linger off, the way the account's own session may: no password prompt,
+// no sudo. Where logind wants an administrator it answers so, and the caller names the sudo line instead.
+func realLingerOff(uid int) func(context.Context) error {
+	return func(ctx context.Context) error {
+		enable := lingerCommand(uid)
+		name := strings.Trim(enable[strings.LastIndex(enable, " ")+1:], "'")
+		if name == "" || strings.Contains(name, "/") || strings.HasPrefix(name, "-") {
+			return errors.New("the account's name is not one Tego can pass on")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var out bytes.Buffer
+		c := proc.Command("loginctl", "--no-ask-password", "disable-linger", name)
+		c.Stdout, c.Stderr = &out, &out
+		if err := runGuideCommand(ctx, c); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(out.String()))
+		}
+		return nil
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
 	"github.com/attention-span-ai/tego/internal/runtime/source"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -56,21 +58,19 @@ func (s *fakeSink) forget() {
 	s.events = nil
 }
 
-// waitFor blocks until at least n events of one kind have been emitted. The forwarder records an
-// exchange once its response has been streamed, which is after the client's own last read returns, so
-// every assertion about events waits for them rather than racing them.
+// waitFor blocks until at least n events of one kind have been emitted, up to the tree's one wait ceiling
+// (testutil.WaitCeiling). The forwarder records an exchange once its response has been streamed, which is after the
+// client's own last read returns, so every assertion about events waits for them rather than racing them.
 func (s *fakeSink) waitFor(t *testing.T, kind record.Kind, n int) []*record.Event {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if got := s.of(kind); len(got) >= n {
-			return got
+	var got []*record.Event
+	testutil.EventuallyErr(t, func() error {
+		if got = s.of(kind); len(got) < n {
+			return fmt.Errorf("%d %s events, want %d", len(got), kind, n)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d %s events after 5s, want %d", len(s.of(kind)), kind, n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return nil
+	}, fmt.Sprintf("%d %s event(s) are emitted", n, kind))
+	return got
 }
 
 // of returns the events of one kind.
@@ -690,8 +690,7 @@ func TestAnIdentityEncodedRequestIsNotReportedUndecoded(t *testing.T) {
 	}
 
 	var decisions []record.DecisionPayload
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testutil.EventuallyErr(t, func() error {
 		decisions = decisions[:0]
 		answered := false
 		for _, ev := range h.sink.of(record.KindDecision) {
@@ -699,14 +698,11 @@ func TestAnIdentityEncodedRequestIsNotReportedUndecoded(t *testing.T) {
 			decisions = append(decisions, d)
 			answered = answered || d.ToolUseID == "toolu_1"
 		}
-		if answered {
-			break
+		if !answered {
+			return fmt.Errorf("decisions so far: %+v", decisions)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the reply's tool_use decision never arrived; decisions so far: %+v", decisions)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return nil
+	}, "the reply's tool_use decision arrives")
 	for _, d := range decisions {
 		if d.Unparsed && d.Why == derive.WhyEncoding {
 			t.Errorf("a request body labelled Content-Encoding: identity was derived %+v; identity "+

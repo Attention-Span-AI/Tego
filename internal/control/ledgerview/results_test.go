@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // fakeClock is a clock a test moves by hand.
@@ -416,17 +418,10 @@ func TestResultsDifferentKeysAndTimedLiveAreNotShared(t *testing.T) {
 			}()
 			time.Sleep(10 * time.Millisecond)
 		}
-		for started.Load() < 2 && !t.Failed() {
-			select {
-			case <-time.After(2 * time.Second):
-				t.Errorf("%s: %d computations started, want 2", name, started.Load())
-				close(release)
-				return
-			default:
-				time.Sleep(time.Millisecond)
-			}
-		}
-		close(release)
+		releaseBoth := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseBoth) // a failed wait must not leave the computations held
+		testutil.Eventually(t, func() bool { return started.Load() >= 2 }, name+": both computations start")
+		releaseBoth()
 		<-done
 		<-done
 	}
@@ -455,14 +450,13 @@ func TestResultsOfAnotherRunAreNeverHandedOn(t *testing.T) {
 			})}
 		}()
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for started.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	releaseBoth := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseBoth) // a failed wait must not leave the computations held
+	testutil.Eventually(t, func() bool { return started.Load() >= 2 }, "both runs' computations start")
 	if n := started.Load(); n != 2 {
 		t.Fatalf("%d computations started for two runs, want 2", n)
 	}
-	close(release)
+	releaseBoth()
 	seen := map[any]int{}
 	for range 2 {
 		g := <-got

@@ -83,7 +83,7 @@ function Stop-TegoInstall([int]$Code, [string]$Message) {
     Write-TegoWrapped '  X ' $parts[0]
     if ($parts.Count -gt 1) {
         # A line to paste is written whole on a line of its own: a wrapped line would not paste.
-        if ($parts[1] -match '^(.*?)(\$env:.*\| iex|& ".*"(?: [A-Za-z -]+)?)\s*$') { Write-TegoWrapped '  Do this: ' ($Matches[1].Trim().TrimEnd(':') + ':'); Write-Host ('    ' + $Matches[2]) }
+        if ($parts[1] -match '^(.*?)(\$env:.*\| iex|& ".*"(?: [A-Za-z -]+)?|Remove-Item -LiteralPath ''.*'' -Recurse -Force)\s*$') { Write-TegoWrapped '  Do this: ' ($Matches[1].Trim().TrimEnd(':') + ':'); Write-Host ('    ' + $Matches[2]) }
         else { Write-TegoWrapped '  Do this: ' $parts[1] }
     }
     $exception = New-Object System.Exception($Message)
@@ -223,6 +223,16 @@ function Test-TegoElevationRefused($Exception) {
     }
     return $false
 }
+# ConvertTo-TegoQuoted is a value as one single-quoted PowerShell string. PowerShell ends such a string at any of four quote-like
+# characters (the ASCII apostrophe and U+2018 to U+201B, which a profile folder such as O<U+2019>Brien holds) and takes the same
+# character twice in a row as that character, so each of the four is doubled.
+function ConvertTo-TegoQuoted([string]$Value) {
+    return "'" + [regex]::Replace($Value, "['\u2018\u2019\u201A\u201B]", '$0$0') + "'"
+}
+# Get-TegoRemoveLine is the line a person pastes to delete the folder that is still there.
+function Get-TegoRemoveLine([string]$Root) {
+    return 'Remove-Item -LiteralPath ' + (ConvertTo-TegoQuoted $Root) + ' -Recurse -Force'
+}
 # The one pattern for a release name: v, three numbers, and an optional pre-release part of letters, digits, dots and hyphens that
 # does not begin with a hyphen. No build metadata (+): no release has one. TEGO_VERSION and every tag read from the network
 # pass through it before they reach a URL, a file name or the line printed for after a restart. A leading v is optional on input.
@@ -293,14 +303,14 @@ function Update-TegoWsl([bool]$Installed, [string]$Reason = '') {
                 $settings = @()
                 foreach ($name in @('TEGO_BASE_URL','TEGO_VERSION','TEGO_TEST_HTTP','TEGO_CHECKSUMS_SHA256','TEGO_YES')) {
                     $value = [Environment]::GetEnvironmentVariable($name)
-                    if ($value) { $settings += ('$env:' + $name + "='" + $value.Replace("'", "''") + "'") }
+                    if ($value) { $settings += ('$env:' + $name + '=' + (ConvertTo-TegoQuoted $value)) }
                 }
                 $base = "https://github.com/$TegoRepository/releases/download"
                 if ($env:TEGO_BASE_URL) { $base = $env:TEGO_BASE_URL.TrimEnd('/') }
                 $tag = $env:TEGO_VERSION
                 if (!$tag.StartsWith('v')) { $tag = 'v' + $tag }
                 $url = $base + '/' + $tag + '/install.ps1'
-                $again = ($settings -join '; ') + "; irm '" + $url.Replace("'", "''") + "' | iex"
+                $again = ($settings -join '; ') + "; irm " + (ConvertTo-TegoQuoted $url) + " | iex"
             }
             Write-Host ('    ' + $again)
             return $false
@@ -470,11 +480,11 @@ function Get-TegoInstallLine([string]$Tag, [string]$Base) {
     $settings = @()
     foreach ($name in @('TEGO_BASE_URL','TEGO_TEST_HTTP','TEGO_CHECKSUMS_SHA256','TEGO_YES')) {
         $value = [Environment]::GetEnvironmentVariable($name)
-        if ($value) { $settings += ('$env:' + $name + "='" + $value.Replace("'", "''") + "'") }
+        if ($value) { $settings += ('$env:' + $name + '=' + (ConvertTo-TegoQuoted $value)) }
     }
     $settings += ('$env:TEGO_VERSION=' + "'" + $Tag + "'")
     $url = $Base.TrimEnd('/') + '/' + $Tag + '/install.ps1'
-    return ($settings -join '; ') + "; irm '" + $url.Replace("'", "''") + "' | iex"
+    return ($settings -join '; ') + "; irm " + (ConvertTo-TegoQuoted $url) + " | iex"
 }
 # Find-TegoWindowsRelease names the newest release that has Windows files (candidates included), from the releases list:
 # one anonymous request, never fatal. Empty when it cannot be told.
@@ -604,32 +614,84 @@ function Set-TegoWslg([string]$Root, [bool]$OptIn = $false) {
     } catch { Write-Host "  Optional Linux windows/sound setting was skipped: $_. Nothing else in the install was stopped." }
 }
 function Get-TegoInstallRoot { return Join-Path $env:LOCALAPPDATA 'Tego' }
-function Set-TegoUserPath([string]$Bin, [bool]$Remove) {
+# The user command path comes in small parts so each can be tested without the registry: reading it, deciding what to write (a
+# pure function of what is there, what the install saved and the folder), and writing it.
+function Get-TegoPathEntries([string]$Value) { return @($Value -split ';' | Where-Object { $_ -ne '' }) }
+function Test-TegoPathEntry([string]$Entry, [string]$Bin) { return ($Entry.TrimEnd('\') -ieq $Bin.TrimEnd('\')) }
+# The same entries in the same order, ignoring empty entries and case.
+function Test-TegoSamePathEntries([string[]]$First, [string[]]$Second) {
+    $a = @(Get-TegoPathEntries ($First -join ';'))
+    $b = @(Get-TegoPathEntries ($Second -join ';'))
+    if ($a.Count -ne $b.Count) { return $false }
+    for ($i = 0; $i -lt $a.Count; $i++) { if ($a[$i] -ine $b[$i]) { return $false } }
+    return $true
+}
+function Read-TegoUserPath {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     try {
-        $value = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $existed = $key.GetValueNames() -contains 'Path'
         $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
-        if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
-        $state = Join-Path (Split-Path $Bin -Parent) 'path-before.json'
-        if (!$Remove -and !(Test-Path -LiteralPath $state)) {
-            @{ Existed = ($key.GetValueNames() -contains 'Path'); Value = $value; Kind = [string]$kind } | ConvertTo-Json | Set-Content -LiteralPath $state -Encoding UTF8
-        }
-        $parts = @($value -split ';' | Where-Object { $_ -ne $Bin })
-        # An old value that ends in a semicolon must not give ';;': empty entries go when the folder is added.
-        if (!$Remove) { $parts = @($parts | Where-Object { $_ -ne '' }) }
-        if (!$Remove -and $parts -notcontains $Bin) { $parts += $Bin }
-        $updated = $parts -join ';'
-        $delete = $false
-        if ($Remove -and $updated -eq '' -and (Test-Path -LiteralPath $state)) {
-            $before = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json
-            $delete = !$before.Existed
-        }
-        if ($delete) { $key.DeleteValue('Path', $false) }
-        else { $key.SetValue('Path', $updated, $kind) }
+        if ($existed) { $kind = $key.GetValueKind('Path') }
+        return @{ Existed = [bool]$existed; Value = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); Kind = [string]$kind }
     } finally { $key.Dispose() }
+}
+function Save-TegoUserPath([string]$Value, [string]$Kind, [bool]$Delete) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        if ($Delete) { $key.DeleteValue('Path', $false) }
+        else { $key.SetValue('Path', $Value, [Enum]::Parse([Microsoft.Win32.RegistryValueKind], $Kind)) }
+    } finally { $key.Dispose() }
+}
+# Test-TegoUserPathHas: Tego's folder is already an entry of the user command path. Unreadable is "no".
+function Test-TegoUserPathHas([string]$Bin) {
+    try { foreach ($entry in @(Get-TegoPathEntries (Read-TegoUserPath).Value)) { if (Test-TegoPathEntry $entry $Bin) { return $true } } } catch { return $false }
+    return $false
+}
+# Get-TegoPathPlan: what to write. Current and Saved hold Existed, Value and Kind (Saved is what the install found, or $null).
+# Adding leaves the value alone when Tego's entry is there, and otherwise appends it with no empty entry. Removing writes back
+# exactly the saved value and kind when, apart from Tego's entry, the person changed nothing since the install (or deletes the
+# value when there was none); after any later edit it takes out Tego's entry only and says so (Restored false, Saved present).
+function Get-TegoPathPlan($Current, $Saved, [string]$Bin, [bool]$Remove) {
+    $entries = @(Get-TegoPathEntries $Current.Value)
+    if (!$Remove) {
+        foreach ($entry in $entries) { if (Test-TegoPathEntry $entry $Bin) { return @{ Action = 'keep'; Restored = $false } } }
+        return @{ Action = 'set'; Value = ((@($entries) + @($Bin)) -join ';'); Kind = $Current.Kind; Restored = $false }
+    }
+    $rest = @($entries | Where-Object { !(Test-TegoPathEntry $_ $Bin) })
+    if ($Saved -and (Test-TegoSamePathEntries $rest @(Get-TegoPathEntries ([string]$Saved.Value)))) {
+        # The saved file is the person's own and can be edited: it is believed only as far as it can do no harm. The value is deleted
+        # only when it was not there before AND nothing but Tego's entry is left; the kind is taken only when it is one Windows uses
+        # for a command path.
+        if (!$Saved.Existed -and $rest.Count -eq 0) { return @{ Action = 'delete'; Restored = $true } }
+        if ($Saved.Existed) {
+            $kind = [string]$Saved.Kind
+            $ignored = (@('ExpandString', 'String') -ccontains $kind) -eq $false
+            if ($ignored) { $kind = [string]$Current.Kind }
+            return @{ Action = 'set'; Value = [string]$Saved.Value; Kind = $kind; Restored = $true; KindIgnored = $ignored }
+        }
+    }
+    $value = (@([string]$Current.Value -split ';' | Where-Object { !(Test-TegoPathEntry $_ $Bin) })) -join ';'
+    if ($value -eq '' -and $Saved -and !$Saved.Existed) { return @{ Action = 'delete'; Restored = $false } }
+    return @{ Action = 'set'; Value = $value; Kind = $Current.Kind; Restored = $false }
+}
+function Set-TegoUserPath([string]$Bin, [bool]$Remove) {
+    $current = Read-TegoUserPath
+    $state = Join-Path (Split-Path $Bin -Parent) 'path-before.json'
+    $saved = $null
+    if (Test-Path -LiteralPath $state) { try { $saved = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json } catch { $saved = $null } }
+    elseif (!$Remove) {
+        # What the install found, without Tego's own entry if an earlier run left it there.
+        $found = (@([string]$current.Value -split ';' | Where-Object { !(Test-TegoPathEntry $_ $Bin) })) -join ';'
+        @{ Existed = $current.Existed; Value = $found; Kind = $current.Kind } | ConvertTo-Json | Set-Content -LiteralPath $state -Encoding UTF8
+    }
+    $plan = Get-TegoPathPlan $current $saved $Bin $Remove
+    if ($plan.Action -eq 'set') { Save-TegoUserPath $plan.Value $plan.Kind $false }
+    elseif ($plan.Action -eq 'delete') { Save-TegoUserPath '' '' $true }
+    if ($plan.KindIgnored) { Write-Host '  The kind saved for your Windows command path is not one Windows uses for it, so the path kept the kind it has now.' }
+    if ($Remove -and $saved -and !$plan.Restored) { Write-Host '  Your Windows command path was changed after Tego was installed, so only the tego entry was taken out of it.' }
     $launcher = Join-Path $Bin 'tego.exe'
     if (Test-Path -LiteralPath $launcher) { & $launcher __path-changed }
-    if (!$Remove) { $env:PATH = $Bin + ';' + $env:PATH }
+    if (!$Remove) { if (!(@($env:PATH -split ';') -contains $Bin)) { $env:PATH = $Bin + ';' + $env:PATH } }
     else { $env:PATH = (($env:PATH -split ';' | Where-Object { $_ -ne $Bin }) -join ';') }
 }
 
@@ -654,11 +716,13 @@ function Stop-TegoRelay([string]$Root) {
 }
 
 function Add-TegoCommand([string]$Work, [string]$Root, [string]$Launcher) {
-    if (!(Confirm-TegoStep 'Add the tego command to Windows, so you can type tego?' 'run the installer again and accept the command step.')) {
+    $bin = Join-Path $Root 'bin'
+    # A second run finds the command on the path already: that is a line, not a question.
+    if (Test-TegoUserPathHas $bin) { Write-TegoOk 'The tego command is already on your Windows command path.' }
+    elseif (!(Confirm-TegoStep 'Add the tego command to Windows, so you can type tego?' 'run the installer again and accept the command step.')) {
         Write-Host '  Skipped the command. Nothing was added to your Windows command path.'
         return $false
     }
-    $bin = Join-Path $Root 'bin'
     [void](New-Item -ItemType Directory -Force -Path $bin)
     Copy-Item -LiteralPath (Join-Path $Work 'install.ps1') -Destination (Join-Path $Root 'install.ps1') -Force
     $installed = Join-Path $bin 'tego.exe'
@@ -783,6 +847,94 @@ function Restore-TegoWslg([string]$Root) {
         Write-Host "  Kept your later edits to $path; review its guiApplications setting to restore Linux windows and sound."
     }
 }
+# The folder Windows keeps a running image in must be emptied first: Get-TegoMoveTarget names a file for it on its own volume
+# (the temp folder when that is the same drive, else beside the install folder), unguessable (a random name), never an existing file.
+function Get-TegoMoveTarget([string]$Root) {
+    $name = 'tego-removed-' + [Guid]::NewGuid().ToString('N') + '.exe'
+    $temp = [IO.Path]::GetTempPath()
+    $dir = Split-Path $Root -Parent
+    if ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Root)) -ieq [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($temp))) { $dir = $temp }
+    return Join-Path $dir $name
+}
+# Move-TegoLauncherAway moves the installed launcher out of the folder and returns what the helper needs to know it again
+# (path, size, SHA-256), or $null when it is not there or cannot be moved (the folder removal then says what is left).
+function Move-TegoLauncherAway([string]$Root) {
+    $exe = Join-Path $Root 'bin/tego.exe'
+    if (!(Test-Path -LiteralPath $exe)) { return $null }
+    $target = Get-TegoMoveTarget $Root
+    try {
+        $size = (Get-Item -LiteralPath $exe -Force).Length
+        $hash = Get-TegoHash $exe
+        [IO.File]::Move($exe, $target)
+    } catch { return $null }
+    return @{ Path = $target; Size = [long]$size; Hash = [string]$hash }
+}
+# Remove-TegoFolder deletes the folder, tries again for a moment (a scanner can hold a file briefly), then looks. It returns the
+# paths still there: none when the folder is gone.
+function Remove-TegoFolder([string]$Root) {
+    for ($i = 0; $i -lt 5; $i++) {
+        try { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop } catch { Write-TegoDetail "Windows said: $($_.Exception.Message)" }
+        if (!(Test-Path -LiteralPath $Root)) { return @() }
+        if ($i -lt 4) { Start-Sleep -Milliseconds 400 }
+    }
+    $left = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    if ($left.Count -eq 0) { $left = @($Root) }
+    return $left
+}
+# Get-TegoMovedCleanupScript is the helper's whole program. It deletes ONE literal file, the one this run moved, and only while
+# it is still that file (a plain file with that name pattern, the same size and SHA-256); anything else is left alone. It
+# first waits for the exact launcher (pid and start time) to end, then tries for a minute.
+function Get-TegoMovedCleanupScript([string]$Path, [long]$Size, [string]$Hash, [int]$ProcessId, [long]$Start) {
+    if ([IO.Path]::GetFileName($Path) -cnotmatch '^tego-removed-[0-9a-f]{32}\.exe$') { throw 'not a moved launcher name' }
+    if ($Hash -cnotmatch '^[0-9a-f]{64}$') { throw 'not a SHA-256' }
+    $script = @'
+$ErrorActionPreference='SilentlyContinue'
+$p=Get-Process -Id @PID@
+if ($p -and $p.StartTime.ToFileTimeUtc() -eq @START@) { [void]$p.WaitForExit(900000) }
+$f=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('@PATH@'))
+for ($i=0; $i -lt 120; $i++) {
+    $item=Get-Item -LiteralPath $f -Force
+    if (!$item) { break }
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne @SIZE@) { break }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ine '@HASH@') { break }
+    try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+}
+'@
+    return $script.Replace('@PID@', [string]$ProcessId).Replace('@START@', [string]$Start).Replace('@SIZE@', [string]$Size).Replace('@HASH@', $Hash).Replace('@PATH@', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Path)))
+}
+# Start-TegoMovedCleanup starts that helper outside this window's job where it can (a WMI process belongs to no window,
+# terminal or remote session), else as an ordinary hidden process. It returns 'cim', 'process' or '' (not started).
+function Start-TegoMovedCleanup($Moved, [int]$ProcessId, [long]$Start) {
+    try { $script = Get-TegoMovedCleanupScript $Moved.Path $Moved.Size $Moved.Hash $ProcessId $Start } catch { return '' }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $exe = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    try {
+        $made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('"' + $exe + '" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + $encoded) } -ErrorAction Stop
+        if ($made.ReturnValue -eq 0) { return 'cim' }
+    } catch { Write-TegoDetail "The cleanup could not start outside this window: $($_.Exception.Message)" }
+    try { [void](Start-Process -FilePath $exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -PassThru); return 'process' } catch { return '' }
+}
+# Clear-TegoLeftover: an earlier uninstall (v0.2.0-rc.4 and before) could leave the files below in the install folder with no
+# Tego Linux registered. Such a folder, with this installer's marker, is this installer's own: its known files go, so the install
+# starts clean. Nothing else in the folder is touched, and a folder with an interrupted import is left to its own handling.
+function Clear-TegoLeftover([string]$Root) {
+    $marker = Join-Path $Root 'installer-owned'
+    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $Root 'distro'))) { return }
+    $bin = Join-Path $Root 'bin'
+    $names = @('bin/tego.exe', 'install.ps1', 'installed-version', 'relay.json', 'relay.log')
+    # The saved path value is stale (and goes) only when Tego's entry is no longer on the path.
+    if (!(Test-TegoUserPathHas $bin)) { $names += 'path-before.json' }
+    $found = @($names | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_) })
+    if ($found.Count -eq 0) { return }
+    Stop-TegoRelay $Root
+    foreach ($name in $found) {
+        $path = Join-Path $Root $name
+        try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+        catch { Stop-TegoInstall 8 "An earlier removal left $path and it cannot be deleted now. Next: close any window or program that uses it, then run the same line again." }
+    }
+    if ((Test-Path -LiteralPath $bin) -and @(Get-ChildItem -LiteralPath $bin -Force).Count -eq 0) { Remove-Item -LiteralPath $bin -Force }
+    Write-TegoOk "Cleaned the files an earlier removal left in $Root"
+}
 function Remove-TegoWindows([string]$Root) {
     if (!$TegoRemovalYes -and !(Confirm-TegoStep 'Delete Tego and EVERYTHING in it (your projects and every run record)? This cannot be undone. Recommended: no.' 'run tego uninstall -Yes only when you intend to delete it.' $true $true)) {
         Write-Host '  Nothing was changed.'
@@ -807,26 +959,23 @@ function Remove-TegoWindows([string]$Root) {
     }
     Restore-TegoWslg $Root
     Set-TegoUserPath (Join-Path $Root 'bin') $true
-    if ($LauncherPid -gt 0) {
-        $quotedRoot = $Root.Replace("'", "''")
-        # Windows keeps a running image open. A system PowerShell waits for this
-        # exact launcher to exit, then removes the folder; no batch file or
-        # on-disk cleanup program is left behind.
-        $cleanup = @'
-$ErrorActionPreference='Stop'
-$p=Get-Process -Id @PID@ -ErrorAction SilentlyContinue
-if ($p -and $p.StartTime.ToFileTimeUtc() -eq @START@) { $p.WaitForExit() }
-for ($i=0; $i -lt 50; $i++) {
-    try { Remove-Item -LiteralPath '@ROOT@' -Recurse -Force; break }
-    catch { Start-Sleep -Milliseconds 100 }
-}
-if (Test-Path -LiteralPath '@ROOT@') { [Console]::Error.WriteLine('Tego removal could not delete @ROOT@. Close programs using it, then remove that folder.') }
-'@
-        $cleanup = $cleanup.Replace('@PID@',[string]$LauncherPid).Replace('@START@',[string]$start).Replace('@ROOT@',$quotedRoot)
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanup))
-        [void](Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-EncodedCommand',$encoded) -WindowStyle Hidden -PassThru)
-    } else { Remove-Item -LiteralPath $Root -Recurse -Force }
+    # Windows keeps a running image open and refuses to delete it, but lets it be moved on its own volume. So the running launcher
+    # is moved out of the folder to one uniquely named file, the whole folder is deleted here and now, and only that one file is
+    # left for a helper that waits for the launcher to end. Nothing depends on a process that outlives this window.
+    $moved = $null
+    if ($LauncherPid -gt 0) { $moved = Move-TegoLauncherAway $Root }
+    $left = @(Remove-TegoFolder $Root)
+    $helper = ''
+    if ($moved) { $helper = Start-TegoMovedCleanup $moved $LauncherPid $start }
+    if ($left.Count -gt 0) {
+        $shown = (@($left | Select-Object -First 8) -join ', ')
+        if ($left.Count -gt 8) { $shown += (" and {0} more" -f ($left.Count - 8)) }
+        Stop-TegoInstall 8 ("Tego's Linux and its command are removed, but the folder $Root is still there. Left: $shown. Next: close any window or program that uses them, then run: " + (Get-TegoRemoveLine $Root))
+    }
     Write-Host '  OK Removed Tego, its projects, records and Windows command. WSL and your other Linux installations remain.'
+    # The moved file's path stands on a line of its own, whole and without a full stop after it, so it can be copied.
+    if ($moved -and $helper -ne '') { Write-TegoWrapped '  ' 'The running tego.exe was moved to this file. It goes away by itself a moment after this command ends; you can also delete it:'; Write-Host ('    ' + $moved.Path) }
+    elseif ($moved) { Write-TegoWrapped '  ' 'The running tego.exe was moved to this file. Delete it once this window is closed:'; Write-Host ('    ' + $moved.Path) }
 }
 
 function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [bool]$GlobalWslg = $false, [bool]$FromFile = $false) {
@@ -851,7 +1000,7 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
             if (@(Remove-TegoWindows $root) -contains $false) { return 2 }
             return 0
         }
-        $installedBefore = Test-Path -LiteralPath (Join-Path $root 'bin/tego.exe')
+        $installedBefore = (Test-Path -LiteralPath (Join-Path $root 'bin/tego.exe')) -and (Test-TegoRegistration $root)
         $versionFile = Join-Path $root 'installed-version'
         Write-Host 'Tego keeps AI agents inside rules and records what they do.'
         if ($installedBefore) { Write-Host 'Tego is already installed here. This checks it and updates it: about 2 minutes.' }
@@ -882,6 +1031,7 @@ function Invoke-TegoInstall([bool]$AcceptAll = $false, [bool]$Remove = $false, [
         if ($exists) { $question = 'Update Tego now? Your other Linux installations are kept.' }
         if (!(Confirm-TegoStep $question 'run the same line again in PowerShell when you are ready.')) { Write-Host '  Nothing was changed.'; return 2 }
         if ($exists -and !(Test-Path -LiteralPath $marker)) { [IO.File]::WriteAllText($marker, 'tego-windows-installer-v1') }
+        if (!$exists) { Clear-TegoLeftover $root }
         if ($exists -and (Get-TegoDistroVersion) -eq 1) {
             Write-Host "  Tego's Linux is on WSL 1, which cannot run Tego's protection. It can be converted to WSL 2; your files are kept and it takes a few minutes."
             if (!(Confirm-TegoStep 'Convert it to WSL 2 now?' 'run: wsl --set-version tego 2, then rerun this installer.')) { Write-Host '  Nothing was changed.'; return 2 }

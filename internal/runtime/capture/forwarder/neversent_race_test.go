@@ -75,7 +75,7 @@ func TestNeverSentIsNotWrittenUnderClose(t *testing.T) {
 	}
 	<-done
 	// Close derived the exchange with no answer before the dial failed: it counts as sent, which fails closed.
-	if got := waitReported(m, 1); len(got) != 1 {
+	if got := waitReported(t, m, 1); len(got) != 1 {
 		t.Errorf("reported %q, want the one exchange Close derived unanswered", got)
 	}
 }

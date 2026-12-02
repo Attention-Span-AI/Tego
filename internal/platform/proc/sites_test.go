@@ -453,6 +453,30 @@ var startSites = []startSite{
 		file: "internal/runtime/reap.go", fn: "startReaperProcess", call: "cgroup.StartHelper", n: 1, rel: guarded,
 		when: "the run's reaper as one of tego's helpers: its callers' rows say when they call it, startDNSReaper's and startReaper's",
 	},
+	{
+		file: "internal/cli/update.go", fn: "installerTools.fetchInstaller", call: "proc.Start", n: 1, rel: guarded,
+		when: "curl, found by an absolute lookup, fetches the installer script into memory: tego update's own steps, in a command that starts no run and holds no fanotify group (only enforce/cgroup's listener in a launcher calls proc.Arm), on the person's terminal after a yes",
+	},
+	{
+		file: "internal/cli/update.go", fn: "installerTools.runInstaller", call: "proc.Start", n: 1, rel: guarded,
+		when: "/bin/sh -s runs the whole installer script after the download finished: tego update's own steps, in a command that starts no run and holds no fanotify group (only enforce/cgroup's listener in a launcher calls proc.Arm), on the person's terminal after a yes",
+	},
+	{
+		file: "internal/cli/update.go", fn: "realUpdateEnv", call: "cli.fetchInstaller", n: 1, rel: beforeArm,
+		when: "tego update hands the installer's two steps to its runner, a command outside every run that holds no fanotify group and refuses to run inside one (selfAnswer)",
+	},
+	{
+		file: "internal/cli/update.go", fn: "realUpdateEnv", call: "cli.runInstaller", n: 1, rel: beforeArm,
+		when: "tego update hands the installer's two steps to its runner, a command outside every run that holds no fanotify group and refuses to run inside one (selfAnswer)",
+	},
+	{
+		file: "internal/cli/update.go", fn: "runUpdate", call: "cli.fetchInstaller", n: 1, rel: beforeArm,
+		when: "the download step, called after the person's yes, in a command outside every run: no fanotify group is held",
+	},
+	{
+		file: "internal/cli/update.go", fn: "runUpdate", call: "cli.runInstaller", n: 1, rel: beforeArm,
+		when: "the script step, called only with a complete download, in a command outside every run: no fanotify group is held",
+	},
 }
 
 // siteFunc splits a row's fn into the function's own name and whether it is a method.

@@ -74,6 +74,7 @@ about Tego
    serve            (tego-control) Start the dashboard server
    version          Print the build's versions
    licenses         Print the licence texts and third-party notices
+   update           Update Tego to the latest release (runs the installer's own line, after asking)
    uninstall        Remove Tego from this machine (keeps your records unless you say so)
 
 See 'tego help <command>' to read about a specific command.

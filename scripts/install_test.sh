@@ -1565,6 +1565,70 @@ runp "$pp" HOME="$tmp/ho me é" TEGO_PREFIX= SHELL=/bin/bash TEGO_YES=1 </dev/nu
 check "a home with a space and a letter outside ASCII takes the line" 0 "$code"
 expect "that profile holds the line" "added by the Tego installer" "$tmp/ho me é/.profile"
 
+# ---- the note the installer leaves for tego (what this install made that is not Tego's own) and the records line ----------
+# internal/cli/created.go adopts the note; the lines here are the ones it reads (tab separated: folder, backup, linger).
+tab=$(printf '\t')
+me=$(id -un)
+note_home() { rm -rf "${tmp:?}/home" "${tmp:?}/sysroot-note"; mkdir -p "$tmp/home" "$tmp/sysroot-note/run/systemd/system" "$tmp/sysroot-note/var/lib/systemd/linger"; }
+note_run() { runp "$pp" HOME="$tmp/home" TEGO_PREFIX= SHELL=/bin/bash TEGO_YES=1 TEGO_TEST_SYSROOT="$tmp/sysroot-note" </dev/null && code=0 || code=$?; }
+note="$tmp/home/.local/bin/.tego-created"
+note_home
+note_run
+check "an install into a home with no ~/.local installs" 0 "$code"
+expect "the note names the folder under ~/.local that did not exist" "^folder${tab}$tmp/home/.local\$" "$note"
+expect "the note names ~/.local/bin" "^folder${tab}$tmp/home/.local/bin\$" "$note"
+expect "the note says linger was off" "^linger${tab}off${tab}$me\$" "$note"
+before_note=$(cat "$note")
+# a second run of the same version makes nothing and leaves the note as it was
+runp_keep() { rm -rf "$tmp/log" && : >"$tmp/log"; env -i HOME="$tmp/home" TMPDIR="$tmp" PATH="$pp" FAKE_LOG="$tmp/log" TEGO_TEST_RETRY_WAIT="0 0" TEGO_VERSION="$version" TEGO_BASE_URL="file://$tmp/releases" TEGO_VERIFY=sha256 SHELL=/bin/bash TEGO_YES=1 TEGO_TEST_SYSROOT="$tmp/sysroot-note" "$sysbin/sh" "$installer" >"$tmp/out" 2>&1 </dev/null && code=0 || code=$?; }
+runp_keep
+check "a second run of the same version succeeds" 0 "$code"
+[ "$(cat "$note")" = "$before_note" ] || { echo "FAIL a second run changed the note" >&2; fail=1; }
+# a folder that was there is not the installer's: only ~/.local/bin is named, and linger found on is said as it is
+note_home
+mkdir -p "$tmp/home/.local"
+: >"$tmp/sysroot-note/var/lib/systemd/linger/$me"
+note_run
+refute "a folder that was already there is not named" "^folder${tab}$tmp/home/.local\$" "$note"
+expect "the folder .local/bin is named" "^folder${tab}$tmp/home/.local/bin\$" "$note"
+expect "linger found on is said so" "^linger${tab}on${tab}$me\$" "$note"
+# no systemd: no linger line; a start-up file the installer backed up: a backup line with its SHA-256
+note_home
+rm -rf "$tmp/sysroot-note/run"
+printf '# mine\n' >"$tmp/home/.profile"
+note_run
+refute "no systemd, no linger reading" "^linger" "$note"
+note_home
+printf '# mine\n' >"$tmp/home/.profile"
+note_run
+expect "the copy of the start-up file the installer made is named with its SHA-256" "^backup${tab}$tmp/home/.profile.tego-backup${tab}$(sha256sum "$tmp/home/.profile.tego-backup" | cut -d' ' -f1)\$" "$note"
+# a folder chosen with TEGO_PREFIX is the person's: no note
+note_home
+runp "$pp" HOME="$tmp/home" TEGO_PREFIX="$tmp/home/chosen/bin" SHELL=/bin/bash TEGO_YES=1 TEGO_TEST_SYSROOT="$tmp/sysroot-note" </dev/null && code=0 || code=$?
+check "an install into a chosen folder installs" 0 "$code"
+[ ! -e "$tmp/home/chosen/bin/.tego-created" ] || { echo "FAIL a chosen folder got a note" >&2; fail=1; }
+# a symbolic link planted at the note's name is never written through
+note_home
+mkdir -p "$tmp/home/.local/bin"
+printf 'victim\n' >"$tmp/victim"
+ln -s "$tmp/victim" "$tmp/home/.local/bin/.tego-created"
+note_run
+check "an install over a link planted at the note's name installs" 0 "$code"
+[ "$(cat "$tmp/victim")" = victim ] || { echo "FAIL the note was appended through a symbolic link" >&2; fail=1; }
+[ -L "$tmp/home/.local/bin/.tego-created" ] || { echo "FAIL the planted link was replaced" >&2; fail=1; }
+rm -f "$tmp/victim"
+# the records of an earlier Tego: said once, in one line, for a first install of the programs only
+note_home
+mkdir -p "$tmp/home/.tego/runs/r-0a0a-1-aa" "$tmp/home/.tego/runs/r-0a0a-2-bb" "$tmp/home/.config/tego/agents"
+: >"$tmp/home/.config/tego/agents/mine.yaml"
+note_run
+expect "a reinstall over kept records says so in one line" "^  OK Found the records of 2 earlier runs and your saved contracts: kept, and used again.\$" "$tmp/out"
+runp_keep
+refute "a second run does not say it again" "Found the record" "$tmp/out"
+note_home
+note_run
+refute "a first install says nothing about records" "Found " "$tmp/out"
+
 # ---- what tego doctor finds ----------------------------------------------------------------------------------------------
 # A tego that lists doctor is asked once; a clean doctor adds nothing, a failing one gives its first finding and becomes the next command.
 # shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.

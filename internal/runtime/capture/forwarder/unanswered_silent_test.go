@@ -6,11 +6,16 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
+
+// silentWindow is how long a report that must not be made is watched for after the exchange's last line is written.
+const silentWindow = 2 * time.Second
 
 // A request to a path that spends nothing (telemetry outside /v1, model listing, count_tokens) that the upstream
 // drops unanswered is not reported unmetered, so it cannot end a budgeted run (ADR 0037).
@@ -29,9 +34,8 @@ func TestUnansweredSilentPathIsNotReported(t *testing.T) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			h.sink.waitFor(t, record.KindGap, 1)
-			if got := waitReported(m, 1); len(got) != 0 {
-				t.Errorf("silent path %s reported unmetered: %q", p, got)
-			}
+			// The exchange's last line is written; a report, if the forwarder made one, comes with it or just after.
+			testutil.Never(t, func() bool { return len(m.reported()) != 0 }, silentWindow, "silent path "+p+" is reported unmetered")
 		})
 	}
 }
@@ -53,9 +57,8 @@ func TestCutSilentPathAnswerIsNotReported(t *testing.T) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			h.sink.waitFor(t, record.KindSSLResponse, 1)
-			if got := waitReported(m, 1); len(got) != 0 {
-				t.Errorf("silent path %s reported unmetered: %q", p, got)
-			}
+			// The exchange's last line is written; a report, if the forwarder made one, comes with it or just after.
+			testutil.Never(t, func() bool { return len(m.reported()) != 0 }, silentWindow, "silent path "+p+" is reported unmetered")
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -108,13 +110,12 @@ func (r *liveRun) add(k record.Kind) {
 // waitFor waits until out holds want lines.
 func waitFor(t *testing.T, out *syncBuffer, want int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for strings.Count(out.String(), "\n") < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("output holds %d lines, want %d:\n%s", strings.Count(out.String(), "\n"), want, out.String())
+	testutil.EventuallyErr(t, func() error {
+		if n := strings.Count(out.String(), "\n"); n < want {
+			return fmt.Errorf("output holds %d lines, want %d:\n%s", n, want, out.String())
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return nil
+	}, fmt.Sprintf("the output holds %d lines", want))
 }
 
 // followRender runs render over a Follower of r on a goroutine; the count and error arrive on the channel.

@@ -39,6 +39,7 @@ var builtInDenyReadFamilies = map[SecretFamily][]string{
 		".gem/credentials", ".local/share/gem/credentials", ".config/composer/auth.json", ".composer/auth.json",
 		".m2/settings-security.xml", ".config/doctl/config.yaml", ".config/hub", ".config/glab-cli/config.yml",
 		".fly/config.yml", ".supabase/access-token", ".oci",
+		".config/tego/agent.env",
 	},
 	SecretBrowsers: {
 		".mozilla/firefox", ".config/google-chrome", ".config/chromium",

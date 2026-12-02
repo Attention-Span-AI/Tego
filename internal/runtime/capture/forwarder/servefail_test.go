@@ -6,14 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -58,13 +59,12 @@ func TestAListenerThatStopsServingIsReportedWhenItStops(t *testing.T) {
 	if err := m.Start(context.Background(), testRun, &fakeSink{}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(logged.String(), errAcceptBroken.Error()) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the failure was not logged while the run went on:\n%s", logged.String())
+	testutil.EventuallyErr(t, func() error {
+		if !strings.Contains(logged.String(), errAcceptBroken.Error()) {
+			return fmt.Errorf("log so far:\n%s", logged.String())
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return nil
+	}, "the accept failure is logged while the run goes on")
 	var found bool
 	for _, g := range m.Gaps() {
 		if g.What == record.GapCapture && g.Why == derive.GapMechanismUnavailable && g.Binary == "api.anthropic.com" {

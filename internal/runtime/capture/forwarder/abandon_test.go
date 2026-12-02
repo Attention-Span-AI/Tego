@@ -4,6 +4,7 @@ package forwarder
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -28,21 +30,20 @@ func (s *abandonSink) Abandoned(pair uint64) {
 	s.pairs = append(s.pairs, pair)
 }
 
-// waitAbandoned is the pairs the sink was told of once there are n, or after two seconds.
-func (s *abandonSink) waitAbandoned(n int) []uint64 {
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+// waitAbandoned is the pairs the sink was told of once there are n (waited for up to the tree's one wait ceiling).
+func (s *abandonSink) waitAbandoned(t *testing.T, n int) []uint64 {
+	t.Helper()
+	var got []uint64
+	testutil.EventuallyErr(t, func() error {
 		s.mu.Lock()
-		got := append([]uint64(nil), s.pairs...)
+		got = append(got[:0], s.pairs...)
 		s.mu.Unlock()
-		if len(got) >= n {
-			return got
+		if len(got) < n {
+			return fmt.Errorf("%d pairs abandoned, want %d", len(got), n)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]uint64(nil), s.pairs...)
+		return nil
+	}, fmt.Sprintf("the sink is told of %d abandoned pair(s)", n))
+	return got
 }
 
 // hangUp is an upstream that reads the request and drops the connection without a byte of an answer.
@@ -76,7 +77,7 @@ func TestUnansweredRequestIsAbandoned(t *testing.T) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			req := h.sink.waitFor(t, record.KindSSLRequest, 1)[0]
-			if got := s.waitAbandoned(1); len(got) != 1 || got[0] != req.Pair || req.Pair == 0 {
+			if got := s.waitAbandoned(t, 1); len(got) != 1 || got[0] != req.Pair || req.Pair == 0 {
 				t.Errorf("abandoned %v, want the request's pair %d once", got, req.Pair)
 			}
 		})
@@ -94,7 +95,7 @@ func TestAnsweredRequestIsNotAbandoned(t *testing.T) {
 	resp.Body.Close()
 	h.sink.waitFor(t, record.KindSSLResponse, 1)
 	time.Sleep(50 * time.Millisecond)
-	if got := s.waitAbandoned(0); len(got) != 0 {
+	if got := s.waitAbandoned(t, 0); len(got) != 0 {
 		t.Errorf("abandoned %v, want none for an answered request", got)
 	}
 }
@@ -130,14 +131,14 @@ func TestCloseClaimedRequestIsAbandoned(t *testing.T) {
 	if err := h.listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.waitAbandoned(1); len(got) != 1 || got[0] == 0 {
+	if got := s.waitAbandoned(t, 1); len(got) != 1 || got[0] == 0 {
 		t.Errorf("abandoned %v, want the one exchange Close claimed", got)
 	}
 	var pair uint64
 	for _, ev := range h.sink.of(record.KindSSLRequest) {
 		pair = ev.Pair
 	}
-	if got := s.waitAbandoned(1); len(got) == 1 && pair != 0 && got[0] != pair {
+	if got := s.waitAbandoned(t, 1); len(got) == 1 && pair != 0 && got[0] != pair {
 		t.Errorf("abandoned pair %d, want the request's %d", got[0], pair)
 	}
 	select {
