@@ -792,6 +792,38 @@ Describe 'starting the helper outside the window, with a plain process as the fa
     }
 }
 
+Describe 'hashing does not need a module command (Windows PowerShell started from PowerShell 7 cannot load Get-FileHash)' {
+    It 'Get-TegoHash gives the SHA-256 in lower-case hex with Get-FileHash unavailable' {
+        Mock Get-FileHash { throw "The term 'Get-FileHash' is not recognized as the name of a cmdlet" }
+        $file = Join-Path $TestDrive 'hash-me.bin'
+        [IO.File]::WriteAllText($file, 'abc')
+        Get-TegoHash $file | Should -Be 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+        Should -Invoke Get-FileHash -Times 0
+    }
+    It 'the uninstall moves the running launcher with Get-FileHash unavailable' {
+        Mock Get-FileHash { throw "The term 'Get-FileHash' is not recognized as the name of a cmdlet" }
+        $root = Join-Path $TestDrive 'Tego-nohash'
+        [void](New-Item -ItemType Directory -Force (Join-Path $root 'bin'))
+        [IO.File]::WriteAllText((Join-Path $root 'bin/tego.exe'), 'launcher image')
+        $moved = Move-TegoLauncherAway $root
+        $moved | Should -Not -BeNullOrEmpty
+        $moved.Hash | Should -Match '^[0-9a-f]{64}$'
+        Remove-Item -LiteralPath $moved.Path -Force
+    }
+    It 'neither helper script calls Get-FileHash' {
+        (Get-TegoMovedCleanupScript (Join-Path $TestDrive ('tego-removed-' + ('a1' * 16) + '.exe')) 1 ('ab' * 32) 1 1) | Should -Not -Match 'Get-FileHash'
+        (Get-TegoInPlaceCleanupScript (Join-Path $TestDrive 'Tego') 1 ('ab' * 32) 1 1) | Should -Not -Match 'Get-FileHash'
+    }
+    It 'the moved-file helper still deletes only the file with the same hash' {
+        $file = Join-Path $TestDrive ('tego-removed-' + ('b2' * 16) + '.exe')
+        [IO.File]::WriteAllText($file, 'launcher image')
+        & ([scriptblock]::Create((Get-TegoMovedCleanupScript $file 14 ('00' * 32) 999999 1)))
+        Test-Path -LiteralPath $file | Should -BeTrue
+        & ([scriptblock]::Create((Get-TegoMovedCleanupScript $file 14 (Get-TegoHash $file) 999999 1)))
+        Test-Path -LiteralPath $file | Should -BeFalse
+    }
+}
+
 Describe 'the helper for a launcher that could not be moved deletes that one file and then the two folders when empty' {
     It 'is built from the install folder, the size, the SHA-256 and the launcher, with the folder passed as data' {
         $root = "C:\Users\O’Brien\AppData\Local\Tego"

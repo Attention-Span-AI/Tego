@@ -135,5 +135,8 @@ func uninstall(args []string) int {
 	if yes {
 		argv = append(argv, "-Yes")
 	}
+	// PowerShell 7 puts its own module folders in PSModulePath, and Windows PowerShell started with them cannot load
+	// the script half of its own modules (Get-FileHash is "not recognized"). Without the variable it builds its own.
+	_ = os.Unsetenv("PSModulePath")
 	return child(systemProgram(`WindowsPowerShell\v1.0\powershell.exe`), argv)
 }
