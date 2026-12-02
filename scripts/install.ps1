@@ -467,7 +467,15 @@ function Receive-TegoFile([string]$Url, [string]$Destination, [int]$MissingCode 
         }
     }
 }
-function Get-TegoHash([string]$Path) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() }
+# Get-TegoHash is the file's SHA-256 in lower-case hex, by .NET itself and not by Get-FileHash: that command is a script
+# function of a module, and Windows PowerShell started from PowerShell 7 inherits a module path it cannot load its own
+# modules from, so the command is "not recognized" there. The file may be a running program: it is opened to read only.
+function Get-TegoHash([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
 function Assert-TegoAsset([string]$Path, [string]$Name, [string]$Checksums) {
     if (!(Test-Path -LiteralPath $Path)) { Stop-TegoInstall 6 "$Name was downloaded but is gone. A security program may have removed it. Next: allow the download in that program (or pause it for a few minutes) and run the installer again." }
     $entries = [regex]::Matches($Checksums, ('(?m)^([0-9a-f]{64})  ' + [regex]::Escape($Name) + '\r?$'))
@@ -931,7 +939,8 @@ for ($i=0; $i -lt 120; $i++) {
     $item=Get-Item -LiteralPath $f -Force
     if (!$item) { break }
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne @SIZE@) { break }
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ine '@HASH@') { break }
+    $h=''; try { $s=[IO.File]::Open($f,'Open','Read','ReadWrite,Delete'); try { $h=([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)) -replace '-','') } finally { $s.Dispose() } } catch { }
+    if ($h -ine '@HASH@') { break }
     try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
 }
 '@
@@ -960,7 +969,8 @@ for ($i=0; $i -lt 120; $i++) {
     $item=Get-Item -LiteralPath $f -Force
     if (!$item) { break }
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne @SIZE@) { $ours=$false; break }
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ine '@HASH@') { $ours=$false; break }
+    $h=''; try { $s=[IO.File]::Open($f,'Open','Read','ReadWrite,Delete'); try { $h=([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)) -replace '-','') } finally { $s.Dispose() } } catch { }
+    if ($h -ine '@HASH@') { $ours=$false; break }
     try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
 }
 if ($ours) {
