@@ -100,6 +100,16 @@ func (v *receiptView) GapWords(code, why string) string {
 	return upperFirst(why)
 }
 
+// Limits are the limits the receipt states about itself (receipt.StatedLimits, the words of its JSON's
+// binding.limits), each as a sentence: the one source, so the Receipt tab and the JSON cannot drift apart.
+func (v *receiptView) Limits() []string {
+	var out []string
+	for _, l := range v.R.StatedLimits() {
+		out = append(out, upperFirst(l.Why))
+	}
+	return out
+}
+
 // LevelChip is the word of a coverage gap's chip: its level, or "this tier" for the tier's declared blind spot, which is
 // no loss of the run and so is not "partial" (receiptspec.CoverageGap.DeclaredTierLimit).
 func (v *receiptView) LevelChip(g receiptspec.CoverageGap) string {

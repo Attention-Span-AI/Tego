@@ -566,6 +566,16 @@ The dashboard:
 
 ### Fixed
 
+- The dashboard's Receipt tab left out the limits the receipt itself states (public issue 163): that the user who
+  started the run can rewrite the record and its receipt together, that lines are not synced to disk during the run,
+  that the JSON carries no signature, and, for a watched run, that the record is all there is. "What this receipt can
+  vouch for" now lists them, in the words of the receipt's own `binding.limits`, which come from one list.
+- The dashboard's run page opened with "No secret read or unexpected send recorded" and a check mark on a run in
+  which Tego had refused a connection (public issue 162), and its Receipt tab read "1 connection to 1 place" for the
+  attempt that was refused. The first line now names every kind of refusal in one form, "Protected: 1 connection
+  refused" (with several kinds, "Protected: 1 secret read, 1 connection and 1 program start refused"), and the Receipt's
+  Connections line, in the dashboard and in `tego session show`, tells the connections that were made from the attempts
+  that were refused: "1 connection attempt to 1 place, refused." A run that refused nothing keeps its words.
 - At tier landlock, listing a `deny_read` folder, or a folder beneath one, was recorded as a refusal though the listing
   went through (public issue 161): the kernel lets the names inside a `deny_read` folder be listed at this tier and
   refuses only its files' contents. The run's refused count, the receipt, `tego session show` and the dashboard counted
