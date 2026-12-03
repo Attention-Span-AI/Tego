@@ -566,6 +566,22 @@ The dashboard:
 
 ### Fixed
 
+- In print mode (`claude -p`), a note from Tego at the end of the turn could take the place of the task's answer
+  (public issue 147): Claude Code adds a turn for it, and a print-mode run prints its last message. With a real Claude
+  Code this happened in one run of two, for a refusal the agent had not asked for. A print-mode run now gets Tego's
+  notes after its tool calls and at its start, and none at the end of the turn; the record holds every refusal as
+  before.
+- A real Claude Code was refused five actions of its own housekeeping on every run, before it did anything it was asked
+  for (public issue 146): it keeps the lock files of its installed version under `~/.local/state`, where an agent may
+  not write, and every receipt of a healthy run opened with "Refused 5 actions". `tego init --agent claude-code` and
+  the agent `tego start` makes now set `XDG_STATE_HOME` to a folder inside Claude Code's own folder in the project
+  (`./.tego/claude/xdg-state`), and the example contracts do the same; a run that touches nothing forbidden then
+  refuses nothing. An agent file written by an earlier Tego keeps working and keeps the refusals: add the line
+  `XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.tego/claude/xdg-state"` under `env.set`, or make the agent again.
+- The receipt's "Sensitive files read", the dashboard's verdict and `tego learn`'s leak rule counted a path-only open
+  (`O_PATH`: a program stats a file or resolves a name, and can read nothing) as a read (public issue 145). With a real
+  Claude Code every receipt listed `~/.claude/.credentials.json` as read and allowed, though the rules deny that read
+  and none went through. A path-only open is now no read in all three.
 - On Windows, `tego uninstall` said it had removed everything and left `%LocalAppData%\Tego` behind, with `tego.exe` and five small
   files, and it dropped the `;` that ended your user command path (public issue 141). It now deletes the whole folder before it
   says so, checks that the folder is gone, and says what is left, and what to do, when it cannot; the command path comes back

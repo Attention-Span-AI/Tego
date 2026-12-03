@@ -20,7 +20,7 @@
     "--mode",
     "json"
   ],
-  "Summary": "claude-settings.json with the hook on SessionStart, PostToolUse, PostToolUseFailure, PostToolBatch, Stop (--mode json); claude is given --settings /run/user/1000/tego/r-3f9c2a1b-0dllq06ts7400-k7m2pq/claude-settings.json",
+  "Summary": "claude-settings.json with the hook on SessionStart, PostToolUse, PostToolUseFailure, PostToolBatch (--mode json); not on Stop in print mode, where a note would add a turn in place of the run's answer; claude is given --settings /run/user/1000/tego/r-3f9c2a1b-0dllq06ts7400-k7m2pq/claude-settings.json",
   "Files": [
     {
       "Dir": "runtime",
@@ -92,25 +92,6 @@
             }
           ],
           "SessionStart": [
-            {
-              "hooks": [
-                {
-                  "type": "command",
-                  "command": "/opt/tego/bin/tego",
-                  "args": [
-                    "hook",
-                    "claude-code",
-                    "--reason",
-                    "/run/user/1000/tego/r-3f9c2a1b-0dllq06ts7400-k7m2pq/last-refusal.json",
-                    "--mode",
-                    "json"
-                  ],
-                  "timeout": 10
-                }
-              ]
-            }
-          ],
-          "Stop": [
             {
               "hooks": [
                 {

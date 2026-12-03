@@ -50,7 +50,7 @@ func TestGuardRule(t *testing.T) {
 
 // TestReadOpen is what counts as a read: the receipt, the dashboard's verdict and tego learn ask the same question.
 func TestReadOpen(t *testing.T) {
-	const wronly, rdwr, creat = 0o1, 0o2, 0o100
+	const wronly, rdwr, creat, path = 0o1, 0o2, 0o100, 0o10000000
 	for _, c := range []struct {
 		name         string
 		op           string
@@ -62,6 +62,8 @@ func TestReadOpen(t *testing.T) {
 		{"read-write", "open", rdwr, 0, false, true},
 		{"read-only with O_CLOEXEC", "open", 0o2000000, 0, false, true},
 		{"create-or-open for reading and writing, not created", "open", rdwr | creat, 0, false, true},
+		{"a path-only open (O_PATH): it names the file and reads nothing", "open", path, 0, false, false},
+		{"a path-only open with O_CLOEXEC", "open", path | 0o2000000, 0, false, false},
 		{"write-only", "open", wronly, 0, false, false},
 		{"write-only create", "open", wronly | creat, 0, true, false},
 		{"it made the file", "open", rdwr | creat, 0, true, false},

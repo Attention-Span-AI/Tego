@@ -66,7 +66,9 @@ With nothing new a tool or Stop hook adds nothing; SessionStart still states the
 file did not list yet when the hook ran (see the reason file above) stays eligible for a later hook once it does,
 one tool call or one turn later. When no hook runs after that (the session's last turn), it is not told, and the
 ledger still holds it. A note at the end of a turn keeps Claude going once; when Claude would stop again, the hook
-stays silent, and refusals that came meanwhile stay pending for the next tool call. It reads only the reason file
+stays silent, and refusals that came meanwhile stay pending for the next tool call. A print-mode run (`claude -p`)
+gets no note at the end of the turn: it prints its last message, and the turn a note adds would take the place of the
+task's answer. It reads only the reason file
 and its own state (and the few files every Go program reads at start), never your home or Tego's configuration,
 so it never causes a refusal of its own. Outside a Tego run it does nothing at all.
 

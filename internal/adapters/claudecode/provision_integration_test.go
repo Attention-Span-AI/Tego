@@ -211,7 +211,7 @@ limits:
 		}
 		ran[h.Event] = true
 	}
-	for _, ev := range hookEvents {
+	for _, ev := range eventsFor(true) { // the stand-in is run with -p: its file leaves Stop out
 		if ev != EventPostToolUse && !ran[ev] { // the one call fails, so PostToolUseFailure fires and PostToolUse does not
 			t.Errorf("no %s hook ran: %s", ev, b)
 		}

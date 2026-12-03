@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,22 @@ func render(t *testing.T, p harness.Provision) string {
 	return string(b) + "\n"
 }
 
+// printArgv is the test's own reading of a command line: claude with -p or --print as an element before any "--".
+func printArgv(argv []string) bool {
+	if filepath.Base(argv[0]) != claudeName {
+		return false
+	}
+	for _, a := range argv[1:] {
+		switch a {
+		case "--":
+			return false
+		case "-p", "--print":
+			return true
+		}
+	}
+	return false
+}
+
 // provision provisions run and checks what every provision must be: accepted by harness.Provision.Check, one file
 // and only in the runtime directory, TEGO_CLAUDE_SETTINGS naming it, and every hook entry in it the hook's exact argv.
 func provision(t *testing.T, run harness.Run) harness.Provision {
@@ -103,6 +120,9 @@ func provision(t *testing.T, run harness.Run) harness.Provision {
 		return len(g.Hooks) == 1 && slices.Equal(append([]string{g.Hooks[0].Command}, g.Hooks[0].Args...), p.Hook.Argv)
 	}
 	events := hookEvents
+	if printArgv(run.Argv) {
+		events = []string{EventSessionStart, EventPostToolUse, EventPostToolUseFailure, EventPostToolBatch}
+	}
 	for ev, groups := range s.Hooks {
 		if !slices.Contains(events, ev) {
 			if slices.ContainsFunc(groups, isHook) {
@@ -148,6 +168,44 @@ func TestProvisionGoldens(t *testing.T) {
 	// The same user settings give the same file, inline or read from a path.
 	if a, b := got["provision-inline"], got["provision-path"]; len(a.Files) == 1 && len(b.Files) == 1 && string(a.Files[0].Bytes) != string(b.Files[0].Bytes) {
 		t.Errorf("inline and path settings differ:\n%s\n%s", a.Files[0].Bytes, b.Files[0].Bytes)
+	}
+}
+
+// TestPrintModeLeavesTheHookOffStop: a print-mode run's output is its last message, and context on Stop makes Claude
+// Code add a turn whose text takes its place (public issue 147: a note about a refusal the agent had not asked for
+// became the run's answer). So the file of a claude command with -p or --print lists the hook on every event but
+// Stop; any other run keeps it there.
+func TestPrintModeLeavesTheHookOffStop(t *testing.T) {
+	claude := "/usr/bin/claude"
+	for _, tc := range []struct {
+		name string
+		argv []string
+		stop bool
+	}{
+		{"-p", []string{claude, "-p", "do the task"}, false},
+		{"--print", []string{claude, "--print", "do the task"}, false},
+		{"-p after other options", []string{claude, "--permission-mode", "acceptEdits", "-p", "--", "do the task"}, false},
+		{"interactive", []string{claude}, true},
+		{"interactive with a first message", []string{claude, "do the task"}, true},
+		{"a prompt that is -p, after --", []string{claude, "--", "-p"}, true},
+		{"a prompt that mentions -p", []string{claude, "explain what -p does"}, true},
+		{"a wrapper, whose arguments tego does not read", []string{"/opt/bin/run-claude.sh", "-p"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := provision(t, provRun(tc.argv, nil, nil))
+			var s struct {
+				Hooks map[string][]hookGroup `json:"hooks"`
+			}
+			if err := json.Unmarshal(p.Files[0].Bytes, &s); err != nil {
+				t.Fatal(err)
+			}
+			if _, has := s.Hooks[EventStop]; has != tc.stop {
+				t.Errorf("the hook on Stop: %v, want %v\n%s", has, tc.stop, p.Files[0].Bytes)
+			}
+			if said := strings.Contains(p.Summary, "not on Stop"); said == tc.stop {
+				t.Errorf("the summary %q, with Stop listed: %v", p.Summary, tc.stop)
+			}
+		})
 	}
 }
 

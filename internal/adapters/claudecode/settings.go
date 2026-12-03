@@ -45,12 +45,22 @@ type hookGroup struct {
 // hookEvents is every event the hook serves, in the order the settings file lists them.
 var hookEvents = []string{EventSessionStart, EventPostToolUse, EventPostToolUseFailure, EventPostToolBatch, EventStop}
 
-// tegoGroups is the entry the provisioner adds to each event's array: the hook's argv (the tego executable first) as
-// one exec-form command, with matcher "*" on the tool events and none on the others.
-func tegoGroups(hookArgv []string) map[string]hookGroup {
+// eventsFor is the events a run's settings file lists the hook for: every one, and in print mode every one but Stop.
+// A print-mode run's output is its last message, and context on Stop makes Claude Code add a turn whose text takes
+// that message's place (ADR 0063 (4)). What a Stop would have told stays in the record.
+func eventsFor(printMode bool) []string {
+	if !printMode {
+		return hookEvents
+	}
+	return slices.DeleteFunc(slices.Clone(hookEvents), func(ev string) bool { return ev == EventStop })
+}
+
+// tegoGroups is the entry the provisioner adds to each of events' arrays: the hook's argv (the tego executable first)
+// as one exec-form command, with matcher "*" on the tool events and none on the others.
+func tegoGroups(hookArgv, events []string) map[string]hookGroup {
 	cmd := hookCommand{Type: "command", Command: hookArgv[0], Args: hookArgv[1:], Timeout: HookTimeout}
 	out := map[string]hookGroup{}
-	for _, ev := range hookEvents {
+	for _, ev := range events {
 		g := hookGroup{Hooks: []hookCommand{cmd}}
 		if ev == EventPostToolUse || ev == EventPostToolUseFailure {
 			g.Matcher = matchAll

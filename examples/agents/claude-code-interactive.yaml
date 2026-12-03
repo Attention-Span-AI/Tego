@@ -60,6 +60,7 @@ env:
     CLAUDE_CODE_TMPDIR: ".claude-state/tmp"
     TMPDIR: ".claude-state/tmp"
     XDG_RUNTIME_DIR: "%R"
+    XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.claude-state/xdg-state"
 limits:
   pids: 512
   memory: 4GiB

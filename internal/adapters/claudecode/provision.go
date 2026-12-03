@@ -44,8 +44,8 @@ var errProvision = errors.New("claude-code provision")
 type Provisioner struct{}
 
 // Provision is the run's provision. The hook argv is the tego executable, then hook claude-code --reason <the
-// reason file> --mode json. The settings file lists that argv, in exec form, for each event hookEvents names, after the user's
-// own --settings entries. For a resolved claude command the argv becomes claude --settings <runtime dir>/
+// reason file> --mode json. The settings file lists that argv, in exec form, for each event eventsFor names (every
+// event the hook serves, without Stop for a claude command in print mode), after the user's own --settings entries. For a resolved claude command the argv becomes claude --settings <runtime dir>/
 // claude-settings.json and then the user's arguments, their own --settings taken out and merged into the file
 // (inline JSON as given; a path read through run.ReadUserFile, refused for a root launcher and for a path the run's
 // deny_read covers). Any other command (harness: claude-code set on a wrapper) keeps its argv. Either way the agent's
@@ -94,7 +94,8 @@ func (Provisioner) Provision(run harness.Run) (harness.Provision, error) {
 			"would never hear of a refusal; %s", errProvision, envSimple, fixBare)
 	}
 	hook := []string{run.TegoExe, Verb, Harness, "--reason", run.ReasonFile, "--mode", ModeJSON}
-	b, err := buildSettings(user, tegoGroups(hook))
+	events := eventsFor(direct && args.printMode)
+	b, err := buildSettings(user, tegoGroups(hook, events))
 	if err != nil {
 		return harness.Provision{}, err
 	}
@@ -104,7 +105,10 @@ func (Provisioner) Provision(run harness.Run) (harness.Provision, error) {
 		Files: []harness.File{{Dir: harness.Runtime, Name: SettingsFile, Bytes: b}},
 		Hook:  &harness.Hook{Argv: hook},
 	}
-	what := fmt.Sprintf("%s with the hook on %s (--mode %s)", SettingsFile, strings.Join(hookEvents, ", "), ModeJSON)
+	what := fmt.Sprintf("%s with the hook on %s (--mode %s)", SettingsFile, strings.Join(events, ", "), ModeJSON)
+	if len(events) < len(hookEvents) {
+		what += "; not on " + EventStop + " in print mode, where a note would add a turn in place of the run's answer"
+	}
 	if args.hasSettings {
 		what += ", the command's own --settings merged in"
 	}

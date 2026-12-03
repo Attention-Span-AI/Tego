@@ -41,7 +41,7 @@ internal/adapters/claudecode/owner.go:harnessOf:evidence-call	3	tools/rulecheck/
 internal/adapters/claudecode/owner.go:harnessOf:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 internal/adapters/claudecode/owner.go:identityOf:evidence-call	2	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 internal/adapters/claudecode/owner.go:identityOf:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
-internal/adapters/claudecode/provision.go:Provisioner.Provision:evidence-call	27	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
+internal/adapters/claudecode/provision.go:Provisioner.Provision:evidence-call	30	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/adapters/claudecode/provision.go:Provisioner.Provision:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/adapters/claudecode/settings.go:checkGroup:evidence-call	7	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 internal/adapters/claudecode/settings.go:checkGroup:json-decode	5	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers

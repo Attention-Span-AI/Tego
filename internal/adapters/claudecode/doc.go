@@ -5,7 +5,8 @@
 // (spec/reason/REASON-CHANNEL.md §3, ADR 0063).
 //
 // One command serves the five events a settings file lists it for (SessionStart, PostToolUse, PostToolUseFailure,
-// PostToolBatch, Stop), routed by the payload's hook_event_name (Run). It reads the run's reason file (pkg/spec/
+// PostToolBatch, Stop; a print-mode run's file leaves Stop out, eventsFor), routed by the payload's hook_event_name
+// (Run). It reads the run's reason file (pkg/spec/
 // reason, found through --reason or TEGO_REASON and accepted only as last-refusal.json in a run's runtime directory),
 // claims the refusals that are its harness's (or nobody's) and not yet claimed under an exclusive lock on the run's
 // hook-state directory (cursors and pending claims in hook-state/state.json), prints them, marks the claim printed

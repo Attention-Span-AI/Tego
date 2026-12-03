@@ -739,7 +739,10 @@ func agentNeedsOf(o Options, argv []string) agentNeed {
 	switch filepath.Base(argv[0]) {
 	case "claude":
 		own("claude", "CLAUDE_CONFIG_DIR", "Claude Code's own folder: its login, settings and sessions")
-		n.env = append(n.env, entry{"XDG_RUNTIME_DIR=%R", "private per-run session sockets; launch checks Claude's 103-byte path budget"})
+		n.env = append(n.env, entry{"XDG_RUNTIME_DIR=%R", "private per-run session sockets; launch checks Claude's 103-byte path budget"},
+			// Claude Code keeps the lock files of its installed version under the XDG state folder. Left at
+			// ~/.local/state, every run was refused five actions there before it did anything it was asked for.
+			entry{"XDG_STATE_HOME=" + agent.ProjectDirToken + "/.tego/claude/xdg-state", "its version lock files stay in its own folder, not in ~/.local/state"})
 		n.writes = append(n.writes, entry{"/dev/null", "its Bash tool redirects into it"},
 			entry{"/dev/tty", "the full-screen interface draws there"})
 		n.hosts = append(n.hosts, entry{"api.anthropic.com:443", "Claude Code's model"})
