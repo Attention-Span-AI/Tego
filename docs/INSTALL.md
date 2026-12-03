@@ -284,8 +284,9 @@ before creation. For an existing VM, a release without this marker leaves Tego i
 or failing. Updating it from the Mac needs a later release.
 The initial piped Mac script has the same trust limit as Linux; [verify it first](#check-the-installer-first) if needed.
 
-The template, [examples/lima/tego.yaml](../examples/lima/tego.yaml), boots Ubuntu 24.04 LTS with 4 CPUs, 4 GiB of
-memory and a 20 GiB disk. Tier 1 needs nothing more there: Ubuntu's kernel has Landlock and systemd delegates a
+The template, [examples/lima/tego.yaml](../examples/lima/tego.yaml), boots Ubuntu 24.04 LTS with 4 CPUs, 8 GiB of
+memory and a 20 GiB disk that grows as it fills, enough for a local Kubernetes lab beside the agent. Tier 1 needs
+nothing more there: Ubuntu's kernel has Landlock and systemd delegates a
 cgroup to your user.
 
 Rerunning the Mac installer refreshes its Mac command before any release lookup or guest update; a later failure
