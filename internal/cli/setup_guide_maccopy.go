@@ -50,7 +50,9 @@ func (g *walk) projectFromMac(home string) (string, error) {
 			return "", err
 		}
 		g.detail("Copying " + typed + " into Tego's VM...")
+		stop := g.swim()
 		rel, err := copyFromMac(g.ctx, home, typed)
+		stop()
 		if errors.Is(err, errMacCopyGone) || g.ctx.Err() != nil {
 			return "", err
 		}

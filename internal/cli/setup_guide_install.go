@@ -137,7 +137,10 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	if err := guideInstall(ctx, a.install, f); err != nil {
+	stop := g.swim()
+	err = guideInstall(ctx, a.install, f)
+	stop()
+	if err != nil {
 		if ctx.Err() != nil {
 			return false
 		}
