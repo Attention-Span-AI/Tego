@@ -35,9 +35,9 @@ func TestDirectoryOpenUnderADenyReadAtTierLandlock(t *testing.T) {
 			refused bool
 			rule    string
 		}{
-			{"the target listed", "/work/secret", unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, false, entry + agent.DirNamesSuffix},
-			{"the target opened without O_DIRECTORY", "/work/secret", unix.O_RDONLY, false, entry + agent.DirNamesSuffix},
-			{"a directory beneath it", "/work/secret/sub", unix.O_RDONLY, false, entry + agent.DirNamesSuffix},
+			{"the target listed", "/work/secret", unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, false, entry + record.DirNamesSuffix},
+			{"the target opened without O_DIRECTORY", "/work/secret", unix.O_RDONLY, false, entry + record.DirNamesSuffix},
+			{"a directory beneath it", "/work/secret/sub", unix.O_RDONLY, false, entry + record.DirNamesSuffix},
 			{"a file beneath it", "/work/secret/key", unix.O_RDONLY, true, entry},
 		} {
 			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {

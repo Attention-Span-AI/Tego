@@ -5,7 +5,7 @@ package secretpath
 import (
 	"testing"
 
-	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 func TestIs(t *testing.T) {
@@ -76,11 +76,11 @@ func TestReadOpen(t *testing.T) {
 		{"rename", "rename", "", 0, 0, false, false},
 		// a listing of a deny_read folder at tier landlock: the kernel let it through, it read the folder's names and
 		// no file's contents, with or without O_DIRECTORY (whose value differs between amd64 and arm64)
-		{"a listing of a deny_read folder", "open", "fs.deny_read[/s/secret/]" + agent.DirNamesSuffix, 0o2200000, 0, false, false},
-		{"a read-only open of a deny_read folder", "open", "fs.deny_read[/s/secret/]" + agent.DirNamesSuffix, 0, 0, false, false},
-		{"a read under a deny_read rule that let it through", "open", "fs.deny_read[secrets/]" + agent.UnenforcedSuffix, 0, 0, false, true},
+		{"a listing of a deny_read folder", "open", "fs.deny_read[/s/secret/]" + record.DirNamesSuffix, 0o2200000, 0, false, false},
+		{"a read-only open of a deny_read folder", "open", "fs.deny_read[/s/secret/]" + record.DirNamesSuffix, 0, 0, false, false},
+		{"a read under a deny_read rule that let it through", "open", "fs.deny_read[secrets/]" + " (unenforced: parent writable)", 0, 0, false, true},
 	} {
-		if got := ReadOpen(c.op, c.rule, c.flags, c.errno, c.created); got != c.want {
+		if got := ReadOpen(c.op, c.flags, c.errno, c.created, record.NamesOnly(c.rule)); got != c.want {
 			t.Errorf("%s: ReadOpen = %v, want %v", c.name, got, c.want)
 		}
 	}

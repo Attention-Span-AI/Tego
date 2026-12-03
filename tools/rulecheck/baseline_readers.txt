@@ -305,7 +305,7 @@ internal/check/learn/leak.go:Learner.leakAddAsk:evidence-call	4	internal/check/l
 internal/check/learn/leak.go:Learner.leakAddAsk:evidence-member	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddAsk:payload-decode	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddFS:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
-internal/check/learn/leak.go:Learner.leakAddFS:evidence-call	4	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
+internal/check/learn/leak.go:Learner.leakAddFS:evidence-call	5	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddFS:evidence-member	3	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:evidence-call	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
@@ -420,7 +420,7 @@ internal/check/receipt/activity.go:builder.refusedAlone:carrier-reference	1	inte
 internal/check/receipt/activity.go:builder.refusedAlone:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.refusedAlone:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.sensitive:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
-internal/check/receipt/activity.go:builder.sensitive:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
+internal/check/receipt/activity.go:builder.sensitive:evidence-call	4	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.sensitive:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:declarations:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:newActivity:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
@@ -1691,7 +1691,7 @@ internal/control/ledgerview/ledgerview.go:Run.end:untyped-context	1	tools/rulech
 internal/control/ledgerview/ledgerview.go:Run.refuseStart:evidence-call	1	internal/control/ledgerview/baseline_ingress_test.go:TestBaselineStoreRefusal
 internal/control/ledgerview/ledgerview.go:Run.refuseStart:evidence-field	2	internal/control/ledgerview/baseline_ingress_test.go:TestBaselineStoreRefusal
 internal/control/ledgerview/ledgerview.go:declarations:untyped-context	2	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
-internal/control/ledgerview/ledgerview.go:fromRecord:evidence-call	34	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
+internal/control/ledgerview/ledgerview.go:fromRecord:evidence-call	35	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:json-decode	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:run-start-kind	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:untyped-context	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine

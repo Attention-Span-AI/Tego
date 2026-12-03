@@ -111,12 +111,13 @@ func TestOPathIsTheKernels(t *testing.T) {
 	}
 }
 
-// TestAdvisoryDirectoryOpenUnderADenyRead: at tier landlock the ruleset gives every enumerated ancestor of an enforced
-// deny_read target READ_DIR, which Landlock inherits down the tree, so a read-open of the target directory or of a
-// directory beneath it goes through and lists its names, while every file beneath it stays unreadable. Its line says
-// allow by the entry with the directory marker, never refused for an open the kernel let through. A file keeps its
-// refusal; a run that holds its reads refuses the directory in its deputy, and the root tiers' plane refuses it on
-// the inode, so both keep refused; an O_PATH open keeps its own marker.
+// TestAdvisoryDirectoryOpenUnderADenyRead keeps the two questions apart (public issue 161). AdvisoryFS answers whether
+// the run withholds a read at a path, and a deny_read directory is withheld at every tier, directory or not: a watch of
+// it (supervisor R36) and every other check ask this. DirectoryReadThrough answers what tier landlock does with a
+// read-open of such a directory: every enumerated ancestor holds READ_DIR, which Landlock inherits, so the open goes
+// through and lists its names, except in a run that holds its reads (its deputy refuses it) and at the root tiers (the
+// plane refuses it on the inode). An O_PATH open keeps its own marker. The first form of the listing fix answered the
+// second question in AdvisoryFS, and a watch of a deny_read directory was let through.
 func TestAdvisoryDirectoryOpenUnderADenyRead(t *testing.T) {
 	rt := &agent.RuleTable{Tier: backend.TierLandlock, FS: []agent.FSRule{
 		{Kind: agent.FSWrite, Path: "/w", Raw: "/w", Resolved: "/w", Access: agent.AccessWriteSet},
@@ -133,16 +134,17 @@ func TestAdvisoryDirectoryOpenUnderADenyRead(t *testing.T) {
 		held    bool
 		rule    string
 		verdict record.Verdict
+		through bool // DirectoryReadThrough
 	}{
-		{"/s/secret", dirOpen, true, backend.TierLandlock, false, entry + agent.DirNamesSuffix, record.VerdictAllow},
-		{"/s/secret/sub", dirOpen, true, backend.TierLandlock, false, entry + agent.DirNamesSuffix, record.VerdictAllow},
-		{"/s/secret", unix.O_RDONLY, true, backend.TierLandlock, false, entry + agent.DirNamesSuffix, record.VerdictAllow},
-		{"/s/secret/a.txt", unix.O_RDONLY, false, backend.TierLandlock, false, entry, record.VerdictRefused},
-		{"/s/secret", unix.O_RDONLY, false, backend.TierLandlock, false, entry, record.VerdictRefused},
-		{"/s/secret", unix.O_PATH | unix.O_DIRECTORY, true, backend.TierLandlock, false, entry + agent.OPathSuffix, record.VerdictAllow},
-		{"/s/secret", dirOpen, true, backend.TierLandlock, true, entry, record.VerdictRefused},
-		{"/s/secret", dirOpen, true, backend.TierCgroup, false, entry, record.VerdictRefused},
-		{"/s/secret", dirOpen, true, backend.TierBPFLSM, false, entry, record.VerdictRefused},
+		{"/s/secret", dirOpen, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
+		{"/s/secret/sub", dirOpen, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
+		{"/s/secret", unix.O_RDONLY, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
+		{"/s/secret/a.txt", unix.O_RDONLY, false, backend.TierLandlock, false, entry, record.VerdictRefused, true},
+		{"/s/secret", unix.O_PATH | unix.O_DIRECTORY, true, backend.TierLandlock, false, entry + agent.OPathSuffix, record.VerdictAllow, true},
+		{"/s/secret", dirOpen, true, backend.TierLandlock, true, entry, record.VerdictRefused, false},
+		{"/s/secret", dirOpen, true, backend.TierCgroup, false, entry, record.VerdictRefused, false},
+		{"/s/secret", dirOpen, true, backend.TierBPFLSM, false, entry, record.VerdictRefused, false},
+		{"/w/x", dirOpen, true, backend.TierLandlock, false, "fs.write[/w]", record.VerdictAllow, false},
 	} {
 		rt.Tier = tc.tier
 		rt.Reads.Mode = agent.ReadsAuto
@@ -153,14 +155,17 @@ func TestAdvisoryDirectoryOpenUnderADenyRead(t *testing.T) {
 		if rule != tc.rule || verdict != tc.verdict {
 			t.Errorf("open %s flags %#x dir %v at %s held %v: %s by %q, want %s by %q", tc.path, tc.flags, tc.dir, tc.tier, tc.held, verdict, rule, tc.verdict, tc.rule)
 		}
+		if got := DirectoryReadThrough(rt, list, tc.path); got != tc.through {
+			t.Errorf("DirectoryReadThrough(%s) at %s held %v = %v, want %v", tc.path, tc.tier, tc.held, got, tc.through)
+		}
 	}
 }
 
-// TestAdvisoryDirectoryOpenBesideOtherReadAnswers: the directory marker never takes another answer's place. An
-// exec.allow directory strictly inside the target keeps READ_FILE at tier 1 (ExecReadGrant), so its files can be read and
-// its open is named by the exec entry, not "contents refused"; an unenforced deny_read keeps its own marker; a run
-// that holds its reads because a target is nested in a write entry (fs.reads: auto) refuses the directory beneath
-// an enforced entry, and fs.reads: direct lets it be listed.
+// TestAdvisoryDirectoryOpenBesideOtherReadAnswers: the listing never takes another answer's place. An exec.allow
+// directory strictly inside the target keeps READ_FILE at tier 1 (ExecReadGrant), so its files can be read: AdvisoryFS
+// allows it by the exec entry and DirectoryReadThrough says no, so no marker names it. An unenforced deny_read keeps its
+// own marker. A run that holds its reads because a target is nested in a write entry (fs.reads: auto) refuses the
+// directory beneath an enforced entry; fs.reads: direct lets it be listed.
 func TestAdvisoryDirectoryOpenBesideOtherReadAnswers(t *testing.T) {
 	dirOpen := unix.O_RDONLY | unix.O_DIRECTORY
 	rt := &agent.RuleTable{Tier: backend.TierLandlock, Contract: &agent.Contract{Exec: &agent.ExecSection{}},
@@ -172,25 +177,33 @@ func TestAdvisoryDirectoryOpenBesideOtherReadAnswers(t *testing.T) {
 		if rule, v, _ := AdvisoryFS(rt, list, p, record.FSOpen, dirOpen, true); v != record.VerdictAllow || rule != rt.Exec[0].RuleName() {
 			t.Errorf("open %s beneath an exec directory: %s by %q, want allow by %q", p, v, rule, rt.Exec[0].RuleName())
 		}
+		if DirectoryReadThrough(rt, list, p) {
+			t.Errorf("DirectoryReadThrough(%s) beneath an exec directory = true, want false", p)
+		}
 	}
-	if rule, v, _ := AdvisoryFS(rt, list, "/s/secret", record.FSOpen, dirOpen, true); v != record.VerdictAllow || rule != "fs.deny_read[/s/secret/]"+agent.DirNamesSuffix {
-		t.Errorf("open of the target itself: %s by %q, want the directory marker", v, rule)
+	if !DirectoryReadThrough(rt, list, "/s/secret") {
+		t.Error("DirectoryReadThrough of the target itself = false, want true")
 	}
 	for _, tc := range []struct {
 		mode    agent.ReadsMode
 		path    string
 		rule    string
 		verdict record.Verdict
+		through bool
 	}{
-		{agent.ReadsAuto, "/h/.ssh", "fs.deny_read[/h/.ssh]", record.VerdictRefused},
-		{agent.ReadsAuto, "/p/secrets", "fs.deny_read[secrets/]" + agent.UnenforcedSuffix, record.VerdictAllow},
-		{agent.ReadsDirect, "/h/.ssh", "fs.deny_read[/h/.ssh]" + agent.DirNamesSuffix, record.VerdictAllow},
-		{agent.ReadsDirect, "/p/secrets", "fs.deny_read[secrets/]" + agent.UnenforcedSuffix, record.VerdictAllow},
+		{agent.ReadsAuto, "/h/.ssh", "fs.deny_read[/h/.ssh]", record.VerdictRefused, false},
+		{agent.ReadsAuto, "/p/secrets", "fs.deny_read[secrets/]" + agent.UnenforcedSuffix, record.VerdictAllow, false},
+		{agent.ReadsDirect, "/h/.ssh", "fs.deny_read[/h/.ssh]", record.VerdictRefused, true},
+		{agent.ReadsDirect, "/p/secrets", "fs.deny_read[secrets/]" + agent.UnenforcedSuffix, record.VerdictAllow, false},
 	} {
 		ht := heldTable(tc.mode)
-		rule, v, _ := AdvisoryFS(ht, NewAdvisoryTablesFor(ht).Resolved, tc.path, record.FSOpen, dirOpen, true)
+		hl := NewAdvisoryTablesFor(ht).Resolved
+		rule, v, _ := AdvisoryFS(ht, hl, tc.path, record.FSOpen, dirOpen, true)
 		if rule != tc.rule || v != tc.verdict {
 			t.Errorf("fs.reads %s, open %s: %s by %q, want %s by %q", tc.mode, tc.path, v, rule, tc.verdict, tc.rule)
+		}
+		if got := DirectoryReadThrough(ht, hl, tc.path); got != tc.through {
+			t.Errorf("fs.reads %s, DirectoryReadThrough(%s) = %v, want %v", tc.mode, tc.path, got, tc.through)
 		}
 	}
 }

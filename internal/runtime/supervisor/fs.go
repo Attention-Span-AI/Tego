@@ -477,20 +477,30 @@ func (l *Loop) recordOpen(n *notif, dirfd int32, addr uint64, flags int, decideO
 	l.settleFS(n, r, record.FSOpen, fsEnd{p: p, q: q}, fsEnd{}, flags, d)
 }
 
-// directoryRead decides again, as a directory's, a read-open without O_DIRECTORY that the model refused read-denied at
-// tier landlock, when where it lands is a directory (fstatat, not followed: the walk already followed the links):
-// Landlock asks READ_DIR of any read-open of a directory, which the deny_read's enumerated ancestors hold, so the
-// kernel lets it through (decide.AdvisoryFS). Only such an open is stat'ed. Best effort, as every tier-1 verdict on a
-// continued open is: a directory swapped for a file after the stat is refused by the ruleset under an allow line.
+// directoryRead is the record of a read-open of a directory that the advisory verdict refused read-denied at tier
+// landlock, where the ruleset lets it through (decide.DirectoryReadThrough): its line is allow by the entry with
+// record.DirNamesSuffix, never a refusal the kernel did not make (public issue 161). The verdict is changed here, for
+// this open alone: decide.AdvisoryFS still answers that the run withholds a read of the directory, which every other
+// check asks (a watch of it, R36, among them). An open without O_DIRECTORY is a directory's when where it lands is one
+// (fstatat, not followed: the walk already followed the links); only such a refused open is stat'ed. Best effort, as
+// every tier-1 verdict on a continued open is: a directory swapped for a file after the stat is refused by the ruleset
+// under an allow line.
 func (l *Loop) directoryRead(n *notif, p string, q pathQuery, flags int, d fsDecided) fsDecided {
+	c := l.table.Load()
 	if d.enforce || d.verdict != record.VerdictRefused || d.reason != record.ReasonReadDenied ||
-		flags&unix.O_DIRECTORY != 0 || !isRead(record.FSOpen, flags) || l.table.Load().tier() != backend.TierLandlock {
+		!isRead(record.FSOpen, flags) || flags&unix.O_PATH != 0 || c.tier() != backend.TierLandlock {
 		return d
 	}
-	if dir, err := l.k.FinalIsDir(l.landed(n, fsEnd{p: p, q: q})); err != nil || !dir {
+	at := l.landed(n, fsEnd{p: p, q: q})
+	if flags&unix.O_DIRECTORY == 0 {
+		if dir, err := l.k.FinalIsDir(at); err != nil || !dir {
+			return d
+		}
+	}
+	if !decide.DirectoryReadThrough(c.ruleTable(), c.fsResolved, at) {
 		return d
 	}
-	return l.decideFS(n, record.FSOpen, p, q, flags, true)
+	return fsDecided{rule: d.rule + record.DirNamesSuffix, verdict: record.VerdictAllow}
 }
 
 // recordPath reads the single path of an unlink or mkdir, answers it (CONTINUE, or R15c's refusal) and

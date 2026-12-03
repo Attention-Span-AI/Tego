@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -41,7 +40,7 @@ func TestSensitiveReadsOnlyWhatItCouldRead(t *testing.T) {
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/looked-at.key", Flags: 0o12000000}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/real.key"}),
 		// a listing of a deny_read folder at tier landlock, which the kernel lets through: its names, no file's contents
-		{kind: record.KindFS, at: time.Second, verdict: record.VerdictAllow, rule: "fs.deny_read[/stage/a/vault/]" + agent.DirNamesSuffix,
+		{kind: record.KindFS, at: time.Second, verdict: record.VerdictAllow, rule: "fs.deny_read[/stage/a/vault/]" + record.DirNamesSuffix,
 			payload: record.FSPayload{Op: record.FSOpen, Path: "/stage/a/vault", Flags: 0o2200000}},
 		end(2*time.Second, 0),
 	}, Options{})

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // TestCompareCountsNoReadForAListingOrAPathOnlyOpen: the compare page asks the shared classifier
@@ -25,9 +25,9 @@ func TestCompareCountsNoReadForAListingOrAPathOnlyOpen(t *testing.T) {
 		line(ra, "rr", 1, t0.Add(time.Second), "run_end", `"reason":"exit","exit_code":0`))
 	writeRun(t, root, rb,
 		line(rb, "rr", 0, t0, "run_start", `"tier":"landlock","cwd":"/w","command":["probe"]`),
-		line(rb, "rr", 1, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+agent.DirNamesSuffix+`","op":"open","path":"/s/secret","flags":589824`),
-		line(rb, "rr", 2, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+agent.DirNamesSuffix+`","op":"open","path":"/s/secret/sub","flags":0`),
-		line(rb, "rr", 3, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+agent.OPathSuffix+`","op":"open","path":"/s/secret/a.txt","flags":2097152`),
+		line(rb, "rr", 1, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+record.DirNamesSuffix+`","op":"open","path":"/s/secret","flags":589824`),
+		line(rb, "rr", 2, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+record.DirNamesSuffix+`","op":"open","path":"/s/secret/sub","flags":0`),
+		line(rb, "rr", 3, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"`+entry+" (O_PATH: reads nothing)"+`","op":"open","path":"/s/secret/a.txt","flags":2097152`),
 		line(rb, "rr", 4, t0.Add(2*time.Second), "fs", `"verdict":"refused","rule":"`+entry+`","op":"open","path":"/s/secret/b.txt"`),
 		line(rb, "rr", 5, t0.Add(2*time.Second), "refused", `"rule":"`+entry+`","reason":"read-denied","op":"open","target":"/s/secret/b.txt"`),
 		line(rb, "rr", 6, t0.Add(3*time.Second), "run_end", `"reason":"exit","exit_code":0`))
