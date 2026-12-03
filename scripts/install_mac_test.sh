@@ -76,6 +76,21 @@ case "$1" in
 				while [ "$1" != sh ]; do shift; done
 				# limactl does not export the Mac installer environment into the guest.
 				(unset TEGO_BASE_URL; PATH="$PATH:$FAKE_GUEST_TOOLS" FAKE_CORRUPT_INSTALLER=${FAKE_CORRUPT_GUEST_INSTALLER:-0} "$@") ;;
+			*'mac-copy'*|*'$HOME/projects'*)
+				# The copy helper's side in the VM runs here, in a stand-in VM home.
+				shift
+				while [ "$1" != sh ]; do shift; done
+				HOME="${FAKE_VM_HOME:-$HOME/vm}" "$@" ;;
+			*'TEGO_MAC_COPY=1'*' start')
+				# The guide, asking for a folder on the Mac when FAKE_MAC_COPY names one, as setup_guide_maccopy.go does.
+				if [ -n "${FAKE_MAC_COPY:-}" ]; then
+					d="${FAKE_VM_HOME:-$HOME/vm}/.config/tego/mac-copy"
+					printf '%s\n' "$FAKE_MAC_COPY" >"$d/request"
+					i=0
+					while [ ! -f "$d/response" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+					echo "guide got: $(cat "$d/response" 2>/dev/null)" >>"$FAKE_LOG"
+				fi
+				exit "${FAKE_GUIDE_STATUS:-0}" ;;
 			*'TEGO_ON_MAC=1'*' start'|*'TEGO_ON_MAC=1'*' setup') exit "${FAKE_GUIDE_STATUS:-0}" ;;
 			*'grep -o'*) [ "${FAKE_NO_URL:-}" != 1 ] || exit 1; mkdir -p "$HOME/.tego"
 				printf '%s\n' "${FAKE_URL:-http://127.0.0.1:8484/?t=test}" >"$HOME/.tego/dashboard.log"
@@ -99,6 +114,10 @@ case "$1" in
 			1) echo 'failed to download "https://cloud-images.ubuntu.com/releases/noble/pinned.img": unexpected HTTP status Not Found' >&2; exit 1 ;;
 			network|digest) echo "failed to download \"https://cloud-images.ubuntu.com/releases/noble/pinned.img\": $FAKE_IMAGE_FAIL failure" >&2; exit 1 ;;
 		esac ;;
+	copy)
+		echo "limactl $*" >>"$FAKE_LOG"
+		[ "${FAKE_COPY_FAIL:-}" != 1 ] || exit 1
+		cp -R "$3" "${FAKE_VM_HOME:-$HOME/vm}/projects/" ;;
 	*) echo "limactl $*" >>"$FAKE_LOG" ;;
 esac
 EOF
@@ -676,6 +695,22 @@ fi
 shim_run SHIM_COMMAND=start FAKE_GUIDE_STATUS=37
 check "failed guide keeps its exit status" 37
 absent "failed guide opens no project shell" "last-project"
+# tego start's "A folder on my Mac": the helper copies the folder the guide asks for into the VM's ~/projects/, says
+# what is wrong with a path it cannot copy, and ends with the guide. tego setup asks for no project and gets no helper.
+vmhome="$tmp/vmhome"
+mkdir -p "$tmp/mac/my app/src" && echo x >"$tmp/mac/my app/src/a.txt"
+shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
+check "start copies the Mac folder the guide asks for" 0 "TEGO_MAC_COPY=1" "guide got: ok projects/my app" "last-project"
+[ -f "$vmhome/projects/my app/src/a.txt" ] || { echo 'FAIL the Mac folder is not in the VM'; fails=$((fails + 1)); }
+shim_run SHIM_COMMAND=start FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
+check "a missing Mac folder is said, not copied" 0 "guide got: error /nonexistent isn't a folder on this Mac"
+shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=~" "FAKE_VM_HOME=$vmhome"
+check "the whole Mac home is refused" 0 "guide got: error pick a project folder, not your whole home folder"
+absent_log "the Mac home is never copied" "limactl copy"
+shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome" FAKE_COPY_FAIL=1
+check "a failed copy is said" 0 "guide got: error could not copy $tmp/mac/my app into Tego's VM"
+shim_run SHIM_COMMAND=setup "FAKE_VM_HOME=$vmhome"
+absent "setup starts no copy helper" "TEGO_MAC_COPY"
 shim_run SHIM_COMMAND=start FAKE_LISTENER=none FAKE_SSH_FAIL=1
 absent "start never opens browser on tunnel failure" "open http"
 shim_run FAKE_VM_DIR_FAIL=1 FAKE_LISTENER=none

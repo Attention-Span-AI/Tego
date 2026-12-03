@@ -651,9 +651,57 @@ open_dashboard() {
 # tego start (and tego setup) runs the guide in the VM, which starts the dashboard there; then the dashboard opens in the
 # Mac's browser, and the person is left in the VM, in the project, where the commands the guide printed work. When the
 # guide fails or is stopped, the person is back on the Mac with its error, never in a shell with no next step.
+# tego start's "A folder on my Mac": the guide in the VM cannot read the Mac, so it writes the path as typed into
+# ~/.config/tego/mac-copy/request there; this helper, waiting beside the guide, copies that folder into ~/projects/ in
+# the VM and answers in response, "ok projects/<name>" or "error <why>" (internal/cli/setup_guide_maccopy.go). The VM
+# side of its wait ends when the guide is done (stop), when this command's connection is gone, or after two hours.
+mac_copy_vm() { limactl shell --workdir / "$vm" sh -c "$1"; }
+mac_copy_answer() {
+	printf '%s\n' "$1" | mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; cat >"$d/response.tmp" && mv "$d/response.tmp" "$d/response"'
+}
+mac_copy_helper() {
+	while :; do
+		req=$(mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; i=0
+			while [ ! -s "$d/request" ]; do
+				[ ! -e "$d/stop" ] || exit 0
+				kill -0 "$PPID" 2>/dev/null || exit 0
+				i=$((i + 1)); [ "$i" -lt 24000 ] || exit 0
+				sleep 0.3
+			done
+			cat "$d/request"; rm -f "$d/request"') || return 0
+		[ -n "$req" ] || return 0
+		case "$req" in
+			"~") src=$HOME ;;
+			"~/"*) src="$HOME/${req#\~/}" ;;
+			/*) src=$req ;;
+			*) src="$PWD/$req" ;;
+		esac
+		if ! src=$(cd "$src" 2>/dev/null && pwd -P); then
+			mac_copy_answer "error $req isn't a folder on this Mac"
+		elif [ "$src" = / ] || [ "$src" = "$(cd "$HOME" && pwd -P)" ]; then
+			mac_copy_answer "error pick a project folder, not your whole home folder"
+		elif mac_copy_vm 'mkdir -p "$HOME/projects"' && limactl copy -r "$src" "$vm:projects/" >/dev/null 2>&1; then
+			mac_copy_answer "ok projects/${src##*/}"
+		else
+			mac_copy_answer "error could not copy $req into Tego's VM. Check the VM has space, then try again"
+		fi
+	done
+}
 if { [ "${1:-}" = start ] || [ "${1:-}" = setup ]; } && [ $# -eq 1 ]; then
 	sub=$1 # start or setup: a fixed word, put into the VM's command line here
-	limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" '"$sub" || exit $?
+	helper="" copy_env=""
+	if [ "$sub" = start ] &&
+		mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; mkdir -p "$d" && chmod 700 "$d" && rm -f "$d/stop" "$d/request" "$d/response"' 2>/dev/null; then
+		mac_copy_helper &
+		helper=$! copy_env="TEGO_MAC_COPY=1 "
+	fi
+	status=0
+	limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 '"$copy_env"'"$(command -v tego)" '"$sub" || status=$?
+	if [ -n "$helper" ]; then
+		mac_copy_vm 'touch "$HOME/.config/tego/mac-copy/stop"' 2>/dev/null || kill "$helper" 2>/dev/null
+		wait "$helper" 2>/dev/null
+	fi
+	[ "$status" = 0 ] || exit "$status"
 	url=$(limactl shell --workdir / "$vm" sh -c 'grep -o "http://127[.]0[.]0[.]1:[0-9][0-9]*/[^ ]*" "$HOME/.tego/dashboard.log" 2>/dev/null | head -n 1')
 	if [ -z "$url" ]; then
 		echo "tego: the dashboard is not running. Run tego dashboard to start it." >&2

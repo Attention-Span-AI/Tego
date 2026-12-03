@@ -1,5 +1,6 @@
     Agent       tego-sample · python3
     Project     ~/tego-sample
     Rules       Base development
+    Rules file  ~/.config/tego/agents/tego-sample.yaml
     Dashboard   tego dashboard in Windows opens it in your browser
     Shell       Tego's Linux, inside Windows · type exit to return to Windows

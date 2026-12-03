@@ -25,7 +25,12 @@ func (g *walk) project(name, home string, host guideHost) (string, bool, error) 
 	if inProject {
 		items = append(items, choice{name: "This folder", desc: tildeHome(wd, home)})
 	}
-	items = append(items, choice{name: "My own project", desc: "A folder on this machine"})
+	own := choice{name: "My own project", desc: "A folder on this machine"}
+	if macCopyOffered(host) {
+		items = append(items, choice{name: "A folder on my Mac", desc: "Copied into Tego's VM. Later changes on the Mac don't sync"})
+		own.desc = "A folder in Tego's VM"
+	}
+	items = append(items, own)
 	pick, err := g.chooseOne("Which project should "+name+" work in?", items)
 	if err != nil {
 		return "", false, err
@@ -42,6 +47,9 @@ func (g *walk) project(name, home string, host guideHost) (string, bool, error) 
 	case "This folder":
 		g.ok("Using " + tildeHome(wd, home))
 		return wd, false, nil
+	case "A folder on my Mac":
+		dir, err := g.projectFromMac(home)
+		return dir, false, err
 	}
 	placeholder := "~/code/my-app"
 	if host == hostWindows {

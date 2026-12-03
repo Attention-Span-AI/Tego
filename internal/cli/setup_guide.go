@@ -156,7 +156,8 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	}
 	rememberProject(home, abs)
 	recordSampleGenerated(home, abs)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home})
+	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home,
+		rulesFile: savedRulesFile(m, agentName)})
 }
 
 // welcome greets, then checks that this machine can supervise an agent started from this shell. Anything but
@@ -274,6 +275,19 @@ type guideOutcome struct {
 	rc                   rulesChoice
 	demo                 bool   // the demonstration agent: the guide runs it once, as the first governed run
 	home                 string // the person's home, for the list of what Tego made
+	rulesFile            string // where the saved rules are, for the person to read and edit; "" when unknown
+}
+
+// savedRulesFile is where saveAgent put the agent's rules, or "" when that cannot be said.
+func savedRulesFile(m *config.Machine, name string) string {
+	file, err := agentFile(m, name)
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(file); err != nil {
+		return ""
+	}
+	return file
 }
 
 // demonstration is the three steps after the demonstration agent is picked: nothing to log in to, the test project, and
@@ -297,7 +311,8 @@ func (g *walk) demonstration(ctx context.Context, m *config.Machine, home string
 	}
 	rememberProject(home, dir)
 	recordSampleGenerated(home, dir)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true, home: home})
+	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true, home: home,
+		rulesFile: savedRulesFile(m, guideDemoName)})
 }
 
 // guideRecap is the recap, the dashboard and what to type next. The person starts the session: Tego never starts the agent
@@ -338,6 +353,9 @@ func (g *walk) readyPanel(home string, host guideHost, o guideOutcome, url strin
 	row("Agent", o.agentName+" · "+o.name)
 	row("Project", tildeHome(o.abs, home))
 	row("Rules", o.rc.label)
+	if o.rulesFile != "" {
+		row("Rules file", tildeHome(o.rulesFile, home))
+	}
 	for i, v := range dashboardRows(host, url, busProblem, windowsNative(), g.dim, g.offEsc) {
 		k := ""
 		if i == 0 {
