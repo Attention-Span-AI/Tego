@@ -37,10 +37,16 @@ func fakeMacHelper(ctx context.Context, t *testing.T, home string, answer func(t
 	go func() {
 		var asked []string
 		defer func() { done <- asked }()
-		for ctx.Err() == nil {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
 			b, err := os.ReadFile(filepath.Join(dir, "request"))
 			if err != nil {
-				time.Sleep(10 * time.Millisecond)
 				continue
 			}
 			_ = os.Remove(filepath.Join(dir, "request"))
