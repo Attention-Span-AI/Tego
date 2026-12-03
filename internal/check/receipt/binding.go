@@ -121,6 +121,16 @@ func limitsForBinding(tier string, version int) []Limit {
 	return l
 }
 
+// StatedLimits is what this receipt says about its own limits: the binding.limits its JSON carries. The dashboard's
+// receipt is computed with no binding (Options.Bind), so for it these are the words a bound receipt of the same run
+// would carry, from the same list (limitsForBinding): one source of the words, never a copy (public issue 163).
+func (rc *Receipt) StatedLimits() []Limit {
+	if rc.Binding != nil {
+		return rc.Binding.Limits
+	}
+	return limitsForBinding(rc.Tier, BindingVersion)
+}
+
 // bindingOf is the binding of a receipt computed by by over the pass bd bound. segments is how many segment files the
 // pass read when the record is split (binding v 4, which only a split record has), else 0: the binding of every record
 // kept in one file is the one it was before.

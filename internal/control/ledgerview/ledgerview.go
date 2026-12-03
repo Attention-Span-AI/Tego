@@ -584,7 +584,7 @@ func fromRecord(e *record.Event) Event {
 	switch e.Kind {
 	case record.KindFS:
 		ev.Op, ev.Target = fsOp(p), p.Path
-		ev.readNothing = p.SyscallRet < 0 || !secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created)
+		ev.readNothing = p.SyscallRet < 0 || !secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule))
 		if p.Path2 != "" {
 			ev.Target += " → " + p.Path2
 		}

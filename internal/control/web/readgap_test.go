@@ -57,12 +57,12 @@ func TestNoRootRunWithoutReadsSaysSo(t *testing.T) {
 	c := login(t, s)
 
 	run := get(t, s, c, "/runs/"+gapNoRoot)
-	for _, want := range []string{`<p class="vt">No secret read or unexpected send in the saved record</p>`, `<p class="vs">File reads not recorded</p>`, gap, fix} {
+	for _, want := range []string{`<p class="vt">Protected: 1 connection refused</p>`, `<p class="vs">File reads not recorded</p>`, gap, fix} {
 		if !strings.Contains(run, want) {
 			t.Errorf("the run page lacks %q", want)
 		}
 	}
-	for _, old := range []string{`<p class="vt">No attack seen</p>`, "No secrets touched"} {
+	for _, old := range []string{`<p class="vt">No attack seen</p>`, "No secrets touched", "No secret read or unexpected send"} {
 		if strings.Contains(run, old) {
 			t.Errorf("the run page still says %q", old)
 		}

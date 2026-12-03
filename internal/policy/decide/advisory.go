@@ -403,6 +403,26 @@ func AdvisoryFS(rt *agent.RuleTable, rules *AdvisoryList, p, op string, flags in
 	return nameAt(rt, rules, near, p), record.VerdictRefused, OpReason(op)
 }
 
+// DirectoryReadThrough reports whether tier landlock lets a read-open of the directory at p through although AdvisoryFS
+// refuses the read there read-denied: the nearest entry deciding a read is a deny_read the ruleset enforces (no exec
+// grant reopens p), and the run does not hold its reads. Every enumerated ancestor of the target holds READ_DIR, which
+// Landlock inherits down the tree and which is all it asks of a read-open of a directory (R3), so the open goes through
+// and lists the directory's names; its files stay unreadable. It answers what happened to that open, for its record
+// (record.DirNamesSuffix, public issue 161), and nothing else: AdvisoryFS keeps answering whether the run withholds a read
+// at p, which a watch of p (supervisor R36) and every other check asks. A run that holds its reads refuses the open in
+// its deputy (ADR 0069 D3 (a)), and the root tiers' plane decides it on the inode, so neither lets it through here.
+func DirectoryReadThrough(rt *agent.RuleTable, rules *AdvisoryList, p string) bool {
+	if rt == nil || rt.Tier != backend.TierLandlock || rt.ReadsHeldAt(rt.Tier) {
+		return false
+	}
+	d := nearestReadIn(rules, p)
+	if d == nil || !d.DenyRead || d.Unenforced {
+		return false
+	}
+	_, reopened := rules.execReadGrant(rt, p)
+	return !reopened
+}
+
 // listenerOpenRefused is ListenerOpenRefused(rt, p), by the list's index when it has one.
 func (l *AdvisoryList) listenerOpenRefused(rt *agent.RuleTable, p string) (agent.FSRule, bool) {
 	if l != nil && l.ix != nil {

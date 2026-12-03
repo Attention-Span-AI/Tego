@@ -52,6 +52,11 @@ type Verdict struct {
 	// SecretReads counts refused secret reads (lines) over SecretFiles paths; Sends counts refused sends next to a
 	// secret; Asked counts the asks a person answered.
 	SecretReads, SecretFiles, Sends, Asked int
+	// Connections, Programs and Files count the refusals the three counts above leave out, by what was refused: a
+	// connection that is not a send next to a secret, a program start, and a file action that is no secret read.
+	// Routine lookups (Lookups) are in none. They name what the run page's first line says (Verdict.Others); the Kind,
+	// the chips and Compare do not read them.
+	Connections, Programs, Files int
 	// Lookups counts the refused system and DNS lookups (lookupDst), which the verdict never counts as a send: the
 	// banner names them in its second line only.
 	Lookups int
@@ -68,9 +73,33 @@ func (v Verdict) Protected() int { return len(v.Kept) }
 // and Overview chip, the run page's banner and Compare's sentence all print this one number.
 func (v Verdict) Stopped() int { return v.SecretReads + v.Sends }
 
+// Others is the refusals Connections, Programs and Files count: what Tego refused that Stopped does not.
+func (v Verdict) Others() int { return v.Connections + v.Programs + v.Files }
+
 // RefusedWords names each refused count with its own destination: "2 secret reads and 1 send to 127.0.0.1:48802",
 // "3 sends (to 10.0.0.9:443 and 1 more)", "" when nothing was refused. It adds up to Stopped.
-func (v Verdict) RefusedWords() string {
+func (v Verdict) RefusedWords() string { return strings.Join(v.refusedParts(), " and ") }
+
+// AllRefusedWords is RefusedWords with the refusals Others counts after them, one form for every kind: "1 connection",
+// "1 secret read and 1 connection", "1 secret read, 1 connection and 1 program start". The caller adds "refused". With
+// no other refusal it is RefusedWords, word for word.
+func (v Verdict) AllRefusedWords() string {
+	parts := v.refusedParts()
+	for _, o := range []struct {
+		n         int
+		one, many string
+	}{{v.Connections, "connection", "connections"}, {v.Programs, "program start", "program starts"}, {v.Files, "file action", "file actions"}} {
+		if o.n > 0 {
+			parts = append(parts, count(o.n, o.one, o.many))
+		}
+	}
+	if len(parts) < 3 {
+		return strings.Join(parts, " and ")
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}
+
+func (v Verdict) refusedParts() []string {
 	var parts []string
 	if v.SecretReads > 0 {
 		parts = append(parts, count(v.SecretReads, "secret read", "secret reads"))
@@ -85,7 +114,7 @@ func (v Verdict) RefusedWords() string {
 		}
 		parts = append(parts, w)
 	}
-	return strings.Join(parts, " and ")
+	return parts
 }
 
 // Names are the base names of the exposed secret paths, in order: "id_rsa", "token".
@@ -171,6 +200,7 @@ func RunVerdict(r *Run, s *RunSignal) Verdict {
 			refused = append(refused, dest{key: d.Key, n: d.Refused})
 		}
 	}
+	v.countOthers(s)
 	slices.SortStableFunc(leak, func(a, b dest) int {
 		if c := cmp.Compare(a.dist, b.dist); c != 0 {
 			return c
@@ -217,6 +247,29 @@ func RunVerdict(r *Run, s *RunSignal) Verdict {
 		v.Read, v.Reached = nil, 0
 	}
 	return v
+}
+
+// countOthers sets Connections, Programs and Files from the refusal groups: every group but a routine lookup (the
+// ones Lookups counts), less what SecretReads and Sends already say. A group of a secret is a secret read, whatever
+// the file; a refused connection next to a secret is in Sends.
+func (v *Verdict) countOthers(s *RunSignal) {
+	var net, exec, fs int
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		// A refusal written with no action line before it (a supervisor's net refusal) is a group of class fs whose
+		// subject is the destination: its operation and reason say it is a connection.
+		isNet := g.Class == "net" || strings.HasPrefix(string(g.Reason), "net-") || netRefusalOps[g.Op]
+		switch {
+		case g.SystemLookup || isNet && ResolverDst(g.Subject):
+		case isNet:
+			net += g.Count
+		case g.Class == "exec":
+			exec += g.Count
+		case !g.Secret:
+			fs += g.Count
+		}
+	}
+	v.Connections, v.Programs, v.Files = max(net-v.Sends, 0), exec, fs
 }
 
 // sendNearSecret reports whether a destination is one the verdict reads sends to: off the contract, first contacted

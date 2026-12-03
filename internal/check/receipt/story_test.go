@@ -23,8 +23,8 @@ func watchedStart() line {
 }
 
 // TestSensitiveReadsOnlyWhatItCouldRead: the same test as tego learn's leak rule and the dashboard's verdict
-// (secretpath.ReadOpen): a create, a failed open, an unlink and a path-only open of a secret-looking path are no read
-// of it.
+// (secretpath.ReadOpen): a create, a failed open, an unlink, a path-only open of a secret-looking path and a listing of
+// a deny_read folder are no read of it.
 func TestSensitiveReadsOnlyWhatItCouldRead(t *testing.T) {
 	obs := record.VerdictObserved
 	fs := func(p record.FSPayload) line {
@@ -39,6 +39,9 @@ func TestSensitiveReadsOnlyWhatItCouldRead(t *testing.T) {
 		// a path-only open (O_PATH), as a program makes to stat or resolve a name: it can read nothing
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/looked-at.key", Flags: 0o12000000}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/real.key"}),
+		// a listing of a deny_read folder at tier landlock, which the kernel lets through: its names, no file's contents
+		{kind: record.KindFS, at: time.Second, verdict: record.VerdictAllow, rule: "fs.deny_read[/stage/a/vault/]" + record.DirNamesSuffix,
+			payload: record.FSPayload{Op: record.FSOpen, Path: "/stage/a/vault", Flags: 0o2200000}},
 		end(2*time.Second, 0),
 	}, Options{})
 	if len(rc.SensitiveReads) != 1 || rc.SensitiveReads[0].Path != "/stage/a/real.key" {

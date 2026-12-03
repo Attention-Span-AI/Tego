@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/check/secretpath"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // IsSecretPath reports whether p names a file or directory that holds secrets, by its name only (secretpath.Is, the
@@ -16,8 +17,8 @@ func IsSecretPath(p string) bool { return secretpath.Is(p) }
 
 // ReadOpen reports whether the selected file operation could read existing bytes.
 // The read model owns the shared receipt classifier; renderers need no check-layer dependency.
-func ReadOpen(op string, flags, errno int, created bool) bool {
-	return secretpath.ReadOpen(op, flags, errno, created)
+func ReadOpen(op, rule string, flags, errno int, created bool) bool {
+	return secretpath.ReadOpen(op, flags, errno, created, record.NamesOnly(rule))
 }
 
 // secretRule reports whether the rule that decided a file line guards a secret (secretpath.GuardRule).

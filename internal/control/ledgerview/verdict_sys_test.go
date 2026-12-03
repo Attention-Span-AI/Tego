@@ -108,6 +108,10 @@ func TestVerdictSystemLookupIsRoutine(t *testing.T) {
 	if !slices.Equal(ve.Dests, []string{"127.0.0.1:48802"}) {
 		t.Errorf("enforced destinations %v, want the sink only", ve.Dests)
 	}
+	// The four lookups and the send are counted once each, in their own fields: none is also a refused connection.
+	if ve.Others() != 0 || ve.AllRefusedWords() != ve.RefusedWords() {
+		t.Errorf("enforced verdict %+v counts a refusal twice: others %d, words %q against %q", ve, ve.Others(), ve.AllRefusedWords(), ve.RefusedWords())
+	}
 	if got, want := ve.RefusedWords(), "2 secret reads and 1 send to 127.0.0.1:48802"; got != want {
 		t.Errorf("RefusedWords %q, want %q", got, want)
 	}

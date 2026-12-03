@@ -1671,5 +1671,6 @@
   "prints, except that Logs shows a refusal once (the line that mirrors a refused action sits with its action)": "Interface label or instruction; states no quantity.",
   "and": "Interface label or instruction; states no quantity.",
   "Still checking… This page asks again by itself, and Save appears once the check has passed. No contract was written.": "Interface label or instruction; states no quantity.",
-  "Still checking… Press Preview again in a moment. No contract was written.": "Interface label or instruction; states no quantity."
+  "Still checking… Press Preview again in a moment. No contract was written.": "Interface label or instruction; states no quantity.",
+  "Limits this receipt states about itself:": "Interface label or instruction; states no quantity."
 }

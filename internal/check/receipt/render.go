@@ -822,12 +822,26 @@ func capital(s string) string {
 // ConnectionSummary separates listed identities, unlisted known identities and
 // attempts whose identities the bounded builder could not retain.
 //
+// An attempt the rules refused is no connection that was made: when any was refused, the summary says "attempts" and
+// how many were refused, so "1 connection to 1 place" never stands for a connection that never happened (public issue
+// 162). With the listed places short of the whole, the refused count is the listed places' and says "at least".
+//
 // DatagramSends, when the run sent any, are said apart: of the attempts, how many were UDP datagrams sent and how many
 // only connected (a UDP connect sends nothing).
 func (rc *Receipt) ConnectionSummary() string {
+	refused := rc.ConnectionsRefused()
 	if rc.ConnectionsMore == 0 && rc.ConnectionsOverflowAttempts == 0 {
 		n := len(rc.Connections)
-		return fmt.Sprintf("%d %s to %d %s%s.", rc.ConnectionTries, plural(rc.ConnectionTries, "connection", "connections"), n, plural(n, "place", "places"), rc.sendsClause())
+		places := fmt.Sprintf("%d %s%s", n, plural(n, "place", "places"), rc.sendsClause())
+		switch {
+		case refused == 0:
+			return fmt.Sprintf("%d %s to %s.", rc.ConnectionTries, plural(rc.ConnectionTries, "connection", "connections"), places)
+		case refused >= rc.ConnectionTries && rc.ConnectionTries == 1:
+			return "1 connection attempt to " + places + ", refused."
+		case refused >= rc.ConnectionTries:
+			return fmt.Sprintf("%d connection attempts to %s, all refused.", rc.ConnectionTries, places)
+		}
+		return fmt.Sprintf("%d connection attempts to %s: %d made, %d refused.", rc.ConnectionTries, places, rc.ConnectionTries-refused, refused)
 	}
 	s := fmt.Sprintf("%d %s; %d listed %s", rc.ConnectionTries, plural(rc.ConnectionTries, "connection", "connections"), len(rc.Connections), plural(len(rc.Connections), "place", "places"))
 	if rc.ConnectionsMore > 0 {
@@ -836,7 +850,20 @@ func (rc *Receipt) ConnectionSummary() string {
 	if rc.ConnectionsOverflowAttempts > 0 {
 		s += fmt.Sprintf("; %d connection attempts beyond the identity limit", rc.ConnectionsOverflowAttempts)
 	}
+	if refused > 0 {
+		s += fmt.Sprintf("; at least %d refused", refused)
+	}
 	return s + rc.sendsClause() + "."
+}
+
+// ConnectionsRefused is the refused attempts at the listed places (Connections): the dashboard's Connections heading
+// says "attempts" instead of "connections" when it is not 0.
+func (rc *Receipt) ConnectionsRefused() int {
+	n := 0
+	for _, c := range rc.Connections {
+		n += c.Verdicts.Refused
+	}
+	return n
 }
 
 // sendsClause is " (S sent a UDP datagram, C only connected)" for a run that sent datagrams, else "".

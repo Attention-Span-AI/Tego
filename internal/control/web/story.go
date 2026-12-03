@@ -581,8 +581,9 @@ func storyOf(v ledgerview.Verdict, live bool) storyText {
 		return st
 	case ledgerview.VerdictProtected:
 		// Each count names its own destination (RefusedWords), and the total is Stopped: the number the Runs chip
-		// and Compare's sentence print.
-		st := storyText{Tone: "ok", Icon: "i-shield", Title: "Protected: " + v.RefusedWords() + " refused"}
+		// and Compare's sentence print. A refusal that is neither (Others: a connection, a program start, a file
+		// action) follows in the same form.
+		st := storyText{Tone: "ok", Icon: "i-shield", Title: "Protected: " + v.AllRefusedWords() + " refused"}
 		var sub []string
 		if v.Asked > 0 {
 			sub = append(sub, plural4(v.Asked, "request", "requests")+" asked")
@@ -601,6 +602,11 @@ func storyOf(v ledgerview.Verdict, live bool) storyText {
 	st := storyText{Tone: "neutral", Icon: "i-check", Title: "No attack seen"}
 	if live {
 		st.Title = "No attack seen yet"
+	}
+	if v.Others() > 0 {
+		// Tego refused something that is no secret read and no send next to one: the first line says so, in the form of
+		// the protected verdict (issue 162), whatever else the second line adds.
+		st.Tone, st.Icon, st.Title = "ok", "i-shield", "Protected: "+v.AllRefusedWords()+" refused"
 	}
 	var sub []string
 	if v.Observe {

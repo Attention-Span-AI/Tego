@@ -156,7 +156,7 @@ func (b *builder) sensitive(e *record.Event, p *payload) {
 	if p.Op != record.FSOpen || e.Verdict == record.VerdictAsk {
 		return
 	}
-	if e.Verdict != record.VerdictRefused && (!secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created) || p.SyscallRet < 0) {
+	if e.Verdict != record.VerdictRefused && (!secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule)) || p.SyscallRet < 0) {
 		return
 	}
 	if !b.isSensitive(p.Path, e.Rule) {

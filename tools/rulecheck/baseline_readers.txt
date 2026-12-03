@@ -305,8 +305,8 @@ internal/check/learn/leak.go:Learner.leakAddAsk:evidence-call	4	internal/check/l
 internal/check/learn/leak.go:Learner.leakAddAsk:evidence-member	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddAsk:payload-decode	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddFS:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
-internal/check/learn/leak.go:Learner.leakAddFS:evidence-call	4	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
-internal/check/learn/leak.go:Learner.leakAddFS:evidence-member	2	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
+internal/check/learn/leak.go:Learner.leakAddFS:evidence-call	5	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
+internal/check/learn/leak.go:Learner.leakAddFS:evidence-member	3	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:evidence-call	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:evidence-member	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
@@ -420,8 +420,8 @@ internal/check/receipt/activity.go:builder.refusedAlone:carrier-reference	1	inte
 internal/check/receipt/activity.go:builder.refusedAlone:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.refusedAlone:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.sensitive:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
-internal/check/receipt/activity.go:builder.sensitive:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
-internal/check/receipt/activity.go:builder.sensitive:evidence-member	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
+internal/check/receipt/activity.go:builder.sensitive:evidence-call	4	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
+internal/check/receipt/activity.go:builder.sensitive:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:declarations:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:newActivity:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/baseline.go:Receipt.BaselineText:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
@@ -443,6 +443,10 @@ internal/check/receipt/baseline.go:baselineSummary:run-start-payload	1	internal/
 internal/check/receipt/baseline.go:baselineSummary:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/binding.go:Exact:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/binding.go:Exact:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
+internal/check/receipt/binding.go:Receipt.StatedLimits:carrier-reference	3	internal/check/receipt/statedlimits_test.go:TestStatedLimitsAreTheBindingsOwn
+internal/check/receipt/binding.go:Receipt.StatedLimits:evidence-call	1	internal/check/receipt/statedlimits_test.go:TestStatedLimitsAreTheBindingsOwn
+internal/check/receipt/binding.go:Receipt.StatedLimits:evidence-member	2	internal/check/receipt/statedlimits_test.go:TestStatedLimitsAreTheBindingsOwn
+internal/check/receipt/binding.go:Receipt.StatedLimits:untyped-context	1	internal/check/receipt/statedlimits_test.go:TestStatedLimitsAreTheBindingsOwn
 internal/check/receipt/binding.go:Receipt.seal:carrier-reference	4	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/binding.go:Receipt.seal:evidence-call	6	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/binding.go:Receipt.seal:evidence-member	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
@@ -644,7 +648,9 @@ internal/check/receipt/render.go:Receipt.BuiltInKind:evidence-call	1	internal/ch
 internal/check/receipt/render.go:Receipt.BuiltInKind:evidence-member	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/render.go:Receipt.BuiltInKind:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/render.go:Receipt.ConnectionSummary:carrier-reference	1	internal/check/receipt/overflow_identity_test.go:TestOverflowAttemptsAreNotIdentities
-internal/check/receipt/render.go:Receipt.ConnectionSummary:evidence-call	13	internal/check/receipt/overflow_identity_test.go:TestOverflowAttemptsAreNotIdentities
+internal/check/receipt/render.go:Receipt.ConnectionSummary:evidence-call	18	internal/check/receipt/overflow_identity_test.go:TestOverflowAttemptsAreNotIdentities
+internal/check/receipt/render.go:Receipt.ConnectionsRefused:carrier-reference	1	internal/check/receipt/connsummary_test.go:TestConnectionSummarySaysWhatWasRefused
+internal/check/receipt/render.go:Receipt.ConnectionsRefused:untyped-context	1	internal/check/receipt/connsummary_test.go:TestConnectionSummarySaysWhatWasRefused
 internal/check/receipt/render.go:Receipt.DecisionLostWords:carrier-reference	1	internal/check/receipt/decisionlost_test.go:TestReceiptCountsAnExecWhoseDecisionWasLost
 internal/check/receipt/render.go:Receipt.DecisionLostWords:evidence-call	10	internal/check/receipt/decisionlost_test.go:TestReceiptCountsAnExecWhoseDecisionWasLost
 internal/check/receipt/render.go:Receipt.JSON:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
@@ -1685,7 +1691,7 @@ internal/control/ledgerview/ledgerview.go:Run.end:untyped-context	1	tools/rulech
 internal/control/ledgerview/ledgerview.go:Run.refuseStart:evidence-call	1	internal/control/ledgerview/baseline_ingress_test.go:TestBaselineStoreRefusal
 internal/control/ledgerview/ledgerview.go:Run.refuseStart:evidence-field	2	internal/control/ledgerview/baseline_ingress_test.go:TestBaselineStoreRefusal
 internal/control/ledgerview/ledgerview.go:declarations:untyped-context	2	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
-internal/control/ledgerview/ledgerview.go:fromRecord:evidence-call	34	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
+internal/control/ledgerview/ledgerview.go:fromRecord:evidence-call	35	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:json-decode	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:run-start-kind	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/ledgerview.go:fromRecord:untyped-context	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
@@ -2049,12 +2055,14 @@ internal/control/ledgerview/tail.go:Tail.keep:untyped-context	1	internal/control
 internal/control/ledgerview/verdict.go:MarkedTimeline:offset-helper	1	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
 internal/control/ledgerview/verdict.go:ResolverDst:evidence-call	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:ResolverDst:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
-internal/control/ledgerview/verdict.go:RunVerdict:evidence-call	25	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
+internal/control/ledgerview/verdict.go:RunVerdict:evidence-call	26	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:RunVerdict:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:Verdict.Mark:evidence-call	8	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:Verdict.Mark:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:Verdict.Names:evidence-call	3	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:Verdict.Names:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
+internal/control/ledgerview/verdict.go:Verdict.countOthers:evidence-call	4	internal/control/web/refusedbanner_test.go:TestRunBannerNamesEveryRefusal
+internal/control/ledgerview/verdict.go:Verdict.countOthers:untyped-context	1	internal/control/web/refusedbanner_test.go:TestRunBannerNamesEveryRefusal
 internal/control/ledgerview/verdict.go:nearest:evidence-call	2	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/verdict.go:nearest:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/control/ledgerview/window.go:WindowBefore:evidence-call	27	internal/control/ledgerview/reread_test.go:TestRereadRefusesChangedLine
@@ -2722,6 +2730,8 @@ internal/control/web/receipt.go:receiptView.LevelChip:carrier-reference	1	intern
 internal/control/web/receipt.go:receiptView.LevelChip:evidence-call	2	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses
 internal/control/web/receipt.go:receiptView.LevelTitle:carrier-reference	1	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses
 internal/control/web/receipt.go:receiptView.LevelTitle:evidence-call	4	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses
+internal/control/web/receipt.go:receiptView.Limits:carrier-reference	1	internal/control/web/receiptlimits_test.go:TestReceiptTabPrintsItsOwnLimits
+internal/control/web/receipt.go:receiptView.Limits:evidence-call	3	internal/control/web/receiptlimits_test.go:TestReceiptTabPrintsItsOwnLimits
 internal/control/web/receipt.go:receiptView.LiveSince:carrier-reference	1	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses
 internal/control/web/receipt.go:receiptView.LiveSince:evidence-call	2	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses
 internal/control/web/receipt.go:receiptView.MoreFiles:carrier-reference	1	internal/control/web/baseline_ingress_test.go:TestBaselineRawEvidenceIngresses

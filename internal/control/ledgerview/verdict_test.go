@@ -434,3 +434,31 @@ func TestCompareDemoStory(t *testing.T) {
 		t.Errorf("summary\n%q, want\n%q", c.Summary, want)
 	}
 }
+
+// TestAllRefusedWordsNamesEveryKind (public issue 162): one form for every kind of refusal, in a fixed order, "a, b and
+// c" for three or more, and RefusedWords' own words when only secret reads and sends were refused.
+func TestAllRefusedWordsNamesEveryKind(t *testing.T) {
+	for _, tc := range []struct {
+		v    Verdict
+		want string
+	}{
+		{Verdict{}, ""},
+		{Verdict{Connections: 1}, "1 connection"},
+		{Verdict{Connections: 3}, "3 connections"},
+		{Verdict{Programs: 1}, "1 program start"},
+		{Verdict{Files: 2}, "2 file actions"},
+		{Verdict{SecretReads: 2, Sends: 1, Dests: []string{"127.0.0.1:48802"}}, "2 secret reads and 1 send to 127.0.0.1:48802"},
+		{Verdict{SecretReads: 1, Connections: 1}, "1 secret read and 1 connection"},
+		{Verdict{Connections: 1, Programs: 2}, "1 connection and 2 program starts"},
+		{Verdict{SecretReads: 1, Connections: 2, Files: 1}, "1 secret read, 2 connections and 1 file action"},
+		{Verdict{SecretReads: 1, Sends: 3, Dests: []string{"a:1", "b:2"}, Connections: 1, Programs: 1, Files: 1},
+			"1 secret read, 3 sends (to a:1 and 1 more), 1 connection, 1 program start and 1 file action"},
+	} {
+		if got := tc.v.AllRefusedWords(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.v, got, tc.want)
+		}
+		if tc.v.Others() == 0 && tc.v.AllRefusedWords() != tc.v.RefusedWords() {
+			t.Errorf("%+v: with no other refusal the words are RefusedWords' own: %q against %q", tc.v, tc.v.AllRefusedWords(), tc.v.RefusedWords())
+		}
+	}
+}

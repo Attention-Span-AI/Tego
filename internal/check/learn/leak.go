@@ -361,7 +361,7 @@ func (l *Learner) leakAddFS(e *record.Event, p *record.FSPayload) {
 	if notDone(e) {
 		return
 	}
-	l.leak.touch(e, p.Path, e.Rule, secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created))
+	l.leak.touch(e, p.Path, e.Rule, secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule)))
 	l.leak.touch(e, p.Path2, e.Rule, false)
 }
 
