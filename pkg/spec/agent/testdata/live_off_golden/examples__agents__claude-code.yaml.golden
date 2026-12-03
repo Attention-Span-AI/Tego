@@ -1,6 +1,6 @@
 load:
 compile:
-warning: $REPO/examples/agents/claude-code.yaml:78:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
+warning: $REPO/examples/agents/claude-code.yaml:81:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
   fix: for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job
 table:
 {
@@ -544,7 +544,8 @@ table:
      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
      "CLAUDE_CODE_TMPDIR": ".claude-state/tmp",
      "CLAUDE_CONFIG_DIR": ".claude-state",
-     "TMPDIR": ".claude-state/tmp"
+     "TMPDIR": ".claude-state/tmp",
+     "XDG_STATE_HOME": "${TEGO_PROJECT_DIR}/.claude-state/xdg-state"
     }
    },
    "Exec": {
@@ -1825,38 +1826,38 @@ table:
   "Harness": "claude-code",
   "HarnessHook": null,
   "Hash": [
-   99,
-   35,
-   124,
-   230,
-   23,
-   168,
-   20,
-   38,
-   31,
-   30,
-   218,
-   155,
-   61,
-   246,
-   234,
-   23,
-   41,
-   84,
-   171,
+   199,
+   118,
+   3,
+   183,
+   209,
+   40,
+   140,
+   211,
+   206,
+   78,
+   170,
+   159,
+   44,
    76,
-   243,
-   93,
-   149,
-   37,
-   89,
-   184,
-   75,
-   213,
-   47,
-   55,
-   141,
-   9
+   123,
+   31,
+   96,
+   0,
+   204,
+   34,
+   118,
+   214,
+   95,
+   145,
+   66,
+   232,
+   219,
+   38,
+   91,
+   192,
+   107,
+   216
   ],
   "Home": "$HOME",
   "Ingress": null,
@@ -2282,7 +2283,8 @@ table:
    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
    "CLAUDE_CODE_TMPDIR": ".claude-state/tmp",
    "CLAUDE_CONFIG_DIR": ".claude-state",
-   "TMPDIR": ".claude-state/tmp"
+   "TMPDIR": ".claude-state/tmp",
+   "XDG_STATE_HOME": "$REPO/examples/agents/.claude-state/xdg-state"
   },
   "Tier": "bpflsm",
   "Workdir": ""
