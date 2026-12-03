@@ -72,6 +72,9 @@ env:
     CLAUDE_CONFIG_DIR: ".claude-state"
     CLAUDE_CODE_TMPDIR: ".claude-state/tmp"
     TMPDIR: ".claude-state/tmp"
+    # Claude Code keeps the lock files of its installed version under the XDG state folder; here they stay in its own
+    # folder, so a run is not refused five writes under ~/.local/state before it starts on the task.
+    XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.claude-state/xdg-state"
 limits:
   pids: 512
   memory: 4GiB

@@ -24,6 +24,8 @@ const (
 	// "--", so after --model -- the elements are still options. The provisioner has no table of Claude Code's
 	// options, so it cannot tell the two "--" apart and reads past both (parseArgs).
 	endOfOptions = "--"
+	// flagPrint and flagPrintShort are print mode: one task, whose last message is the run's output.
+	flagPrint, flagPrintShort = "--print", "-p"
 )
 
 // envSimple is the variable --bare sets and that turns bare mode, and so no hook, on by itself (headless page, bare
@@ -44,6 +46,9 @@ type claudeArgs struct {
 	hasSettings bool
 	// rest is argv[1:] with the user's --settings and its value taken out, everything else in order.
 	rest []string
+	// printMode is -p or --print as a whole element before any "--". A combined short flag (-cp) is not read: such
+	// a run is provisioned as an interactive one.
+	printMode bool
 }
 
 // parseArgs reads args, a claude argv without its argv[0]. Only whole elements are matched: "--settings" with the
@@ -101,6 +106,8 @@ func parseArgs(args []string) (claudeArgs, error) {
 				errArgv, flagSafeMode, fixSafeMode)
 		case a == flagBare:
 			return claudeArgs{}, fmt.Errorf("%w: %s runs no hook, so the agent would never hear of a refusal; %s", errArgv, flagBare, fixBare)
+		case a == flagPrint || a == flagPrintShort:
+			c.printMode = true
 		}
 		c.rest = append(c.rest, a)
 	}

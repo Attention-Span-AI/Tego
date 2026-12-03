@@ -63,7 +63,13 @@ ledger root, the machine config) would itself be a refusal, which the next hook 
    PostToolUse or the next turn's first Stop. *Amended 2026-10-24:* this said the next Stop
    "has nothing new unless the run refused again" and that the loop is "bounded by refusals": a process the contract
    kept refusing, and a model that checked by a tool call each time (which resets Claude Code's 8-continuation cap),
-   gave a turn that never ended (`TestStopHookActiveClaimsNothing`).
+   gave a turn that never ended (`TestStopHookActiveClaimsNothing`). *Amended 2026-12-02:* a print-mode run
+   (`claude -p`) has no hook on Stop at all. Its output is its last message, and the turn a Stop note adds takes that
+   message's place: with a real Claude Code 2.1.335, a note about a refusal of its own housekeeping, which the agent
+   had not asked for, became the answer of one run in two (public issue 147). The provisioner reads `-p` or `--print`
+   as an element before any `--` of a `claude` argv and leaves Stop out of that run's file
+   (`TestPrintModeLeavesTheHookOffStop`); the tool events tell the agent as before, and what a Stop would have told
+   is in the record.
 5. **Discovery.** The reason file is `--reason` when given (even empty, which is refused), else `$TEGO_REASON`.
    Neither means the hook runs outside any tego run: a silent exit 0 with no output, so a hand install is safe. A
    path is used only when it is absolute, clean, named `last-refusal.json`, in a directory that is a run's runtime
@@ -116,7 +122,8 @@ ledger root, the machine config) would itself be a refusal, which the next hook 
    `<runtime dir>/claude-settings.json` (0444, by the launcher, ADR 0062) and nothing else. The hook argv is
    `<tego executable, absolute> hook claude-code --reason <the reason file> --mode json`; the file lists it in exec
    form, `{type: command, command: <exe>, args: [hook, claude-code, --reason, <file>, --mode, json], timeout: 10}`,
-   on SessionStart, PostToolUse (matcher `*`), PostToolUseFailure (matcher `*`), PostToolBatch and Stop, and
+   on SessionStart, PostToolUse (matcher `*`), PostToolUseFailure (matcher `*`), PostToolBatch and Stop (no Stop in
+   print mode, decision 4), and
    `Provision.Hook.Argv` is that exact argv, so the launcher's exec check (HookAdmitted) judges what Claude Code will
    spawn. For a resolved `claude` command (basename `claude`) the argv becomes `claude --settings <that file>
    <the user's arguments>`: inserted at index 1, so neither a trailing `--` nor a positional prompt takes the flag,

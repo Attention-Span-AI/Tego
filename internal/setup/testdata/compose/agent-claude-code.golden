@@ -46,6 +46,8 @@ env:
     CLAUDE_CONFIG_DIR: "${TEGO_PROJECT_DIR}/.tego/claude"
     # private per-run session sockets; launch checks Claude's 103-byte path budget
     XDG_RUNTIME_DIR: "%R"
+    # its version lock files stay in its own folder, not in ~/.local/state
+    XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.tego/claude/xdg-state"
     # no self-update inside the run
     DISABLE_AUTOUPDATER: "1"
     # no optional network calls

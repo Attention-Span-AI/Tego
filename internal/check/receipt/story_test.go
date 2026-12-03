@@ -23,7 +23,8 @@ func watchedStart() line {
 }
 
 // TestSensitiveReadsOnlyWhatItCouldRead: the same test as tego learn's leak rule and the dashboard's verdict
-// (secretpath.ReadOpen): a create, a failed open and an unlink of a secret-looking path are no read of it.
+// (secretpath.ReadOpen): a create, a failed open, an unlink and a path-only open of a secret-looking path are no read
+// of it.
 func TestSensitiveReadsOnlyWhatItCouldRead(t *testing.T) {
 	obs := record.VerdictObserved
 	fs := func(p record.FSPayload) line {
@@ -35,6 +36,8 @@ func TestSensitiveReadsOnlyWhatItCouldRead(t *testing.T) {
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/missing.key", Errno: 2}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/write.key", Flags: 0o1}),
 		fs(record.FSPayload{Op: record.FSUnlink, Path: "/stage/a/gone.key"}),
+		// a path-only open (O_PATH), as a program makes to stat or resolve a name: it can read nothing
+		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/looked-at.key", Flags: 0o12000000}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: "/stage/a/real.key"}),
 		end(2*time.Second, 0),
 	}, Options{})
