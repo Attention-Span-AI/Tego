@@ -17,7 +17,7 @@ type BusinessRules map[string]yaml.Node
 const openBusinessRulesUnavailable = "business rules are not part of this build of Tego; a run that names them is refused"
 
 // BusinessRulesUnavailable is the sentence every command that would start a run naming business_rules prints. Only
-// useBusinessRules changes it, from init.
+// The file of a build that carries business rules changes it, from init.
 var BusinessRulesUnavailable = openBusinessRulesUnavailable
 
 // compiledBusinessRules is what the rule table keeps of one server's key, independent of later changes to the contract.
@@ -26,15 +26,13 @@ type compiledBusinessRules struct{ rules BusinessRules }
 // businessRulesLayer is the hook: what a build that carries business rules supplies. Without it the key is present,
 // nothing inside it is validated, and the run is refused.
 type businessRulesLayer struct {
-	schema      *field                  // the schema node of the key
-	unavailable string                  // the refusal sentence
-	validate    func(*diags, *Contract) // checks the key of every server
-	compile     func(*compiler)         // the compile step
+	validate func(*diags, *Contract) // checks the key of every server
+	compile  func(*compiler)         // the compile step
 }
 
 var (
-	// businessRulesNode is the key's node in contractSchema. useBusinessRules overwrites it in place, because the
-	// schema tree is built before any init runs.
+	// businessRulesNode is the key's node in contractSchema. A build that carries business rules overwrites it in
+	// place from init, because the schema tree is built before any init runs.
 	businessRulesNode   = openBusinessRulesNode()
 	businessRulesFilled *businessRulesLayer
 )
@@ -42,13 +40,6 @@ var (
 func openBusinessRulesNode() *field {
 	return nullRefused(&field{kind: kindAny},
 		"a business rule cannot be disabled by null", "remove it only in a newly reviewed contract")
-}
-
-// useBusinessRules fills the hook. It is called from init in the file of a build that carries business rules.
-func useBusinessRules(l businessRulesLayer) {
-	businessRulesFilled = &l
-	*businessRulesNode = *l.schema
-	BusinessRulesUnavailable = l.unavailable
 }
 
 // BusinessRulesConfigured includes both source markers and compiled entries.
