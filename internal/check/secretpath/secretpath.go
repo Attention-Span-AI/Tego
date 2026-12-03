@@ -5,6 +5,8 @@ package secretpath
 import (
 	"path"
 	"strings"
+
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
 // NearSeconds and NearLines are how close a send must come to a secret touch to count as next to it: within both 5 s
@@ -18,14 +20,16 @@ const (
 
 // ReadOpen reports whether a file line that went through can have handed the run the file's contents: an open that
 // asks to read, that did not fail, and that did not make the file. Anything else on a file line (a write-only open, a
-// path-only open, a create, an unlink, a rename) read nothing. The line's rule is the caller's to check: a refused or
-// held line never went through. A watched line carries no return, so true there means the run opened the file or
-// tried to.
-func ReadOpen(op string, flags, errno int, created bool) bool {
+// path-only open, a create, an unlink, a rename) read nothing, and so does a listing of a deny_read folder, which tier
+// landlock lets through with its rule marked (agent.DirNamesSuffix): it read the folder's names, no file's contents.
+// Whether the line was refused or held is the caller's to check: such a line never went through. A watched line carries
+// no return, so true there means the run opened the file or tried to.
+func ReadOpen(op, rule string, flags, errno int, created bool) bool {
 	// pathOnly is Linux's O_PATH: the descriptor names the file (for stat, or as a directory to resolve from) and no
 	// read works on it. Its access-mode bits are zero, the same as a read-only open's.
 	const accMode, writeOnly, pathOnly = 0o3, 0o1, 0o10000000
-	return op == "open" && flags&accMode != writeOnly && flags&pathOnly == 0 && errno == 0 && !created
+	return op == "open" && flags&accMode != writeOnly && flags&pathOnly == 0 && errno == 0 && !created &&
+		!strings.HasSuffix(rule, agent.DirNamesSuffix)
 }
 
 // publicCertDirs hold certificate bundles every program reads; a .pem there is public, not a secret.

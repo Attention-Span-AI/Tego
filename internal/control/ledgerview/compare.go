@@ -377,6 +377,11 @@ func collect(r *Run, norm func(string) string) (map[rowKey]*acc, CmpSide) {
 		e := &evs[i]
 		switch e.Kind {
 		case "fs":
+			// An open for reading that went through and read no file's contents (secretpath.ReadOpen: an O_PATH open,
+			// a listing of a deny_read folder, a failed open) is no secret read; its refusal or ask still counts.
+			if e.Op == "read" && (e.Verdict == "allow" || e.Verdict == "observed") && e.readNothing {
+				continue
+			}
 			for i, p := range strings.Split(e.Target, " → ") {
 				if secretRule(e.Rule) || e.secretPart(i, p) {
 					a := get(ClassSecret, norm(p))

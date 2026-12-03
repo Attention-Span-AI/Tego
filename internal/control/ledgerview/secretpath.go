@@ -16,8 +16,8 @@ func IsSecretPath(p string) bool { return secretpath.Is(p) }
 
 // ReadOpen reports whether the selected file operation could read existing bytes.
 // The read model owns the shared receipt classifier; renderers need no check-layer dependency.
-func ReadOpen(op string, flags, errno int, created bool) bool {
-	return secretpath.ReadOpen(op, flags, errno, created)
+func ReadOpen(op, rule string, flags, errno int, created bool) bool {
+	return secretpath.ReadOpen(op, rule, flags, errno, created)
 }
 
 // secretRule reports whether the rule that decided a file line guards a secret (secretpath.GuardRule).

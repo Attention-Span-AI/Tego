@@ -422,6 +422,11 @@ func (l *Loop) recordOpen(n *notif, dirfd int32, addr uint64, flags int, decideO
 	if n.gone {
 		return
 	}
+	if decideOp == record.FSOpen {
+		if d = l.directoryRead(n, p, q, flags, d); n.gone {
+			return
+		}
+	}
 	d = l.denyWrite(n, r, d, record.FSOpen, flags, fsEnd{p: p, q: q})
 	if n.gone {
 		return
@@ -470,6 +475,22 @@ func (l *Loop) recordOpen(n *notif, dirfd int32, addr uint64, flags int, decideO
 	}
 	d.mknod = decideOp == decide.OpMknod
 	l.settleFS(n, r, record.FSOpen, fsEnd{p: p, q: q}, fsEnd{}, flags, d)
+}
+
+// directoryRead decides again, as a directory's, a read-open without O_DIRECTORY that the model refused read-denied at
+// tier landlock, when where it lands is a directory (fstatat, not followed: the walk already followed the links):
+// Landlock asks READ_DIR of any read-open of a directory, which the deny_read's enumerated ancestors hold, so the
+// kernel lets it through (decide.AdvisoryFS). Only such an open is stat'ed. Best effort, as every tier-1 verdict on a
+// continued open is: a directory swapped for a file after the stat is refused by the ruleset under an allow line.
+func (l *Loop) directoryRead(n *notif, p string, q pathQuery, flags int, d fsDecided) fsDecided {
+	if d.enforce || d.verdict != record.VerdictRefused || d.reason != record.ReasonReadDenied ||
+		flags&unix.O_DIRECTORY != 0 || !isRead(record.FSOpen, flags) || l.table.Load().tier() != backend.TierLandlock {
+		return d
+	}
+	if dir, err := l.k.FinalIsDir(l.landed(n, fsEnd{p: p, q: q})); err != nil || !dir {
+		return d
+	}
+	return l.decideFS(n, record.FSOpen, p, q, flags, true)
 }
 
 // recordPath reads the single path of an unlink or mkdir, answers it (CONTINUE, or R15c's refusal) and

@@ -372,6 +372,13 @@ func AdvisoryFS(rt *agent.RuleTable, rules *AdvisoryList, p, op string, flags in
 					return x.RuleName(), record.VerdictAllow, ""
 				}
 			}
+			// Any other directory beneath an enforced target is opened and listed through the READ_DIR every
+			// enumerated ancestor holds (R3), so at tier landlock such an open is allowed with the directory marker,
+			// unless the run holds its reads, whose deputy refuses it (ADR 0069 D3 (a)). The root tiers' plane decides
+			// it on the inode and refuses it.
+			if tier == backend.TierLandlock && dir && op == record.FSOpen && !rt.ReadsHeldAt(tier) {
+				return d.Name + agent.DirNamesSuffix, record.VerdictAllow, ""
+			}
 			return d.Name, record.VerdictRefused, record.ReasonReadDenied
 		}
 		// A deny_read the Landlock ruleset cannot enforce is named with the marker compile --test gives it

@@ -182,9 +182,19 @@ declares for an agent that starts a PostgreSQL server or an X client using MIT-S
 give the run a private IPC namespace in place of refusing, which would make `ipc: true` safe to grant; that is not
 built, so `ipc: true` reaches the host's IPC objects at every tier.
 
-**A `deny_read` directory's names and activity (amended 2026-09-24, 2026-11-02).** At tiers 1 and 2 a `deny_read`
-directory refuses reading its files' contents, not listing them: Landlock's `READ_DIR` is inherited from the nearest
-granting ancestor, so `ls` of a `deny_read` directory under a readable one lists its names. An inotify, fanotify or
+**A `deny_read` directory's names and activity (amended 2026-09-24, 2026-11-02, 2026-12-03).** A `deny_read`
+directory always refuses reading its files' contents; whether its names can be listed depends on the tier
+(*amended 2026-12-03*: this said tiers 1 and 2 list them). At tier landlock the target and every directory beneath it
+can be listed: Landlock's `READ_DIR` is inherited from the enumerated ancestors, so `ls` of a `deny_read` directory
+lists its names, unless the run holds its reads (§2) or holds its opens for a read gate (`gate.completion: held`
+with read rules that can raise the score, §3), whose open deputy refuses the directory too. At tier cgroup where a
+decision plane decides the run (fmod_ret on Ubuntu
+24.04, measured) and at tier bpflsm the plane refuses the open on the inode, names included; on tier cgroup's fanotify
+listener alone, which marks files and not directories, the names can be listed. At tier landlock the record says what
+happened: such an open's line is `allow` by the entry with the marker ` (directory: names visible, contents
+refused)`, never `refused`, and no count, receipt or reason message counts it as a refusal or as a read of a
+sensitive file (until v0.2.0-rc.6 it was recorded `refused`, `read-denied`, though the kernel let it through; public
+issue 161); a read gate (§3) now scores it as the read it is, and may refuse it. An inotify, fanotify or
 dnotify watch of it is refused at every tier (*amended 2026-11-02*; before, such a watch reported which of its files
 were opened and changed; not `fs.watch`, §7): a watch opens nothing, and neither Landlock nor a decision plane has a
 hook for one, so the seccomp filter of every enforcing run notifies `inotify_add_watch`, `fanotify_mark` and `fcntl`'s

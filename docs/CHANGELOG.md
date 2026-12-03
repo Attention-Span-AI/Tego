@@ -566,6 +566,17 @@ The dashboard:
 
 ### Fixed
 
+- At tier landlock, listing a `deny_read` folder, or a folder beneath one, was recorded as a refusal though the listing
+  went through (public issue 161): the kernel lets the names inside a `deny_read` folder be listed at this tier and
+  refuses only its files' contents. The run's refused count, the receipt, `tego session show` and the dashboard counted
+  each such listing as a refusal: a test program that listed such a folder and read two of its files ended with "refused
+  12" where 3 actions were refused. Such a listing is now recorded `allow`, with the note `(directory: names visible,
+  contents refused)`, counted as no refusal and, since it reads no file's contents, as no read of a sensitive file in
+  the receipt, the dashboard (its compare page included) and `tego learn`; every read of a file there is still refused
+  and recorded as before. A contract with a read rule in `gate:` now has the listing scored, and refused when the rule's
+  score says so. Runs that hold their reads or their opens for a read gate, and the root tiers where the decision plane
+  decides, refuse the listing itself and record it refused, as before. The tier table in [TIERS.md](TIERS.md) now says
+  which tier shows the names.
 - In print mode (`claude -p`), a note from Tego at the end of the turn could take the place of the task's answer
   (public issue 147): Claude Code adds a turn for it, and a print-mode run prints its last message. With a real Claude
   Code this happened in one run of two, for a refusal the agent had not asked for. A print-mode run now gets Tego's

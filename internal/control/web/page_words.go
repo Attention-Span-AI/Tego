@@ -124,7 +124,7 @@ func pageVerdict(e ledgerview.Event, context ...*readContext) (class, icon, word
 			SyscallRet int64  `json:"syscall_ret"`
 			Created    bool   `json:"created"`
 		}
-		if json.Unmarshal([]byte(e.Raw), &p) == nil && p.SyscallRet >= 0 && ledgerview.ReadOpen(p.Op, p.Flags, p.Errno, p.Created) {
+		if json.Unmarshal([]byte(e.Raw), &p) == nil && p.SyscallRet >= 0 && ledgerview.ReadOpen(p.Op, e.Rule, p.Flags, p.Errno, p.Created) {
 			c := protectedReadChip(e.Verdict, ledgerview.AgentOwn(context[0].agent, e.Target), false)
 			return c.Class[2:], c.Icon, c.Text
 		}

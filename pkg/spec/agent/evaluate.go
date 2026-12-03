@@ -271,6 +271,12 @@ const UnenforcedSuffix = " (unenforced: parent writable)"
 // every read through its descriptor is another open, held and refused.
 const OPathSuffix = " (O_PATH: reads nothing)"
 
+// DirNamesSuffix marks the rule of a read-open of a directory at or beneath a deny_read entry the Landlock tier
+// enforces, in a run that does not hold its reads: every enumerated ancestor of the target holds READ_DIR, which
+// Landlock inherits down the tree, so the kernel lets the directory be opened and listed (its names are visible),
+// while every file beneath it stays unreadable (SEMANTICS §1, "A deny_read directory's names and activity").
+const DirNamesSuffix = " (directory: names visible, contents refused)"
+
 // ExecUnrestricted reports whether the run's images are unrestricted: the contract left exec: out entirely, the
 // state SEMANTICS §1 spells "no exec: — deny nothing", or its exec: section is a deny-list (ADR 0048 (1): no allow
 // key, a deny or ask key), where only the command rules apply. A hand-built table carries no Contract and fails

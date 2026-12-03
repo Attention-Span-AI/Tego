@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/check/syslookup"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -121,6 +122,12 @@ func TestLeakRule(t *testing.T) {
 		{name: "a destination the contract names", build: func(r *run) {
 			r.read(keyFile)
 			r.sent(sink, "").Rule = "net[" + sink + "]"
+		}, allow: []string{"tcp://" + sink}},
+		// A listing of a deny_read folder at tier landlock reads its names and no file's contents (public issue 161).
+		{name: "a listing of a deny_read folder", build: func(r *run) {
+			ev := r.read("/home/u/.ssh")
+			ev.Verdict, ev.Rule = record.VerdictAllow, "fs.deny_read[/home/u/.ssh]"+agent.DirNamesSuffix
+			r.sent(sink, "")
 		}, allow: []string{"tcp://" + sink}},
 		{name: "a file of no interest", build: func(r *run) {
 			r.read("/work/README.md")

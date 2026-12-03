@@ -306,7 +306,7 @@ internal/check/learn/leak.go:Learner.leakAddAsk:evidence-member	1	internal/check
 internal/check/learn/leak.go:Learner.leakAddAsk:payload-decode	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddFS:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddFS:evidence-call	4	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
-internal/check/learn/leak.go:Learner.leakAddFS:evidence-member	2	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
+internal/check/learn/leak.go:Learner.leakAddFS:evidence-member	3	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:carrier-reference	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:evidence-call	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
 internal/check/learn/leak.go:Learner.leakAddNet:evidence-member	1	internal/check/learn/withheld_test.go:TestLearnWritesWithheldHistory
@@ -421,7 +421,7 @@ internal/check/receipt/activity.go:builder.refusedAlone:evidence-call	3	internal
 internal/check/receipt/activity.go:builder.refusedAlone:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.sensitive:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:builder.sensitive:evidence-call	3	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
-internal/check/receipt/activity.go:builder.sensitive:evidence-member	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
+internal/check/receipt/activity.go:builder.sensitive:evidence-member	2	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:declarations:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/activity.go:newActivity:untyped-context	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
 internal/check/receipt/baseline.go:Receipt.BaselineText:carrier-reference	1	internal/check/receipt/baseline_test.go:TestBaselineReceiptWordsAndBinding
