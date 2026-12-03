@@ -207,14 +207,13 @@ BEGIN { print compare(left, right) }'
 		echo "  Then run this installer again: ${install_line}"
 		exit "$code"
 	}
-	# quietly CMD...: runs CMD with its output in the log. On a terminal a fish swims while it runs. On failure it
-	# shows the log's last lines and where the whole log is.
-	quietly() {
-		"$@" >>"$log" 2>&1 &
-		pid=$!
-		if [ "$tty" = 1 ]; then
+	# fish_start: on a terminal a fish swims with a timer until fish_stop, so no wait looks frozen. A second
+	# fish_start keeps the running fish and its timer. The fish ends with this shell if nothing stops it.
+	fish_start() {
+		[ "$tty" = 1 ] && [ -z "${fish_pid:-}" ] || return 0
+		(
 			start=$(date +%s) pos=0 dir=1 width=34
-			while kill -0 "$pid" 2>/dev/null; do
+			while kill -0 $$ 2>/dev/null; do
 				if [ "$dir" = 1 ]; then fish='><(((º>'; else fish='<º)))><'; fi
 				t=$(($(date +%s) - start))
 				printf '\r       %*s%s%*s %s%d:%02d%s' "$pos" '' "$fish" $((width - pos)) '' "$dim" $((t / 60)) $((t % 60)) "$off"
@@ -222,9 +221,17 @@ BEGIN { print compare(left, right) }'
 				if [ "$pos" -ge "$width" ] || [ "$pos" -le 0 ]; then dir=$((0 - dir)); fi
 				sleep 0.15
 			done
-			printf '\r\033[K'
-		fi
-		if wait "$pid"; then return 0; fi
+		) &
+		fish_pid=$!
+	}
+	# quietly CMD...: runs CMD with its output in the log, with the fish. On failure it shows the log's last lines
+	# and where the whole log is.
+	quietly() {
+		"$@" >>"$log" 2>&1 &
+		pid=$!
+		fish_start
+		if wait "$pid"; then fish_stop; return 0; fi
+		fish_stop
 		echo ""
 		tail -n 5 "$log" | sed 's/^/      /'
 		note "The full log is in $log"
@@ -318,9 +325,11 @@ BEGIN { print compare(left, right) }'
 			done_ "Tego's VM is running"
 			;;
 		*)
-			todo "Tego's VM isn't set up yet. It takes about 2 minutes, only the first time."
+			todo "Tego's VM isn't set up yet: about 5 minutes and a 600 MB download, the first time."
 			ask "Set it up now?" && rc=0 || rc=$?
 			[ "$rc" = 0 ] || stop 0
+			# One fish and one timer from here until the VM is ready: checking the release is silent too.
+			fish_start
 			prepare_release
 			verify_guest_install
 			quietly limactl start --tty=false --name="$vm" --mount-none --param="tego_version=$tag" \
@@ -1046,7 +1055,16 @@ main() {
 	# mismatch, 8 local install step failed, 9 the release's signature or provenance did not verify.
 	# The Mac setup keeps this form; on Linux every stop goes through bail (below), which says it in the Windows
 	# installer's words.
+	# fish_stop: ends mac_setup's fish, if one swims, and clears its line. Defined here so die can call it everywhere.
+	fish_stop() {
+		[ -n "${fish_pid:-}" ] || return 0
+		kill "$fish_pid" 2>/dev/null || :
+		wait "$fish_pid" 2>/dev/null || :
+		fish_pid=""
+		printf '\r\033[K'
+	}
 	die() {
+		fish_stop
 		echo "${prog}: $1" >&2
 		exit "$2"
 	}
@@ -1068,9 +1086,9 @@ main() {
 		rm -f "$live_flag"
 		printf '\r\033[K' >&3
 	}
-	# live TEXT: a line rewritten in place, on a terminal only.
+	# live TEXT: a line rewritten in place, on a terminal only. Not while mac_setup's fish swims on that line.
 	live() {
-		[ "$live_ok" = 1 ] && [ -n "$live_flag" ] || return 0
+		[ "$live_ok" = 1 ] && [ -n "$live_flag" ] && [ -z "${fish_pid:-}" ] || return 0
 		: >"$live_flag"
 		printf '\r%s\033[K' "$1" >&3
 	}
@@ -1324,6 +1342,7 @@ main() {
 	term_state=""
 	cleanup() {
 		cleanup_status=$?
+		fish_stop
 		end_background
 		live_clear
 		[ -z "${term_state:-}" ] || restore_term

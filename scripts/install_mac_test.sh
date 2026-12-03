@@ -453,6 +453,24 @@ absent "M8 equal prerelease never asks" "Update Tego inside"
 run explicitolder LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_VERSION=v0.2.0 TEGO_VERSION=v0.1.3
 check "M8 explicit yes replaces newer version" 0 "with older version v0.1.3? [y/N] yes" "guest installed v0.1.3"
 
+# A new VM on a terminal: the wait is said honestly, one fish swims through the silent release check and the VM's
+# creation, and it is gone once the VM is ready.
+run ttyfresh LIMA=1
+tty_run '' FAKE_VM= TEGO_YES=1 TERM=xterm-256color
+check "terminal new VM: says 5 minutes and the download, with the fish" 0 \
+	"Tego's VM isn't set up yet: about 5 minutes and a 600 MB download, the first time." "><(((º>" "Tego's VM is ready"
+# The screen in the order it was drawn: each \r starts a new frame.
+LC_ALL=C tr '\r' '\n' <"$tmp/out" | grep -v '^$' >"$tmp/frames"
+if ! grep -A1 'Set it up now' "$tmp/frames" | tail -n 1 | grep -qF 'º'; then
+	echo "FAIL terminal new VM: the fish is not the first thing after Set it up now?"; fails=$((fails + 1))
+elif sed -n '/º/,/VM is ready/p' "$tmp/frames" | grep -qF 'Checking who published'; then
+	echo "FAIL terminal new VM: a progress line draws over the fish"; fails=$((fails + 1))
+elif sed -n '/VM is ready/,$p' "$tmp/frames" | grep -qF 'º'; then
+	echo "FAIL terminal new VM: the fish swims on after the VM is ready"; fails=$((fails + 1))
+else
+	echo "ok   terminal new VM: the fish swims from Set it up now? until the VM is ready, alone"
+fi
+
 run mirrorupdate LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_VERSION=v0.1.2 TEGO_BASE_URL=https://mirror.example/tego/releases/download
 check "M9 guest receives Mac release base and verified checksums" 0 \
 	"curl https://mirror.example/tego/releases/download/v0.1.3/install.sh" \
