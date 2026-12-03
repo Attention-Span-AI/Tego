@@ -77,8 +77,7 @@ func (fs *FS) CanPlace() error {
 // placeholder outside angle brackets. The path stays in the diagnosis. When the person who
 // reads it is another user, who started tego as uid through sudo or su (other, config.StartedByAnother), the shell is
 // opened as uid from that person's own shell (ScopeAsCommand): typed there, the bare command opens the reader's own
-// scope, the silent wrong-user result the next: line no longer gives (the
-// fix: line of doctor and the error of run, watch and test still said the bare command after linger).
+// scope, the silent wrong-user result the next: line avoids.
 func PlacementFix(uid int, other bool) string {
 	if other {
 		return "start tego from a shell in this user's user manager's cgroup: tego ran as this user, started from " +
@@ -93,7 +92,7 @@ func PlacementFix(uid int, other bool) string {
 // person who reads the remedy is another user (readByAnother). It is asked only when CanPlace refuses. When that
 // reader could not use the command PlacementFix gives, because the user manager keeps no socket under the user's logind
 // folder (managerReachable), the remedy says so and names no command, as the next: line of tego setup, run, watch and
-// test does (integration pass 5, 2026-11-11: the fix: line still named a command that fails there).
+// test does.
 func placementRemedy() string {
 	uid, other := os.Getuid(), readByAnother()
 	if other && !managerReachable(uid) {

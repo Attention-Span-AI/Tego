@@ -186,7 +186,4 @@ A switch lasts for the run. To keep a rule for the next run, change the contract
   it, passed the same checks at tiers landlock, cgroup and bpflsm (`TestRootMCPRelayGate`). A real LangChain or LangGraph
   agent at a root tier has not been repeated since the fix (examples/agents/README.md).
 
-[Submitted refund rules](business-rules.md) have a validated contract declaration.
-This build refuses runs carrying it because the trusted worker, exclusive route
-and durable admission owner are unavailable. It does not provide an operational
-refund cap yet.
+The `business_rules` key is reserved. A contract that names it is refused: business rules are not part of this build of Tego.

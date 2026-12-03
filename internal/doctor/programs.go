@@ -590,54 +590,76 @@ func testHook(h hook, spec *btf.Spec, cg *scratchCgroup, cgErr error, kernel Ver
 	return testHookWith(h, spec, cg, cgErr, kernel, bpfobj.Load)
 }
 
+// lockdownRefuses fills out and reports true when the kernel's lockdown refuses what the hook's object needs: said
+// before any load, since the probe build's load would fail with the verifier's "cannot use helper", which names
+// neither lockdown nor the build that would have loaded.
+func lockdownRefuses(h hook, out *HookResult) bool {
+	if h.object == "" || !bpfobj.HasReaders(h.object) {
+		return false
+	}
+	c := kernelReader()
+	out.Reader, out.ReaderWhy = string(c.Reader), c.Why
+	if c.Loadable() {
+		return false
+	}
+	out.BTF = true
+	out.Lockdown = true
+	out.Detail = fmt.Sprintf("lockdown=confidentiality refuses bpf_probe_read_kernel, which %s's probe build "+
+		"calls, and %s, which its rdonly build needs", h.object, c.Why)
+	return true
+}
+
+// unavailableHere fills out and reports true when the hook cannot be tested on this kernel: an optional one the kernel
+// lacks, or one that needs a newer kernel. Absent comes from the test the backend applies, never from the version: a
+// distribution backports either way (ADR 0038's RHEL 9), and `since` is only the upstream release named in the advice.
+func unavailableHere(h hook, spec *btf.Spec, kernel Version, out *HookResult) bool {
+	if !h.optional {
+		if h.since != (Version{}) && !kernel.AtLeast(h.since) {
+			out.Detail = fmt.Sprintf("needs kernel >= %s, this is %s", h.since, kernel)
+			return true
+		}
+		return false
+	}
+	absent, why, err := optionalAbsent(h, spec)
+	if err != nil {
+		out.Detail = "probe: " + err.Error()
+		return true
+	}
+	if !absent {
+		return false
+	}
+	out.Absent = true
+	if h.since == (Version{}) {
+		out.Detail = why
+	} else {
+		out.Detail = fmt.Sprintf("%s (upstream needs kernel >= %s, this is %s); tier %s runs without it",
+			why, h.since, kernel, h.Tier)
+	}
+	return true
+}
+
+// btfRefuses fills out and reports true when the hook's attach point cannot be resolved in the kernel's BTF.
+func btfRefuses(h hook, spec *btf.Spec, out *HookResult) bool {
+	if h.btfName == "" {
+		return false
+	}
+	if spec == nil {
+		out.Detail = "the kernel's BTF is unavailable, so the attach point cannot be resolved"
+		return true
+	}
+	if err := hookInBTF(spec, h); err != nil {
+		out.Detail = fmt.Sprintf("%s is not in the kernel's BTF: %v", h.btfName, err)
+		return true
+	}
+	return false
+}
+
 // testHookWith is testHook with the object source supplied, so the answers for a binary without the
 // objects, or an object that lacks the hook's program, can be driven in any build.
 func testHookWith(h hook, spec *btf.Spec, cg *scratchCgroup, cgErr error, kernel Version, load objectLoader) HookResult {
 	out := HookResult{Hook: h.Name, Tier: h.Tier, Object: string(h.object), CapabilityOnly: h.capabilityOnly}
-	if h.object != "" && bpfobj.HasReaders(h.object) {
-		c := kernelReader()
-		out.Reader, out.ReaderWhy = string(c.Reader), c.Why
-		if !c.Loadable() {
-			// Said before any load: the probe build's load would fail with the verifier's "cannot use helper",
-			// which names neither lockdown nor the build that would have loaded.
-			out.BTF = true
-			out.Lockdown = true
-			out.Detail = fmt.Sprintf("lockdown=confidentiality refuses bpf_probe_read_kernel, which %s's probe build "+
-				"calls, and %s, which its rdonly build needs", h.object, c.Why)
-			return out
-		}
-	}
-	if h.optional {
-		// Absent comes from the test the backend applies, never from the version: a distribution backports either
-		// way (ADR 0038's RHEL 9), and `since` is only the upstream release named in the advice.
-		absent, why, err := optionalAbsent(h, spec)
-		if err != nil {
-			out.Detail = "probe: " + err.Error()
-			return out
-		}
-		if absent {
-			out.Absent = true
-			if h.since == (Version{}) {
-				out.Detail = why
-			} else {
-				out.Detail = fmt.Sprintf("%s (upstream needs kernel >= %s, this is %s); tier %s runs without it",
-					why, h.since, kernel, h.Tier)
-			}
-			return out
-		}
-	} else if h.since != (Version{}) && !kernel.AtLeast(h.since) {
-		out.Detail = fmt.Sprintf("needs kernel >= %s, this is %s", h.since, kernel)
+	if lockdownRefuses(h, &out) || unavailableHere(h, spec, kernel, &out) || btfRefuses(h, spec, &out) {
 		return out
-	}
-	if h.btfName != "" && spec == nil {
-		out.Detail = "the kernel's BTF is unavailable, so the attach point cannot be resolved"
-		return out
-	}
-	if h.btfName != "" {
-		if err := hookInBTF(spec, h); err != nil {
-			out.Detail = fmt.Sprintf("%s is not in the kernel's BTF: %v", h.btfName, err)
-			return out
-		}
 	}
 	out.BTF = true
 	if err := validateSyscallResultContext(h.program); err != nil {

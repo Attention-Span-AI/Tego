@@ -31,7 +31,7 @@ func TestDoctorDefaultIsABriefAndVerboseIsTheFullReport(t *testing.T) {
 	if vcode != code {
 		t.Errorf("--verbose changed the exit status: %d, then %d", code, vcode)
 	}
-	for _, kept := range []string{"tego=", " kernel: ", "capability matrix for tier ", "\ntier: ", "\nbusiness rules: "} {
+	for _, kept := range []string{"tego=", " kernel: ", "capability matrix for tier ", "\ntier: "} {
 		if !strings.Contains(full, kept) {
 			t.Errorf("--verbose lost %q:\n%s", kept, full)
 		}

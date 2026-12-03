@@ -73,8 +73,8 @@ type liveBlocks struct {
 	// fenceFiles is each fence exec entry's program identity once found, kept for the run as fenceHosts are.
 	fenceFiles map[string]liveblock.FileID
 	// others are the other names the mount table gave each path, read or write block's value (and Real) when the
-	// launcher first saw it (learnOthers), kept for the run: a block refuses its file under each (ADR 0011, amended
-	// 2026-11-19, round 5). Mounts made after that are not seen (GAPS C68).
+	// launcher first saw it (learnOthers), kept for the run: a block refuses its file under each (ADR 0011). Mounts made
+	// after that are not seen (GAPS C68).
 	others map[string][]string
 	// partial is why the mount table could not list every other name of a value of others ("" or absent: it could):
 	// the block still refuses every name found, and its line says so (record.GapLiveBlockPartial).
@@ -108,8 +108,8 @@ type liveBlocks struct {
 	fence fenceHook
 	// polled is set by the first poll, which compiles whatever the overlay's state.
 	polled bool
-	// plane puts the path, read and write blocks in force in the run's kernel decision plane too (ADR 0124, amendment
-	// 2026-11-21); nil on a run whose plane decides no file change, or that has none.
+	// plane puts the path, read and write blocks in force in the run's kernel decision plane too (ADR 0124); nil on a run
+	// whose plane decides no file change, or that has none.
 	plane *planeBlocks
 	// entries are the entries the last store compiled, which each poll's tick syncs the plane with again (a name that
 	// came to exist is keyed by its object then).
@@ -406,8 +406,8 @@ func (b *liveBlocks) pin(now liveblock.Clock) {
 				continue
 			}
 			b.pins[k] = now.Pin(t)
-			// An until its writer pinned in this boot is held by that pin (ADR 0125 decision 4, amendment
-			// 2026-11-18): the writer drops the entry by the same instant, so it never drops one still in force,
+			// An until its writer pinned in this boot is held by that pin (ADR 0125 decision 4):
+			// the writer drops the entry by the same instant, so it never drops one still in force,
 			// and a wall clock stepped between the write and this first sight does not move the limit.
 			if p, ok := e.UntilPin(now); ok && i == 0 {
 				b.pins[k] = p

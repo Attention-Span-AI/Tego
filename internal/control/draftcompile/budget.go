@@ -9,6 +9,9 @@ import (
 	"github.com/attention-span-ai/tego/internal/contracts"
 )
 
+// raceScale is the factor a race build multiplies this package's deadlines by (contracts.RaceScale).
+const raceScale = contracts.RaceScale
+
 // StartAllowance bounds everything before the compiler child is running, for all the checks of one request: waiting
 // for a compiler slot, computing the built-in grammar's fingerprint, starting the child and its report that it has
 // read the draft and is about to compile it. A busy machine uses this time and none of Budget, and it is the same

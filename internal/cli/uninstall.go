@@ -199,14 +199,8 @@ func (p *uninstallPlan) hasGroup(g stepGroup) bool {
 func runUninstall(ctx context.Context, e *uninstallEnv) int {
 	g := newWalk(e.in, e.out, e.color)
 	g.col = colTop
-	if e.euid == 0 {
-		g.bad("tego uninstall removes Tego from one account: run it as the user it was installed for, without sudo")
-		g.detail("For files only root can remove, run it as that user: it prints the exact sudo commands.")
-		return identity.ExitUsage
-	}
-	if e.home == "" || !strings.HasPrefix(e.home, "/") || e.home == "/" {
-		g.bad("tego uninstall: your home folder is not known, so nothing was removed")
-		return identity.ExitError
+	if code, refused := e.refuseStart(g); refused {
+		return code
 	}
 	rd := bufio.NewReader(e.in)
 	if e.in == nil {
@@ -228,7 +222,46 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 		e.reportLinger(g, false, plan)
 		return identity.ExitOK
 	}
+	e.showPlan(g, plan)
+	// Question 1: the removal itself. Nothing else is asked until this is yes.
+	if (plan.hasGroup(groupTego) || plan.hasGroup(groupPrograms)) && !e.yes {
+		ok, err := askYesNo(rd, e.out, "Remove what is listed under \"Tego will remove\"?", true)
+		if err != nil || !ok {
+			g.line("Nothing was changed.")
+			return identity.ExitOK
+		}
+	}
+	doServices, doRecords := e.askOptionalGroups(g, rd, plan)
+	e.adoptNote()
+	done := e.runSteps(ctx, g, rd, plan, doServices, doRecords)
+	e.finishList(plan, done.keepPrograms || len(done.heldUnits) > 0)
+	g.line("")
+	if done.failed > 0 {
+		g.bad(fmt.Sprintf("%d step(s) did not finish (marked above); the other steps were done. Run tego uninstall again, or do the marked ones yourself.", done.failed))
+	}
+	e.closing(g, plan, done.keepPrograms, done.heldUnits, doRecords)
+	if done.failed > 0 {
+		return identity.ExitError
+	}
+	return identity.ExitOK
+}
 
+// refuseStart refuses an uninstall that cannot start: as root, or with no home folder to work in.
+func (e *uninstallEnv) refuseStart(g *walk) (code int, refused bool) {
+	if e.euid == 0 {
+		g.bad("tego uninstall removes Tego from one account: run it as the user it was installed for, without sudo")
+		g.detail("For files only root can remove, run it as that user: it prints the exact sudo commands.")
+		return identity.ExitUsage, true
+	}
+	if e.home == "" || !strings.HasPrefix(e.home, "/") || e.home == "/" {
+		g.bad("tego uninstall: your home folder is not known, so nothing was removed")
+		return identity.ExitError, true
+	}
+	return identity.ExitOK, false
+}
+
+// showPlan lists what the removal would do, group by group, then what it keeps and what needs sudo.
+func (e *uninstallEnv) showPlan(g *walk, plan *uninstallPlan) {
 	g.line("")
 	g.line("%sRemove Tego from this machine%s", g.bold, g.offEsc)
 	if !plan.hasGroup(groupTego) && !plan.hasGroup(groupServices) && !plan.hasGroup(groupPrograms) {
@@ -249,7 +282,7 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 	if len(plan.dependents) > 0 {
 		g.line("")
 		g.line("%s%sKept: tego and tego-control. Your own %s start%s them, and a unit must never be left to start a program that is gone.%s",
-			colTop, g.dim, joinNames(plan.dependents), plural1(len(plan.dependents)), g.offEsc)
+			colTop, g.dim, joinNames(plan.dependents), pluralWord(len(plan.dependents), "s", ""), g.offEsc)
 	}
 	if len(plan.sudo) > 0 {
 		g.line("")
@@ -259,18 +292,12 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 		}
 	}
 	g.line("")
+}
 
-	// Question 1: the removal itself. Nothing else is asked until this is yes.
-	if plan.hasGroup(groupTego) || plan.hasGroup(groupPrograms) {
-		if !e.yes {
-			ok, err := askYesNo(rd, e.out, "Remove what is listed under \"Tego will remove\"?", true)
-			if err != nil || !ok {
-				g.line("Nothing was changed.")
-				return identity.ExitOK
-			}
-		}
-	}
-	doServices := false
+// askOptionalGroups decides what beyond Tego itself is removed: the services, the records, and everything else Tego
+// made (which it records in plan.doAll). Each is a flag, or a question that defaults to no; with --yes or no terminal
+// a group stays and the line says which flag removes it.
+func (e *uninstallEnv) askOptionalGroups(g *walk, rd *bufio.Reader, plan *uninstallPlan) (doServices, doRecords bool) {
 	if plan.hasGroup(groupServices) {
 		switch {
 		case e.stopAgents:
@@ -282,7 +309,6 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 			doServices = err == nil && ok
 		}
 	}
-	doRecords := false
 	if plan.hasGroup(groupRecords) {
 		switch {
 		case e.deleteRecords:
@@ -294,7 +320,6 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 			doRecords = err == nil && ok
 		}
 	}
-
 	if plan.hasGroup(groupCreated) {
 		switch {
 		case e.everything:
@@ -306,25 +331,33 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 			plan.doAll = err == nil && ok
 		}
 	}
+	return doServices, doRecords
+}
 
-	e.adoptNote()
-	failed := 0
-	// A program stays while any unit that starts it stays: one the person kept, one that could not be stopped.
-	keepPrograms := plan.servicesRunTego() && !doServices
-	plan.servicesStay = keepPrograms
-	var heldUnits []string
+// uninstallDone is how the steps ended: how many failed, whether the programs stay, and the units that stay.
+type uninstallDone struct {
+	failed       int
+	keepPrograms bool
+	heldUnits    []string
+}
+
+// runSteps does the steps the person agreed to, in order, and says each result. A program stays while any unit that
+// starts it stays: one the person kept, one that could not be stopped.
+func (e *uninstallEnv) runSteps(ctx context.Context, g *walk, rd *bufio.Reader, plan *uninstallPlan, doServices, doRecords bool) uninstallDone {
+	d := uninstallDone{keepPrograms: plan.servicesRunTego() && !doServices}
+	plan.servicesStay = d.keepPrograms
 	for _, s := range plan.steps {
 		switch {
 		case s.group == groupServices && !doServices:
-			heldUnits = append(heldUnits, s.unit)
+			d.heldUnits = append(d.heldUnits, s.unit)
 			continue
 		case s.group == groupRecords && !doRecords:
 			continue
-		case s.group == groupPrograms && keepPrograms:
+		case s.group == groupPrograms && d.keepPrograms:
 			continue
 		case s.group == groupCreated && !plan.doAll:
 			continue
-		case s.keepWithServices && keepPrograms:
+		case s.keepWithServices && d.keepPrograms:
 			plan.after = append(plan.after, "Kept: "+strings.TrimPrefix(strings.TrimPrefix(s.text, "remove "), "delete ")+": the services above use it. tego uninstall --stop-agents removes both.")
 			continue
 		}
@@ -340,27 +373,18 @@ func runUninstall(ctx context.Context, e *uninstallEnv) int {
 			}
 		}
 		if err := s.do(ctx); err != nil {
-			failed++
+			d.failed++
 			g.bad(record.Printable(s.text + ": " + err.Error()))
 			if s.runsTego {
-				keepPrograms = true
+				d.keepPrograms = true
 				plan.servicesStay = true
-				heldUnits = append(heldUnits, s.unit)
+				d.heldUnits = append(d.heldUnits, s.unit)
 			}
 			continue
 		}
 		g.ok(record.Printable(doneText(s.text)))
 	}
-	e.finishList(plan, keepPrograms || len(heldUnits) > 0)
-	g.line("")
-	if failed > 0 {
-		g.bad(fmt.Sprintf("%d step(s) did not finish (marked above); the other steps were done. Run tego uninstall again, or do the marked ones yourself.", failed))
-	}
-	e.closing(g, plan, keepPrograms, heldUnits, doRecords)
-	if failed > 0 {
-		return identity.ExitError
-	}
-	return identity.ExitOK
+	return d
 }
 
 // closing says how things stand when the steps are done. It says "removed" only when nothing of Tego still starts or
@@ -375,7 +399,7 @@ func (e *uninstallEnv) closing(g *walk, plan *uninstallPlan, keepPrograms bool, 
 		remain = append(remain, "~/.local/bin/tego and ~/.local/bin/tego-control: the services above run them")
 	}
 	if len(plan.heldPrograms) > 0 {
-		remain = append(remain, "~/.local/bin/tego and ~/.local/bin/tego-control: your own "+joinNames(plan.dependents)+" start"+plural1(len(plan.dependents))+" them")
+		remain = append(remain, "~/.local/bin/tego and ~/.local/bin/tego-control: your own "+joinNames(plan.dependents)+" start"+pluralWord(len(plan.dependents), "s", "")+" them")
 	}
 	if len(plan.sudo) > 0 {
 		remain = append(remain, "the system-wide install, which needs the sudo commands listed above")
@@ -462,13 +486,6 @@ func joinNames(names []string) string {
 		return "unit " + names[0]
 	}
 	return "units " + strings.Join(names, ", ")
-}
-
-func plural1(n int) string {
-	if n == 1 {
-		return "s"
-	}
-	return ""
 }
 
 // servicesRunTego reports whether a unit of the services group starts one of Tego's installed programs.

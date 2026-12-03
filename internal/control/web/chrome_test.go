@@ -570,7 +570,7 @@ func TestLiveInChrome(t *testing.T) {
 	}
 	run.until(t, "the run ended", `document.querySelector("#run-details .sub-h1").textContent.includes("Exit 0") && !document.querySelector('a[href$="/stop"]')`)
 	run.until(t, "the timeline stopped following", `!document.getElementById("tl-rows").hasAttribute("data-rows")`)
-	ov.until(t, "nothing running", `document.querySelector("[data-live=r-ov-head]").textContent.includes("Nothing needs you") && !document.querySelector(".ov-running .phone-row")`)
+	ov.until(t, "nothing running", `document.querySelector("[data-live=r-ov-head]").textContent.includes("Record not checked") && !document.querySelector(".ov-running .phone-row")`)
 	kept("when the run ended")
 	run.shot(t, "run-ended")
 

@@ -25,7 +25,7 @@ func heldNoteKey(release, note string) string {
 
 // heldNoteShown reports whether the note of this machine state was already shown from this ledger root, and marks it
 // shown when it was not. The note says how held file opens are decided on this host; on WSL, whose kernel lists SELinux
-// with no policy behind it, it was printed on every run and read as a fault (2026-11-19 Windows walkthrough). Anything
+// with no policy behind it, it would be printed on every run and read as a fault. Anything
 // uncertain (no root, a marker that is a link, someone else's or unreadable, a write that fails) answers false: a
 // disclosure is repeated before it is hidden.
 func heldNoteShown(root, release, note string) bool {

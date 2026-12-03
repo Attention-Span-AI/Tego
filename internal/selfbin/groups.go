@@ -44,7 +44,7 @@ var accountEvidenceWait = 2 * time.Second
 var accountRead = readAccountFile
 
 // systemGroupTrust is the machine's membership evidence, from the local account files alone and inside
-// accountEvidenceWait. No name service is asked (ADR 0142, 2026-11-18, review finding 5): complete files-only
+// accountEvidenceWait. No name service is asked (ADR 0142): complete files-only
 // evidence is the only evidence that keeps the exception, and it names the caller's primary group itself, so a
 // lookup through NSS could add nothing and could wait without bound on a directory that does not answer.
 func systemGroupTrust(uid int) groupTrust {
@@ -110,7 +110,7 @@ func joinable(field string) bool {
 }
 
 // NSS has no complete enumeration API. A privileged printed command requires
-// complete files-only evidence, even for the caller's primary gid (ADR 0142, 2026-11-18).
+// complete files-only evidence, even for the caller's primary gid (ADR 0142).
 func loadGroupTrust(uid int, read func(string) ([]byte, error)) groupTrust {
 	p := groupTrust{groups: map[uint32]groupUse{}}
 	names := map[string]uint32{}

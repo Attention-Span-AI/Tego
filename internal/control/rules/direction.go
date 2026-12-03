@@ -102,3 +102,22 @@ func sentenceUnchanged(rows []agentdiff.Result, key string) bool {
 	}
 	return seen
 }
+
+// sentencesOf is the change's sentences for a page, each in the direction the compiled comparison gives it, and a rule
+// the comparison shows unchanged worded so. Where the previous file did not compile, every sentence is mixed.
+func sentencesOf(sentences []rule.Sentence, cmp *ChangePlan) []Sentence {
+	var out []Sentence
+	for _, sn := range sentences {
+		d, after := string(sn.Direction), sn.After
+		if cmp.compared {
+			d = string(sentenceDirection(cmp.rows, sn.Key))
+			if sentenceUnchanged(cmp.rows, sn.Key) {
+				after = noChangeWords
+			}
+		} else if cmp.repair {
+			d = string(rule.Mixed)
+		}
+		out = append(out, Sentence{Before: sn.Before, After: after, Direction: d})
+	}
+	return out
+}

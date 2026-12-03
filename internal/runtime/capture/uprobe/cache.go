@@ -148,8 +148,8 @@ func (c *cache) unclaim(id identity) {
 //
 // The build id R7 names as the correctness key is checked by the map lookup itself, because identity
 // carries it: an entry parsed from a different file cannot be reached through the (device, inode) pair it
-// happens to share. This used to be a second argument compared after the hit, which every caller passed
-// empty, so the check never ran; see identity for what a pair alone does not identify.
+// happens to share. It is not a second argument compared after the hit, which a caller could pass
+// empty and so skip the check; see identity for what a pair alone does not identify.
 func (c *cache) lookupOffsets(id identity) *binary {
 	c.mu.Lock()
 	defer c.mu.Unlock()

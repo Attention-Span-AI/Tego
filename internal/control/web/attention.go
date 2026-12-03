@@ -159,7 +159,22 @@ func attentionOf(pending []ledgerview.Ask, broken *ledgerview.Chain, leaked, rea
 
 // Attention is shared by the desktop and phone Overview headline and body.
 func (d overviewData) Attention() attentionState {
-	return attentionOf(d.Pending, d.Chain.Broken, d.Leaked, d.Watched, d.AttentionSource, d.Extra)
+	extra := d.Extra
+	if item, ok := uncheckedRecordItem(d.Chain); ok {
+		extra = append([]attentionItem{item}, extra...)
+	}
+	return attentionOf(d.Pending, d.Chain.Broken, d.Leaked, d.Watched, d.AttentionSource, extra)
+}
+
+// uncheckedRecordItem is the attention line for a record the dashboard could not check. The record card says why; a
+// headline above it must not say that nothing needs the person. With no ended run to check there is no reason, and the
+// record is not in doubt.
+func uncheckedRecordItem(c ledgerview.LedgerChain) (attentionItem, bool) {
+	if c.Broken != nil || c.Verifying > 0 || c.Checked > 0 || c.Reason == "" {
+		return attentionItem{}, false
+	}
+	return attentionItem{Kind: "unchecked", Headline: "Record not checked", Body: "The record could not be checked. The reason is just below.",
+		URL: "/runs", Link: "View runs", Class: "ov-risk"}, true
 }
 
 // Attention keeps the Run summary in the same priority order as Overview.

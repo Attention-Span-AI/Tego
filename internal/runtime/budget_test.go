@@ -3,8 +3,10 @@
 package runtime
 
 import (
+	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -354,5 +356,53 @@ func TestALimitTripAndAnOperatorStopAreIndependentDecisions(t *testing.T) {
 	h.Handle(syscall.SIGTERM)
 	if reason, _, _, _ := r.ending(); reason != identity.ReasonStopped {
 		t.Errorf("a stop with no breach ended %q, want stopped", reason)
+	}
+}
+
+// holdingHandler is a log handler whose first line waits for release, as a first write that opens the log file
+// and finds the disk slow does: entered is closed once a line has reached it.
+type holdingHandler struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *holdingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *holdingHandler) Handle(context.Context, slog.Record) error {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+func (h *holdingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *holdingHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestTheGateClosesBeforeTheBudgetLineIsLogged: the gate is what keeps a looping agent from being answered while the
+// kill lands, so nothing slow may stand between the budget being crossed and the gate closing. The run's log line about
+// the breach is the slow thing: its first write opens ~/.tego/tego.log on the pipeline goroutine. The test holds that
+// write open, and the gate must already be closed, the limit line handed over and the cgroup killed.
+func TestTheGateClosesBeforeTheBudgetLineIsLogged(t *testing.T) {
+	r, cgroups, _, _ := budgetRunner(t, agent.ResolvedLimits{Tokens: 100})
+	h := &holdingHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(h.release) }) }
+	t.Cleanup(release)
+	r.log = slog.New(h)
+
+	events := []*record.Event{sslResponse(t, 40, 20), sslResponse(t, 40, 20)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, ev := range events {
+			r.pipe.handle(ev)
+		}
+	}()
+	<-h.entered
+	if _, closed := r.budget.Closed(); !closed {
+		t.Error("the breach line reached the log while the gate was still open: a request arriving while the log is slow is sent to the model")
+	}
+	release()
+	<-done
+	if cgroups.killed != 1 {
+		t.Errorf("the cgroup was killed %d times, want 1", cgroups.killed)
 	}
 }

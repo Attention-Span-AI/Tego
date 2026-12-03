@@ -22,8 +22,8 @@ const DefaultProcCacheSize = 8192
 const ExecIDUnknown = "unknown"
 
 // procEntry is one process the recorder knows about: what attribution needs and nothing else, so an entry has
-// a fixed size. It used to keep the process's path, comm and argv too, which nothing read (the ledger's come
-// from the exec sample), and a /proc rebuild's argv was the whole cmdline, up to 1 MiB an entry: an agent's
+// a fixed size. It keeps no path, comm or argv, which nothing reads (the ledger's come
+// from the exec sample): a /proc rebuild's argv is the whole cmdline, up to 1 MiB an entry, and an agent's
 // processes could hold the launcher at 8 GiB at DefaultProcCacheSize (§2.4).
 type procEntry struct {
 	ExecID      string

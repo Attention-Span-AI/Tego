@@ -4,7 +4,7 @@
 
 Status: **accepted 2026-11-12** for Slice 1, root-only once answers. The remaining local roles, publication and business routes below are planned work. Host unit proof is retained privately; kernel and root proof is owed in a guest.
 
-Amends ADR 0123 for enrolled local managed runs; leaves personal-mode behavior unchanged. Adds local authority/provenance requirements to the later approval slice of business-rules ADR 0151. Does not alter frozen bizrule/v1 predicates or canonical bytes. The approval protocol proposed by the bizrelay design is not yet frozen. This is a limited local subset of earlier private proposals, not their implementation.
+Amends ADR 0123 for enrolled local managed runs; leaves personal-mode behavior unchanged. This is a limited local subset of earlier private proposals, not their implementation.
 
 ## Context
 
@@ -16,9 +16,9 @@ Tego holds AI agents of every kind to rules the Linux kernel enforces and record
 
 ## Decision
 
-1. **Ship a restriction first.** Add a fixed-system-only owner-only approval mode for root-launched, non-root-child managed runs. UID 0 in the initial user namespace, outside all governed scopes, is Owner. The child's UID cannot answer from a terminal or dashboard. Existing nonce, packet credentials, pidfd and cgroup checks stay. Approve/Deny are once-only; always and alternate are unavailable in this mode. No cross-user socket widening, root browser or central service is required. Positive answers receive a typed OS actor/Owner role and a synchronous durable chained record before release. Business amount approval remains unavailable.
+1. **Ship a restriction first.** Add a fixed-system-only owner-only approval mode for root-launched, non-root-child managed runs. UID 0 in the initial user namespace, outside all governed scopes, is Owner. The child's UID cannot answer from a terminal or dashboard. Existing nonce, packet credentials, pidfd and cgroup checks stay. Approve/Deny are once-only; always and alternate are unavailable in this mode. No cross-user socket widening, root browser or central service is required. Positive answers receive a typed OS actor/Owner role and a synchronous durable chained record before release.
 
-2. **Use four local roles.** Owner publishes enrolled contract/business revisions and shared general profiles, changes roles, and with OS root changes the fixed system baseline input. Rule author writes drafts and proposes publication. Approver answers only explicitly granted ask kinds/scopes, with business routes capped per currency/profile. Viewer reads authorized record/receipt/rules only. Root is operationally trusted. Owner has no implicit business amount cap or separation-of-duties exemption. Draft-only authorship is a deliberate v0.2 scope decision. Unlisted managed mutations refuse. Existing personal-mode files and runs have no managed-role claim.
+2. **Use four local roles.** Owner publishes enrolled contract revisions and shared general profiles, changes roles, and with OS root changes the fixed system baseline input. Rule author writes drafts and proposes publication. Approver answers only explicitly granted ask kinds/scopes. Viewer reads authorized record/receipt/rules only. Root is operationally trusted. Owner has no implicit separation-of-duties exemption. Draft-only authorship is a deliberate v0.2 scope decision. Unlisted managed mutations refuse. Existing personal-mode files and runs have no managed-role claim.
 
 3. **Bind to facts the product can authenticate.** Later local bindings name host, initial-namespace numeric UID and root-issued account/binding generation. No invented person account. Direct UID bindings precede optional root-controlled group expansion into exact UID members. Unknown membership refuses; a group change invalidates pending authority. A local dashboard session always acts as its serving UID. Two tabs, one SSH tunnel or two humans sharing an OS account do not establish two people. Root elevation is attributed as root; environment identity strings do not identify a person.
 
@@ -26,9 +26,9 @@ Tego holds AI agents of every kind to rules the Linux kernel enforces and record
 
 5. **Check authority at every effect.** The dashboard preserves all existing authentication and same-origin checks and adds route/target authorization. Shared CLI/services also check. The broker, including direct ask.sock access, checks the actual packet principal against the immutable request and current root grants. Final consumer rechecks at admission, serialized with role revocation. Hiding a button has no authorization meaning. A governed peer is never authorized even with a role.
 
-6. **Exact business asks need exact authority.** A versioned route sidecar on the enclosing compiled contract references the complete asking-rule set and names role/profile, currency and integer minor-unit ranges. Root grants form an additional ceiling. Require one identity to cover every barrier, or refuse unsupported combined routing. Unknown/missing route or provenance refuses. Keep evaluator v1 unchanged. A separate approval protocol binds one call digest, nonce, host/boot/run, adapter/worker/bundle, complete asks, route, authors, grant/restriction revisions and expiry. It permits one use and no partial, standing, delegated or batch approval. Reevaluate fresh state and all restrictions before forwarding. A person never overrides hard deny, kernel restrictions or durable run caps.
+6. **Amount approvals are not part of this build.** Nothing in this decision supplies them.
 
-7. **Hard-code independent exception approval.** The answerer differs from the actual agent UID and every author of the relevant rule/route/grant revisions. A publisher cannot erase authorship. One independent approver suffices; the author cannot approve alone and the initial design refuses author votes altogether. Owner obeys the same check. Unknown authors must be republished with provenance before business exceptions activate. No quorum/delegation subsystem is needed. This authenticates different OS identities, not distinct physical people or human presence.
+7. **Hard-code independent exception approval.** The answerer differs from the actual agent UID and every author of the relevant rule/route/grant revisions. A publisher cannot erase authorship. One independent approver suffices; the author cannot approve alone and the initial design refuses author votes altogether. Owner obeys the same check. Unknown authors must be republished with provenance before exceptions activate. No quorum/delegation subsystem is needed. This authenticates different OS identities, not distinct physical people or human presence.
 
 8. **Fail closed on authority loss.** No approver means refusal at the original deadline, never yes by silence or implicit owner escalation. Only one valid answer wins. Any authority revision change invalidates pending asks and accepted but unused answers. Revocation and final admission have one bounded root-domain lock: revocation first means no effect; admission first cannot be undone by later revocation. Missing/unreadable/replaced policy, stale identity, expiry or record durability failure refuses. Do not keep a permissive last-good role cache.
 
@@ -41,20 +41,18 @@ Tego holds AI agents of every kind to rules the Linux kernel enforces and record
 - Roles only in the dashboard: direct CLI, socket and file writes would bypass them.
 - Binding a role to a session chosen by its holder: shared account software could choose a stronger identity.
 - Making Rule author group-write published files: bypasses publication attribution and existing guarded-writer trust.
-- Reusing owner/root's current ask path unchanged for business caps: it does not bind exact call/role/cap/current authority.
 - Owner bypass or silence approval: defeats independence and fail-closed operation.
 - Implementing remote accounts, quorum, delegation and team services as the first slice: too large to prove before the release target.
-- Changing business evaluator v1: role policy is outside its frozen supplied-fact predicate contract.
 
 ## Consequences and acceptance
 
-Slice 1 is independently releasable after tests/review/guest proof. Business amount approval also depends on relay/durable-accounting/exclusive-route work; it is not available after slice 1. Personal runs remain compatible and visibly distinct. Administrators must perform root publication; same-UID approvals stop working in managed mode; a lone rule author cannot approve exceptions. Root-owned evidence and required durable records cost implementation and can reduce availability on disk errors.
+Slice 1 is independently releasable after tests/review/guest proof. Personal runs remain compatible and visibly distinct. Administrators must perform root publication; same-UID approvals stop working in managed mode; a lone rule author cannot approve exceptions. Root-owned evidence and required durable records cost implementation and can reduce availability on disk errors.
 
-Slice 1 acceptance covers trusted source and launch qualification, direct-socket and dashboard bypass attempts, single winner, exact source digest, lifecycle, durable records and receipt parity. Later slices require separate acceptance for publication, author exclusion, role revocation and business amount ranges. Every kernel/root claim requires a guest witness and a failing witness with the protection removed. Guest checks are owed, not claimed by host tests.
+Slice 1 acceptance covers trusted source and launch qualification, direct-socket and dashboard bypass attempts, single winner, exact source digest, lifecycle, durable records and receipt parity. Later slices require separate acceptance for publication, author exclusion, and role revocation. Every kernel/root claim requires a guest witness and a failing witness with the protection removed. Guest checks are owed, not claimed by host tests.
 
 ## Later decisions before further slices
 
-The maintainer accepted initial-namespace root as the sole Owner and the same-user refusal for Slice 1. The mode is a system-only floor under the existing system trust checks. Missing identity diagnostics, private user namespaces and unknown cgroups refuse without consuming a pending request. There is no socket mode change, role editor or shared dashboard. Publication, non-root role bindings, protected completed records, business caps and author exclusion need later implementation and qualification.
+The maintainer accepted initial-namespace root as the sole Owner and the same-user refusal for Slice 1. The mode is a system-only floor under the existing system trust checks. Missing identity diagnostics, private user namespaces and unknown cgroups refuse without consuming a pending request. There is no socket mode change, role editor or shared dashboard. Publication, non-root role bindings, protected completed records and author exclusion need later implementation and qualification.
 
 
 ## Slice 1 profile and compatibility

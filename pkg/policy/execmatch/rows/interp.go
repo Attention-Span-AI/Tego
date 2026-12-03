@@ -306,7 +306,7 @@ func multicall() []*execmatch.Row {
 
 // nodeArgvRewrite mirrors the pre-scanners' reach, not OptionsParser's. Config
 // prefixes are read even past -- and stdin; dotenv scanning stops only at --.
-// Do not normalize underscores: these scans compare the raw bytes (C49 review).
+// Do not normalize underscores: these scans compare the raw bytes.
 func nodeArgvRewrite(args []string) bool {
 	env := true
 	for _, arg := range args {

@@ -134,9 +134,16 @@ func WithLogger(l *slog.Logger) Option {
 // WithOnBreach registers the facade's callback, invoked once, under no lock, first of trip's steps: before the admission
 // gate closes, the limit event is appended and the cgroup is killed. It is how the runtime learns that this run's terminal
 // reason is `limit`, which its own exit table turns into run_end reason=limit and exit 124: the
-// watcher never writes run_end itself (§4 trip).
+// watcher never writes run_end itself (§4 trip). It stands in front of the gate, so it must not wait for anything.
 func WithOnBreach(fn func(Breach)) Option {
 	return func(w *Watcher) { w.onBreach = fn }
+}
+
+// WithAfterTrip registers a callback invoked once, last of trip's steps, when the gate is closed, the limit event handed
+// over and the kill written (also when the kill failed). It is for work that may take as long as a disk takes, such as
+// the log line about the breach, whose first write opens the log file: nothing the run's requests wait on stands behind it.
+func WithAfterTrip(fn func(Breach)) Option {
+	return func(w *Watcher) { w.afterTrip = fn }
 }
 
 // WithOnUnmetered tells the facade of a response under a cost budget whose spend the price table cannot bound
@@ -209,6 +216,7 @@ type Watcher struct {
 	tick    time.Duration
 
 	onBreach    func(Breach)
+	afterTrip   func(Breach)
 	onUnmetered func(n int64, why string)
 	held        func() bool
 	publish     func(monoNS uint64)
@@ -728,6 +736,10 @@ func (w *Watcher) retryKill() error {
 //  2. The admission gate closes (closed), with the breach that names the budget.
 //  3. The limit event is appended (emitLimit).
 //  4. The cgroup is killed.
+//  5. The facade's slow work is done (afterTrip): the log line, which can wait for a disk.
+//
+// Step 1 stands in front of the gate and step 5 behind the kill for one reason: a request is admitted until the gate
+// closes, so whatever stands before it is time a looping agent is answered in. Step 1 only decides.
 //
 // Invariant: no request can be admitted once the limit line is in the record (a request admitted just before can be written after it, with an earlier mono_ns). The gate closes before the line is handed
 // to the sink, so a gate read that begins after the line is recorded sees it closed; the limit line is never recorded
@@ -743,6 +755,9 @@ func (w *Watcher) retryKill() error {
 func (w *Watcher) trip(b Breach) error {
 	if w.onBreach != nil {
 		w.onBreach(b)
+	}
+	if w.afterTrip != nil {
+		defer w.afterTrip(b)
 	}
 	// One atomic store of an immutable copy: a gate that reads closed reads the rule and the reason with it, never an
 	// empty one. A ledger_bytes breach has no reason code to refuse under and closes nothing.

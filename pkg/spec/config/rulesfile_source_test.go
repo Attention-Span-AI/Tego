@@ -42,7 +42,7 @@ var rulesLoadSites = map[string]rulesSource{
 	"internal/cli/rules_edit.go:checkRules": {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
 	"internal/cli/learn.go:saveProposal":    {notAFile: "the proposal tego learn made, in memory, before it is saved"},
 	// The dashboard's contract list: a file the catalog opens through rulefile.Read, or a registry entry.
-	"internal/contracts/catalog.go:(*Catalog).checkSource": {readers: []string{"internal/rulefile/guard.go:(*pinned).read",
+	"internal/contracts/catalog.go:(*Catalog).loadContract": {readers: []string{"internal/rulefile/guard.go:(*pinned).read",
 		"internal/registry/registry.go:readEntry"}},
 	// The general policy layers (system and user), read by config.ReadPolicySource.
 	"internal/contractsrc/general.go:readGeneral": {readers: []string{"pkg/spec/config/policysource.go:readPolicySourceAt"}},

@@ -153,45 +153,13 @@ func runSetup(ctx context.Context, asJSON, verbose bool, stdout, stderr io.Write
 		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
-	uid, _ := config.InvokingUID()
-	in := guide.Inputs{Machine: m, Home: m.Home, UID: uid, PATH: os.Getenv("PATH"), Exe: runningBinary(),
-		RuntimeDirs: config.RuntimeDirBases()}
-	if root, err := ledgerRootOf(m); err == nil {
-		in.LedgerRoot = root
-	}
-	if a, err := anchorPath(m); err == nil {
-		in.Anchor = a
-	}
-	if wd, err := os.Getwd(); err == nil {
-		in.Dir = wd
-	}
-	setupInputs(&in)
-	in.Now = setupNow()
-	fresh := guide.Check{Where: in.As.Where, Build: in.Build, BootID: in.Host.BootID, Tier: string(tier),
-		ThroughUserScope: pa.throughScope, FirstFix: fixText(pa.fix), Time: setupNow().UTC().Truncate(time.Second)}
-	switch {
-	case tier != "":
-		fresh.FirstFix = ""
-	case pa.outside && in.As.Where == guide.WhereShell:
-		fresh.Cause, fresh.ScopeError = guide.CauseOutsideUserManager, pa.scopeError
-	case pa.noManager && in.As.Where == guide.WhereShell:
-		fresh.Cause = guide.CauseNoUserManager
-	}
+	in := guideInputsFor(m)
+	fresh := freshCheck(in, pa)
 	in.Fresh = &fresh
 	// The object is computed before the check is stored: storing drops the other places' checks of an earlier boot,
 	// which the check step names as not checked since this machine started.
 	s := guide.Compute(ctx, in)
-	var notStored string
-	switch {
-	case in.Build == "" || in.Host.BootID == "":
-		notStored = "this boot's id or this build could not be read"
-	case !filepath.IsAbs(in.Home):
-		notStored = "your home could not be named"
-	default:
-		if err := guide.StoreCheck(in.Home, fresh); err != nil {
-			notStored = err.Error()
-		}
-	}
+	notStored := storeFreshCheck(in, fresh)
 	if notStored != "" {
 		s.NotKnown = append([]string{"this check was not stored, so the dashboard will not see it: " +
 			record.Printable(notStored)}, s.NotKnown...)
@@ -215,6 +183,54 @@ func runSetup(ctx context.Context, asJSON, verbose bool, stdout, stderr io.Write
 		return identity.ExitFinding
 	}
 	return identity.ExitOK
+}
+
+// guideInputsFor is what the setup checklist reads: the machine, who asks and from where, the ledger and its anchor.
+func guideInputsFor(m *config.Machine) guide.Inputs {
+	uid, _ := config.InvokingUID()
+	in := guide.Inputs{Machine: m, Home: m.Home, UID: uid, PATH: os.Getenv("PATH"), Exe: runningBinary(),
+		RuntimeDirs: config.RuntimeDirBases()}
+	if root, err := ledgerRootOf(m); err == nil {
+		in.LedgerRoot = root
+	}
+	if a, err := anchorPath(m); err == nil {
+		in.Anchor = a
+	}
+	if wd, err := os.Getwd(); err == nil {
+		in.Dir = wd
+	}
+	setupInputs(&in)
+	in.Now = setupNow()
+	return in
+}
+
+// freshCheck is the machine check this run of setup makes: the tier a run from here gets, and, when none, why.
+func freshCheck(in guide.Inputs, pa probeAnswer) guide.Check {
+	fresh := guide.Check{Where: in.As.Where, Build: in.Build, BootID: in.Host.BootID, Tier: string(pa.tier),
+		ThroughUserScope: pa.throughScope, FirstFix: fixText(pa.fix), Time: setupNow().UTC().Truncate(time.Second)}
+	switch {
+	case pa.tier != "":
+		fresh.FirstFix = ""
+	case pa.outside && in.As.Where == guide.WhereShell:
+		fresh.Cause, fresh.ScopeError = guide.CauseOutsideUserManager, pa.scopeError
+	case pa.noManager && in.As.Where == guide.WhereShell:
+		fresh.Cause = guide.CauseNoUserManager
+	}
+	return fresh
+}
+
+// storeFreshCheck stores the check where the dashboard reads it. It returns why it could not, "" when it did.
+func storeFreshCheck(in guide.Inputs, fresh guide.Check) string {
+	switch {
+	case in.Build == "" || in.Host.BootID == "":
+		return "this boot's id or this build could not be read"
+	case !filepath.IsAbs(in.Home):
+		return "your home could not be named"
+	}
+	if err := guide.StoreCheck(in.Home, fresh); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // fixText is doctor's fix as the check stores it: printable, and cut to a kilobyte at a character's end.

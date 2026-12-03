@@ -660,8 +660,8 @@ func (w *Writer) writeLine(e *record.Event, line []byte, minor int) error {
 		if n > 0 {
 			// Bytes of this line reached the file. Cut them back to the last whole line: the Writer holds the
 			// run's lock and events.jsonl is O_APPEND, so everything past w.size is this line's. The line is
-			// lost, and reported; the next one starts on a line boundary, so one full-disk moment no longer
-			// ends the run's record for good. Only a file that cannot be cut is torn for the rest of the run.
+			// lost, and reported; the next one starts on a line boundary, so one full-disk moment does not
+			// end the run's record for good. Only a file that cannot be cut is torn for the rest of the run.
 			if terr := w.cutTornLine(); terr != nil {
 				w.torn = errors.Join(err, terr)
 			}

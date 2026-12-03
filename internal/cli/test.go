@@ -43,65 +43,70 @@ func cmdTest() Command {
 				message(stderr, "", 0, 0, "tego test: --tier: one of auto, landlock, cgroup, bpflsm", codeUsage)
 				return identity.ExitUsage // R25: usage error
 			}
-			if code, done := enterUserScope(ctx, stderr); done {
-				return code
-			}
-			m, ds, err := loadMachine(config.TrustAbort)
-			writeConfigDiagnostics(stderr, ds)
-			if err != nil {
-				configRefused(stderr, "tego test", err)
-				return identity.ExitConfig
-			}
-			exe, err := os.Executable()
-			if err != nil {
-				message(stderr, "", 0, 0, "tego test: find this tego binary: "+err.Error(), codeIO)
-				return identity.ExitError // R25: tego's own failure
-			}
-			rep, err := selftestRun(ctx, selftest.Options{Tego: exe, Tier: tier})
-			var ce *selftest.ConfigError
-			if errors.As(err, &ce) {
-				// The caller's $TEGO_CONFIG layer is one tego run refuses: the same sentence and code as tego run's.
-				line := identity.FormatMessage("", 0, 0, "tego test: "+ce.Error(), identity.CodeConfigUntrusted)
-				var ue *config.UntrustedError
-				if errors.As(err, &ue) {
-					line += " " + ue.Fix()
-				}
-				fmt.Fprintln(stderr, line)
-				return identity.ExitConfig // = 125 [config-untrusted]
-			}
-			if err != nil {
-				message(stderr, "", 0, 0, "tego test: "+err.Error(), codeIO)
-				return identity.ExitError // R25: tego's own failure
-			}
-			if asJSON {
-				err = rep.WriteJSON(stdout)
-			} else {
-				err = rep.WriteText(stdout)
-			}
-			if err != nil {
-				return identity.ExitError // R25: the report could not be written
-			}
-			code := rep.ExitCode()
-			switch {
-			case asJSON:
-			case code == identity.ExitOK:
-				// Every decoy action was refused: the machine holds a run here, and the next step is the person's own
-				// agent, which only they know how to start.
-				writeHint(stderr, testNext, "tego watch -- "+startPlaceholder)
-			case code == identity.ExitError && rep.Refused == 0 && (tier == "" || tier == "auto" || tier == "landlock") &&
-				hintsOn(stderr):
-				// No run under Tego started. When that is only because this shell is outside the user manager's cgroup,
-				// the next step is the shell that is inside it: the check of doctor's D3 that
-				// tego setup makes, which is what refused the runs.
-				if pa, err := testProbe(ctx, m); err == nil && pa.outside {
-					outsideHint(stderr, "run this again there")
-				} else if err == nil && pa.noManager {
-					noManagerHint(stderr)
-				}
-			}
-			return code
+			return runSelfTest(ctx, asJSON, tier, stdout, stderr)
 		},
 	}
+}
+
+// runSelfTest runs the self-check under tego run and says what it found; the exit code is the report's.
+func runSelfTest(ctx context.Context, asJSON bool, tier string, stdout, stderr io.Writer) int {
+	if code, done := enterUserScope(ctx, stderr); done {
+		return code
+	}
+	m, ds, err := loadMachine(config.TrustAbort)
+	writeConfigDiagnostics(stderr, ds)
+	if err != nil {
+		configRefused(stderr, "tego test", err)
+		return identity.ExitConfig
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		message(stderr, "", 0, 0, "tego test: find this tego binary: "+err.Error(), codeIO)
+		return identity.ExitError // R25: tego's own failure
+	}
+	rep, err := selftestRun(ctx, selftest.Options{Tego: exe, Tier: tier})
+	var ce *selftest.ConfigError
+	if errors.As(err, &ce) {
+		// The caller's $TEGO_CONFIG layer is one tego run refuses: the same sentence and code as tego run's.
+		line := identity.FormatMessage("", 0, 0, "tego test: "+ce.Error(), identity.CodeConfigUntrusted)
+		var ue *config.UntrustedError
+		if errors.As(err, &ue) {
+			line += " " + ue.Fix()
+		}
+		fmt.Fprintln(stderr, line)
+		return identity.ExitConfig // = 125 [config-untrusted]
+	}
+	if err != nil {
+		message(stderr, "", 0, 0, "tego test: "+err.Error(), codeIO)
+		return identity.ExitError // R25: tego's own failure
+	}
+	if asJSON {
+		err = rep.WriteJSON(stdout)
+	} else {
+		err = rep.WriteText(stdout)
+	}
+	if err != nil {
+		return identity.ExitError // R25: the report could not be written
+	}
+	code := rep.ExitCode()
+	switch {
+	case asJSON:
+	case code == identity.ExitOK:
+		// Every decoy action was refused: the machine holds a run here, and the next step is the person's own
+		// agent, which only they know how to start.
+		writeHint(stderr, testNext, "tego watch -- "+startPlaceholder)
+	case code == identity.ExitError && rep.Refused == 0 && (tier == "" || tier == "auto" || tier == "landlock") &&
+		hintsOn(stderr):
+		// No run under Tego started. When that is only because this shell is outside the user manager's cgroup,
+		// the next step is the shell that is inside it: the check of doctor's D3 that
+		// tego setup makes, which is what refused the runs.
+		if pa, err := testProbe(ctx, m); err == nil && pa.outside {
+			outsideHint(stderr, "run this again there")
+		} else if err == nil && pa.noManager {
+			noManagerHint(stderr)
+		}
+	}
+	return code
 }
 
 // testNext is the sentence of tego test's hint once every decoy action was refused.

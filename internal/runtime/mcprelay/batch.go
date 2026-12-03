@@ -14,7 +14,7 @@ import (
 
 // MaxBatch bounds the messages one JSON-RPC batch may carry. A batch past it is refused whole and unread, with one
 // error and one line of the record, since each member of a larger one would be a line and an answer of its own, and a
-// body of 4 MiB holds a million members (ADR 0126 §4, amended 2026-11-21).
+// body of 4 MiB holds a million members (ADR 0126 §4).
 const MaxBatch = 128
 
 // tooManyAnswer is the JSON-RPC invalid-request error a client gets for a batch of more than MaxBatch members.
@@ -85,7 +85,7 @@ func idKey(id json.RawMessage) string {
 	return string(sum[:16])
 }
 
-// planBatch decides every member of a batch on its own (ADR 0126 §4, amended 2026-11-21):
+// planBatch decides every member of a batch on its own (ADR 0126 §4):
 //   - a request whose id another request of the batch also has is refused with every request of that id, and the server
 //     never sees either: two answers under one id could be told apart by no client, so the refused one's error could be
 //     read as the allowed one's result, or the reverse. Ids compare as values (idKey: 1, 1.0 and 1e0 are one, "1" another);

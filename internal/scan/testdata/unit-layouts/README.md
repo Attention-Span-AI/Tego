@@ -110,8 +110,7 @@ that name is resolved again through root precedence. The destination path may
 be dangling. Links leaving those roots are reported and never followed. Alias
 names must have compatible types and instance names. As in systemd v257 and
 v260 `unit_ids_map_get` (`FOLLOW_MAX = 8`), a loadable name can have at most
-seven alias links before its final regular file. Longer chains are unresolved;
-this semantic rule is separate from the sixteen-hop resource allowance.
+seven alias links before its final regular file. Longer chains are unsupported.
 Links and root listings
 are checked again before any unit evidence is accepted.
 

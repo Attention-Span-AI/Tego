@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -296,6 +297,7 @@ func (s *Server) newForm(r *http.Request, snap *ledgerview.Snapshot, dir, name s
 		d.Form.Registry = d.To == "registry"
 	}
 	d.Form.Reads = d.Reads
+	d.Form.Waited = waitedOf(r.FormValue("waited"))
 	d.Form.Blank = d.Mode == "blank"
 	if r.Method == http.MethodPost && r.FormValue("builder") == "1" && r.FormValue("step") != "source" {
 		d.Form.Text = []byte(strings.ReplaceAll(r.FormValue("text"), "\r\n", "\n"))
@@ -397,6 +399,16 @@ func startLine(dir string) string {
 // the folder it runs in, as tego rules learn --save's next: line says it.
 func runLine(dir, name string) string {
 	return "cd " + shellWord(dir) + " && tego run " + name
+}
+
+// waitedOf is the form's "waited" field, the seconds the page has been asking again for a check that did not finish,
+// as a duration; a missing or unreadable value is 0.
+func waitedOf(field string) time.Duration {
+	n, err := strconv.Atoi(field)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return time.Duration(min(n, 3600)) * time.Second
 }
 
 // splitList is a comma- or line-separated field as items, each trimmed, blanks dropped.

@@ -18,10 +18,9 @@ import (
 // The ring-buffer records are internal/bpf's: ExecEvent, ExitEvent, FSEvent, FSOpEvent, NetEvent and
 // CgroupEvent are asserted against bpf/include/events.h field for field, and against bpf2go's own mirror of
 // the compiled objects (internal/bpf types_test.go, parity_tegobpf_test.go). This package decodes through
-// them rather than keeping offsets of its own. It used to keep its own, and they had drifted from the C
-// structs: an open's path was read eight bytes early, an exit's code was the low half of its start time,
-// and an unlink, rename or mkdir was decoded as an open, so every tier-2 fs record was garbage while the
-// unit tests, built from the same wrong offsets, agreed with them.
+// them rather than keeping offsets of its own: offsets kept here drift from the C structs (an open's path read eight
+// bytes early, an exit's code taken as the low half of its start time, an unlink, rename or mkdir decoded as an open)
+// while unit tests built from the same offsets agree with them.
 const (
 	// Version is TEGO_EVENTS_VERSION: the ring-buffer event schema this build decodes.
 	Version = bpf.EventsVersion

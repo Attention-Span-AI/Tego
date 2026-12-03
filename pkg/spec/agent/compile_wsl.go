@@ -14,7 +14,7 @@ import (
 // WSLLauncherDir is where WSL keeps its program launcher's (interop) sockets, /run/WSL/<pid>_interop. A process that
 // connects to one, or runs a Windows program through WSL's binfmt_misc entry (whose handler, /init, connects to one),
 // has WSL start a program outside the distribution's cgroups: outside the run and its rules (ADR 0113, the WSL
-// launcher; ADR 0100's amendment of 2026-11-19).
+// launcher; ADR 0100).
 const WSLLauncherDir = "/run/WSL"
 
 // wslLauncherWords is the refusal of a contract entry that would give a run WSL's launcher.
@@ -46,7 +46,7 @@ type wslSocket struct {
 var wslMarks = []string{WSLLauncherDir, "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"}
 
 // probeWSL reads this machine's WSL facts. Refusing WSL's launcher is a restriction, so any ONE of three independent
-// marks is enough (wslMarkCount; ADR 0100, amended 2026-11-19, round 5: detection is asymmetric, a hold or a
+// marks is enough (wslMarkCount; ADR 0100: detection is asymmetric, a hold or a
 // restriction on one mark, a relaxation on two, internal/platform/peer's gate): the kernel release names Microsoft or
 // WSL, WSL's launcher folder is there, one of its binfmt_misc entries is there. A release that cannot be read, and a
 // mark that cannot be looked at, count as their mark, so a distribution with interop off (its release alone) is
@@ -144,7 +144,7 @@ func (f wslFacts) reachesWSLLauncher(path, resolved string) bool {
 	return false
 }
 
-// wslLauncherRefused is the WSL launcher at compile (ADR 0113, amended 2026-11-19): on WSL, a contract cannot give a
+// wslLauncherRefused is the WSL launcher at compile (ADR 0113): on WSL, a contract cannot give a
 // run WSL's Windows launcher. A net.allow or net.ask unix: entry or a filesystem grant (fs.write, fs.ask) that names
 // the launcher's folder, a path beneath it or one of its sockets, and host_sockets: true where a launcher socket lies
 // outside every built-in refusal, is an error naming the entry. The built-in refusal of the folder (builtin.host_ipc)

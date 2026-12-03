@@ -22,7 +22,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
-// Parallel Prepare (public issue 64, ADR 0022 note 2026-11-27).
+// Parallel Prepare (ADR 0022).
 //
 // A launcher that finds nothing of its build in the kernel loads trace_proc's nine path hooks (about 335 thousand
 // verified instructions each) and the plane's programs one after another, about six seconds of the verifier's CPU

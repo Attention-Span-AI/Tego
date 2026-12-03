@@ -567,27 +567,7 @@
     },
     {
       "Key": "mcp[].business_rules",
-      "Meaning": "Pins business restrictions and their trusted worker; this build refuses business-bearing launches until the trusted admission route exists."
-    },
-    {
-      "Key": "mcp[].business_rules.version",
-      "Meaning": "The business bundle format version; the reserved launch configuration accepts version 1."
-    },
-    {
-      "Key": "mcp[].business_rules.topology",
-      "Meaning": "The required trusted-stdio-worker-v1 admission topology; it is not yet implemented by this build."
-    },
-    {
-      "Key": "mcp[].business_rules.worker_digest",
-      "Meaning": "The lowercase SHA-256 of the intended trusted worker manifest."
-    },
-    {
-      "Key": "mcp[].business_rules.bundle_sha256",
-      "Meaning": "The lowercase SHA-256 of the exact canonical business bundle bytes."
-    },
-    {
-      "Key": "mcp[].business_rules.bundle_json",
-      "Meaning": "Canonical business v1 JSON for this MCP server, without a trailing newline; it cannot establish a trusted worker by itself."
+      "Meaning": "Reserved. A contract that names this key is refused, because business rules are not part of this build of Tego."
     }
   ]
 }

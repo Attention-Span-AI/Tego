@@ -363,8 +363,6 @@ CI and verification:
   workflow behind explicit consent to a permanent public log. Receipt binding 2 adds machine-readable teardown status,
   and a local verifier checks a receipt against its record. See `docs/user/ci-receipt.md` and
   `docs/user/ci-verification.md`.
-- A contract may name one submitted-refund business-rule bundle (`business_rules`). Tego validates the declaration, but a
-  run that uses it is refused with exit 125, because activation is not available yet. See `docs/user/business-rules.md`.
 - A run keeps its receipt. When `tego run` or `tego watch` ends, the run's folder gets `receipt.json`: the bound
   receipt, exactly what `tego receipt <run> --json` prints, mode 0600, written once and never over a file or link that
   is already there (the run's end says so in one warning and leaves it). It is not kept for a run whose record could not
@@ -999,6 +997,9 @@ The dashboard:
 
 ### Removed
 
+- The inactive business-rules pieces that the release candidates carried (a rule evaluator, its test vectors and its
+  design notes) are not part of the open-source release. A contract that names `business_rules` is refused, as it was:
+  the run does not start (exit 125) and Tego says that business rules are not part of this build.
 - maze is no longer built or released. The release has 13 files instead of 22; the last release with maze is v0.1.3.
 - The component notes under `docs/p0` are no longer part of this repository. The repository's checks require the
   seven public specifications under `spec/` instead; the few checks that could only read those notes are skipped
@@ -1116,7 +1117,7 @@ What this release does not do, or has not proved, in plain words.
   on Ubuntu 24.04 and Debian 13; not yet with the final v0.2.0 files. What the notes say about v0.1.3 reading this
   release's records comes from running v0.1.3's ledger and record code, not its command line.
 - A baseline in the machine config is read, compiled and recorded, but an enforcing launch with a nonempty baseline is
-  refused. A contract that names a business-rule bundle is validated and then refused at run start.
+  refused. A contract that names `business_rules` is refused at run start.
 - A Kubernetes pod under containerd has none of the marks Tego looks for (`/.dockerenv`, `/run/.containerenv`, a
   `container` variable in process 1's environment), so it is told as a host and keeps the host's words: the systemd
   cure there does not apply, and the container guide's settings do.
@@ -1189,7 +1190,7 @@ What this release does not do, or has not proved, in plain words.
   list (36, 38 or anything above 41) as an unsupported revision. This was checked at the ledger and record layers
   with test code, not with the v0.1.3 command line on a ledger from this release.
 - Your rules files. The contract schema stays at `version: 0`, and no field is removed or renamed. It gains two optional
-  fields: `learn` (the history `tego rules learn` writes, never a grant) and `business_rules` (see Added). A rules file
+  fields: `learn` (the history `tego rules learn` writes, never a grant) and `business_rules`, which is reserved and refused (see Removed). A rules file
   that compiled under v0.1.3 compiles unless one of these refusals applies: a rules file on a file system that
   anything outside Linux can edit; a grant or deny that Tego cannot keep across the other names of a path (the refusal
   names the file and the other name); a `net.ask` entry for a `unix:` socket that a built-in refusal always refuses;
@@ -1197,6 +1198,35 @@ What this release does not do, or has not proved, in plain words.
   the wrong owner or mode, which now stops launch and compile commands. `tego rules check` tells you which.
 - Scripts. JSON `fix` and `next` fields name the new commands. Compare them with the new names, or keep calling the old
   commands, which still work.
+
+### Record `v`
+1 (`spec/record/v1`, record minor 42)
+
+### Contract schema
+0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
+
+### Kernel minimums
+Linux 5.14 with Landlock ABI 2 or newer, which is Linux 5.19 or a backport such as RHEL 9's 5.14; tested from 6.1 and on
+RHEL 9 and 10, as AlmaLinux 9.8 and 10.2, with what ran where in `docs/TIERS.md` (tier 1: ABI 1 is unsupported,
+and features are gated per ABI, see `spec/backend/CAPABILITIES.md`;
+tier 2 needs root and cgroup v2; tier 3 needs root and `bpf` in the LSM list). A unix socket under an `fs.write` path is
+admitted without a `unix:` entry only with the kernel's socket diagnostics for `AF_UNIX` (`CONFIG_UNIX_DIAG`, built in
+or the loadable `unix_diag` module); without them such a socket is refused `unix-origin-unread`, and `tego doctor` says so.
+Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
+or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
+
+## v0.2.0-rc.6 - 2026-12-02
+
+This is the sixth release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.5 it brings:
+a budget limit whose gate closes before the breach is logged (a looping agent could be given more model answers for some
+milliseconds after its limit); a status that no longer shows the state from before a launch for one look (public issue
+142); a dashboard that shows a waiting request once, says "Still checking" for a draft it has not checked yet and never
+offers to save one, and names an unchecked record as needing you (public issue 139); a `tego uninstall --everything`
+that deletes only through the folder it checked; on Windows an install folder that is emptied item by item, with links
+removed as links; small fixes in `tego scan` and `tego doctor`; and the code of scan, the command line, the dashboard, the
+doctor and the checks in smaller steps, with no change in what they do. The business-rules pieces that earlier
+candidates carried, inactive, are no longer part of the open-source tree: a contract that names `business_rules` is
+refused, as it was. Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
 
 ### Record `v`
 1 (`spec/record/v1`, record minor 42)

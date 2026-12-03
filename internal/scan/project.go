@@ -38,7 +38,7 @@ func projectPath(root *sys.FD, name string) (*sys.FD, error) {
 func openProjectPath(root *sys.FD, name string, open func(*sys.FD, string, *unix.OpenHow) (*sys.FD, error)) (*sys.FD, error) {
 	return open(root, name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 }
-func collectProject(ctx context.Context, cwd string, uid, gid uint32) projectSnapshot {
+func collectProject(ctx context.Context, cwd string, uid uint32) projectSnapshot {
 	out := projectSnapshot{Items: []projectObservation{}, Sources: []processSource{}, Limits: []string{}}
 	root, _, err := metadataPath(ctx, cwd, false)
 	if err != nil {
@@ -66,7 +66,7 @@ func collectProject(ctx context.Context, cwd string, uid, gid uint32) projectSna
 			out.Sources = append(out.Sources, projectSource(path, e))
 			continue
 		}
-		items, e := readProjectPath(ctx, root, pin, name, path, uid, gid)
+		items, e := readProjectPath(ctx, root, pin, name, path, uid)
 		_ = pin.Close()
 		out.Sources = append(out.Sources, projectSource(path, e))
 		if e == nil {
@@ -100,27 +100,23 @@ func projectSource(path string, err error) processSource {
 	}
 	return s
 }
-func readProjectPath(ctx context.Context, root, pin *sys.FD, name, path string, uid, gid uint32) ([]projectObservation, error) {
+func readProjectPath(ctx context.Context, root, pin *sys.FD, name, path string, uid uint32) ([]projectObservation, error) {
 	parser := parseJSONDependencies
 	if name == "requirements.txt" {
 		parser = parseRequirements
 	}
-	return readProjectPathWith(ctx, root, pin, name, path, uid, gid, parser)
+	return readProjectPathWith(ctx, root, pin, name, path, uid, parser)
 }
 
-func readProjectPathWith(ctx context.Context, root, pin *sys.FD, name, path string, uid, gid uint32, parser func(context.Context, io.Reader) ([]catalog.Dependency, error)) ([]projectObservation, error) {
+// readProjectPathWith checks the pinned file and reads it: a manifest is parsed for the dependencies it names, a
+// marker file is only noted to exist. The folder and the file are checked again after the read.
+func readProjectPathWith(ctx context.Context, root, pin *sys.FD, name, path string, uid uint32, parser func(context.Context, io.Reader) ([]catalog.Dependency, error)) ([]projectObservation, error) {
 	var before unix.Stat_t
 	if err := pin.Fstat(&before); err != nil {
 		return nil, err
 	}
-	if before.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return nil, unix.ELOOP
-	}
-	if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 {
-		return nil, errType
-	}
-	if before.Uid != uid && before.Uid != 0 {
-		return nil, errOwner
+	if err := checkRegularFile(before, uid); err != nil {
+		return nil, err
 	}
 	if err := checkPinnedMode(ctx, pin, before, uid); err != nil {
 		return nil, err
@@ -131,46 +127,8 @@ func readProjectPathWith(ctx context.Context, root, pin *sys.FD, name, path stri
 	}
 	var out []projectObservation
 	if name == "package.json" || name == "requirements.txt" {
-		if before.Size < 0 || before.Size > manifestBytes {
-			return nil, errSize
-		}
-		var fd *sys.FD
-		err := pin.ProcPath(func(path string) error {
-			var e error
-			fd, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
-			return e
-		})
-		if err != nil {
+		if out, err = readManifest(ctx, pin, before, path, parser); err != nil {
 			return nil, err
-		}
-		f, err := fd.Release("scan-manifest")
-		if err != nil {
-			_ = fd.Close()
-			return nil, err
-		}
-		defer func() { _ = f.Close() }()
-		var opened unix.Stat_t
-		if err = sys.FstatFile(f, &opened); err != nil {
-			return nil, err
-		}
-		if !sameInode(before, opened) {
-			return nil, errChanged
-		}
-		var deps []catalog.Dependency
-		r := io.LimitReader(f, manifestBytes+1)
-		deps, err = parser(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range deps {
-			id := d.ID
-			out = append(out, projectObservation{ID: id, Name: d.Name, Path: path, Dependency: &id})
-		}
-		if err = sys.FstatFile(f, &opened); err != nil {
-			return nil, err
-		}
-		if !sameInode(before, opened) {
-			return nil, errChanged
 		}
 	} else {
 		for _, m := range projectMarkers {
@@ -179,17 +137,43 @@ func readProjectPathWith(ctx context.Context, root, pin *sys.FD, name, path stri
 			}
 		}
 	}
-	current, err := projectPath(root, name)
-	if err != nil {
-		return nil, errChanged
-	}
-	defer func() { _ = current.Close() }()
-	var after unix.Stat_t
-	if err = current.Fstat(&after); err != nil {
+	if err = recheckName(root, name, before); err != nil {
 		return nil, err
 	}
-	if !sameInode(before, after) {
+	return out, recheckParents()
+}
+
+// readManifest parses a dependency manifest from its pinned inode and returns the catalog dependencies it names.
+func readManifest(ctx context.Context, pin *sys.FD, before unix.Stat_t, path string, parser func(context.Context, io.Reader) ([]catalog.Dependency, error)) ([]projectObservation, error) {
+	if before.Size < 0 || before.Size > manifestBytes {
+		return nil, errSize
+	}
+	f, err := openPinned(pin, "scan-manifest")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var opened unix.Stat_t
+	if err = sys.FstatFile(f, &opened); err != nil {
+		return nil, err
+	}
+	if !sameInode(before, opened) {
 		return nil, errChanged
 	}
-	return out, recheckParents()
+	deps, err := parser(ctx, io.LimitReader(f, manifestBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	var out []projectObservation
+	for _, d := range deps {
+		id := d.ID
+		out = append(out, projectObservation{ID: id, Name: d.Name, Path: path, Dependency: &id})
+	}
+	if err = sys.FstatFile(f, &opened); err != nil {
+		return nil, err
+	}
+	if !sameInode(before, opened) {
+		return nil, errChanged
+	}
+	return out, nil
 }

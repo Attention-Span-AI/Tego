@@ -68,7 +68,7 @@ type HeldReads struct {
 	Names  []NameDenyRule
 	Exempt []NameExemptRule
 	// Aliases are the other names the mount table gives the name rules' scope roots (each Patterns entry's literal base
-	// and each Names scope), each paired with the name it shows (ADR 0011, amended 2026-11-19, round 5): the floor asks
+	// and each Names scope), each paired with the name it shows (ADR 0011): the floor asks
 	// a held read under an alias as the name it shows too, so a file a name rule covers that is made during the run is
 	// refused under every name the table gives it. Empty with a disabled mount probe.
 	Aliases []NameAlias `json:",omitempty"`

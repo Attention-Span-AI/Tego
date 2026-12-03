@@ -63,7 +63,7 @@ const (
 	// PlaneFillExec writes a PlaneExecRow into tego_plane_exec_rows' inner map.
 	PlaneFillExec   PlaneFillWhat = 2
 	PlaneFillListen PlaneFillWhat = 3
-	// The live-block rows (ADR 0124, amendment 2026-11-21), each under the wants key's kind 0 (PlaneFillBlockKey): at
+	// The live-block rows (ADR 0124), each under the wants key's kind 0 (PlaneFillBlockKey): at
 	// the descriptor's inode, at its directory and a name key, and the two deletes.
 	PlaneFillBlock        PlaneFillWhat = 4
 	PlaneFillBlockName    PlaneFillWhat = 5

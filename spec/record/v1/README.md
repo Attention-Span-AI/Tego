@@ -1269,8 +1269,7 @@ keys.
 ### Local approval authority, optional profile at revision 37
 
 Minor 33 is occupied by vault and secrets, 34 and 35 are declared, and 36 is
-reserved for team `answer.principal`. `MinorLocalRoles` is 37 and readers support it; 38 stays reserved for
-business-rule lines. A run that writes this payload (the system root-approval floor is pinned) carries the revision its launch writes when
+reserved for team `answer.principal`. `MinorLocalRoles` is 37 and readers support it; 38 stays reserved. A run that writes this payload (the system root-approval floor is pinned) carries the revision its launch writes when
 that is 37 or later, and 37 otherwise; it never drops to write the payload (`max(launch, 37)`). Every launch and adoption
 writes revision 41 now (ADR 0157), so a run under the floor carries 41, with the fields below validated at 41; a ledger a
 build before revision 41 wrote may carry the payload at 37 or 39. The fields' minimum revision is 37 and they are valid

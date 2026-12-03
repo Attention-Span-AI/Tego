@@ -188,8 +188,8 @@ func (h *Handle) PlaneFilter(hooks map[string]bool) (prog []bpf.RawInstruction, 
 }
 
 // recvmsgInPlane reports whether the filter may leave recvmsg(2) to the plane: the run's net.assurance is kernel (its
-// filter denies recvmsg at all) and the plane reports socket_recvmsg attached (ADR 0128, amended). Without both the
-// filter keeps its ENOSYS. A run that starts the open deputy is no exception (amendment 2026-11-21): the hook passes the
+// filter denies recvmsg at all) and the plane reports socket_recvmsg attached (ADR 0128). Without both the
+// filter keeps its ENOSYS. A run that starts the open deputy is no exception: the hook passes the
 // deputy by the identity the launcher writes into the run's slot before Arm (cgroup.Handle.ExemptDeputy), and refuses
 // every other task's control receive. cgroup's fillPlane makes the same choice for the slot's flag (importsDenied), and
 // the two stay in step.
@@ -198,7 +198,7 @@ func (h *Handle) recvmsgInPlane(hooks map[string]bool) bool {
 }
 
 // PlaneImportsFilter is SeccompFilter with recvmsg(2) left to the plane's socket_recvmsg, which refuses a receive
-// that carries a control buffer in the kernel (ADR 0128, amended), and every other arm kept: it is the filter of a
+// that carries a control buffer in the kernel (ADR 0128), and every other arm kept: it is the filter of a
 // run with net.assurance: kernel whose plane reports that hook attached, whether or not the run also uses the plane's
 // fs answers (PlaneFilter). left is false, and prog SeccompFilter's own, when the run keeps the filter's ENOSYS
 // (no strict assurance, or no such hook).

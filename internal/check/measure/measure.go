@@ -30,7 +30,7 @@ type Prices interface {
 
 // Report is one run's measurements (R18-R23), recomputed from the ledger alone.
 // It never shares state with a live limits.Watcher — the duplicated accumulation is deliberate
-// (C1) and is what lets measure work on a still-growing or crashed-mid-record run.
+// and is what lets measure work on a still-growing or crashed-mid-record run.
 type Report struct {
 	// Run and Agent are the run's identity, from any line that carries them.
 	Run, Agent string
@@ -112,117 +112,147 @@ func ComputeAt(ctx context.Context, r *ledger.Reader, p Prices, nowMonoNS uint64
 	if r == nil {
 		return nil, fmt.Errorf("measure: no ledger reader")
 	}
-	rep := &Report{}
-	var (
-		startMono, lastMono uint64
-		prevMono            uint64
-		// the lines before, for telling a refused line that mirrors its action from one written on its own
-		pairs                  mirror.Pairs
-		prevWasGap             = true // no predecessor yet: the first event opens no idle window
-		streakTool, streakHash string
-		streak                 int
-	)
+	m := &measurer{rep: &Report{}, prices: p, prevWasGap: true}
 	for e, err := range r.Iter() {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ledger.RecordDescription(r.Dir()), err)
 		}
-		rep.Events++
-		if rep.Events%ctxEvery == 0 && ctx.Err() != nil {
+		m.rep.Events++
+		if m.rep.Events%ctxEvery == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if rep.Run == "" {
-			rep.Run, rep.Agent = e.Run, e.Agent
-		}
-		if e.Kind == record.KindRunStart {
-			startMono = e.MonoNS
-		}
-		if startMono == 0 && e.MonoNS > 0 {
-			// A run whose run_start was lost still has an origin: its first surviving event.
-			startMono = e.MonoNS
-		}
-		if e.MonoNS > lastMono {
-			lastMono = e.MonoNS
-		}
+		m.take(e)
+	}
+	return m.report(nowMonoNS), nil
+}
 
-		// A window that touches a gap event is unknown, not idle. A window starts at the largest
-		// reading so far, never at the line before's: a producer's line keeps its capture-time reading
-		// so mono_ns can go back along seq, and measuring from the older
-		// reading overstated idle by the capture latency. status takes its running maximum the same way.
-		if !prevWasGap && e.Kind != record.KindGap && prevMono > 0 && e.MonoNS > prevMono {
-			if d := time.Duration(e.MonoNS - prevMono); d > rep.IdleMax {
-				rep.IdleMax = d
-			}
-		}
-		prevMono, prevWasGap = max(prevMono, e.MonoNS), e.Kind == record.KindGap
+// measurer is what ComputeAt learns from a run's lines, one line at a time.
+type measurer struct {
+	rep    *Report
+	prices Prices
 
-		if e.Attr != nil && e.Attr.Step > rep.Steps {
-			rep.Steps = e.Attr.Step // R18
-		}
-		if e.Kind.IsAction() && e.Verdict == record.VerdictRefused {
-			rep.Refused++ // R19
-		}
-		// A refused line written on its own (keyring, mount family) is a refusal no action line counted; a
-		// refused line that mirrors a refused action before it is that action again (R19). Every line goes
-		// through the pairing, whatever its kind.
-		if mirrored := pairs.Take(e); e.Kind == record.KindRefused && !mirrored {
-			rep.Refused++
-		}
+	startMono, lastMono uint64
+	prevMono            uint64
+	// pairs tells a refused line that mirrors its action from one written on its own: it takes every line before.
+	pairs      mirror.Pairs
+	prevWasGap bool // no predecessor yet: the first event opens no idle window
+	// The streak of one tool called with one input (R23).
+	streakTool, streakHash string
+	streak                 int
+}
 
-		switch e.Kind {
-		case record.KindAnswer:
-			var a record.AnswerAlternate
-			if e.DecodePayload(&a) == nil && a.Alternate != "" {
-				rep.Alternates++
-			}
-		case record.KindSSLResponse:
-			rep.usage(e, p)
-		case record.KindDecision:
-			var d record.DecisionPayload
-			if err := e.DecodePayload(&d); err != nil {
-				break
-			}
-			if d.Step > rep.Steps {
-				// The decision's own step is the model's turn counter; a turn with no tool call
-				// leaves no action to attribute, so this is the only line that carries it (R18).
-				rep.Steps = d.Step
-			}
-			if d.Tool == "" {
-				break
-			}
-			if streak > 0 && d.Tool == streakTool && d.InputHash == streakHash {
-				streak++
-			} else {
-				streakTool, streakHash, streak = d.Tool, d.InputHash, 1
-			}
-			if streak > rep.Repeats {
-				rep.Repeats = streak // R23: the historical maximum, not the live streak
-			}
-		case record.KindRunEnd:
-			if rep.Ended {
-				rep.ExtraRunEnds++ // §6 case 5: the first run_end wins, as in status
-				break
-			}
-			rep.Ended = true
-			var end record.RunEndPayload
-			if err := e.DecodePayload(&end); err == nil {
-				rep.EndReason, rep.Resources = end.Reason, end.Resources
-				rep.ResourcesRecorded = string(resources.Recorded(e))
-			}
+// take counts one line of the ledger.
+func (m *measurer) take(e *record.Event) {
+	rep := m.rep
+	if rep.Run == "" {
+		rep.Run, rep.Agent = e.Run, e.Agent
+	}
+	if e.Kind == record.KindRunStart {
+		m.startMono = e.MonoNS
+	}
+	if m.startMono == 0 && e.MonoNS > 0 {
+		// A run whose run_start was lost still has an origin: its first surviving event.
+		m.startMono = e.MonoNS
+	}
+	if e.MonoNS > m.lastMono {
+		m.lastMono = e.MonoNS
+	}
+	m.idle(e)
+	if e.Attr != nil && e.Attr.Step > rep.Steps {
+		rep.Steps = e.Attr.Step // R18
+	}
+	if e.Kind.IsAction() && e.Verdict == record.VerdictRefused {
+		rep.Refused++ // R19
+	}
+	// A refused line written on its own (keyring, mount family) is a refusal no action line counted; a refused line
+	// that mirrors a refused action before it is that action again (R19). Every line goes through the pairing,
+	// whatever its kind.
+	if mirrored := m.pairs.Take(e); e.Kind == record.KindRefused && !mirrored {
+		rep.Refused++
+	}
+	switch e.Kind {
+	case record.KindAnswer:
+		var a record.AnswerAlternate
+		if e.DecodePayload(&a) == nil && a.Alternate != "" {
+			rep.Alternates++
+		}
+	case record.KindSSLResponse:
+		rep.usage(e, m.prices)
+	case record.KindDecision:
+		m.decision(e)
+	case record.KindRunEnd:
+		m.runEnd(e)
+	}
+}
+
+// idle tracks the longest quiet stretch. A window that touches a gap event is unknown, not idle. A window starts at the
+// largest reading so far, never at the line before's: a producer's line keeps its capture-time reading so mono_ns can
+// go back along seq, and measuring from the older reading overstated idle by the capture latency. status takes its
+// running maximum the same way.
+func (m *measurer) idle(e *record.Event) {
+	if !m.prevWasGap && e.Kind != record.KindGap && m.prevMono > 0 && e.MonoNS > m.prevMono {
+		if d := time.Duration(e.MonoNS - m.prevMono); d > m.rep.IdleMax {
+			m.rep.IdleMax = d
 		}
 	}
+	m.prevMono, m.prevWasGap = max(m.prevMono, e.MonoNS), e.Kind == record.KindGap
+}
 
-	end := lastMono
-	if !rep.Ended && nowMonoNS > lastMono {
-		end, rep.Live = nowMonoNS, true // R21
+// decision counts the model's turn and the streak of one tool called with one input.
+func (m *measurer) decision(e *record.Event) {
+	rep := m.rep
+	var d record.DecisionPayload
+	if err := e.DecodePayload(&d); err != nil {
+		return
 	}
-	if startMono > 0 && end > startMono {
-		rep.Wall = time.Duration(end - startMono)
+	if d.Step > rep.Steps {
+		// The decision's own step is the model's turn counter; a turn with no tool call leaves no action to
+		// attribute, so this is the only line that carries it (R18).
+		rep.Steps = d.Step
 	}
-	return rep, nil
+	if d.Tool == "" {
+		return
+	}
+	if m.streak > 0 && d.Tool == m.streakTool && d.InputHash == m.streakHash {
+		m.streak++
+	} else {
+		m.streakTool, m.streakHash, m.streak = d.Tool, d.InputHash, 1
+	}
+	if m.streak > rep.Repeats {
+		rep.Repeats = m.streak // R23: the historical maximum, not the live streak
+	}
+}
+
+// runEnd records how the run ended; the first run_end wins, as in status (§6 case 5).
+func (m *measurer) runEnd(e *record.Event) {
+	rep := m.rep
+	if rep.Ended {
+		rep.ExtraRunEnds++
+		return
+	}
+	rep.Ended = true
+	var end record.RunEndPayload
+	if err := e.DecodePayload(&end); err == nil {
+		rep.EndReason, rep.Resources = end.Reason, end.Resources
+		rep.ResourcesRecorded = string(resources.Recorded(e))
+	}
+}
+
+// report sets the wall time: to the last line, or, for a live run, to the caller's clock (R21).
+func (m *measurer) report(nowMonoNS uint64) *Report {
+	rep := m.rep
+	end := m.lastMono
+	if !rep.Ended && nowMonoNS > m.lastMono {
+		end, rep.Live = nowMonoNS, true
+	}
+	if m.startMono > 0 && end > m.startMono {
+		rep.Wall = time.Duration(end - m.startMono)
+	}
+	return rep
 }
 
 // usage applies R20 to one ssl_response: the same formula as the live watcher's R1/R2, recomputed
-// here on purpose (C1) over the one decode both share, ledger.Usage (§4), so the two can never read
+// here on purpose over the one decode both share, ledger.Usage (§4), so the two can never read
 // a response differently (I5).
 func (rep *Report) usage(e *record.Event, p Prices) {
 	u, ok := ledger.Usage(e)

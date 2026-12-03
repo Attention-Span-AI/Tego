@@ -19,7 +19,7 @@ import (
 
 // PlaneCompactAt is D6's threshold: the plane drops covered per-file rows only from a table that keys more paths
 // than this. It is the product value (agent.NameCompactAt) and a pure constant of the table, so the recorder's
-// CompilePlane drops what Prepare's did (F8); a test lowers it to compact small tables.
+// CompilePlane drops what Prepare's did; a test lowers it to compact small tables.
 var PlaneCompactAt = agent.NameCompactAt
 
 // PlaneRuleName is the tag of a kernel rule_idx a name entry decided (ADR 0043 D8): 0x8000 | scope bit << 6 | the

@@ -193,7 +193,7 @@ type RunStartPayload struct {
 	DenyReadFrozen *DenyReadFrozen `json:"deny_read_frozen,omitempty"`
 	// AppliedLimits are the kernel limits the run's cgroup holds, as the kernel reports them back: for a launch (GAPS
 	// C221, MinorEveryLaunch) every file of cpu.max, cpu.weight, memory.max, memory.high and pids.max the contract's or
-	// the machine config's limits made the launcher write; for a boundary adoption (MinorAppliedLimits, A52) what its cpu,
+	// the machine config's limits made the launcher write; for a boundary adoption (MinorAppliedLimits) what its cpu,
 	// cpu_weight and pids asked for, as written. run_start.limits carries the budgets only, and the contract's limits are
 	// what was asked for, not what holds. Absent when the run wrote none: for a record-only adoption and for an
 	// adoption whose table held none; a ledger below MinorAppliedLimits says nothing either way, and one below
@@ -1094,7 +1094,7 @@ const (
 	// GapLiveBlockPartial is one line, written beside a live-block-added line of a path, read or write block, when the
 	// mount table could not list every other name of the blocked file: the block applies to the file's own name and
 	// to every other name the table did list, and no more. binary is the block's value and, after a colon and a space,
-	// the reason the table could not list them all (never a silent partial block, ADR 0011, amended 2026-11-19).
+	// the reason the table could not list them all (never a silent partial block, ADR 0011).
 	GapLiveBlockPartial = "live-block-partial"
 	// GapLiveUnblockHeld is one line per hold (an unblock's time limit, why and from when), written after that unblock's
 	// live-block-removed line, when the kernel keeps refusing more of the block's objects than the unblock lifts
@@ -1224,8 +1224,8 @@ type LiveBlockChange struct {
 	// lookup answered none, and below the revision. A name's later lookups may add addresses the line does not name.
 	Addrs     []string `json:"addrs,omitempty"`
 	AddrsMore int      `json:"addrs_more,omitempty"`
-	// Note is the text the person who lifted a fence entry gave with the lift (MinorEveryLaunch, ADR 0125 amended
-	// 2026-11-23): on a live-rule-lifted line only, at most MaxLiveNote bytes of printable text, signed inside the
+	// Note is the text the person who lifted a fence entry gave with the lift (MinorEveryLaunch, ADR 0125):
+	// on a live-rule-lifted line only, at most MaxLiveNote bytes of printable text, signed inside the
 	// lift's MAC so the launcher writes exactly what its writer signed. It is shown and never interpreted. It is not
 	// Reason, which on a line is the closed reason set. Absent when the lift had none, and below the revision.
 	Note string `json:"note,omitempty"`

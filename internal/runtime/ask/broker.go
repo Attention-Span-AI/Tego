@@ -64,7 +64,7 @@ type Peer struct {
 	Cgroup   string
 	CgroupNS uint64
 	// Undumpable is peer.Peer's: the cgroup namespace is hidden (CgroupNS 0) because the peer has the dumpable flag at
-	// 0, which Identify proved from files that stay readable (ADR 0100 (7), amended 2026-11-22).
+	// 0, which Identify proved from files that stay readable (ADR 0100 (7)).
 	Undumpable bool
 	// Via is where the peer says the person answered (askproto.Via*), "" for a terminal command. It is the peer's
 	// claim, recorded after its uid and pid in the answer's by.

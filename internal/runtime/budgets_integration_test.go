@@ -95,9 +95,30 @@ func assertStoppedBy(t *testing.T, code int, out string, evs []*record.Event, wh
 func assertTheGateTurnedAwayTheLoop(t *testing.T, evs []*record.Event) {
 	t.Helper()
 	if len(limitRefusals(evs)) == 0 {
-		t.Fatalf("no request was turned away in the %s between the limit line and the kill; %d responses after the limit line", limitKillLag, responsesAfterLimit(evs))
+		first, last := limitLineAfterRequests(evs)
+		t.Fatalf("no request was turned away in the %s between the limit line and the kill; %d responses after the limit line; "+
+			"the limit line stands %s after the first model request and %s after the last (after the last: the gate closed when the agent had made every call)",
+			limitKillLag, responsesAfterLimit(evs), first, last)
 	}
 	logTheRecordTrail(t, evs)
+}
+
+// limitLineAfterRequests is how long after the run's first and after its last model request (their arrival, mono_ns) the limit
+// line's time stands. A negative value means the line is earlier: the gate had the time to close before that request.
+func limitLineAfterRequests(evs []*record.Event) (first, last time.Duration) {
+	var limit, firstReq, lastReq uint64
+	for _, e := range evs {
+		switch e.Kind {
+		case record.KindLimit:
+			limit = e.MonoNS
+		case record.KindSSLRequest:
+			if firstReq == 0 {
+				firstReq = e.MonoNS
+			}
+			lastReq = e.MonoNS
+		}
+	}
+	return time.Duration(int64(limit) - int64(firstReq)), time.Duration(int64(limit) - int64(lastReq))
 }
 
 // recordTrail is how long the record trailed the agent: from the arrival (mono_ns of its ssl_request line) of the oldest

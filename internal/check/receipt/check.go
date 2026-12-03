@@ -662,7 +662,7 @@ func (k *checker) facts(ctx context.Context, sameBuild, chained bool) {
 }
 
 // dropLevelsBeforeTheKey takes each coverage gap's level out of want, the receipt as this tego computes it, when the
-// receipt given has gaps and none has a level: it is from before the key (C165, additive within receipt_v 1), and the
+// receipt given has gaps and none has a level: it is from before the key (additive within receipt_v 1), and the
 // level is the one its code has, so the comparison holds every other value and the key's absence is no difference. A
 // binding of v 2 or later then has its digest made again over what is left, as the maker's tego before the key made it.
 // A receipt with a level on some gaps and not on others is not from before the key: it is compared whole and differs.

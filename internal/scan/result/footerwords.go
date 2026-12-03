@@ -107,24 +107,9 @@ type PlainScan struct{ Lines, NotLooked []string }
 // PlainFooter is the scan's footer for the Agents page: the same facts as Footer, one short line each, in plain
 // words, so each line says what it means for the person. It reads the same snapshot and the same codes.
 func PlainFooter(s Snapshot) PlainScan {
-	var l []string
-	switch {
-	case s.Status == "failed":
-		l = append(l, "The scan did not finish. Nothing below is a complete picture.")
-	case s.Mode == "advanced":
-		l = append(l, "This scan covered every user's programs on this computer. Settings and project files were checked for one account only.")
-	default:
-		l = append(l, "This scan looked at your own programs only.")
-	}
-	switch s.Check {
-	case "outside-observed":
-		l = append(l, "It found programs that look like agents running outside Tego.")
-	case "none-observed":
-		l = append(l, "It found no agent running outside Tego among the programs it could see.")
-	case "unreadable-observed", "none-observed-allow-unreadable":
-		l = append(l, "It found no agent running outside Tego, but some of your programs could not be checked.")
-	case "unknown":
-		l = append(l, "It could not tell whether an agent runs outside Tego.")
+	l := []string{plainScope(s)}
+	if line := plainCheck(s.Check); line != "" {
+		l = append(l, line)
 	}
 	var names []string
 	for _, r := range s.Rules {
@@ -133,11 +118,7 @@ func PlainFooter(s Snapshot) PlainScan {
 	if len(names) > 0 {
 		l = append(l, "It looked for these agents: "+strings.Join(names, ", ")+".")
 	}
-	read, notRead := 0, 0
-	for _, src := range s.Sources {
-		read += src.Read
-		notRead += src.NotRead
-	}
+	read, notRead := sourceTotals(s)
 	if notRead == 0 {
 		l = append(l, fmt.Sprintf("It read %d %s and every one could be read.", read, plural(read, "place", "places")))
 	} else {
@@ -148,32 +129,13 @@ func PlainFooter(s Snapshot) PlainScan {
 			s.Counts.Exited, plural(s.Counts.Exited, "program", "programs"), plural(s.Counts.Exited, "it was", "they were"),
 			s.Counts.KernelThreads, plural(s.Counts.KernelThreads, "task", "tasks"), plural(s.Counts.KernelThreads, "was", "were")))
 	}
-	if n := s.Counts.UnreadablePrograms; n > 0 {
-		pids := make([]string, 0, len(s.UnreadableProgramPIDs))
-		for _, pid := range s.UnreadableProgramPIDs {
-			pids = append(pids, fmt.Sprint(pid))
-		}
-		line := fmt.Sprintf("%d of your programs do not let their file be read", n)
-		if n == 1 {
-			line = "1 of your programs does not let its file be read"
-		}
-		if len(pids) > 0 {
-			line += " (process numbers " + strings.Join(pids, ", ") + ")"
-		}
-		l = append(l, line+". Tego cannot tell whether these are agents; any program can make itself unreadable.")
+	if s.Counts.UnreadablePrograms > 0 {
+		l = append(l, plainUnreadablePrograms(s))
 	}
 	for _, src := range s.Sources {
-		if src.State != "not-read" && src.State != "partial" {
-			continue
+		if src.State == "not-read" || src.State == "partial" {
+			l = append(l, plainUnreadSource(src))
 		}
-		line := "Could not read " + pathWord(src.Locator) + ". " + plainReason(src.Reason, src.Kind)
-		if src.Reason == "mode" && src.WritableGroup != nil {
-			line += " The group " + fmt.Sprintf("%q", *src.WritableGroup) + " can change it."
-		}
-		if src.AccountRepair != "" {
-			line += " " + src.AccountRepair
-		}
-		l = append(l, line+" Tego cannot tell whether these are agents.")
 	}
 	if len(s.Limits) > 0 {
 		l = append(l, "The scan stopped early, so the rest is unknown.")
@@ -183,4 +145,65 @@ func PlainFooter(s Snapshot) PlainScan {
 		out.NotLooked = append(out.NotLooked, PlainExclusion(code))
 	}
 	return out
+}
+
+// sourceTotals adds up the places the scan read and those it could not.
+func sourceTotals(s Snapshot) (read, notRead int) {
+	for _, src := range s.Sources {
+		read += src.Read
+		notRead += src.NotRead
+	}
+	return read, notRead
+}
+
+func plainScope(s Snapshot) string {
+	switch {
+	case s.Status == "failed":
+		return "The scan did not finish. Nothing below is a complete picture."
+	case s.Mode == "advanced":
+		return "This scan covered every user's programs on this computer. Settings and project files were checked for one account only."
+	}
+	return "This scan looked at your own programs only."
+}
+
+// plainCheck says what the check answer means, or "" for one with no line.
+func plainCheck(check string) string {
+	switch check {
+	case "outside-observed":
+		return "It found programs that look like agents running outside Tego."
+	case "none-observed":
+		return "It found no agent running outside Tego among the programs it could see."
+	case "unreadable-observed", "none-observed-allow-unreadable":
+		return "It found no agent running outside Tego, but some of your programs could not be checked."
+	case "unknown":
+		return "It could not tell whether an agent runs outside Tego."
+	}
+	return ""
+}
+
+func plainUnreadablePrograms(s Snapshot) string {
+	n := s.Counts.UnreadablePrograms
+	pids := make([]string, 0, len(s.UnreadableProgramPIDs))
+	for _, pid := range s.UnreadableProgramPIDs {
+		pids = append(pids, fmt.Sprint(pid))
+	}
+	line := fmt.Sprintf("%d of your programs do not let their file be read", n)
+	if n == 1 {
+		line = "1 of your programs does not let its file be read"
+	}
+	if len(pids) > 0 {
+		line += " (process numbers " + strings.Join(pids, ", ") + ")"
+	}
+	return line + ". Tego cannot tell whether these are agents; any program can make itself unreadable."
+}
+
+func plainUnreadSource(src Source) string {
+	line := "Could not read " + pathWord(src.Locator) + ". " + plainReason(src.Reason, src.Kind)
+	if src.Reason == "mode" && src.WritableGroup != nil {
+		line += " The group " + fmt.Sprintf("%q", *src.WritableGroup) + " can change it."
+	}
+	if src.AccountRepair != "" {
+		line += " " + src.AccountRepair
+	}
+	return line + " Tego cannot tell whether these are agents."
 }

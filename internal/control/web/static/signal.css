@@ -43,7 +43,7 @@
 .dt-verb { color: var(--c-text2); font-weight: var(--weight-regular); }
 .dt-tag { display: inline-block; margin-left: var(--space-2); padding: 0 var(--space-2); border: 1px solid var(--c-border); border-radius: var(--radius-full); font-size: var(--text-xs); color: var(--c-text2); }
 .iv-linked > li { display: flex; align-items: center; gap: var(--space-3); }
-.iv-linked time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.iv-linked time { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .sev-grid { width: 100%; }
 .sev-grid th[scope="row"] { width: 1%; white-space: nowrap; }
@@ -63,6 +63,5 @@
 .b-leak { color: var(--c-danger); background: var(--c-danger-soft); }
 .rc-kind { margin-left: var(--space-2); font-size: var(--text-sm); }
 .iv-linked { list-style: none; margin: 0; padding: 0; }
-.iv-linked > li { display: block; }
 @media screen and (max-width: 600px) {
   .dt-filter .sev, .dt-tag { font-size: 13px; }}

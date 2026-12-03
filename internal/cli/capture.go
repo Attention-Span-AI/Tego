@@ -51,7 +51,7 @@ func selectCapture(rt *agent.RuleTable, m *config.Machine, b enforce.Backend) ([
 // --observe, or its tier's capability set can lack model capture. There a pinned uprobe tops out at the
 // forwarder (agent.AtTier, capture.Select), and identity.Env.Apply writes the forwarder's base URL over the
 // contract's value (RUN-IDENTITY R7), so the agent's model traffic goes through the forwarder to models[]
-// instead of to the endpoint the variable named, a gateway for one. It used to happen with nothing said.
+// instead of to the endpoint the variable named, a gateway for one.
 // The reason given is the one that lowered capture here, since each has its own fix.
 //
 // Nothing is said when Compile resolved anything but uprobe: it lowered a pinned uprobe to the forwarder itself
@@ -226,7 +226,7 @@ func hostsFor(models []agent.ModelEndpoint, provider string) []string {
 func linkedParsers(models []agent.ModelEndpoint) []derive.Parser {
 	return []derive.Parser{
 		anthropic.New(hostsFor(models, anthropic.Provider)...),
-		// OpenAI-style answers are read only for a models[] entry that declares provider openai (ADR 0037, amended 2026-11-26).
+		// OpenAI-style answers are read only for a models[] entry that declares provider openai (ADR 0037).
 		openai.New(hostsFor(models, openai.Provider)...),
 	}
 }

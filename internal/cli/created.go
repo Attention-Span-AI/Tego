@@ -375,11 +375,21 @@ func fileExistsLstat(p string) bool {
 
 // removeSample takes away what Tego wrote in the sample project and is still as it wrote it, then the folders it made
 // when they are empty. includeChanged adds the files the person changed (after a yes to that). It never follows a link,
-// never removes anything the list does not name, and returns what stays.
-func removeSample(t createdThing, includeChanged bool) (stays []string, err error) {
+// never removes anything the list does not name, and returns what stays. The folder is opened once and must be the one the
+// plan saw (planned): a folder swapped for a link since is errChangedWhileRunning, and the removals go through the opened
+// folder.
+func removeSample(t createdThing, planned os.FileInfo, includeChanged bool) (stays []string, err error) {
 	if !sampleNamesOK(t) {
 		return nil, errors.New("the list's entry for " + t.Path + " is not one Tego could have written")
 	}
+	root, err := openPlanned(t.Path, planned)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
 	s := inspectSample(t)
 	files := append([]string(nil), s.same...)
 	if includeChanged {
@@ -387,23 +397,21 @@ func removeSample(t createdThing, includeChanged bool) (stays []string, err erro
 	}
 	// the .tego folder the saved rules made holds a run's own scratch (its state and temporary files): it goes whole, unless
 	// something of the person's is in it
-	if scratch := filepath.Join(t.Path, ".tego"); containsString(t.Dirs, ".tego") {
-		if st, e := os.Lstat(scratch); e == nil && st.IsDir() && len(projectFilesOfTheirs(scratch)) == 0 {
-			if e := os.RemoveAll(scratch); e != nil && err == nil {
-				err = e
-			}
+	if containsString(t.Dirs, ".tego") {
+		if _, e := removeScratchFolder(root, ".tego", nil); e != nil && err == nil {
+			err = e
 		}
 	}
 	for _, rel := range files {
-		if e := os.Remove(filepath.Join(t.Path, filepath.FromSlash(rel))); e != nil && !errors.Is(e, fs.ErrNotExist) && err == nil {
+		if e := root.Remove(rel); e != nil && !errors.Is(e, fs.ErrNotExist) && err == nil {
 			err = e
 		}
 	}
 	for _, d := range s.dirs {
-		_ = os.Remove(filepath.Join(t.Path, filepath.FromSlash(d))) // only when empty
+		_ = root.Remove(d) // only when empty
 	}
 	if t.MadeDir {
-		_ = os.Remove(t.Path)
+		_ = os.Remove(t.Path) // only when empty, and a link is removed as a link
 	}
 	after := inspectSample(t)
 	stays = append(stays, after.changed...)

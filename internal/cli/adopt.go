@@ -87,75 +87,84 @@ func passwdGroup(uid int) (int, error) {
 // came from, and never kills it. Root only, and only the invoking user's own process (the user sudo ran it for, or
 // root's when root ran it directly) unless --uid names its owner.
 func cmdAdopt() Command {
-	var (
-		pid        int
-		boundary   string
-		recordMode string
-		release    bool
-		uids       []int
-	)
+	var f adoptFlags
 	return Command{
 		Name:         "adopt",
 		Summary:      "(root) govern an agent that is already running: move its process tree into a run and record it from the kernel",
 		Usage:        "--pid <pid> [--uid <uid>]... [--boundary <agent.yaml | name>] [--record <full|summary|off>] | --release --pid <pid>",
 		Supervises:   true,
 		HoldsSecrets: true,
-		Flags: func(fs *flag.FlagSet) {
-			fs.IntVar(&pid, "pid", 0, "the agent's process id (its whole tree is adopted: the process and its descendants in its cgroup)")
-			fs.StringVar(&boundary, "boundary", "", "hold the agent to this contract's file rules and exec allow-list through the kernel decision plane; "+
-				"a rule that cannot be added to a running process is refused, named")
-			fs.StringVar(&recordMode, "record", "", "record level (full|summary|off); without --boundary full, with it the contract's")
-			fs.BoolVar(&release, "release", false, "release the adoption that holds --pid: its tree goes back where it came from, the run ends")
-			fs.Func("uid", "also adopt a process of this uid (repeatable): without it only the invoking user's own process is adopted "+
-				"(the user sudo ran tego for; root's when root runs it directly); real, effective and saved uid must all be one of them",
-				func(v string) error {
-					n, err := strconv.ParseUint(v, 10, 32)
-					if err != nil || n == 0xffffffff {
-						return fmt.Errorf("%q is not a uid", v)
-					}
-					uids = append(uids, int(n))
-					return nil
-				})
-		},
-		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
-			if fs.NArg() != 0 {
-				message(stderr, "", 0, 0, "tego adopt: no arguments; the process is --pid", codeUsage)
-				return identity.ExitUsage
-			}
-			if pid <= 0 {
-				message(stderr, "", 0, 0, "tego adopt: --pid <pid> is required", codeUsage)
-				return identity.ExitUsage
-			}
-			if boundary == "" && flagGiven(fs, "boundary") {
-				// An unset "$CONTRACT" would otherwise adopt the agent record-only, no rule refusing anything.
-				message(stderr, "", 0, 0, "tego adopt: --boundary is an empty string; name a contract, or leave --boundary out to only record", codeUsage)
-				return identity.ExitUsage
-			}
-			if release && (boundary != "" || recordMode != "" || len(uids) > 0) {
-				message(stderr, "", 0, 0, "tego adopt: --release takes --pid alone", codeUsage)
-				return identity.ExitUsage
-			}
-			if recordMode != "" {
-				if _, err := parseRecordMode(recordMode); err != nil {
-					message(stderr, "", 0, 0, "tego adopt: "+err.Error(), codeUsage)
-					return identity.ExitUsage
-				}
-			}
-			if !adoptPrivileged() {
-				command, why := sudoSelf("adopt --pid <pid>")
-				next := "run it as " + command
-				if why != "" {
-					next = why
-				}
-				message(stderr, "", 0, 0, adoptPrivilegeMessage+next, codePrivilege)
-				return identity.ExitLauncher
-			}
-			if release {
-				return runAdoptRelease(ctx, pid, stdout, stderr)
-			}
-			return runAdopt(ctx, adoptOptions{pid: pid, boundary: boundary, record: recordMode, uids: uids}, stdout, stderr)
-		},
+		Flags:        f.register,
+		Run:          f.run,
 	}
+}
+
+// adoptFlags is what `tego adopt`'s flags said, before they are checked.
+type adoptFlags struct {
+	pid        int
+	boundary   string
+	recordMode string
+	release    bool
+	uids       []int
+}
+
+func (f *adoptFlags) register(fs *flag.FlagSet) {
+	fs.IntVar(&f.pid, "pid", 0, "the agent's process id (its whole tree is adopted: the process and its descendants in its cgroup)")
+	fs.StringVar(&f.boundary, "boundary", "", "hold the agent to this contract's file rules and exec allow-list through the kernel decision plane; "+
+		"a rule that cannot be added to a running process is refused, named")
+	fs.StringVar(&f.recordMode, "record", "", "record level (full|summary|off); without --boundary full, with it the contract's")
+	fs.BoolVar(&f.release, "release", false, "release the adoption that holds --pid: its tree goes back where it came from, the run ends")
+	fs.Func("uid", "also adopt a process of this uid (repeatable): without it only the invoking user's own process is adopted "+
+		"(the user sudo ran tego for; root's when root runs it directly); real, effective and saved uid must all be one of them",
+		func(v string) error {
+			n, err := strconv.ParseUint(v, 10, 32)
+			if err != nil || n == 0xffffffff {
+				return fmt.Errorf("%q is not a uid", v)
+			}
+			f.uids = append(f.uids, int(n))
+			return nil
+		})
+}
+
+// usageProblem is the first thing wrong with the flags, as the line to say, or "" for none.
+func (f *adoptFlags) usageProblem(fs *flag.FlagSet) string {
+	switch {
+	case fs.NArg() != 0:
+		return "tego adopt: no arguments; the process is --pid"
+	case f.pid <= 0:
+		return "tego adopt: --pid <pid> is required"
+	case f.boundary == "" && flagGiven(fs, "boundary"):
+		// An unset "$CONTRACT" would otherwise adopt the agent record-only, no rule refusing anything.
+		return "tego adopt: --boundary is an empty string; name a contract, or leave --boundary out to only record"
+	case f.release && (f.boundary != "" || f.recordMode != "" || len(f.uids) > 0):
+		return "tego adopt: --release takes --pid alone"
+	}
+	if f.recordMode != "" {
+		if _, err := parseRecordMode(f.recordMode); err != nil {
+			return "tego adopt: " + err.Error()
+		}
+	}
+	return ""
+}
+
+func (f *adoptFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	if problem := f.usageProblem(fs); problem != "" {
+		message(stderr, "", 0, 0, problem, codeUsage)
+		return identity.ExitUsage
+	}
+	if !adoptPrivileged() {
+		command, why := sudoSelf("adopt --pid <pid>")
+		next := "run it as " + command
+		if why != "" {
+			next = why
+		}
+		message(stderr, "", 0, 0, adoptPrivilegeMessage+next, codePrivilege)
+		return identity.ExitLauncher
+	}
+	if f.release {
+		return runAdoptRelease(ctx, f.pid, stdout, stderr)
+	}
+	return runAdopt(ctx, adoptOptions{pid: f.pid, boundary: f.boundary, record: f.recordMode, uids: f.uids}, stdout, stderr)
 }
 
 // adoptPrivilegeMessage is the explanation before the checked command or its refusal reason.

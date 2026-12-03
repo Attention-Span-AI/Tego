@@ -35,7 +35,7 @@ func (r *runner) startStopFollower(ctx context.Context, term *sharedTerminal) {
 	r.group.Go("jobstop", func() error { r.followStops(ctx, term); return nil })
 }
 
-// followStops is the run's job control (G2), what sudo and script do for the command they run. An agent that
+// followStops is the run's job control, what sudo and script do for the command they run. An agent that
 // stops itself (Claude Code's Ctrl-Z is kill(own pid, SIGTSTP)) stops alone: the shell waits for its job, which
 // is tego, so without this it never gets the terminal back, and the next Ctrl-C there reaches the stopped run.
 // When the agent's main process stops, answerStop stops tego the same way so the shell sees its job stopped, and

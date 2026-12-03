@@ -44,7 +44,7 @@ type Server struct {
 	Command []string
 	URL     string
 	Rules   mcptool.Rules
-	// BusinessRules forbids falling back to this legacy service (ADR 0152).
+	// BusinessRules forbids falling back to this legacy service.
 	BusinessRules bool
 }
 
@@ -57,7 +57,7 @@ type Options struct {
 	Servers []Server
 	// Adjustable says the run is Adjustable (ADR 0125): its live MCP switches may loosen the contract's decision. The zero
 	// value is a Locked run, which holds every tool to its contract's decision or tighter whatever the overlay holds
-	// (ADR 0126, Amendment 2026-11-21), so a caller that does not say is Locked, never Adjustable.
+	// (ADR 0126), so a caller that does not say is Locked, never Adjustable.
 	Adjustable bool
 	// Exe is the tego executable the client config names for the shim; "" is os.Executable.
 	Exe string
@@ -549,7 +549,7 @@ func (s *Service) decide(server, tool string) mcptool.Result {
 	rules := s.servers[server].Rules
 	if !s.opts.Adjustable {
 		// A Locked run keeps to its contract: a switch looser than the contract's own decision is not in force, whoever
-		// wrote it into the overlay (ADR 0126, Amendment 2026-11-21). One that tightens is.
+		// wrote it into the overlay (ADR 0126). One that tightens is.
 		live = mcptool.WithinContract(rules, live, server, tool)
 	}
 	return mcptool.Decide(rules, live, server, tool)

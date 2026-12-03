@@ -54,7 +54,7 @@ func CloexecFrom(first int) error {
 // sweep, which makes its descriptor set exactly what its launcher passed on purpose whatever its parent was
 // (ADR 0020 (2), ADR 0023's reaper). It must run before this process opens anything of its own from first up,
 // since it cannot tell such a descriptor from a stray one; ReapMain calls it first. It returns an error when
-// /proc/self/fd cannot be listed, where the sweep used to return silently: the reaper then exits 125 and
+// /proc/self/fd cannot be listed: the reaper then exits 125 and
 // starts no sweep. Like Inherited it is sealed (ADR 0023 A10): once this process has made an owner other than
 // through Inherited or Stdio it answers ErrSealed and closes nothing, since the sweep would close numbers live
 // owners hold, which they would then close again after the numbers were reused. fdcheck admits its calls only

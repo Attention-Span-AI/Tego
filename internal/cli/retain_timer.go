@@ -33,7 +33,7 @@ func retentionTimerArgv(self, configFile string) []string {
 		return nil
 	}
 	// self is the running program's path as os.Executable gives it, without selfbin.Named's installation check, on
-	// purpose (ADR 0142, amendment 2026-11-18, same-user producers): a transient timer of the person's own service
+	// purpose (ADR 0142, same-user producers): a transient timer of the person's own service
 	// manager runs `gc` as that person with no added authority, as the dashboard's unit does. A unit root or another
 	// account runs would be privileged and take the checked path.
 	args := []string{"--user", "--unit=" + retentionTimerUnit, "--quiet", "--on-calendar=daily",

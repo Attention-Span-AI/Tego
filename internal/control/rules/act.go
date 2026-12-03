@@ -137,7 +137,6 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 	if s.remote() {
 		return remoteService[*ActPlan](s, ctx, "ActOn", struct{ R ActReq }{r})
 	}
-
 	hint := r.Hint
 	if r.Write {
 		hint = nil // the write's authority re-reads the line from the start, as tego rule does
@@ -146,32 +145,67 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	date := s.date()
-	req := func(a rule.Action, sc Scope, check func([]byte) error) rule.Request {
-		q := found.Request(a, false, s.Home, date, check)
-		q.Level, q.Command, q.HostOnly = sc.Level, sc.Command, sc.Host
-		return q
-	}
-	p := &ActPlan{Contract: found.Contract, Base: found.Base()}
+	a := &actRun{s: s, ctx: ctx, r: r, found: found, cc: cc, date: s.date()}
+	return a.plan()
+}
+
+// actRun is one ActOn: the line found, its run's compile context, and the plan being built.
+type actRun struct {
+	s     *Service
+	ctx   context.Context
+	r     ActReq
+	found *rulefile.Found
+	cc    CheckContext
+	date  string
+	p     *ActPlan
+	t     rule.Target
+	cwd   string
+}
+
+// request is the change of action at scope sc on the line found; check, when set, is the compiler's last word on it.
+func (a *actRun) request(act rule.Action, sc Scope, check func([]byte) error) rule.Request {
+	q := a.found.Request(act, false, a.s.Home, a.date, check)
+	q.Level, q.Command, q.HostOnly = sc.Level, sc.Command, sc.Host
+	return q
+}
+
+// plan lists the choices the line offers and, when an action is picked, the change it makes and, on a confirmed write,
+// writes it.
+func (a *actRun) plan() (*ActPlan, error) {
+	s, found, r := a.s, a.found, a.r
+	a.p = &ActPlan{Contract: found.Contract, Base: found.Base()}
+	p := a.p
 	t, err := rule.TargetOf(found.Event)
+	a.t = t
 	p.Kind, p.Verb, p.What, p.Refused = string(t.Kind), t.Verb(), t.What(), t.Refused
 	if err != nil {
 		p.Err = err.Error()
 		return p, nil
 	}
-	cwd := found.Cwd
-	if cwd == "" {
-		cwd = filepath.Dir(found.Contract)
+	a.cwd = found.Cwd
+	if a.cwd == "" {
+		a.cwd = filepath.Dir(found.Contract)
 	}
-	p.Cwd, p.Home = cwd, s.Home
+	p.Cwd, p.Home = a.cwd, s.Home
+	a.offerChoices(a.scopes())
+	if r.Action == "" {
+		return p, nil
+	}
+	p.Action, p.Scope = r.Action, r.Scope
+	return a.pick()
+}
+
+// scopes are the scopes the line's target can be acted on at, and fills in what the page shows of them.
+func (a *actRun) scopes() []Scope {
+	t, p := a.t, a.p
 	var scopes []Scope
 	switch t.Kind {
 	case rule.KindRead, rule.KindWrite:
-		p.Levels = rule.Ancestors(t.Path, cwd, s.Home)
+		p.Levels = rule.Ancestors(t.Path, a.cwd, a.s.Home)
 		for i := range p.Levels {
 			scopes = append(scopes, Scope{Level: i})
 		}
-		if l := rule.EntryLevel(t, cwd, s.Home); l >= 0 {
+		if l := rule.EntryLevel(t, a.cwd, a.s.Home); l >= 0 {
 			p.EntryScope = &Scope{Level: l}
 		}
 	case rule.KindExec:
@@ -182,49 +216,77 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 		p.Dest, p.Host = t.Dest, rule.HostOf(t.Dest)
 		scopes = []Scope{{}, {Host: true}}
 	}
-	// A socket a built-in refusal always refuses (ADR 0113) can be neither allowed nor asked about: the compiler refuses
-	// the entry as a contradiction, and a choice that fails at the confirm is not one to offer. Only such a line pays
-	// for the compile, once per choice (ADR 0113, amendment of 2026-11-11).
+	return scopes
+}
+
+// offerChoices adds to the plan what each action at each scope would do. A socket a built-in refusal always refuses
+// (ADR 0113) can be neither allowed nor asked about: the compiler refuses the entry as a contradiction, and a choice
+// that fails at the confirm is not one to offer. Only such a line pays for the compile, once per choice.
+func (a *actRun) offerChoices(scopes []Scope) {
+	t := a.t
 	unixLine := t.Kind == rule.KindNet && strings.HasPrefix(t.Dest, "unix:")
 	for _, sc := range scopes {
-		for _, a := range []rule.Action{rule.Block, rule.Ask, rule.Allow} {
+		for _, act := range []rule.Action{rule.Block, rule.Ask, rule.Allow} {
 			var chk func([]byte) error
-			if unixLine && a != rule.Block || a == rule.Block && (t.Kind == rule.KindRead || t.Kind == rule.KindWrite) {
+			if unixLine && act != rule.Block || act == rule.Block && (t.Kind == rule.KindRead || t.Kind == rule.KindWrite) {
 				// A refusal of a name must be one the compiler accepts: a deny_read or deny_write entry for a name
 				// that is not there yet is refused (path-missing), so the effect shown for it is not one a person
 				// can have. The choice says so instead of offering it.
-				chk = s.check(ctx, cc)
+				chk = a.s.check(a.ctx, a.cc)
 			}
-			res, err := rule.Apply(req(a, sc, chk))
-			c := Choice{Action: string(a), Scope: sc, OK: err == nil}
+			res, err := rule.Apply(a.request(act, sc, chk))
+			c := Choice{Action: string(act), Scope: sc, OK: err == nil}
 			if err != nil {
 				c.Why = builtinWhy(err)
 			} else {
 				c.Effect, c.Direction = res.Effect, string(res.Direction)
 			}
-			p.Choices = append(p.Choices, c)
+			a.p.Choices = append(a.p.Choices, c)
 		}
 	}
-	if r.Action == "" {
-		return p, nil
-	}
-	p.Action, p.Scope = r.Action, r.Scope
-	pick := req(rule.Action(r.Action), r.Scope, s.check(ctx, cc))
+}
+
+// pick plans the change the person picked: what it would do to the contract, in which direction, and whether it needs
+// an acknowledgement; with r.Write it goes on to write it.
+func (a *actRun) pick() (*ActPlan, error) {
+	s, p, r := a.s, a.p, a.r
+	pick := a.request(rule.Action(r.Action), r.Scope, s.check(a.ctx, a.cc))
 	res, err := rule.Apply(pick)
 	if err != nil {
 		p.PickErr, p.Nothing = builtinWhy(err), errors.Is(err, rule.ErrNothing)
 		return p, nil
 	}
-	// The picked change's direction is the compiled comparison's, as the Change rules form's is; the action's own word
-	// (a block narrows, an allow widens) stays only on the menu of choices above and where a test compiler is set.
 	cmp := &ChangePlan{}
+	direction, ok := a.direction(pick, res, cmp)
+	if !ok {
+		return p, nil
+	}
+	p.Summary, p.Effect, p.Diff, p.Direction = res.Summary, res.Effect, res.Diff, string(direction)
+	ref, newSum := actRef(r.Run, r.Seq), rulefile.Sum(res.Text)
+	p.Ack = s.ack(ref, p.Base, newSum)
+	p.Sentences = append(p.Sentences, sentencesOf(res.Sentences, cmp)...)
+	if direction == rule.Narrows {
+		p.Now = s.nowOptions(a.ctx, s.liveRunsOf(a.found.Contract), res.Changes, a.cwd, s.restOf(res.Text, a.cwd))
+	}
+	if !r.Write {
+		p.Unresolved = s.unresolved(a.ctx, res.Changes)
+		return p, nil
+	}
+	return a.write(res, direction, ref, newSum)
+}
+
+// direction is the picked change's direction, the compiled comparison's, as the Change rules form's is; the action's
+// own word (a block narrows, an allow widens) stays only on the menu of choices and where a test compiler is set. ok is
+// false when the plan says why nothing is proposed.
+func (a *actRun) direction(pick rule.Request, res *rule.Result, cmp *ChangePlan) (direction rule.Direction, ok bool) {
+	s, p := a.s, a.p
 	var cmpErr error
-	cmp.NewlyAllows, cmpErr = s.newlyAllows(ctx, cc, pick.Contract, res.Text, cmp)
+	cmp.NewlyAllows, cmpErr = s.newlyAllows(a.ctx, a.cc, pick.Contract, res.Text, cmp)
 	direction, review := res.Direction, false
 	switch {
 	case cmpErr != nil:
 		p.PickErr = "Tego could not compare what the contract allows before and after this change, so it proposes nothing: " + cmpErr.Error()
-		return p, nil
+		return direction, false
 	case cmp.compared:
 		direction, _ = compiledDirection(cmp.rows)
 		review = len(cmp.NewlyAllows) > 0 || len(cmp.ComparisonReview) > 0
@@ -234,33 +296,18 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 	case s.testCompiler():
 	default:
 		p.PickErr = "Tego could not compare what the contract allows before and after this change, so it proposes nothing"
-		return p, nil
+		return direction, false
 	}
 	if direction == rule.Narrows && review {
 		direction = rule.Mixed
 	}
-	p.Summary, p.Effect, p.Diff, p.Direction = res.Summary, res.Effect, res.Diff, string(direction)
-	ref, newSum := actRef(r.Run, r.Seq), rulefile.Sum(res.Text)
-	p.Ack = s.ack(ref, p.Base, newSum)
-	for _, sn := range res.Sentences {
-		d, after := string(sn.Direction), sn.After
-		if cmp.compared {
-			d = string(sentenceDirection(cmp.rows, sn.Key))
-			if sentenceUnchanged(cmp.rows, sn.Key) {
-				after = noChangeWords
-			}
-		} else if cmp.repair {
-			d = string(rule.Mixed)
-		}
-		p.Sentences = append(p.Sentences, Sentence{Before: sn.Before, After: after, Direction: d})
-	}
-	if direction == rule.Narrows {
-		p.Now = s.nowOptions(ctx, s.liveRunsOf(found.Contract), res.Changes, cwd, s.restOf(res.Text, cwd))
-	}
-	if !r.Write {
-		p.Unresolved = s.unresolved(ctx, res.Changes)
-		return p, nil
-	}
+	return direction, true
+}
+
+// write is the confirm: it writes the picked change on the base the preview showed, then places the live blocks the
+// person asked for.
+func (a *actRun) write(res *rule.Result, direction rule.Direction, ref, newSum string) (*ActPlan, error) {
+	s, p, r, found := a.s, a.p, a.r, a.found
 	if r.Base == "" || r.Base != p.Base {
 		p.PickErr, p.Stale = "the contract changed since you looked (or the confirm carried no base): nothing was written; "+
 			"look at the change again", true
@@ -271,7 +318,7 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 		p.PickErr, p.NeedsAck, p.AckMismatch = "nothing was written: "+err.Error(), true, errors.Is(err, ErrAckMismatch)
 		return p, nil
 	}
-	e, err := s.writer().Replace(ctx, found.Contract, r.Base, res.Text, rulefile.Change{Via: Via, Run: found.Run,
+	e, err := s.writer().Replace(a.ctx, found.Contract, r.Base, res.Text, rulefile.Change{Via: Via, Run: found.Run,
 		Line: found.Event.Seq, Summary: res.Summary, Sentences: sentenceLines(p.Sentences), Direction: string(direction)})
 	if e != nil {
 		p.ID, p.Bak, p.NewBase = e.ID, e.Bak, e.NewSHA256
@@ -292,7 +339,7 @@ func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 	}
 	if len(r.AlsoNow) > 0 {
 		var warn string
-		p.Live, warn = s.placeJournaled(ctx, p.ID, p.Now, r.AlsoNow)
+		p.Live, warn = s.placeJournaled(a.ctx, p.ID, p.Now, r.AlsoNow)
 		if warn != "" && p.PickErr == "" {
 			p.PickErr = warn
 		} else if warn != "" {

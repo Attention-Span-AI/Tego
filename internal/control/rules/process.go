@@ -203,125 +203,61 @@ func serviceOperation(parent context.Context, payload []byte) ([]byte, error) {
 	ctx = compilerContext(ctx, req.State.CompilerPool)
 	switch req.Method {
 	case "PendingOn":
-		var a struct {
+		return operate(s, req.Args, func(a struct {
 			Run string
 			IDs []string
-		}
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		return s.pack(s.PendingOn(ctx, a.Run, a.IDs), nil)
+		}) (any, error) {
+			return s.PendingOn(ctx, a.Run, a.IDs), nil
+		})
 	case "CompareSource":
-		var a struct{ Run string }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		return s.pack(s.CompareSource(ctx, a.Run), nil)
+		return operate(s, req.Args, func(a struct{ Run string }) (any, error) { return s.CompareSource(ctx, a.Run), nil })
 	case "Contracts":
-		var a struct{}
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.Contracts()
-		return s.pack(v, err)
+		return operate(s, req.Args, func(struct{}) (any, error) { return s.Contracts() })
 	case "Current":
-		var a struct{ Ref string }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.Current(a.Ref)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Ref string }) (any, error) { return s.Current(a.Ref) })
 	case "PlanChange":
-		var a struct{ Req ChangeReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.PlanChange(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req ChangeReq }) (any, error) { return s.PlanChange(ctx, a.Req) })
 	case "ApplyChange":
-		var a struct{ Req ChangeReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.ApplyChange(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req ChangeReq }) (any, error) { return s.ApplyChange(ctx, a.Req) })
 	case "PlanRaw":
-		var a struct{ Req RawReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.PlanRaw(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req RawReq }) (any, error) { return s.PlanRaw(ctx, a.Req) })
 	case "ApplyRaw":
-		var a struct{ Req RawReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.ApplyRaw(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req RawReq }) (any, error) { return s.ApplyRaw(ctx, a.Req) })
 	case "History":
-		var a struct{ Ref string }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.History(a.Ref)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Ref string }) (any, error) { return s.History(a.Ref) })
 	case "Revert":
-		var a struct{ Req RevertReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.Revert(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req RevertReq }) (any, error) { return s.Revert(ctx, a.Req) })
 	case "Feed":
-		var a struct{}
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.Feed()
-		return s.pack(v, err)
+		return operate(s, req.Args, func(struct{}) (any, error) { return s.Feed() })
 	case "PlanNew":
-		var a struct{ Req NewReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.PlanNew(ctx, a.Req)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Req NewReq }) (any, error) { return s.PlanNew(ctx, a.Req) })
 	case "CreateNew":
-		var a struct {
+		return operate(s, req.Args, func(a struct {
 			Req  NewReq
 			Base string
-		}
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.CreateNew(ctx, a.Req, a.Base)
-		return s.pack(v, err)
+		}) (any, error) {
+			return s.CreateNew(ctx, a.Req, a.Base)
+		})
 	case "DescribeNew":
-		var a struct{ Ref string }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.DescribeNew(ctx, a.Ref)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ Ref string }) (any, error) { return s.DescribeNew(ctx, a.Ref) })
 	case "ActOn":
-		var a struct{ R ActReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.ActOn(ctx, a.R)
-		return s.pack(v, err)
+		return operate(s, req.Args, func(a struct{ R ActReq }) (any, error) { return s.ActOn(ctx, a.R) })
 	case "ApplyNow":
-		var a struct{ R ApplyNowReq }
-		if err := pathcheck.Decode(req.Args, &a); err != nil {
-			return nil, err
-		}
-		v, err := s.ApplyNow(ctx, a.R)
-		return s.pack(v, err)
-
+		return operate(s, req.Args, func(a struct{ R ApplyNowReq }) (any, error) { return s.ApplyNow(ctx, a.R) })
 	default:
 		return nil, fmt.Errorf("unknown dashboard rules operation %q", req.Method)
 	}
+}
+
+// operate decodes a request's arguments as A, runs the operation on them and packs its answer and error for the
+// parent. A's field names are the ones remoteService sends.
+func operate[A any](s *Service, args []byte, do func(A) (any, error)) ([]byte, error) {
+	var a A
+	if err := pathcheck.Decode(args, &a); err != nil {
+		return nil, err
+	}
+	v, err := do(a)
+	return s.pack(v, err)
 }
 
 // A timed-out catalogue still lists every recorded source. These fallbacks use

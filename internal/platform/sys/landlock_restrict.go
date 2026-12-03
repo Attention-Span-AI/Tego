@@ -50,7 +50,7 @@ func RestrictSelf(rulesetFD int, flags uint32) error {
 // the confinement. After the call, EINVAL is retried once, without LandlockNoNewPrivs, and only when that
 // flag was passed: the R18 ABI<11 fallback, safe because step 4's prctl set the bit. Any other flag the kernel
 // refuses fails the stage rather than vanish: the run asked for it, and a silent retry with 0 is how an audit
-// flag used to be dropped on ABI 7 to 10 with nothing to say so. An ABI that cannot be read leaves the flags
+// flag would be dropped on ABI 7 to 10 with nothing to say so. An ABI that cannot be read leaves the flags
 // as asked, and the kernel's answer decides. A call the kernel accepted with LandlockNoNewPrivs is cross-checked
 // with PR_GET_NO_NEW_PRIVS (nnp), and a bit left unset, or unreadable, fails the stage: the
 // flag is then the only thing that set it, and the answer is never assumed. restrict, abi and nnp are the

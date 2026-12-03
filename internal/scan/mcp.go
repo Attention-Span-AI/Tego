@@ -44,244 +44,298 @@ func serverName(s string) bool { return len(s) > 0 && len(s) <= 256 && plainPath
 func parseMCPJSON(ctx context.Context, r io.Reader) ([]mcpServer, error) {
 	return parseMCPJSONForProject(ctx, r, "")
 }
+
+// parseMCPJSONForProject reads the MCP servers a JSON settings file declares. With cwd set it also reads the servers
+// that a ~/.claude.json keeps for that folder, under projects, and marks them local.
 func parseMCPJSONForProject(ctx context.Context, r io.Reader, cwd string) ([]mcpServer, error) {
-	s := manifestStream{ctx: ctx, r: bufio.NewReaderSize(io.LimitReader(r, manifestBytes+1), 4096)}
-	out := []mcpServer{}
-	// Modes: root, projects, selected local project, servers, server. Ignored
-	// keys and subtrees consume only bounded bytes, depth and parsing time.
-	var object func(int, int, *mcpServer) error
-	object = func(depth, mode int, server *mcpServer) error {
-		if depth > 32 {
-			return errLimit
-		}
-		if e := s.token(); e != nil {
-			return e
-		}
-		if e := s.want('{'); e != nil {
-			return errSyntax
-		}
-		seen := map[[32]byte]bool{}
-		commandSeen, urlSeen := false, false
-		entries := 0
-		if e := s.space(); e != nil {
-			return e
-		}
-		b, e := s.peek()
+	p := &mcpJSONParser{s: manifestStream{ctx: ctx, r: bufio.NewReaderSize(io.LimitReader(r, manifestBytes+1), 4096)}, cwd: cwd, out: []mcpServer{}}
+	if e := p.s.space(); e != nil {
+		return nil, e
+	}
+	if e := p.object(0, mcpRoot, nil); e != nil {
+		return nil, e
+	}
+	if e := p.s.space(); e != nil {
+		return nil, e
+	}
+	if _, e := p.s.peek(); e != io.EOF {
+		return nil, errSyntax
+	}
+	return p.out, nil
+}
+
+// mcpLevel is the kind of object the parser is inside. Keys it does not need, and their subtrees, are skipped with
+// bounded bytes, depth and parsing time.
+type mcpLevel int
+
+const (
+	mcpRoot         mcpLevel = iota + 1 // the file: mcpServers and, with a folder, projects
+	mcpProjects                         // projects: one entry per folder; only the folder asked for is read
+	mcpLocalProject                     // that folder's entry: only mcpServers is read
+	mcpServers                          // mcpServers: one entry per server
+	mcpServerEntry                      // one server: command, url, httpUrl, type, args
+)
+
+// mcpJSONParser reads one settings file. It keeps a server's program id, transport and argument count, never its
+// values.
+type mcpJSONParser struct {
+	s   manifestStream
+	cwd string
+	out []mcpServer
+}
+
+// mcpMembers counts the keys of one object and refuses a repeated key.
+type mcpMembers struct {
+	seen    map[[32]byte]bool
+	entries int
+}
+
+func (m *mcpMembers) add(key string) error {
+	h := sha256.Sum256([]byte(key))
+	if m.seen[h] {
+		return errSyntax
+	}
+	m.seen[h] = true
+	m.entries++
+	if m.entries > 128 {
+		return errLimit
+	}
+	return nil
+}
+
+// serverFields notes which of a server's launch fields were present; a server is a command or a URL, not both.
+type serverFields struct{ command, url bool }
+
+func (f serverFields) conflicts(server *mcpServer) bool {
+	return f.command && f.url || f.command && server.Transport != "stdio" || f.url && server.Transport == "stdio"
+}
+
+// object reads one object of the given level. server is set only at mcpServerEntry.
+func (p *mcpJSONParser) object(depth int, level mcpLevel, server *mcpServer) error {
+	if depth > 32 {
+		return errLimit
+	}
+	s := &p.s
+	if e := s.token(); e != nil {
+		return e
+	}
+	if e := s.want('{'); e != nil {
+		return errSyntax
+	}
+	if e := s.space(); e != nil {
+		return e
+	}
+	b, e := s.peek()
+	if e != nil {
+		return e
+	}
+	if b == '}' {
+		return s.want('}')
+	}
+	members := mcpMembers{seen: map[[32]byte]bool{}}
+	var fields serverFields
+	for {
+		key, e := p.memberKey(level, &members)
 		if e != nil {
 			return e
 		}
-		if b == '}' {
-			return s.want('}')
+		if e = s.colon(); e != nil {
+			return e
 		}
-		for {
-			var key string
-			switch mode {
-			case 1:
-				if cwd == "" {
-					key, e = s.quotedMatch("mcpServers")
-				} else {
-					key, e = s.quotedMatch("mcpServers", "projects")
-				}
-			case 2:
-				key, e = s.quotedMatch(cwd)
-			case 3:
-				key, e = s.quotedMatch("mcpServers")
-			case 4:
-				key, e = s.quoted(true)
-			case 5:
-				key, e = s.quotedMatch("command", "url", "httpUrl", "type", "args")
-			}
-			if e != nil {
-				return e
-			}
-			if key != "" || mode == 4 {
-				if e = s.token(); e != nil {
-					return e
-				}
-				h := sha256.Sum256([]byte(key))
-				if seen[h] {
-					return errSyntax
-				}
-				seen[h] = true
-				entries++
-				if entries > 128 {
-					return errLimit
-				}
-			}
-			if e = s.space(); e != nil {
-				return e
-			}
-			if e = s.want(':'); e != nil {
-				return e
-			}
-			if e = s.space(); e != nil {
-				return e
-			}
-			if mode == 5 && (key == "command" || key == "url" || key == "httpUrl" || key == "type" || key == "args") {
-				if e = s.token(); e != nil {
-					return e
-				}
-			}
-			next := 0
-			switch {
-			case (mode == 1 || mode == 3) && key == "mcpServers":
-				next = 4
-			case cwd != "" && mode == 1 && key == "projects":
-				next = 2
-			case mode == 2 && key == cwd:
-				next = 3
-			case mode == 4:
-				next = 5
-			}
-			switch {
-			case next != 0:
-				b, e = s.peek()
-				if e != nil {
-					return e
-				}
-				if b != '{' {
-					return errSyntax
-				}
-				child := mcpServer{Name: key, Transport: "unknown"}
-				if next == 5 && (!serverName(key) || len(out) >= 128) {
-					return errLimit
-				}
-				start := len(out)
-				if e = object(depth+1, next, &child); e != nil {
-					return e
-				}
-				if next == 3 {
-					for i := start; i < len(out); i++ {
-						out[i].Scope = "local"
-					}
-				}
-				if next == 5 {
-					if child.Transport == "unknown" && child.Program != "" {
-						child.Transport = "stdio"
-					}
-					if child.Transport != "stdio" {
-						child.Program = ""
-					}
-					out = append(out, child)
-				}
-			case mode == 5 && key == "command":
-				v, e := s.quoted(true)
-				if e != nil {
-					return e
-				}
-				commandSeen = true
-				server.Program = mcpProgram(v)
-				if server.Transport == "unknown" {
-					server.Transport = "stdio"
-				}
-			case mode == 5 && (key == "url" || key == "httpUrl"):
-				b, e = s.peek()
-				if e != nil || b != '"' {
-					return errSyntax
-				}
-				if _, e = s.quoted(false); e != nil {
-					return e
-				}
-				urlSeen = true
-				if server.Transport == "unknown" {
-					server.Transport = "http"
-				}
-			case mode == 5 && key == "type":
-				v, e := s.quoted(true)
-				if e != nil {
-					return e
-				}
-				switch v {
-				case "stdio", "http", "sse":
-					server.Transport = v
-				default:
-					return errUnsupported
-				}
-			case mode == 5 && key == "args":
-				if e = s.want('['); e != nil {
-					return errSyntax
-				}
-				if e = s.space(); e != nil {
-					return e
-				}
-				b, e = s.peek()
-				if e != nil {
-					return e
-				}
-				if b == ']' {
-					e = s.want(']')
-				} else {
-					for {
-						if e = s.token(); e != nil {
-							return e
-						}
-						if _, e = s.quoted(false); e != nil {
-							return e
-						}
-						server.Arguments++
-						if server.Arguments > 128 {
-							return errLimit
-						}
-						if e = s.space(); e != nil {
-							return e
-						}
-						b, e = s.byte()
-						if e != nil {
-							return e
-						}
-						if b == ']' {
-							break
-						}
-						if b != ',' {
-							return errSyntax
-						}
-						if e = s.space(); e != nil {
-							return e
-						}
-					}
-				}
-				if e != nil {
-					return e
-				}
-			default:
-				if e = s.skipJSON(depth + 1); e != nil {
-					return e
-				}
-			}
-			if e = s.space(); e != nil {
-				return e
-			}
-			b, e = s.byte()
-			if e != nil {
-				return e
-			}
-			if b == '}' {
-				if mode == 5 && (commandSeen && urlSeen || commandSeen && server.Transport != "stdio" || urlSeen && server.Transport == "stdio") {
-					return errUnsupported
-				}
-				return nil
-			}
-			if b != ',' {
-				return errSyntax
-			}
-			if e = s.space(); e != nil {
+		if level == mcpServerEntry && isServerField(key) {
+			if e = s.token(); e != nil {
 				return e
 			}
 		}
+		if e = p.member(depth, level, key, server, &fields); e != nil {
+			return e
+		}
+		done, e := s.endOfEntry('}')
+		if e != nil {
+			return e
+		}
+		if done {
+			if level == mcpServerEntry && fields.conflicts(server) {
+				return errUnsupported
+			}
+			return nil
+		}
+	}
+}
+
+func isServerField(key string) bool {
+	return key == "command" || key == "url" || key == "httpUrl" || key == "type" || key == "args"
+}
+
+// memberKey reads the next key. Only the keys the level needs are returned; any other key reads as "".
+func (p *mcpJSONParser) memberKey(level mcpLevel, members *mcpMembers) (string, error) {
+	s := &p.s
+	var key string
+	var e error
+	switch level {
+	case mcpRoot:
+		if p.cwd == "" {
+			key, e = s.quotedMatch("mcpServers")
+		} else {
+			key, e = s.quotedMatch("mcpServers", "projects")
+		}
+	case mcpProjects:
+		key, e = s.quotedMatch(p.cwd)
+	case mcpLocalProject:
+		key, e = s.quotedMatch("mcpServers")
+	case mcpServers:
+		key, e = s.quoted(true)
+	case mcpServerEntry:
+		key, e = s.quotedMatch("command", "url", "httpUrl", "type", "args")
+	}
+	if e != nil {
+		return "", e
+	}
+	if key != "" || level == mcpServers {
+		if e = s.token(); e != nil {
+			return "", e
+		}
+		if e = members.add(key); e != nil {
+			return "", e
+		}
+	}
+	return key, nil
+}
+
+// childLevel is the level of the object a key opens, or 0 when the key's value is not read.
+func (p *mcpJSONParser) childLevel(level mcpLevel, key string) mcpLevel {
+	switch {
+	case (level == mcpRoot || level == mcpLocalProject) && key == "mcpServers":
+		return mcpServers
+	case p.cwd != "" && level == mcpRoot && key == "projects":
+		return mcpProjects
+	case level == mcpProjects && key == p.cwd:
+		return mcpLocalProject
+	case level == mcpServers:
+		return mcpServerEntry
+	}
+	return 0
+}
+
+// member reads the value of key: a child object, a field of the server, or a subtree to skip.
+func (p *mcpJSONParser) member(depth int, level mcpLevel, key string, server *mcpServer, fields *serverFields) error {
+	if next := p.childLevel(level, key); next != 0 {
+		return p.child(depth, next, key)
+	}
+	if level == mcpServerEntry && isServerField(key) {
+		return p.serverField(key, server, fields)
+	}
+	return p.s.skipJSON(depth + 1)
+}
+
+// child reads the object a key opens. A server entry is kept; a folder's entry marks the servers read in it local.
+func (p *mcpJSONParser) child(depth int, next mcpLevel, key string) error {
+	b, e := p.s.peek()
+	if e != nil {
+		return e
+	}
+	if b != '{' {
+		return errSyntax
+	}
+	child := mcpServer{Name: key, Transport: "unknown"}
+	if next == mcpServerEntry && (!serverName(key) || len(p.out) >= 128) {
+		return errLimit
+	}
+	start := len(p.out)
+	if e = p.object(depth+1, next, &child); e != nil {
+		return e
+	}
+	if next == mcpLocalProject {
+		for i := start; i < len(p.out); i++ {
+			p.out[i].Scope = "local"
+		}
+	}
+	if next == mcpServerEntry {
+		if child.Transport == "unknown" && child.Program != "" {
+			child.Transport = "stdio"
+		}
+		if child.Transport != "stdio" {
+			child.Program = ""
+		}
+		p.out = append(p.out, child)
+	}
+	return nil
+}
+
+// serverField reads one launch field of a server: the command's catalog id, the transport, or the argument count.
+func (p *mcpJSONParser) serverField(key string, server *mcpServer, fields *serverFields) error {
+	s := &p.s
+	switch key {
+	case "command":
+		v, e := s.quoted(true)
+		if e != nil {
+			return e
+		}
+		fields.command = true
+		server.Program = mcpProgram(v)
+		if server.Transport == "unknown" {
+			server.Transport = "stdio"
+		}
+	case "url", "httpUrl":
+		b, e := s.peek()
+		if e != nil || b != '"' {
+			return errSyntax
+		}
+		if _, e = s.quoted(false); e != nil {
+			return e
+		}
+		fields.url = true
+		if server.Transport == "unknown" {
+			server.Transport = "http"
+		}
+	case "type":
+		v, e := s.quoted(true)
+		if e != nil {
+			return e
+		}
+		switch v {
+		case "stdio", "http", "sse":
+			server.Transport = v
+		default:
+			return errUnsupported
+		}
+	case "args":
+		return p.arguments(server)
+	}
+	return nil
+}
+
+// arguments counts the elements of an args array without keeping them.
+func (p *mcpJSONParser) arguments(server *mcpServer) error {
+	s := &p.s
+	if e := s.want('['); e != nil {
+		return errSyntax
 	}
 	if e := s.space(); e != nil {
-		return nil, e
+		return e
 	}
-	if e := object(0, 1, nil); e != nil {
-		return nil, e
+	b, e := s.peek()
+	if e != nil {
+		return e
 	}
-	if e := s.space(); e != nil {
-		return nil, e
+	if b == ']' {
+		return s.want(']')
 	}
-	if _, e := s.peek(); e != io.EOF {
-		return nil, errSyntax
+	for {
+		if e = s.token(); e != nil {
+			return e
+		}
+		if _, e = s.quoted(false); e != nil {
+			return e
+		}
+		server.Arguments++
+		if server.Arguments > 128 {
+			return errLimit
+		}
+		if done, e := s.endOfEntry(']'); done || e != nil {
+			return e
+		}
 	}
-	return out, nil
 }
 func collectMCP(ctx context.Context, home, cwd string, uid uint32, budget *contentBudget) mcpSnapshot {
 	out := mcpSnapshot{}

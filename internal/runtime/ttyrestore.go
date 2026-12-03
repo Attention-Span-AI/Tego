@@ -12,7 +12,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// terminalReset turns off what a full-screen agent switches on and cannot turn off once it is dead (G1):
+// terminalReset turns off what a full-screen agent switches on and cannot turn off once it is dead:
 // kitty keyboard flags popped (CSI < u; kitty keeps one stack for each screen, so once on the alternate
 // screen and once on the main one), the alternate screen left (?1049l), the cursor shown (?25h), the mouse
 // modes off (?1000l ?1002l ?1003l ?1006l), bracketed paste off (?2004l) and focus events off (?1004l). A
@@ -25,7 +25,7 @@ var errBackground = errors.New("the terminal's foreground is another process gro
 
 // sharedTerminal is the terminal the run shares with the agent, as it was before the agent ran. Without
 // tego the shell restores the modes of a job that dies by a signal; under tego the shell's job is tego,
-// which exits normally with 128+n, so the run does it (G1).
+// which exits normally with 128+n, so the run does it.
 type sharedTerminal struct {
 	modes *os.File // the first stream that is a terminal: its modes are read and set through it
 	out   *os.File // the first of stdout, stderr and stdin that is a terminal open for writing; nil for none

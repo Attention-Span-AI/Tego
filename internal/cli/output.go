@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"io"
 	"strings"
 	"sync"
@@ -39,6 +40,14 @@ func (w *outputWriter) failure() error {
 
 // shellQuote keeps a suggested command's argument literal in a POSIX shell.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// answeredYes reads one line from in and reports whether it is y or yes, in any case. An empty or unreadable answer is
+// no.
+func answeredYes(in io.Reader) bool {
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	a := strings.ToLower(strings.TrimSpace(line))
+	return a == "y" || a == "yes"
+}
 
 // outputOf is w as a command's checked output: w itself when it already is one, else a new one over w. A command
 // re-entered inside a user scope is handed its parent's, and a second wrapper over it would hide the process's real

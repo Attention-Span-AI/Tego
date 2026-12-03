@@ -122,16 +122,10 @@ func (s *Service) builderSource(ctx context.Context, p *NewPlan, req NewReq) *se
 		if err := setNode(&doc, "command", argv); err != nil {
 			return nil
 		}
-		var b bytes.Buffer
-		e := yaml.NewEncoder(&b)
-		e.SetIndent(2)
-		if err := e.Encode(&doc); err != nil {
+		var err error
+		if text, err = encodeIndented(&doc); err != nil {
 			return nil
 		}
-		if err := e.Close(); err != nil {
-			return nil
-		}
-		text = b.Bytes()
 	}
 	if len(req.Text) == 0 && req.Blank && (len(req.Writes) > 0 || len(req.Hosts) > 0 || len(req.Pass) > 0 || len(req.AskRead) > 0) {
 		var doc yaml.Node
@@ -145,16 +139,10 @@ func (s *Service) builderSource(ctx context.Context, p *NewPlan, req NewReq) *se
 				}
 			}
 		}
-		var b bytes.Buffer
-		e := yaml.NewEncoder(&b)
-		e.SetIndent(2)
-		if err := e.Encode(&doc); err != nil {
+		var err error
+		if text, err = encodeIndented(&doc); err != nil {
 			return nil
 		}
-		if err := e.Close(); err != nil {
-			return nil
-		}
-		text = b.Bytes()
 	}
 	if has, _ := rulesview.SetsEnv(string(text)); has && retained == nil {
 		p.Problems = append(p.Problems, "New environment values cannot be saved from a page. Use env.pass names, or set env.set in a terminal.")
@@ -174,188 +162,268 @@ func (s *Service) builderSource(ctx context.Context, p *NewPlan, req NewReq) *se
 // Compilation is the product compiler below; this YAML walk is an editor, never a validator.
 func (s *Service) builderChoices(ctx context.Context, p *NewPlan, req NewReq, res *setup.Result) error {
 	p.Source = bytes.Clone(res.Contract)
-	var doc yaml.Node
-	parsed := yaml.Unmarshal(res.Contract, &doc) == nil && len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode
-	changed := false
-	if parsed {
-		for _, key := range []string{"fs.write", "exec.allow", "net.allow"} {
-			seq := nodeAt(&doc, strings.Split(key, ".")...)
-			if seq == nil || seq.Kind != yaml.SequenceNode {
-				continue
-			}
-			kept := make([]*yaml.Node, 0, len(seq.Content))
-			for _, v := range seq.Content {
-				if v.Kind != yaml.ScalarNode {
-					kept = append(kept, v)
-					continue
-				}
-				d := Decision{ID: decisionID(key, v.Value), Key: key, Entry: v.Value, Line: v.Line, Address: key == "net.allow" && addressEntry(v.Value)}
-				d.Drop = slices.Contains(req.Drop, d.ID)
-				d.Target = v.Value
-				switch key {
-				case "fs.write":
-					entry := v.Value
-					if p.Dir != "" && filepath.IsAbs(entry) {
-						if rel, err := filepath.Rel(p.Dir, entry); err == nil && filepath.IsLocal(rel) {
-							entry = "./" + filepath.ToSlash(rel)
-							if strings.HasSuffix(v.Value, "/") {
-								entry += "/"
-							}
-						}
-					}
-					d.Sentence = "May write " + entry
-					if p.FromRun != "" {
-						d.Sentence = "Wrote files in " + entry
-					}
-				case "exec.allow":
-					d.Sentence = "May run " + v.Value
-					if p.FromRun != "" {
-						d.Sentence = "Ran " + v.Value
-					}
-				case "net.allow":
-					d.Sentence = "May connect to " + v.Value
-					if p.FromRun != "" {
-						d.Sentence = "Connected to " + v.Value
-					}
-				}
-				if host := strings.TrimSpace(req.NameHosts[d.ID]); host != "" && d.Address {
-					// The answer is explicit and keeps the original transport and port. The real compiler checks the endpoint.
-					d.Host = host
-					original := v.Value
-					prefix := ""
-					for _, scheme := range []string{"tcp://", "udp://"} {
-						if strings.HasPrefix(original, scheme) {
-							prefix = scheme
-							original = strings.TrimPrefix(original, scheme)
-						}
-					}
-					port := original[strings.LastIndex(original, ":")+1:]
-					if strings.ContainsAny(host, "/:[] \t\r\n") {
-						d.Err = "Type a host name without a port or scheme for " + d.Entry
-						p.Decisions = append(p.Decisions, d)
-						return fmt.Errorf("name it: %s", d.Err)
-					}
-					v.Value = prefix + host + ":" + port
-					d.Target = v.Value
-					changed = true
-				}
-				p.Decisions = append(p.Decisions, d)
-				if d.Drop {
-					changed = true
-				} else {
-					kept = append(kept, v)
-				}
-			}
-			seq.Content = kept
+	e := &choiceEditor{p: p, req: req}
+	if yaml.Unmarshal(res.Contract, &e.doc) == nil && len(e.doc.Content) == 1 && e.doc.Content[0].Kind == yaml.MappingNode {
+		if err := e.edit(); err != nil {
+			return err
 		}
-		if req.Switches {
-			reads := "off"
-			if req.Reads {
-				reads = "on"
-			}
-			rn := nodeAt(&doc, "reason", "reads")
-			// An unchecked switch preserves absent/auto (and invalid text for Full to fix).
-			// Only an explicit change to or from on rewrites this field.
-			if req.Reads && (rn == nil || rn.Value != "on") || !req.Reads && rn != nil && rn.Value == "on" {
-				if err := setNode(&doc, "reason.reads", reads); err != nil {
-					return err
-				}
-				changed = true
-			}
-			if req.Wall != "" {
-				wn := nodeAt(&doc, "limits", "wall")
-				if wn == nil || wn.Value != req.Wall {
-					if err := setNode(&doc, "limits.wall", req.Wall); err != nil {
-						return err
-					}
-					changed = true
-				}
-			}
-		}
-		if req.Switches && req.RemoveWall {
-			if wn := nodeAt(&doc, "limits", "wall"); wn != nil && wn.Value == "2h" {
-				parent := nodeAt(&doc, "limits")
-				for i := 0; i+1 < len(parent.Content); i += 2 {
-					if parent.Content[i].Value == "wall" {
-						parent.Content = append(parent.Content[:i], parent.Content[i+2:]...)
-						changed = true
-						break
-					}
-				}
-			}
-		}
-		if req.WantAsk && len(req.AskHosts) == 0 {
-			return fmt.Errorf("type at least one host and port in Hosts to ask about")
-		}
-		if req.DropAsk {
-			if an := nodeAt(&doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode && len(an.Content) > 0 {
-				if err := setNode(&doc, "net.ask", []string{}); err != nil {
-					return err
-				}
-				changed = true
-			}
-		}
-		if len(req.AskHosts) > 0 {
-			var have []string
-			if an := nodeAt(&doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode {
-				for _, entry := range an.Content {
-					have = append(have, entry.Value)
-				}
-			}
-			if !slices.Equal(have, req.AskHosts) {
-				if err := setNode(&doc, "net.ask", req.AskHosts); err != nil {
-					return err
-				}
-				changed = true
-			}
-		}
-		if wn := nodeAt(&doc, "limits", "wall"); wn != nil {
-			p.Wall = wn.Value
-		}
-		if an := nodeAt(&doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode {
-			for _, v := range an.Content {
-				p.AskHosts = append(p.AskHosts, v.Value)
-			}
-		}
-		p.Reads = false
-		if rn := nodeAt(&doc, "reason", "reads"); rn != nil {
-			p.Reads = rn.Value == "on"
-		}
-		if changed {
-			var b bytes.Buffer
-			e := yaml.NewEncoder(&b)
-			e.SetIndent(2)
-			if err := e.Encode(&doc); err != nil {
+		e.readBack()
+		if e.changed {
+			b, err := encodeIndented(&e.doc)
+			if err != nil {
 				return err
 			}
-			if err := e.Close(); err != nil {
-				return err
-			}
-			res.Contract = b.Bytes()
+			res.Contract = b
 		}
 	}
-	if changed {
-		var rendered yaml.Node
-		if yaml.Unmarshal(res.Contract, &rendered) == nil {
-			for i := range p.Decisions {
-				d := &p.Decisions[i]
-				if d.Drop {
-					d.Line = 0
-					continue
-				}
-				if seq := nodeAt(&rendered, strings.Split(d.Key, ".")...); seq != nil && seq.Kind == yaml.SequenceNode {
-					for _, entry := range seq.Content {
-						if entry.Value == d.Target {
-							d.Line = entry.Line
-							break
-						}
-					}
-				}
-			}
-		}
+	if e.changed {
+		e.setLines(res.Contract)
 	}
 	p.OK = true
 	return nil
+}
+
+// encodeIndented writes doc as YAML indented by two spaces.
+func encodeIndented(doc *yaml.Node) ([]byte, error) {
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// choiceEditor applies the Simple page's choices to a parsed draft and records each grant's decision in the plan.
+type choiceEditor struct {
+	doc     yaml.Node
+	p       *NewPlan
+	req     NewReq
+	changed bool
+}
+
+// edit applies the choices in the order the page lists them: the grants kept or dropped, the switches, the questions.
+func (e *choiceEditor) edit() error {
+	for _, key := range []string{"fs.write", "exec.allow", "net.allow"} {
+		if err := e.decideGrants(key); err != nil {
+			return err
+		}
+	}
+	if e.req.Switches {
+		if err := e.applySwitches(); err != nil {
+			return err
+		}
+		if e.req.RemoveWall {
+			e.removeDefaultWall()
+		}
+	}
+	if e.req.WantAsk && len(e.req.AskHosts) == 0 {
+		return fmt.Errorf("type at least one host and port in Hosts to ask about")
+	}
+	return e.applyAsk()
+}
+
+// decideGrants records a decision for each entry of the list at key, drops the ones the person dropped, and gives a
+// raw address the host name they typed.
+func (e *choiceEditor) decideGrants(key string) error {
+	seq := nodeAt(&e.doc, strings.Split(key, ".")...)
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return nil
+	}
+	kept := make([]*yaml.Node, 0, len(seq.Content))
+	for _, v := range seq.Content {
+		if v.Kind != yaml.ScalarNode {
+			kept = append(kept, v)
+			continue
+		}
+		d := e.decision(key, v)
+		if host := strings.TrimSpace(e.req.NameHosts[d.ID]); host != "" && d.Address {
+			if err := e.nameHost(&d, v, host); err != nil {
+				e.p.Decisions = append(e.p.Decisions, d)
+				return err
+			}
+		}
+		e.p.Decisions = append(e.p.Decisions, d)
+		if d.Drop {
+			e.changed = true
+		} else {
+			kept = append(kept, v)
+		}
+	}
+	seq.Content = kept
+	return nil
+}
+
+// decision is what the page shows for one entry: its sentence, and whether the person dropped it.
+func (e *choiceEditor) decision(key string, v *yaml.Node) Decision {
+	d := Decision{ID: decisionID(key, v.Value), Key: key, Entry: v.Value, Line: v.Line, Address: key == "net.allow" && addressEntry(v.Value)}
+	d.Drop = slices.Contains(e.req.Drop, d.ID)
+	d.Target = v.Value
+	fromRun := e.p.FromRun != ""
+	switch key {
+	case "fs.write":
+		entry := v.Value
+		if e.p.Dir != "" && filepath.IsAbs(entry) {
+			if rel, err := filepath.Rel(e.p.Dir, entry); err == nil && filepath.IsLocal(rel) {
+				entry = "./" + filepath.ToSlash(rel)
+				if strings.HasSuffix(v.Value, "/") {
+					entry += "/"
+				}
+			}
+		}
+		d.Sentence = "May write " + entry
+		if fromRun {
+			d.Sentence = "Wrote files in " + entry
+		}
+	case "exec.allow":
+		d.Sentence = "May run " + v.Value
+		if fromRun {
+			d.Sentence = "Ran " + v.Value
+		}
+	case "net.allow":
+		d.Sentence = "May connect to " + v.Value
+		if fromRun {
+			d.Sentence = "Connected to " + v.Value
+		}
+	}
+	return d
+}
+
+// nameHost replaces a raw address by the host name the person typed. The answer is explicit and keeps the original
+// transport and port. The real compiler checks the endpoint.
+func (e *choiceEditor) nameHost(d *Decision, v *yaml.Node, host string) error {
+	d.Host = host
+	original := v.Value
+	prefix := ""
+	for _, scheme := range []string{"tcp://", "udp://"} {
+		if strings.HasPrefix(original, scheme) {
+			prefix = scheme
+			original = strings.TrimPrefix(original, scheme)
+		}
+	}
+	port := original[strings.LastIndex(original, ":")+1:]
+	if strings.ContainsAny(host, "/:[] \t\r\n") {
+		d.Err = "Type a host name without a port or scheme for " + d.Entry
+		return fmt.Errorf("name it: %s", d.Err)
+	}
+	v.Value = prefix + host + ":" + port
+	d.Target = v.Value
+	e.changed = true
+	return nil
+}
+
+// applySwitches sets reason.reads and limits.wall from the page's switches.
+func (e *choiceEditor) applySwitches() error {
+	reads := "off"
+	if e.req.Reads {
+		reads = "on"
+	}
+	rn := nodeAt(&e.doc, "reason", "reads")
+	// An unchecked switch preserves absent/auto (and invalid text for Full to fix). Only an explicit change to or from
+	// on rewrites this field.
+	if e.req.Reads && (rn == nil || rn.Value != "on") || !e.req.Reads && rn != nil && rn.Value == "on" {
+		if err := setNode(&e.doc, "reason.reads", reads); err != nil {
+			return err
+		}
+		e.changed = true
+	}
+	if e.req.Wall != "" {
+		wn := nodeAt(&e.doc, "limits", "wall")
+		if wn == nil || wn.Value != e.req.Wall {
+			if err := setNode(&e.doc, "limits.wall", e.req.Wall); err != nil {
+				return err
+			}
+			e.changed = true
+		}
+	}
+	return nil
+}
+
+// removeDefaultWall drops limits.wall when it is the two hours the page offers by default.
+func (e *choiceEditor) removeDefaultWall() {
+	wn := nodeAt(&e.doc, "limits", "wall")
+	if wn == nil || wn.Value != "2h" {
+		return
+	}
+	parent := nodeAt(&e.doc, "limits")
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		if parent.Content[i].Value == "wall" {
+			parent.Content = append(parent.Content[:i], parent.Content[i+2:]...)
+			e.changed = true
+			return
+		}
+	}
+}
+
+// applyAsk clears net.ask, or sets it to the hosts the person typed.
+func (e *choiceEditor) applyAsk() error {
+	if e.req.DropAsk {
+		if an := nodeAt(&e.doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode && len(an.Content) > 0 {
+			if err := setNode(&e.doc, "net.ask", []string{}); err != nil {
+				return err
+			}
+			e.changed = true
+		}
+	}
+	if len(e.req.AskHosts) == 0 {
+		return nil
+	}
+	var have []string
+	if an := nodeAt(&e.doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode {
+		for _, entry := range an.Content {
+			have = append(have, entry.Value)
+		}
+	}
+	if slices.Equal(have, e.req.AskHosts) {
+		return nil
+	}
+	if err := setNode(&e.doc, "net.ask", e.req.AskHosts); err != nil {
+		return err
+	}
+	e.changed = true
+	return nil
+}
+
+// readBack puts what the edited draft says (the wall, the questions, the reads switch) in the plan.
+func (e *choiceEditor) readBack() {
+	if wn := nodeAt(&e.doc, "limits", "wall"); wn != nil {
+		e.p.Wall = wn.Value
+	}
+	if an := nodeAt(&e.doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode {
+		for _, v := range an.Content {
+			e.p.AskHosts = append(e.p.AskHosts, v.Value)
+		}
+	}
+	e.p.Reads = false
+	if rn := nodeAt(&e.doc, "reason", "reads"); rn != nil {
+		e.p.Reads = rn.Value == "on"
+	}
+}
+
+// setLines points each kept decision at its line in the contract as rewritten; a dropped one has none.
+func (e *choiceEditor) setLines(contract []byte) {
+	var rendered yaml.Node
+	if yaml.Unmarshal(contract, &rendered) != nil {
+		return
+	}
+	for i := range e.p.Decisions {
+		d := &e.p.Decisions[i]
+		if d.Drop {
+			d.Line = 0
+			continue
+		}
+		if seq := nodeAt(&rendered, strings.Split(d.Key, ".")...); seq != nil && seq.Kind == yaml.SequenceNode {
+			for _, entry := range seq.Content {
+				if entry.Value == d.Target {
+					d.Line = entry.Line
+					break
+				}
+			}
+		}
+	}
 }
 
 // EditDraft applies explicit Simple choices without saving or compiling. Callers must pass its result

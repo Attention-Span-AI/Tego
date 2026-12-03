@@ -228,34 +228,7 @@ func (s *Service) planEdits(ctx context.Context, c *contractInfo, f *rulefile.Fi
 			return p
 		}
 	}
-	check, relaxes := s.check(ctx, cc), s.relaxes(ctx, cc)
-	var compiled *draftcompile.Result
-	var checked []byte
-	if s.Compile == nil && s.Check == nil && s.Machine != nil {
-		// Rule validation, resolved relaxations and the family comparison consume
-		// one snapshot. Recompiling each independently wastes the total budget and
-		// could pair different dependency reads within the same preview.
-		check = func(text []byte) error {
-			if compiled != nil && bytes.Equal(text, checked) {
-				return nil
-			}
-			r, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: text, Before: f.Text, Compare: true})
-			if err != nil {
-				return err
-			}
-			compiled, checked = &r, bytes.Clone(text)
-			return nil
-		}
-		relaxes = func(text []byte) (int, error) {
-			if compiled != nil && bytes.Equal(text, f.Text) {
-				return compiled.BeforeRelaxes, nil
-			}
-			if err := check(text); err != nil {
-				return 0, err
-			}
-			return compiled.Relaxes, nil
-		}
-	}
+	check, relaxes, snapshot := s.editChecks(ctx, cc, f.Text)
 	res, err := rule.ApplyEdits(rule.EditRequest{Contract: f.Text, ContractPath: cc.Contract, Cwd: cc.Cwd, Home: s.Home,
 		Edits: edits, Date: s.date(), Via: Via, Check: check, Relaxes: relaxes})
 	if err != nil {
@@ -264,7 +237,7 @@ func (s *Service) planEdits(ctx context.Context, c *contractInfo, f *rulefile.Fi
 	}
 	p.text, p.changes = res.Text, res.Changes
 	p.Diff, p.Direction, p.Why = shownDiff(filepath.Base(cc.Contract), f.Text, res.Text, res.Diff), string(res.Direction), res.Why
-	if compiled != nil && bytes.Equal(checked, res.Text) {
+	if compiled, checked := snapshot(); compiled != nil && bytes.Equal(checked, res.Text) {
 		p.NewlyAllows = comparisonResult(*compiled, f.Text, p)
 	} else {
 		p.NewlyAllows, err = s.newlyAllows(ctx, cc, f.Text, res.Text, p)
@@ -273,11 +246,68 @@ func (s *Service) planEdits(ctx context.Context, c *contractInfo, f *rulefile.Fi
 		p.Err = err.Error()
 		return p
 	}
-	direction := rule.Direction(p.Direction)
+	direction, ok := s.editDirection(p, res)
+	if !ok {
+		return p
+	}
+	var parts []string
+	for _, ch := range res.Changes {
+		parts = append(parts, ch.String())
+	}
+	p.Summary = strings.Join(parts, "; ")
+	p.Sentences = append(p.Sentences, sentencesOf(res.Sentences, p)...)
+	if direction == rule.Narrows {
+		cwd := cc.Cwd
+		if cwd == "" {
+			cwd = filepath.Dir(cc.Contract)
+		}
+		p.Now = s.nowOptions(ctx, c.Live, res.Changes, cwd, s.restOf(res.Text, cwd))
+	}
+	return p
+}
+
+// editChecks are the compile check and the count of relaxations ApplyEdits asks of a draft, and a way to read the
+// compiled snapshot they last took (nil when the service's own compiler did not run). With the machine's compiler the
+// rule validation, the resolved relaxations and the family comparison consume one snapshot: recompiling each
+// independently wastes the total budget and could pair different dependency reads within the same preview.
+func (s *Service) editChecks(ctx context.Context, cc CheckContext, before []byte) (check func([]byte) error, relaxes func([]byte) (int, error), snapshot func() (*draftcompile.Result, []byte)) {
+	check, relaxes = s.check(ctx, cc), s.relaxes(ctx, cc)
+	var compiled *draftcompile.Result
+	var checked []byte
+	snapshot = func() (*draftcompile.Result, []byte) { return compiled, checked }
+	if s.Compile != nil || s.Check != nil || s.Machine == nil {
+		return check, relaxes, snapshot
+	}
+	check = func(text []byte) error {
+		if compiled != nil && bytes.Equal(text, checked) {
+			return nil
+		}
+		r, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: text, Before: before, Compare: true})
+		if err != nil {
+			return err
+		}
+		compiled, checked = &r, bytes.Clone(text)
+		return nil
+	}
+	relaxes = func(text []byte) (int, error) {
+		if compiled != nil && bytes.Equal(text, before) {
+			return compiled.BeforeRelaxes, nil
+		}
+		if err := check(text); err != nil {
+			return 0, err
+		}
+		return compiled.Relaxes, nil
+	}
+	return check, relaxes, snapshot
+}
+
+// editDirection settles the direction of an edit from the compiled comparison, which decides it; the lexical model only
+// worded the sentences. ok is false when the plan says why nothing is proposed. A narrowing that needs review is mixed.
+func (s *Service) editDirection(p *ChangePlan, res *rule.EditResult) (direction rule.Direction, ok bool) {
+	direction = rule.Direction(p.Direction)
 	switch {
 	case p.compared:
 		p.Families = familyChanges(p.rows)
-		// The compiled families decide the direction; the lexical model only worded the sentences.
 		direction, p.Why = compiledDirection(p.rows)
 		p.Direction = string(direction)
 		if len(res.Notes) > 0 {
@@ -291,7 +321,7 @@ func (s *Service) planEdits(ctx context.Context, c *contractInfo, f *rulefile.Fi
 	default:
 		// Fail closed: no comparison, no proposal.
 		p.Err = "Tego could not compare what the contract allows before and after this change, so it proposes nothing"
-		return p
+		return direction, false
 	}
 	p.NeedsAck = direction != rule.Narrows || len(p.NewlyAllows) > 0 || len(p.ComparisonReview) > 0
 	if direction == rule.Narrows && p.NeedsAck {
@@ -299,31 +329,7 @@ func (s *Service) planEdits(ctx context.Context, c *contractInfo, f *rulefile.Fi
 		p.Direction = string(direction)
 		p.Why += "; the compiled comparison requires review"
 	}
-	var parts []string
-	for _, ch := range res.Changes {
-		parts = append(parts, ch.String())
-	}
-	p.Summary = strings.Join(parts, "; ")
-	for _, sn := range res.Sentences {
-		d, after := string(sn.Direction), sn.After
-		if p.compared {
-			d = string(sentenceDirection(p.rows, sn.Key))
-			if sentenceUnchanged(p.rows, sn.Key) {
-				after = noChangeWords
-			}
-		} else if p.repair {
-			d = string(rule.Mixed)
-		}
-		p.Sentences = append(p.Sentences, Sentence{Before: sn.Before, After: after, Direction: d})
-	}
-	if direction == rule.Narrows {
-		cwd := cc.Cwd
-		if cwd == "" {
-			cwd = filepath.Dir(cc.Contract)
-		}
-		p.Now = s.nowOptions(ctx, c.Live, res.Changes, cwd, s.restOf(res.Text, cwd))
-	}
-	return p
+	return direction, true
 }
 
 // apply writes the plan p on base: the guards shared by a structured and a free edit.

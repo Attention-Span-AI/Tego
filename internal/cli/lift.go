@@ -17,11 +17,9 @@ import (
 	"github.com/attention-span-ai/tego/internal/check/livetime"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
-	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/runlock"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
-	"golang.org/x/sys/unix"
 )
 
 func init() {
@@ -56,15 +54,7 @@ var liftWait = 3 * time.Second
 
 // stdinIsTerminal reports whether standard input is a terminal, where a lift asks for its word to be typed; tests
 // replace it.
-var stdinIsTerminal = func() bool {
-	tty := false
-	_ = sys.FileDo(os.Stdin, func(fd int) error { // a closed stdin is no terminal
-		_, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-		tty = err == nil
-		return nil
-	})
-	return tty
-}
+var stdinIsTerminal = func() bool { return isTerminalFile(os.Stdin) }
 
 // confirmInput is where the typed word is read from; tests replace it.
 var confirmInput io.Reader = os.Stdin

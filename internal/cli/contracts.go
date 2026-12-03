@@ -96,68 +96,83 @@ func runContracts(ctx context.Context, args []string, o contracts.Options, asJSO
 	if err := ctx.Err(); err != nil {
 		return contractsFailure(stdout, stderr, asJSON, "interrupted", "interrupted", err)
 	}
-	var catalog contracts.Catalog
 	selector := ""
 	if len(args) == 2 {
 		selector = args[1]
 	}
 	o.KeepTableFor = selector
-	if selector != "" && !registry.IsName(selector) {
-		path := selector
-		// Preserve a path's kernel walk before any filepath.Join/Clean changes it.
-		if !filepath.IsAbs(selector) {
-			path = o.Places.Dir + string(filepath.Separator) + selector
-		}
-		walked, placeErr := contracts.PlacePath(ctx, path)
-		if err := ctx.Err(); err != nil {
-			return contractsFailure(stdout, stderr, asJSON, "interrupted", "interrupted", err)
-		}
-		if placeErr != nil {
-			return contractsFailure(stdout, stderr, asJSON, "source-path", "cannot place that path", placeErr)
-		}
-		catalog = contracts.Inspect(ctx, walked, o)
-		selector = walked
-	} else {
-		catalog = contracts.Discover(ctx, o)
+	catalog, selector, code, done := catalogFor(ctx, selector, o, asJSON, stdout, stderr)
+	if done {
+		return code
+	}
+	if selector != "" {
+		return showContract(catalog, selector, asJSON, verbose, stdout, stderr)
 	}
 	var err error
-	code := catalog.ExitCode()
-	if selector == "" {
-		if asJSON {
-			err = writeJSON(stdout, catalog)
-		} else {
-			err = contracts.PrintList(stdout, catalog, verbose)
-		}
+	if asJSON {
+		err = writeJSON(stdout, catalog)
 	} else {
-		if registry.IsName(selector) && catalog.Incomplete {
-			message(stderr, "", 0, 0, "tego contracts: discovery is incomplete, so that name cannot be proven unambiguous; give the contract's path", codeIO)
-			return identity.ExitError
-		}
-		e, selErr := catalog.Select(selector)
-		if selErr != nil {
-			code := registry.CodeNotFound
-			if errors.Is(selErr, contracts.ErrAmbiguous) {
-				code = registry.CodeAmbiguous
-			}
-			message(stderr, "", 0, 0, "tego contracts: "+selErr.Error(), code)
-			return identity.ExitFinding
-		}
-		var show contracts.Show
-		show, err = catalog.Describe(*e)
-		if err == nil {
-			if asJSON {
-				err = writeJSON(stdout, show)
-			} else {
-				err = contracts.PrintShow(stdout, show, verbose)
-			}
-		}
-		// Other broken contracts do not fail a selected contract's check.
-		selected := contracts.Catalog{Contracts: []contracts.Entry{*e}, Incomplete: catalog.Incomplete}
-		if filepath.IsAbs(selector) {
-			selected.Contracts[0].Ambiguous = false
-		}
-		code = selected.ExitCode()
+		err = contracts.PrintList(stdout, catalog, verbose)
 	}
+	return contractsOutcome(stderr, err, catalog.ExitCode())
+}
+
+// catalogFor is the catalog the command works on: every contract the places hold, or, for a selector that is a path,
+// the one it names (inspected at the path as the kernel walks it, which is then the selector). done says the command
+// is over, with code.
+func catalogFor(ctx context.Context, selector string, o contracts.Options, asJSON bool, stdout, stderr io.Writer) (catalog contracts.Catalog, walked string, code int, done bool) {
+	if selector == "" || registry.IsName(selector) {
+		return contracts.Discover(ctx, o), selector, identity.ExitOK, false
+	}
+	path := selector
+	// Preserve a path's kernel walk before any filepath.Join/Clean changes it.
+	if !filepath.IsAbs(selector) {
+		path = o.Places.Dir + string(filepath.Separator) + selector
+	}
+	walked, placeErr := contracts.PlacePath(ctx, path)
+	if err := ctx.Err(); err != nil {
+		return catalog, "", contractsFailure(stdout, stderr, asJSON, "interrupted", "interrupted", err), true
+	}
+	if placeErr != nil {
+		return catalog, "", contractsFailure(stdout, stderr, asJSON, "source-path", "cannot place that path", placeErr), true
+	}
+	return contracts.Inspect(ctx, walked, o), walked, identity.ExitOK, false
+}
+
+// showContract prints the one contract the selector names, with its check. A name cannot be proven unambiguous when
+// discovery is incomplete, and one that is not found or is ambiguous is a finding.
+func showContract(catalog contracts.Catalog, selector string, asJSON, verbose bool, stdout, stderr io.Writer) int {
+	if registry.IsName(selector) && catalog.Incomplete {
+		message(stderr, "", 0, 0, "tego contracts: discovery is incomplete, so that name cannot be proven unambiguous; give the contract's path", codeIO)
+		return identity.ExitError
+	}
+	e, selErr := catalog.Select(selector)
+	if selErr != nil {
+		code := registry.CodeNotFound
+		if errors.Is(selErr, contracts.ErrAmbiguous) {
+			code = registry.CodeAmbiguous
+		}
+		message(stderr, "", 0, 0, "tego contracts: "+selErr.Error(), code)
+		return identity.ExitFinding
+	}
+	show, err := catalog.Describe(*e)
+	if err == nil {
+		if asJSON {
+			err = writeJSON(stdout, show)
+		} else {
+			err = contracts.PrintShow(stdout, show, verbose)
+		}
+	}
+	// Other broken contracts do not fail a selected contract's check.
+	selected := contracts.Catalog{Contracts: []contracts.Entry{*e}, Incomplete: catalog.Incomplete}
+	if filepath.IsAbs(selector) {
+		selected.Contracts[0].Ambiguous = false
+	}
+	return contractsOutcome(stderr, err, selected.ExitCode())
+}
+
+// contractsOutcome is code, unless the output could not be written.
+func contractsOutcome(stderr io.Writer, err error, code int) int {
 	if err != nil {
 		message(stderr, "", 0, 0, "tego contracts: write output: "+err.Error(), codeIO)
 		return identity.ExitError

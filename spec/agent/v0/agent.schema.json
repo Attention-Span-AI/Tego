@@ -183,17 +183,7 @@
         "name": {"type": "string", "pattern": "^[a-z0-9-]{1,40}$"},
         "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "a stdio server the agent launches; command[0] is granted exec"},
         "url": {"type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/@?#]+(/[^?#]*)?$", "description": "an HTTP server the agent connects to; under a net: section its host and port are granted as the rule mcp[<name>] (agent-contract.md R16a)"},
-        "business_rules": {"type": "object", "additionalProperties": false,
-          "description": "ADR 0152: immutable business bundle pin; current builds refuse activation until the exclusive trusted-worker route and durable owner exist",
-          "required": ["version", "topology", "worker_digest", "bundle_sha256", "bundle_json"],
-          "properties": {
-            "version": {"type": "integer", "const": 1},
-            "topology": {"type": "string", "const": "trusted-stdio-worker-v1"},
-            "worker_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            "bundle_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            "bundle_json": {"type": "string", "minLength": 1, "maxLength": 32768, "description": "canonical v1 JSON with no LF; byte bound, native DecodeBundle, digest/server and slice capability checks also apply"}
-          }
-        },
+        "business_rules": {"type": "object", "description": "reserved: a contract that names it is refused, because business rules are not part of this build of Tego"},
         "tools": {"type": "object", "additionalProperties": false, "description": "per-tool rules enforced by Tego's MCP relay (agent-contract.md R16b, ADR 0126); present, even {}, puts the server behind the relay; allow present denies every tool it does not list", "properties": {
           "allow": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"}},
           "deny": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"}},

@@ -16,7 +16,7 @@ func Instructions(reasonPath string) string {
 
 // scopeNote prevents a run's refusal from being mistaken for a verdict on the
 // tool beside which the hook delivered it. Neither a PID nor delivery time proves
-// tool ownership (ADR 0063, amendment of 2026-11-11).
+// tool ownership (ADR 0063).
 const scopeNote = "Scope: whole run, including startup and background work; tool call and session attribution unavailable."
 
 // HookNote tells the agent when refusals appear and what their scope is (ADR 0063).

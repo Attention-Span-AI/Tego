@@ -61,7 +61,7 @@ const (
 	CodeExecMap               = "exec-map"
 	// CodeBudgetUncounted warns that a limits.tokens or limits.cost_usd the contract sets sits beside a models:
 	// entry whose provider declares an API style Tego does not count: the run would end at that model's first
-	// answer, since a budget that cannot be counted is never ignored (ADR 0037, amended 2026-11-26). A warning.
+	// answer, since a budget that cannot be counted is never ignored (ADR 0037). A warning.
 	CodeBudgetUncounted = "budget-uncounted"
 	// CodeExecRule is an exec command pattern the contract cannot hold (an error: syntax, bounds, shell operators, a
 	// path in a deny or ask command word, a directory with words, an unquoted path with spaces, a deny or ask entry
@@ -94,7 +94,7 @@ const (
 	// is an error until the file is moved (ADR 0066 D2).
 	CodeShadowedBuiltin = "shadowed-builtin"
 	// CodeWallHardCap is the note on a contract that sets limits.wall and no stall_after: wall ends the run at that mark whatever the
-	// agent or the person is doing, which an interactive session usually wants stall_after for (G7). Informational.
+	// agent or the person is doing, which an interactive session usually wants stall_after for. Informational.
 	CodeWallHardCap = "wall-hard-cap"
 	// CodeRecordOff is the note on a contract whose own record: off, or a profile's it extends, is the run's record
 	// mode: the ledger keeps the run's refusals and no exec or allowed action. What the author wrote, weakening no

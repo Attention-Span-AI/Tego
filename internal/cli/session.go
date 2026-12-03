@@ -207,7 +207,7 @@ func (q *runTerminal) ended(stderr io.Writer, name string, sum *endSummary) bool
 	}
 	under := ""
 	if t := sum.rc.Tier; t != "" {
-		under = ", under " + levelName(backend.Tier(t)) + " protection"
+		under = ", under " + backend.LevelName(backend.Tier(t)) + " protection"
 	}
 	counts := []string{
 		fmt.Sprintf("Refused %d %s", sum.rc.Refusals.Total, pluralWord(sum.rc.Refusals.Total, "action", "actions")),
@@ -220,7 +220,7 @@ func (q *runTerminal) ended(stderr io.Writer, name string, sum *endSummary) bool
 	counts = append(counts, "record verified")
 	more := "Details: tego receipt " + session
 	if limit {
-		more = "Details, and what " + levelName(backend.Tier(sum.rc.Tier)) + " does not count: tego receipt " + session
+		more = "Details, and what " + backend.LevelName(backend.Tier(sum.rc.Tier)) + " does not count: tego receipt " + session
 	}
 	// Broken at its words in a narrow terminal, as the summary is (fitTerminal), so no line is cut in the middle of one.
 	_, _ = io.WriteString(stderr, fitTerminal(stderr, fmt.Sprintf("\n  ✓ Run finished: %s exited normally (code 0)%s.\n      %s\n      %s\n",
@@ -253,15 +253,7 @@ func (s *endSummary) calm() (limit, ok bool) {
 }
 
 // stderrIsTerminal reports whether standard error is a terminal; tests replace it.
-var stderrIsTerminal = func() bool {
-	tty := false
-	_ = sys.FileDo(os.Stderr, func(fd int) error {
-		_, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-		tty = err == nil
-		return nil
-	})
-	return tty
-}
+var stderrIsTerminal = func() bool { return isTerminalFile(os.Stderr) }
 
 // runMinted is when run id was minted: its time36 field, the UnixNano in base 36; zero when id is no run id.
 func runMinted(id string) time.Time {

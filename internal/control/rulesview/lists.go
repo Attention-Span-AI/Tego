@@ -53,7 +53,7 @@ var (
 // RunLists reads the run's contract copy under the ledger root. The Lists slices are shared and must not be
 // modified. The run id comes from a request, so it is checked before it names a path; the copy is read as Load reads
 // it (readCopy: no link followed, a regular file, at most agent.MaxContractSize bytes), never through a link a run
-// directory might hold in its place (F20), and the cache key is the copy's own (Lstat), not a link's target.
+// directory might hold in its place, and the cache key is the copy's own (Lstat), not a link's target.
 func RunLists(root, run string) Lists {
 	if !ledger.IsRunID(run) {
 		return Lists{}

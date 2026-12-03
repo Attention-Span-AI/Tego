@@ -343,7 +343,7 @@ func TestDiscoveryOrdinaryLayouts(t *testing.T) {
 			ctx := context.WithValue(t.Context(), modePolicyKey{uid}, p)
 			m := collectMCP(ctx, root, root, uid, &contentBudget{remaining: 6 << 20})
 			u := collectUnits(ctx, []string{root}, uid, &contentBudget{remaining: 6 << 20})
-			f := collectProject(ctx, root, uid, gid)
+			f := collectProject(ctx, root, uid)
 			want := 1
 			if layout == "shared-primary" || layout == "domain-joined" {
 				want = 0
@@ -392,7 +392,7 @@ func TestDiscoveryParentRepair(t *testing.T) {
 				if e := os.Chmod(parent, 0775); e != nil {
 					t.Fatal(e)
 				}
-				sources = collectProject(ctx, root, uid, gid).Sources
+				sources = collectProject(ctx, root, uid).Sources
 			}
 			for _, src := range sources {
 				if src.Reason == "mode" {

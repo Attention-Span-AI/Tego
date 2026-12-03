@@ -366,8 +366,8 @@ func (r *Run) textMatches(needle []byte) []bool {
 }
 
 // buildHay builds the haystacks of evs, the run's lines, once per version. The buffer is sized first from the fields
-// it will hold, so it is filled without growing (it used to double its way up: twice the allocation of the text and
-// a copy of it at each step).
+// it will hold, so it is filled without growing (growing by doubling costs twice the allocation of the text and a
+// copy of it at each step).
 func (m *runMemo) buildHay(evs []Event) {
 	m.hayOnce.Do(func() {
 		n := 0

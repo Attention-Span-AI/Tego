@@ -153,7 +153,7 @@ type Group struct {
 	// resolved to, and the record does not say which, so it cannot say whether this address is that host. That is a
 	// ledger below record minor 41, a block whose lookup answered no address and a list past its cap; from 41 a block's
 	// line names its addresses and an address among them is BlockName's, not unknown. Such a group is never folded as
-	// "the run also reached this host" (A34). "" otherwise.
+	// "the run also reached this host". "" otherwise.
 	NameUnknown string
 	// BlockName is set on a net group whose host is an address a live block by name was enforced on (the block's gap
 	// line names its addresses, record minor 41): the name, so the row says the address is that host's, however the

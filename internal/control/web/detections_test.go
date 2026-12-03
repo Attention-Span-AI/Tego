@@ -413,7 +413,8 @@ func TestWatchedSecretReadIsNoAllClear(t *testing.T) {
 	s = newServer(t, detectionsRoot(t, quiet, "observe",
 		[2]string{"fs", `"rule":"unmatched","verdict":"observed","op":"open","path":"/w/proj/main.go"`}))
 	c = login(t, s)
-	if ov := get(t, s, c, "/"); !strings.Contains(ov, "<h1>Nothing needs you</h1>") {
+	// This ledger has no chain anchor, so its record cannot be checked: that is the headline, never the all-clear.
+	if ov := get(t, s, c, "/"); !strings.Contains(ov, "<h1>Record not checked</h1>") || strings.Contains(ov, "Nothing needs you") {
 		t.Errorf("a quiet ledger's headline:\n%s", ov)
 	}
 	if d := get(t, s, c, "/detections"); !strings.Contains(d, "#i-check") {

@@ -580,7 +580,7 @@ func (st probeState) publishMachine(c *runCache, uid int) {
 	}
 	// The key is read before the probe, at D1, and again after it, here: an answer is kept only when the two are
 	// equal and nothing read between them differed (st.keyUnstable). A sysctl that changed while the rows loaded and
-	// the plane fired is an answer proven under no one key, and is kept under neither (F1).
+	// the plane fired is an answer proven under no one key, and is kept under neither.
 	k, ok := c.key(st.release, uid)
 	if !ok || !c.qualifies(k) || !st.keyBeforeOK || st.keyUnstable || !reflect.DeepEqual(k, st.keyBefore) {
 		return

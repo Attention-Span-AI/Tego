@@ -196,7 +196,7 @@ var admissionOutsideCalls = map[string][]string{
 	"prepareAdoption": {
 		"message", "err.Error", "a.admission.Add", "a.admission.Prepare", "a.cleanup",
 	},
-	// ADR 0152 refuses unavailable business rules before resources or dependencies
+	// A contract that names business rules is refused before resources or dependencies
 	// can be used. This availability-only preflight cannot admit a process.
 	"newAdoption": {
 		"rt.BusinessRulesConfigured", "errors.New",

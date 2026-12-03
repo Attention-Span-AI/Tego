@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -230,15 +229,32 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 		return nil, err
 	}
 	seen, _ := mcptools.ReadSeen(dir)
-	type key struct{ server, tool string }
-	calls, refused, asked := map[key]int{}, map[key]int{}, map[key]int{}
-	known := map[key]bool{}
-	// The counts are best effort: a record that cannot be read leaves them at zero. A record that is not whole is not that:
-	// its counts would read as the run's, so it is said (ledger.ErrNotWhole).
+	counts, err := mcpCounts(dir)
+	if err != nil {
+		return nil, err
+	}
+	return mcpRows(c, o, seen, counts), nil
+}
+
+// mcpKey names a tool of a server.
+type mcpKey struct{ server, tool string }
+
+// mcpToolCounts is what the ledger says of the MCP tools a run used: calls the relay let through, calls it refused,
+// requests that asked a person, and every tool any of them names.
+type mcpToolCounts struct {
+	calls, refused, asked map[mcpKey]int
+	known                 map[mcpKey]bool
+}
+
+// mcpCounts counts the run's tool calls from its record. The counts are best effort: a record that cannot be read
+// leaves them at zero. A record that is not whole is not that: its counts would read as the run's, so it is said
+// (ledger.ErrNotWhole).
+func mcpCounts(dir string) (mcpToolCounts, error) {
+	n := mcpToolCounts{calls: map[mcpKey]int{}, refused: map[mcpKey]int{}, asked: map[mcpKey]int{}, known: map[mcpKey]bool{}}
 	var notWhole error
 	rd, rerr := ledger.OpenReader(dir)
 	if errors.Is(rerr, ledger.ErrNotWhole) {
-		return nil, rerr
+		return n, rerr
 	}
 	if rerr == nil {
 		for e, err := range rd.Iter() {
@@ -248,38 +264,45 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 				}
 				break
 			}
-			switch {
-			case e.Kind == record.KindMCP && e.Source == record.SourceProxy:
-				var p record.MCPPayload
-				if e.DecodePayload(&p) != nil || p.Tool == "" {
-					continue
-				}
-				k := key{p.Name, p.Tool}
-				known[k] = true
-				if e.Verdict == record.VerdictAllow {
-					calls[k]++
-				} else {
-					refused[k]++
-				}
-			case e.Kind == record.KindAsk:
-				var p struct {
-					Op     string `json:"op"`
-					Target string `json:"target"`
-				}
-				if e.DecodePayload(&p) != nil || p.Op != mcprelay.OpMCPTool {
-					continue
-				}
-				if s, t, ok := strings.Cut(p.Target, " "); ok {
-					asked[key{s, t}]++
-					known[key{s, t}] = true
-				}
-			}
+			n.add(e)
 		}
 		_ = rd.Close()
 	}
-	if notWhole != nil {
-		return nil, notWhole
+	return n, notWhole
+}
+
+// add counts one event: a relayed call, or a request to ask a person about a tool.
+func (n mcpToolCounts) add(e *record.Event) {
+	switch {
+	case e.Kind == record.KindMCP && e.Source == record.SourceProxy:
+		var p record.MCPPayload
+		if e.DecodePayload(&p) != nil || p.Tool == "" {
+			return
+		}
+		k := mcpKey{p.Name, p.Tool}
+		n.known[k] = true
+		if e.Verdict == record.VerdictAllow {
+			n.calls[k]++
+		} else {
+			n.refused[k]++
+		}
+	case e.Kind == record.KindAsk:
+		var p struct {
+			Op     string `json:"op"`
+			Target string `json:"target"`
+		}
+		if e.DecodePayload(&p) != nil || p.Op != mcprelay.OpMCPTool {
+			return
+		}
+		if s, t, ok := strings.Cut(p.Target, " "); ok {
+			n.asked[mcpKey{s, t}]++
+			n.known[mcpKey{s, t}] = true
+		}
 	}
+}
+
+// mcpRows is a row per declared server, each tool in name order.
+func mcpRows(c *agent.Contract, o *mcptools.Overlay, seen map[string][]string, n mcpToolCounts) []mcpServerRow {
 	var out []mcpServerRow
 	for _, s := range c.MCP {
 		row := mcpServerRow{Name: s.Name, Transport: mcprelay.TransportStdio, Relayed: s.Relayed()}
@@ -304,7 +327,7 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 				names[e.Tool] = true
 			}
 		}
-		for k := range known {
+		for k := range n.known {
 			if k.server == s.Name {
 				names[k.tool] = true
 			}
@@ -323,13 +346,13 @@ func mcpState(dir, run string) ([]mcpServerRow, error) {
 			if !s.Relayed() {
 				now = mcptool.Result{Decision: mcptool.Allow, Rule: "mcp[" + s.Name + "]"}
 			}
-			k := key{s.Name, t}
+			k := mcpKey{s.Name, t}
 			row.Tools = append(row.Tools, mcpToolRow{Tool: t, Contract: mcptool.Contract(rules, s.Name, t).Decision,
-				Decision: now.Decision, Rule: now.Rule, Live: live != "", Calls: calls[k], Refused: refused[k], Asked: asked[k]})
+				Decision: now.Decision, Rule: now.Rule, Live: live != "", Calls: n.calls[k], Refused: n.refused[k], Asked: n.asked[k]})
 		}
 		out = append(out, row)
 	}
-	return out, nil
+	return out
 }
 
 // mcpSwitch is allow, ask, deny and reset.
@@ -343,25 +366,9 @@ func mcpSwitch(ctx context.Context, sub, ref, server, tool string, yes bool, std
 	if code != identity.ExitOK {
 		return code
 	}
-	c, err := mcpRunContract(dir)
-	if err != nil {
-		// A run launched with sudo has a folder that is root's alone: the contract is the first file the person cannot open.
-		return liveRunFailed(name, dir, fmt.Errorf("the run's contract: %w", err), stderr)
-	}
-	var decl *agent.MCPServer
-	for i := range c.MCP {
-		if c.MCP[i].Name == server {
-			decl = &c.MCP[i]
-		}
-	}
-	switch {
-	case decl == nil:
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s declares no MCP server %s", name, run, record.Printable(server)), codeUsage)
-		return identity.ExitUsage
-	case !decl.Relayed():
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: server %s is not behind Tego's relay in run %s, so it has no switches; "+
-			"add tools: {} to its mcp entry in the contract for the next run", name, server, run), codeUsage)
-		return identity.ExitFinding
+	s := &mcpSwitchCall{name: name, sub: sub, dir: dir, run: run, server: server, tool: tool, yes: yes, stdout: stdout, stderr: stderr}
+	if code, stop := s.loadRules(); stop {
+		return code
 	}
 	held, _, err := runlock.ProbeLock(dir)
 	if err != nil {
@@ -372,7 +379,6 @@ func mcpSwitch(ctx context.Context, sub, ref, server, tool string, yes bool, std
 			"change the contract's mcp tools for its next run", name, run), codeNotRunning)
 		return identity.ExitFinding
 	}
-	rules := mcptool.Rules{Allow: decl.Tools.Allow, Deny: decl.Tools.Deny, Ask: decl.Tools.Ask}
 	o, err := mcptools.Read(dir, run)
 	if errors.Is(err, os.ErrNotExist) {
 		o, err = mcptools.New(run), nil
@@ -381,74 +387,22 @@ func mcpSwitch(ctx context.Context, sub, ref, server, tool string, yes bool, std
 		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
 		return identity.ExitError
 	}
-	live := ""
-	if e, ok := o.Lookup(server, tool); ok {
-		live = e.Decision
-	}
-	from := mcptool.Decide(rules, live, server, tool)
+	from := s.current(o)
 	to := sub
 	if sub == "reset" {
-		to = mcptool.Contract(rules, server, tool).Decision
+		to = mcptool.Contract(s.rules, server, tool).Decision
 	}
-	// A Locked run is never looser than its contract while it runs (ADR 0125), so a switch to a decision looser than the
-	// contract's is refused [locked], in the words a lift of a Locked run gets; one that tightens, or a reset to the
-	// contract, is taken, as a block and an unblock are. A run_start that cannot be read is refused too, as not known
-	// (fail closed; liveblock.ErrStarting, or ErrStartUnreadable for a first line this tego does not read), never as Locked.
-	if mcptool.Loosens(mcptool.Contract(rules, server, tool).Decision, to) {
-		if err := liveblock.CheckLoosening(liveTarget(run, held, startFacts(dir))); err != nil {
-			return fenceRefused(name, err, stderr)
-		}
+	if code, stop := s.refuseUnsafe(held, to); stop {
+		return code
 	}
-	if to == mcptool.Ask {
-		if _, err := os.Stat(filepath.Join(dir, ask.SocketName)); err != nil {
-			message(stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s has no approvals (its contract has no ask: section), so an "+
-				"asked tool would be refused every time; use deny, or allow", name, run), codeUsage)
-			return identity.ExitFinding
-		}
+	confirmed, code, stop := s.confirmLoosening(from, to)
+	if stop {
+		return code
 	}
-	confirmed := false
-	if mcptool.Loosens(from.Decision, to) {
-		if refuseGoverned(name, stderr) {
-			return identity.ExitFinding
-		}
-		if !yes {
-			fmt.Fprintf(stdout, "This loosens %s %s in run %s: %s (by %s) becomes %s for the rest of the run.\nGo ahead? [y/N] ",
-				server, record.Printable(tool), run, from.Decision, from.Rule, to)
-			line, _ := bufio.NewReader(mcpStdin).ReadString('\n')
-			if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-				fmt.Fprintln(stdout, "Nothing changed.")
-				return identity.ExitFinding
-			}
-		}
-		confirmed = true
-	} else if refuseCrossRun(name, run, stderr) {
-		return identity.ExitFinding
-	}
-	by := mcptools.By("cli")
 	if mcpBeforeLock != nil {
 		mcpBeforeLock()
 	}
-	var changed, stale bool
-	_, err = mcptools.Update(ctx, dir, run, func(o *mcptools.Overlay) (bool, error) {
-		// Decided again under the writers' lock: the question and refuseGoverned were skipped for the decision read above,
-		// and a Deny made since (from another terminal) must not be undone by a loosening nobody confirmed.
-		live := ""
-		if e, ok := o.Lookup(server, tool); ok {
-			live = e.Decision
-		}
-		from = mcptool.Decide(rules, live, server, tool)
-		if mcptool.Loosens(from.Decision, to) && !confirmed {
-			stale = true
-			return false, nil
-		}
-		var err error
-		if sub == "reset" {
-			changed, err = o.Reset(server, tool, by, time.Now())
-		} else {
-			changed, err = o.Set(server, tool, sub, by, time.Now())
-		}
-		return changed, err
-	})
+	from, changed, stale, err := s.update(ctx, from, to, confirmed)
 	if err == nil && stale {
 		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s %s moved to %s while this ran, so making it %s now needs your "+
 			"confirmation; run it again", name, server, record.Printable(tool), from.Decision, to), codeUsage)
@@ -458,14 +412,131 @@ func mcpSwitch(ctx context.Context, sub, ref, server, tool string, yes bool, std
 		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
 		return identity.ExitError
 	}
-	switch {
-	case !changed && sub == "reset":
-		fmt.Fprintf(stdout, "%s: %s %s had no live switch; the contract decides it (%s)\n", run, server, record.Printable(tool), to)
-	case !changed:
-		fmt.Fprintf(stdout, "%s: %s %s is already %s\n", run, server, record.Printable(tool), to)
-	default:
-		fmt.Fprintf(stdout, "%s: %s %s is now %s (was %s by %s)\n", run, server, record.Printable(tool), to, from.Decision, from.Rule)
-		fmt.Fprintln(stdout, "The run's relay applies it to the next call, within half a second; the switch lasts for this run.")
-	}
+	s.report(from, to, changed)
 	return identity.ExitOK
+}
+
+// mcpSwitchCall is one live switch of an MCP tool: which tool of which run, and what the contract says of its server.
+type mcpSwitchCall struct {
+	name, sub, dir, run, server, tool string
+	yes                               bool
+	rules                             mcptool.Rules // the server's allow, deny and ask lists in the run's contract
+	stdout, stderr                    io.Writer
+}
+
+// loadRules reads the run's contract and takes the named server's tool rules from it. A server the contract does not
+// declare, or one that is not behind Tego's relay, has no switches.
+func (s *mcpSwitchCall) loadRules() (code int, stop bool) {
+	c, err := mcpRunContract(s.dir)
+	if err != nil {
+		// A run launched with sudo has a folder that is root's alone: the contract is the first file the person cannot open.
+		return liveRunFailed(s.name, s.dir, fmt.Errorf("the run's contract: %w", err), s.stderr), true
+	}
+	var decl *agent.MCPServer
+	for i := range c.MCP {
+		if c.MCP[i].Name == s.server {
+			decl = &c.MCP[i]
+		}
+	}
+	switch {
+	case decl == nil:
+		message(s.stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s declares no MCP server %s", s.name, s.run, record.Printable(s.server)), codeUsage)
+		return identity.ExitUsage, true
+	case !decl.Relayed():
+		message(s.stderr, "", 0, 0, fmt.Sprintf("tego %s: server %s is not behind Tego's relay in run %s, so it has no switches; "+
+			"add tools: {} to its mcp entry in the contract for the next run", s.name, s.server, s.run), codeUsage)
+		return identity.ExitFinding, true
+	}
+	s.rules = mcptool.Rules{Allow: decl.Tools.Allow, Deny: decl.Tools.Deny, Ask: decl.Tools.Ask}
+	return identity.ExitOK, false
+}
+
+// current is what decides the tool now: the live switch in o, or the contract.
+func (s *mcpSwitchCall) current(o *mcptools.Overlay) mcptool.Result {
+	live := ""
+	if e, ok := o.Lookup(s.server, s.tool); ok {
+		live = e.Decision
+	}
+	return mcptool.Decide(s.rules, live, s.server, s.tool)
+}
+
+// refuseUnsafe refuses a switch the run's fence or its missing approvals cannot honour. A Locked run is never looser
+// than its contract while it runs (ADR 0125), so a switch to a decision looser than the contract's is refused
+// [locked], in the words a lift of a Locked run gets; one that tightens, or a reset to the contract, is taken, as a
+// block and an unblock are. A run_start that cannot be read is refused too, as not known (fail closed;
+// liveblock.ErrStarting, or ErrStartUnreadable for a first line this tego does not read), never as Locked.
+func (s *mcpSwitchCall) refuseUnsafe(held bool, to string) (code int, stop bool) {
+	if mcptool.Loosens(mcptool.Contract(s.rules, s.server, s.tool).Decision, to) {
+		if err := liveblock.CheckLoosening(liveTarget(s.run, held, startFacts(s.dir))); err != nil {
+			return fenceRefused(s.name, err, s.stderr), true
+		}
+	}
+	if to == mcptool.Ask {
+		if _, err := os.Stat(filepath.Join(s.dir, ask.SocketName)); err != nil {
+			message(s.stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s has no approvals (its contract has no ask: section), so an "+
+				"asked tool would be refused every time; use deny, or allow", s.name, s.run), codeUsage)
+			return identity.ExitFinding, true
+		}
+	}
+	return identity.ExitOK, false
+}
+
+// confirmLoosening asks for a yes before a switch that loosens what decides the tool now, and refuses one from inside
+// a governed run. Any other switch needs no word, except that it may not cross into another run.
+func (s *mcpSwitchCall) confirmLoosening(from mcptool.Result, to string) (confirmed bool, code int, stop bool) {
+	if !mcptool.Loosens(from.Decision, to) {
+		if refuseCrossRun(s.name, s.run, s.stderr) {
+			return false, identity.ExitFinding, true
+		}
+		return false, identity.ExitOK, false
+	}
+	if refuseGoverned(s.name, s.stderr) {
+		return false, identity.ExitFinding, true
+	}
+	if !s.yes {
+		fmt.Fprintf(s.stdout, "This loosens %s %s in run %s: %s (by %s) becomes %s for the rest of the run.\nGo ahead? [y/N] ",
+			s.server, record.Printable(s.tool), s.run, from.Decision, from.Rule, to)
+		if !answeredYes(mcpStdin) {
+			fmt.Fprintln(s.stdout, "Nothing changed.")
+			return false, identity.ExitFinding, true
+		}
+	}
+	return true, identity.ExitOK, false
+}
+
+// update writes the switch under the writers' lock. What decides the tool is decided again there: the question and
+// refuseGoverned were skipped for the decision read before, and a deny made since (from another terminal) must not be
+// undone by a loosening nobody confirmed. It returns that decision, whether the switch changed anything, and whether it
+// was left undone for want of a confirmation.
+func (s *mcpSwitchCall) update(ctx context.Context, from mcptool.Result, to string, confirmed bool) (now mcptool.Result, changed, stale bool, err error) {
+	now = from
+	by := mcptools.By("cli")
+	_, err = mcptools.Update(ctx, s.dir, s.run, func(o *mcptools.Overlay) (bool, error) {
+		now = s.current(o)
+		if mcptool.Loosens(now.Decision, to) && !confirmed {
+			stale = true
+			return false, nil
+		}
+		var err error
+		if s.sub == "reset" {
+			changed, err = o.Reset(s.server, s.tool, by, time.Now())
+		} else {
+			changed, err = o.Set(s.server, s.tool, s.sub, by, time.Now())
+		}
+		return changed, err
+	})
+	return now, changed, stale, err
+}
+
+// report says what the switch did.
+func (s *mcpSwitchCall) report(from mcptool.Result, to string, changed bool) {
+	switch {
+	case !changed && s.sub == "reset":
+		fmt.Fprintf(s.stdout, "%s: %s %s had no live switch; the contract decides it (%s)\n", s.run, s.server, record.Printable(s.tool), to)
+	case !changed:
+		fmt.Fprintf(s.stdout, "%s: %s %s is already %s\n", s.run, s.server, record.Printable(s.tool), to)
+	default:
+		fmt.Fprintf(s.stdout, "%s: %s %s is now %s (was %s by %s)\n", s.run, s.server, record.Printable(s.tool), to, from.Decision, from.Rule)
+		fmt.Fprintln(s.stdout, "The run's relay applies it to the next call, within half a second; the switch lasts for this run.")
+	}
 }

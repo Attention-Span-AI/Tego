@@ -186,7 +186,7 @@ type BPFConfig struct {
 	Load Setting[string]
 }
 
-// TOMOYOConfig holds the TOMOYO settings (ADR 0041, the 2026-11-22 amendment).
+// TOMOYOConfig holds the TOMOYO settings (ADR 0041).
 type TOMOYOConfig struct {
 	// FactsDir names the directory a held open reads TOMOYO's three securityfs files (self_domain, stat, profile)
 	// from, in place of /sys/kernel/security/tomoyo, for a container that cannot see that path (Docker's default
@@ -198,7 +198,7 @@ type TOMOYOConfig struct {
 	FactsDir Setting[string]
 }
 
-// LSMConfig holds the security-module list setting (ADR 0041, the 2026-11-25 amendment).
+// LSMConfig holds the security-module list setting (ADR 0041).
 type LSMConfig struct {
 	// ListFile names a file a held open reads the active security-module list from when neither lsm_list_modules(2)
 	// nor /sys/kernel/security/lsm can be read, as in a container under Docker's default profile. It is either the

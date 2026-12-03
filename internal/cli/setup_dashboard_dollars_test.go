@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +67,7 @@ func TestDashboardLiteralDollars(t *testing.T) {
 				}
 			}
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-			got := guideDashboard(context.Background(), f.Home)
+			got := guideDashboard(context.Background(), f.Home, io.Discard)
 			if got == "" {
 				t.Fatal("dashboard did not start")
 			}

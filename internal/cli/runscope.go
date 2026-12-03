@@ -255,38 +255,7 @@ func executeUserScope(ctx context.Context, p scopePlan, stderr io.Writer) (int, 
 	if theirs != nil {
 		_ = theirs.Close()
 	}
-	ready := make(chan error, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		err := gob.NewEncoder(send).Encode(p.Request)
-		if err == nil {
-			var b [1]byte
-			_, err = io.ReadFull(receive, b[:])
-			if err == nil && b[0] != 1 {
-				err = scopeReason(b[0])
-			}
-		}
-		ready <- err
-	}()
-	timer := time.NewTimer(scopeTimeout)
-	defer timer.Stop()
-	select {
-	case err = <-ready:
-	case <-ctx.Done():
-		err = ctx.Err()
-	case <-timer.C:
-		err = errors.New("user scope startup timed out")
-	}
-	if err == nil {
-		err = ctx.Err()
-	} // cancellation wins over simultaneous readiness, before permission
-	if err != nil {
-		_ = cmd.Process.Kill() // still uncommitted: there can be no run state
-		_ = send.Close()
-		_ = receive.Close() // unblock and join the handshake worker, including a partial encode
-		<-done
-		_ = cmd.Wait()
+	if err := awaitScopeReady(ctx, cmd, p.Request, send, receive); err != nil {
 		return 0, err
 	}
 	if !p.Request.Rehearse {
@@ -300,8 +269,55 @@ func executeUserScope(ctx context.Context, p scopePlan, stderr io.Writer) (int, 
 	}
 	_ = send.Close()
 	_ = receive.Close()
-	// All three streams are files and there are no Cmd-owned pipes or copier goroutines. Wait4 is the sole
-	// reaper, so it can observe stops as well as the final status. Release closes Go's process handle afterward.
+	return waitScopeChild(ctx, cmd, job, sigs, gate)
+}
+
+// awaitScopeReady sends the original invocation to the scope's child and waits for it to say it is ready. A timeout, a
+// cancellation (which wins over a simultaneous readiness) or a failed exchange kills the child, which is still
+// uncommitted, so there can be no run state, and joins the exchange's worker.
+func awaitScopeReady(ctx context.Context, cmd *proc.Cmd, request scopeRequest, send, receive *os.File) error {
+	ready := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := gob.NewEncoder(send).Encode(request)
+		if err == nil {
+			var b [1]byte
+			_, err = io.ReadFull(receive, b[:])
+			if err == nil && b[0] != 1 {
+				err = scopeReason(b[0])
+			}
+		}
+		ready <- err
+	}()
+	timer := time.NewTimer(scopeTimeout)
+	defer timer.Stop()
+	var err error
+	select {
+	case err = <-ready:
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-timer.C:
+		err = errors.New("user scope startup timed out")
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = send.Close()
+		_ = receive.Close() // unblock the worker, including a partial encode
+		<-done
+		_ = cmd.Wait()
+	}
+	return err
+}
+
+// waitScopeChild reaps the scope's child, the launcher, and returns its exit status, or re-raises its fatal signal.
+// Until then it follows the child's stops with the terminal and hands the person's signals to scopeHandle. All three
+// streams are files and there are no Cmd-owned pipes or copier goroutines, so Wait4 is the sole reaper and observes
+// stops as well as the final status; Release closes Go's process handle afterward.
+func waitScopeChild(ctx context.Context, cmd *proc.Cmd, job *tegoruntime.JobControl, sigs <-chan os.Signal, gate *launch.Gate) (int, error) {
 	defer func() { _ = cmd.Process.Release() }()
 	type childEvent struct {
 		status unix.WaitStatus

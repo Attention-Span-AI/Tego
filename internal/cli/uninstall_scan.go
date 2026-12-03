@@ -1048,7 +1048,7 @@ func realLingerOff(uid int) func(context.Context) error {
 	}
 }
 
-// userSystemctl runs `systemctl --user args...` through the guide's reviewed process start (setup_guide.go).
+// userSystemctl runs `systemctl --user args...` through the guide's reviewed process start (setup_guide_process.go).
 func userSystemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

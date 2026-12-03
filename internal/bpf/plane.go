@@ -85,7 +85,7 @@ func (h PlaneHook) Target(m PlaneMode) string {
 	return h.Security
 }
 
-// PlaneHookSocketRecvmsg is the plane hook that refuses a receive carrying a control buffer (ADR 0128, amended).
+// PlaneHookSocketRecvmsg is the plane hook that refuses a receive carrying a control buffer (ADR 0128).
 const PlaneHookSocketRecvmsg = "socket_recvmsg"
 
 // PlaneHooks are the plane's hooks, steps A, D, B and C (in the order they landed), in enum tego_plane_hook order;
@@ -124,7 +124,7 @@ var PlaneHooks = []PlaneHook{
 	{Name: "capable", LSM: "capable", Security: "security_capable", Decides: true},
 
 	{Name: "unix_may_send", LSM: "unix_may_send", Security: "security_unix_may_send", Decides: true},
-	// ADR 0128 (amended): refuses a receive carrying a control buffer under net.assurance: kernel (decide_import.h).
+	// ADR 0128: refuses a receive carrying a control buffer under net.assurance: kernel (decide_import.h).
 	{Name: PlaneHookSocketRecvmsg, LSM: "socket_recvmsg", Security: "security_socket_recvmsg", Decides: true},
 }
 
@@ -196,7 +196,7 @@ const (
 	// MapPlaneExecArmed is the TASK_STORAGE map of each task's pin state (ExecArmed): the plane writes it, and the
 	// recorder's sched_process_exec reads the pin seq from it, so both objects declare it, pinned by name.
 	MapPlaneExecArmed = "tego_plane_exec_armed"
-	// MapPlaneBlocks is a HASH_OF_MAPS from run_idx to the slot's live-block rows (ADR 0124, amendment 2026-11-21): a
+	// MapPlaneBlocks is a HASH_OF_MAPS from run_idx to the slot's live-block rows (ADR 0124): a
 	// struct inode *, or a directory's and a name's mixed key, -> PlaneBlockRow. The fill writes and deletes them from
 	// the launcher's descriptors, so no key reaches userspace.
 	MapPlaneBlocks = "tego_plane_blocks"
@@ -507,7 +507,7 @@ type PlaneSlot struct {
 	// tid: nsfs's s_dev in the kernel's encoding (major << 20 | minor, not stat's st_dev) and the namespace's inode.
 	PidnsDev uint64
 	PidnsIno uint64
-	// DeputyTgid and DeputyStart are the run's open deputy (ADR 0128, amended 2026-11-21), which socket_recvmsg passes
+	// DeputyTgid and DeputyStart are the run's open deputy (ADR 0128), which socket_recvmsg passes
 	// under PlaneSlotImportsDenied: its thread-group id in the pid namespace PidnsDev and PidnsIno name and its start
 	// time in USER_HZ ticks since boot (/proc/<pid>/stat field 22). 0: no deputy.
 	DeputyTgid  uint32
@@ -571,7 +571,7 @@ const (
 	// PlaneSlotBuiltinTTY delegates terminal opens to the inherited tty domain.
 	PlaneSlotBuiltinTTY uint32 = 0x200
 	// PlaneSlotImportsDenied: the run's net.assurance is kernel; socket_recvmsg refuses a receive that carries a control
-	// buffer (ADR 0128, amended), so the seccomp filter may leave recvmsg to the plane.
+	// buffer (ADR 0128), so the seccomp filter may leave recvmsg to the plane.
 	PlaneSlotImportsDenied uint32 = 0x400
 	// PlaneRuleBuiltinHost is a native peer refusal whose inode could not name a row.
 	PlaneRuleBuiltinHost uint32 = 0x40000

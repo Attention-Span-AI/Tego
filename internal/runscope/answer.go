@@ -90,8 +90,8 @@ type Answer struct {
 }
 
 // seccompNote is the caller's seccomp mode as the rule read it outside the kernel's first cgroup namespace: recorded
-// for whoever reads Describe, never a condition of the answer. The signed rule's fact 4c (no filter) was removed
-// on 2026-11-19 (ADR 0100): with WSL's mirrored networking every ordinary shell carries a filter.
+// for whoever reads Describe, never a condition of the answer. The signed rule has no fact 4c (no filter) (ADR 0100):
+// with WSL's mirrored networking every ordinary shell carries a filter.
 type seccompNote struct {
 	read bool
 	mode int

@@ -12,7 +12,7 @@ import (
 // oldBashrcLine is the line the v0.2.0 release candidates of tego start added to ~/.bashrc. It loaded the saved sign-ins
 // into every new shell, so a variable such as CLAUDE_CODE_OAUTH_TOKEN reached every program the person started, their
 // own Claude Code included, which then used it instead of its own login, and kept doing so after Tego was removed.
-// Tego no longer writes it, and tego run reads the saved sign-ins itself (loadRunSavedLogins). This copy exists to find
+// Tego does not write it, and tego run reads the saved sign-ins itself (loadRunSavedLogins). This copy exists to find
 // the line a person still has, in tego start (which removes it), in tego run and tego doctor (which name the command)
 // and in tego uninstall.
 const oldBashrcLine = `[ -f "$HOME/.config/tego/agent.env" ] && { set -a; . "$HOME/.config/tego/agent.env"; set +a; } # added by tego start`

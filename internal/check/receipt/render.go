@@ -64,63 +64,100 @@ func (rc *Receipt) Text(w io.Writer) error { return rc.text(w, false) }
 // is said there; `tego receipt --verbose` is Text.
 func (rc *Receipt) Short(w io.Writer) error { return rc.text(w, true) }
 
+// text writes the sections in order; short folds the ones that say nothing happened into the summary.
 func (rc *Receipt) text(w io.Writer, short bool) error {
 	var b strings.Builder
+	rc.headerText(&b)
+	b.WriteString(rc.BaselineText())
+	if short {
+		rc.summaryText(&b)
+	}
+	rc.timeTakenText(&b)
+	rc.filesText(&b)
+	rc.activityText(&b, short)
+	rc.refusalsText(&b)
+	rc.refusalsOverTimeText(&b, short)
+	rc.stallText(&b, short)
+	foldTests := short && !rc.Tests.Recorded
+	if !foldTests {
+		b.WriteString("\nTests result\n")
+		fmt.Fprintf(&b, "  %s.\n", capital(rc.Tests.Note))
+	}
+	rc.asksText(&b, short)
+	foldTokens := short && !rc.Tokens.Recorded && rc.Tokens.CostText == ""
+	if foldTests || foldTokens {
+		fmt.Fprintf(&b, "\nNot recorded for this run: %s.\n", rc.notRecordedWords(foldTests, foldTokens))
+	}
+	rc.tokensText(&b, foldTokens)
+	rc.coverageText(&b)
+	for _, n := range rc.Notes {
+		fmt.Fprintf(&b, "\nNote: %s.\n", record.Printable(n))
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// headerText is the run, its command and outcome, and the home-folder note.
+func (rc *Receipt) headerText(b *strings.Builder) {
 	p := record.Printable
 	agent := rc.Agent
 	if agent == "" {
 		agent = "an agent"
 	}
-	fmt.Fprintf(&b, "Receipt for run %s (%s)\n", p(rc.Run), p(agent))
+	fmt.Fprintf(b, "Receipt for run %s (%s)\n", p(rc.Run), p(agent))
 	if len(rc.Command) > 0 {
-		fmt.Fprintf(&b, "  Command: %s\n", p(cut(strings.Join(rc.Command, " "), 100)))
+		fmt.Fprintf(b, "  Command: %s\n", p(cut(strings.Join(rc.Command, " "), 100)))
 	}
-	fmt.Fprintf(&b, "  Outcome: %s\n", rc.Outcome())
-
+	fmt.Fprintf(b, "  Outcome: %s\n", rc.Outcome())
 	if rc.home == "" && rc.sayNoHome {
 		b.WriteString("  Home folder: this run's record does not name one, so a path under a home folder prints whole, never as ~.\n")
 	}
-	b.WriteString(rc.BaselineText())
-	if short {
-		rc.summaryText(&b)
-	}
+}
+
+func (rc *Receipt) timeTakenText(b *strings.Builder) {
 	b.WriteString("\nTime taken\n")
-	fmt.Fprintf(&b, "  %s", Duration(rc.Time.Seconds))
+	fmt.Fprintf(b, "  %s", Duration(rc.Time.Seconds))
 	if rc.Time.SoFar {
 		b.WriteString(" so far")
 	}
 	if rc.Time.Note != "" {
-		fmt.Fprintf(&b, " (%s)", rc.Time.Note)
+		fmt.Fprintf(b, " (%s)", rc.Time.Note)
 	}
 	b.WriteString(".\n")
+}
 
-	// "Files written", never "files changed": an allowed write-open is no proof that a byte changed.
+// filesText is "Files written", never "files changed": an allowed write-open is no proof that a byte changed.
+func (rc *Receipt) filesText(b *strings.Builder) {
+	p := record.Printable
 	b.WriteString("\nFiles written\n")
 	f := rc.Files
 	if !f.Recorded {
-		fmt.Fprintf(&b, "  %s.\n", capital(f.Note))
-	} else {
-		fmt.Fprintf(&b, "  %d written, %d created, %d deleted, %d renamed.\n", len(f.Written), len(f.Created), len(f.Deleted), len(f.Renamed))
-		rc.listPaths(&b, "Wrote", f.Written)
-		rc.listPaths(&b, "Created", f.Created)
-		rc.listPaths(&b, "Deleted", f.Deleted)
-		for i, r := range f.Renamed {
-			if i == maxListed {
-				fmt.Fprintf(&b, "    and %d more renames\n", len(f.Renamed)-maxListed)
-				break
-			}
-			fmt.Fprintf(&b, "    Renamed %s to %s\n", p(cutMiddle(rc.shortPath(r.From), 60)), p(cutMiddle(rc.shortPath(r.To), 60)))
-		}
-		if f.Truncated {
-			fmt.Fprintf(&b, "  The lists stop at %d paths each.\n", MaxPaths)
-		}
-		if f.Note != "" {
-			fmt.Fprintf(&b, "  %s.\n", capital(f.Note))
-		}
+		fmt.Fprintf(b, "  %s.\n", capital(f.Note))
+		return
 	}
+	fmt.Fprintf(b, "  %d written, %d created, %d deleted, %d renamed.\n", len(f.Written), len(f.Created), len(f.Deleted), len(f.Renamed))
+	rc.listPaths(b, "Wrote", f.Written)
+	rc.listPaths(b, "Created", f.Created)
+	rc.listPaths(b, "Deleted", f.Deleted)
+	for i, r := range f.Renamed {
+		if i == maxListed {
+			fmt.Fprintf(b, "    and %d more renames\n", len(f.Renamed)-maxListed)
+			break
+		}
+		fmt.Fprintf(b, "    Renamed %s to %s\n", p(cutMiddle(rc.shortPath(r.From), 60)), p(cutMiddle(rc.shortPath(r.To), 60)))
+	}
+	if f.Truncated {
+		fmt.Fprintf(b, "  The lists stop at %d paths each.\n", MaxPaths)
+	}
+	if f.Note != "" {
+		fmt.Fprintf(b, "  %s.\n", capital(f.Note))
+	}
+}
 
-	rc.activityText(&b, short)
-
+// refusalsText is "Refused actions": the count, the groups, the same-file notes, the first ten, and what each says to
+// learn, then the name blocks and lift notes.
+func (rc *Receipt) refusalsText(b *strings.Builder) {
+	p := record.Printable
 	loc := receiptClock()
 	rf := rc.Refusals
 	if len(rf.List) > 0 {
@@ -129,148 +166,155 @@ func (rc *Receipt) text(w io.Writer, short bool) error {
 		b.WriteString("\nRefused actions\n")
 	}
 	if rf.Total == 0 {
-		fmt.Fprintf(&b, "  %s\n", rc.RefusedWords())
+		fmt.Fprintf(b, "  %s\n", rc.RefusedWords())
 	} else {
-		fmt.Fprintf(&b, "  Tego refused %d %s.\n", rf.Total, plural(rf.Total, "action", "actions"))
+		fmt.Fprintf(b, "  Tego refused %d %s.\n", rf.Total, plural(rf.Total, "action", "actions"))
 		if w := rc.RefusedWords(); w != "" {
-			fmt.Fprintf(&b, "  %s\n", w)
+			fmt.Fprintf(b, "  %s\n", w)
 		}
 		for _, g := range rc.RefusalGroups() {
-			fmt.Fprintf(&b, "    %4d  %s (%s)\n", g.Count, p(g.Words), p(g.Reason))
+			fmt.Fprintf(b, "    %4d  %s (%s)\n", g.Count, p(g.Words), p(g.Reason))
 		}
 		for _, s := range rc.SameFile() {
-			fmt.Fprintf(&b, "    %s: refused, %s (%d %s)\n", p(rc.shortPath(s.Path)), p(s.Note), s.Count, plural(s.Count, "time", "times"))
+			fmt.Fprintf(b, "    %s: refused, %s (%d %s)\n", p(rc.shortPath(s.Path)), p(s.Note), s.Count, plural(s.Count, "time", "times"))
 		}
 		for i, r := range rf.List {
 			if i == maxListed {
-				fmt.Fprintf(&b, "    and %d more; tego events %s --verdict refused lists them all\n", rf.Total-maxListed, p(rc.Run))
+				fmt.Fprintf(b, "    and %d more; tego events %s --verdict refused lists them all\n", rf.Total-maxListed, p(rc.Run))
 				break
 			}
-			fmt.Fprintf(&b, "    %s  %s %s  %s (%s)\n", timeIn(r.TS, rf.List[0].TS, loc), p(r.Op), p(cutMiddle(rc.shortTarget(r.Target), 70)),
+			fmt.Fprintf(b, "    %s  %s %s  %s (%s)\n", timeIn(r.TS, rf.List[0].TS, loc), p(r.Op), p(cutMiddle(rc.shortTarget(r.Target), 70)),
 				p(rc.refusalWords(r)), p(r.Reason))
 			if words := rc.LearnWords(r); words != "" {
-				fmt.Fprintf(&b, "      %s\n", p(words))
+				fmt.Fprintf(b, "      %s\n", p(words))
 			}
 		}
 	}
-
 	for _, n := range rc.NameBlocks() {
-		fmt.Fprintf(&b, "  %s\n", p(n.words()))
+		fmt.Fprintf(b, "  %s\n", p(n.words()))
 	}
 	for _, l := range rc.LiftNotes() {
-		fmt.Fprintf(&b, "  %s\n", p(l.words()))
+		fmt.Fprintf(b, "  %s\n", p(l.words()))
 	}
+}
 
+// refusalsOverTimeText is skipped by the short layout for a refusal count of 0 or 1, which has no shape over time.
+func (rc *Receipt) refusalsOverTimeText(b *strings.Builder, short bool) {
+	rf := rc.Refusals
+	if short && rf.Total <= 1 {
+		return
+	}
+	b.WriteString("\nRefusals over time\n")
+	if rf.Total == 0 {
+		fmt.Fprintf(b, "  %s\n", NoneOverTime)
+	} else {
+		fmt.Fprintf(b, "  Per minute from the start: %s\n", overTime(rc.OverTime.Counts))
+	}
+}
+
+// stallText is skipped by the short layout when the stall never came.
+func (rc *Receipt) stallText(b *strings.Builder, short bool) {
 	st := rc.Stall
-	// A refusal count of 0 or 1 has no shape over time, a stall that never came has no minutes, and a tests result no
-	// ledger line records says only that: the short layout leaves them to the summary and its one folded line.
-	if !short || rf.Total > 1 {
-		b.WriteString("\nRefusals over time\n")
-		if rf.Total == 0 {
-			fmt.Fprintf(&b, "  %s\n", NoneOverTime)
-		} else {
-			fmt.Fprintf(&b, "  Per minute from the start: %s\n", overTime(rc.OverTime.Counts))
-		}
+	if short && st.Windows == 0 && !st.EndedByStall {
+		return
 	}
-
-	if !short || st.Windows > 0 || st.EndedByStall {
-		b.WriteString("\nStall minutes\n")
-		if st.Windows == 0 {
-			fmt.Fprintf(&b, "  No quiet stretch of %s or more.\n", Duration(st.ThresholdSeconds))
-		} else {
-			fmt.Fprintf(&b, "  %s minutes quiet, in %d %s of %s or more.\n", strconv.FormatFloat(st.Minutes, 'f', -1, 64), st.Windows,
-				plural(st.Windows, "stretch", "stretches"), Duration(st.ThresholdSeconds))
-		}
-		if st.EndedByStall {
-			b.WriteString("  The stall limit ended the run.\n")
-		}
-		if st.Note != "" {
-			fmt.Fprintf(&b, "  Partial: %s.\n", st.Note)
-		}
+	b.WriteString("\nStall minutes\n")
+	if st.Windows == 0 {
+		fmt.Fprintf(b, "  No quiet stretch of %s or more.\n", Duration(st.ThresholdSeconds))
+	} else {
+		fmt.Fprintf(b, "  %s minutes quiet, in %d %s of %s or more.\n", strconv.FormatFloat(st.Minutes, 'f', -1, 64), st.Windows,
+			plural(st.Windows, "stretch", "stretches"), Duration(st.ThresholdSeconds))
 	}
-
-	foldTests := short && !rc.Tests.Recorded
-	if !foldTests {
-		b.WriteString("\nTests result\n")
-		fmt.Fprintf(&b, "  %s.\n", capital(rc.Tests.Note))
+	if st.EndedByStall {
+		b.WriteString("  The stall limit ended the run.\n")
 	}
+	if st.Note != "" {
+		fmt.Fprintf(b, "  Partial: %s.\n", st.Note)
+	}
+}
 
+// asksText is "Times it asked you", and the root-only approval authority notice before it. A run that never asked is
+// said in the summary of the short layout ("Asked you 0 times"), not in a section.
+func (rc *Receipt) asksText(b *strings.Builder, short bool) {
+	p := record.Printable
+	loc := receiptClock()
 	if rc.LocalApprovalAuthority != nil {
 		b.WriteString("\nLocal approval authority: root-only\n  Only root may answer once; run the approval as root from a terminal outside any governed run.\n")
 	}
 	a := rc.Asks
-	// A run that never asked is said in the summary of the short layout ("Asked you 0 times"), not in a section.
-	if a.Asked > 0 || !short {
-		if len(a.List) > 0 {
-			b.WriteString("\nTimes it asked you" + timesIn(a.List[0].TS, loc) + "\n")
-		} else {
-			b.WriteString("\nTimes it asked you\n")
-		}
+	if a.Asked == 0 && short {
+		return
+	}
+	if len(a.List) > 0 {
+		b.WriteString("\nTimes it asked you" + timesIn(a.List[0].TS, loc) + "\n")
+	} else {
+		b.WriteString("\nTimes it asked you\n")
 	}
 	if a.Asked == 0 {
-		if !short {
-			b.WriteString("  It never asked.\n")
+		b.WriteString("  It never asked.\n")
+		return
+	}
+	fmt.Fprintf(b, "  It asked %d %s: %d approved, %d denied, %d timed out, %d answered with another file, %d not answered.\n",
+		a.Asked, plural(a.Asked, "time", "times"), a.Approved, a.Denied, a.TimedOut, a.Alternates, a.Unanswered)
+	if rc.LocalApprovalAuthority != nil {
+		b.WriteString("  These are recorded answers. Approval does not establish delivery or operation completion; read the action and refusal lines for the effect.\n")
+	}
+	for i, q := range a.List {
+		if i == maxListed {
+			fmt.Fprintf(b, "    and %d more\n", len(a.List)-maxListed)
+			break
 		}
-	} else {
-		fmt.Fprintf(&b, "  It asked %d %s: %d approved, %d denied, %d timed out, %d answered with another file, %d not answered.\n",
-			a.Asked, plural(a.Asked, "time", "times"), a.Approved, a.Denied, a.TimedOut, a.Alternates, a.Unanswered)
+		ans := q.Answer
+		if ans == "" {
+			ans = "not answered"
+		} else if ans == "approved" && q.Actor != nil {
+			ans = "approval recorded; operation completion is separate"
+		}
+		fmt.Fprintf(b, "    %s  %s %s  %s", timeIn(q.TS, a.List[0].TS, loc), p(q.Op), p(cutMiddle(rc.shortTarget(q.Target), 60)), ans)
 		if rc.LocalApprovalAuthority != nil {
-			b.WriteString("  These are recorded answers. Approval does not establish delivery or operation completion; read the action and refusal lines for the effect.\n")
+			fmt.Fprintf(b, "  %s", p(ApprovalIdentity(q.AnswerAuthority)))
+		} else if q.By != "" {
+			fmt.Fprintf(b, " by %s after %ss", p(askproto.ByWords(q.By)), strconv.FormatFloat(q.AfterS, 'f', 1, 64))
 		}
-		for i, q := range a.List {
-			if i == maxListed {
-				fmt.Fprintf(&b, "    and %d more\n", len(a.List)-maxListed)
-				break
-			}
-			ans := q.Answer
-			if ans == "" {
-				ans = "not answered"
-			} else if ans == "approved" && q.Actor != nil {
-				ans = "approval recorded; operation completion is separate"
-			}
-			fmt.Fprintf(&b, "    %s  %s %s  %s", timeIn(q.TS, a.List[0].TS, loc), p(q.Op), p(cutMiddle(rc.shortTarget(q.Target), 60)), ans)
-			if rc.LocalApprovalAuthority != nil {
-				fmt.Fprintf(&b, "  %s", p(ApprovalIdentity(q.AnswerAuthority)))
-			} else if q.By != "" {
-				fmt.Fprintf(&b, " by %s after %ss", p(askproto.ByWords(q.By)), strconv.FormatFloat(q.AfterS, 'f', 1, 64))
-			}
-			b.WriteString("\n")
-		}
+		b.WriteString("\n")
 	}
+}
 
+// tokensText is "Tokens and model calls" and the cost line; folded, the short layout says neither.
+func (rc *Receipt) tokensText(b *strings.Builder, folded bool) {
 	t := rc.Tokens
-	foldTokens := short && !t.Recorded && t.CostText == ""
-	if foldTests || foldTokens {
-		fmt.Fprintf(&b, "\nNot recorded for this run: %s.\n", rc.notRecordedWords(foldTests, foldTokens))
-	}
 	switch {
-	case foldTokens:
+	case folded:
 	case !t.Recorded:
 		b.WriteString("\nTokens and model calls\n")
-		fmt.Fprintf(&b, "  %s.\n", capital(t.Note))
+		fmt.Fprintf(b, "  %s.\n", capital(t.Note))
 	default:
 		b.WriteString("\nTokens and model calls\n")
-		fmt.Fprintf(&b, "  %d model %s; tokens: %d in, %d out, %d cache read, %d cache write.\n", t.ModelCalls,
+		fmt.Fprintf(b, "  %d model %s; tokens: %d in, %d out, %d cache read, %d cache write.\n", t.ModelCalls,
 			plural(t.ModelCalls, "call", "calls"), t.In, t.Out, t.CacheRead, t.CacheWrite)
 		if t.Note != "" {
-			fmt.Fprintf(&b, "  %s.\n", capital(t.Note))
+			fmt.Fprintf(b, "  %s.\n", capital(t.Note))
 		}
 	}
 	switch {
 	case t.CostText == "":
 	case t.Unpriced == t.Metered:
-		fmt.Fprintf(&b, "  Cost: not estimated; no price covered the %d metered %s.\n", t.Metered, plural(t.Metered, "response", "responses"))
+		fmt.Fprintf(b, "  Cost: not estimated; no price covered the %d metered %s.\n", t.Metered, plural(t.Metered, "response", "responses"))
 	default:
-		fmt.Fprintf(&b, "  Cost: %s.\n", t.CostText)
+		fmt.Fprintf(b, "  Cost: %s.\n", t.CostText)
 	}
+}
 
+// coverageText says whether every field was read off a ledger that records it, and what was not.
+func (rc *Receipt) coverageText(b *strings.Builder) {
+	p := record.Printable
 	b.WriteString("\nCoverage\n")
 	if rc.Coverage.Complete {
 		b.WriteString("  Complete: every field above was read off a ledger that records it.\n")
 	} else {
 		// A gap whose note its own section already printed is not repeated here (the tokens note was said twice); the
 		// JSON's coverage still lists every gap.
-		said := map[string]bool{"files": !f.Recorded || f.Note != "", "tokens": !t.Recorded || t.Note != "", "stall": st.Note != ""}
+		said := map[string]bool{"files": !rc.Files.Recorded || rc.Files.Note != "", "tokens": !rc.Tokens.Recorded || rc.Tokens.Note != "", "stall": rc.Stall.Note != ""}
 		left := 0
 		for _, g := range rc.Coverage.Gaps {
 			if said[g.Field] && g.Why != "" && !strings.HasPrefix(g.Why, "each list stops") {
@@ -278,11 +322,11 @@ func (rc *Receipt) text(w io.Writer, short bool) error {
 			}
 			if g.DeclaredTierLimit() {
 				// What the tier does by design, in its own words: no level, since nothing of this run was lost.
-				fmt.Fprintf(&b, "  %s: %s.\n", g.Field, p(g.Why))
+				fmt.Fprintf(b, "  %s: %s.\n", g.Field, p(g.Why))
 				left++
 				continue
 			}
-			fmt.Fprintf(&b, "  %s (%s): %s.\n", g.Field, g.EffectiveLevel(), p(g.Why))
+			fmt.Fprintf(b, "  %s (%s): %s.\n", g.Field, g.EffectiveLevel(), p(g.Why))
 			left++
 		}
 		if left == 0 {
@@ -290,13 +334,8 @@ func (rc *Receipt) text(w io.Writer, short bool) error {
 		}
 	}
 	if fr := rc.Coverage.FrozenText(); fr != "" {
-		fmt.Fprintf(&b, "  %s\n", fr)
+		fmt.Fprintf(b, "  %s\n", fr)
 	}
-	for _, n := range rc.Notes {
-		fmt.Fprintf(&b, "\nNote: %s.\n", p(n))
-	}
-	_, err := io.WriteString(w, b.String())
-	return err
 }
 
 // TimeText is the time taken in words, "so far" for a live run.
@@ -497,7 +536,7 @@ func RefusedSentence(total int, readsUnrecorded bool) string {
 }
 
 // routineWords are the routine calls a receipt counts apart from its places, in words: the system lookups any
-// program makes, and the socket calls that name no place (C58). Neither is a place the run connected to.
+// program makes, and the socket calls that name no place. Neither is a place the run connected to.
 func (rc *Receipt) routineWords() []string {
 	var routine []string
 	if rc.SystemLookups > 0 {

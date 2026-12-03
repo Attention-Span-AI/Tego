@@ -10,7 +10,7 @@ import "path/filepath"
 // covers nothing, and "/" covers every absolute path. path must be clean: it is compared as given.
 //
 // It is the one containment test: evaluation (internal/policy/decide), the runtime's run-directory check and the
-// recorder's fs index all ask it, and they used to ask three copies that differed on "" and a trailing slash.
+// recorder's fs index all ask it, never three copies that could differ on "" and a trailing slash.
 // It allocates nothing: filepath.Clean returns an already clean entry as is.
 func Covers(entry, path string) bool {
 	_, ok := CoverSteps(entry, path)

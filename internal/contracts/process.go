@@ -360,7 +360,7 @@ func reserveHelperWith(ctx context.Context, euid uint32, governed bool, listen f
 	// waiting, and the refusal comes at once, in the disk's words when every one of them is stuck on this computer's own disk, in the mount's when any is stuck on a mount. Otherwise the wait goes on until the start-up
 	// budget ends, and says only how many helpers are alive.
 	//
-	// The first time every slot is found taken, the holders nothing is known about are looked at once (fix29): when each
+	// The first time every slot is found taken, the holders nothing is known about are looked at once: when each
 	// is identified and older than any helper can live (helperMaxLifetime) it is stuck by definition, and the refusal
 	// comes at once as for this process's own stuck checks. A holder that is younger, or that cannot be identified or
 	// read, keeps the wait.
@@ -794,33 +794,8 @@ func exchange(ctx context.Context, request []byte) (body []byte, err error) {
 			budget.refuseStart(err)
 		}
 	}()
-	// A request scope's bound (WithRequestScope) caps the start-up wait as well.
-	boundLeft, bounded := budget.untilLeft()
-	if bounded {
-		startLeft = min(startLeft, boundLeft)
-	}
-	if startLeft <= 0 {
-		if bounded && boundLeft <= 0 {
-			if err := budget.refusal(); err != nil {
-				asked = true
-				return nil, err
-			}
-			if err := budget.startRefusal(); err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("the time of this request is spent: %w", context.DeadlineExceeded)
-		}
-		if err := budget.startRefusal(); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("the start-up budget of this request is spent: %w", context.DeadlineExceeded)
-	}
-	if locationLeft <= 0 {
-		asked = true
-		if err := budget.refusal(); err != nil {
-			return nil, err
-		}
-		return nil, &unavailableError{err: fmt.Errorf("the location budget of this request is spent: %w", context.DeadlineExceeded), fault: faultUnread}
+	if startLeft, asked, err = spentBudget(budget, startLeft, locationLeft); err != nil {
+		return nil, err
 	}
 	session, ok := ctx.Value(helperSessionKey{}).(*helperSession)
 	if !ok {
@@ -832,220 +807,336 @@ func exchange(ctx context.Context, request []byte) (body []byte, err error) {
 	startCtx, cancelStart := context.WithTimeout(ctx, startLeft)
 	defer cancelStart()
 	started := time.Now()
-	// A free gate is taken even when the budget has just ended: the refusal then comes from the slot wait, which
-	// says how many helpers are alive, and does not depend on which of two ready channels a select picks.
-	select {
-	case <-session.gate:
-	default:
-		select {
-		case <-startCtx.Done():
-			budget.chargeStart(time.Since(started))
-			return nil, startCtx.Err()
-		case <-session.gate:
-		}
+	if err := takeGate(startCtx, session); err != nil {
+		budget.chargeStart(time.Since(started))
+		return nil, err
 	}
 	defer func() { session.gate <- struct{}{} }()
 	if session.closed {
 		return nil, context.Canceled
 	}
-	// Capture the current caller on every exchange. A session cannot keep using
-	// an earlier caller's authority if the service changes its thread credentials.
-	runtime.LockOSThread()
-	as, err := readHelperCredentials()
-	if err == nil && session.worker == nil {
-		session.worker, err = startHelper(startCtx, as)
-	}
-	runtime.UnlockOSThread()
+	as, err := workerFor(startCtx, session)
 	if err != nil {
 		budget.chargeStart(time.Since(started))
 		return nil, err
 	}
-	worker := session.worker
-	done := make(chan exchangeResult, 1)
-	events := make(chan frameEvent)
-	stop := make(chan struct{})
-	defer close(stop)
+	p := startTransaction(ctx, session, as, request)
+	defer close(p.stop)
+	// Until the ready frame: the start-up budget.
+	body, answered, err := p.awaitReady(startCtx)
+	budget.chargeStart(time.Since(started))
+	if answered {
+		return body, err
+	}
+	asked = true
+	budget.markAsked()
+	return newLocationPhase(ctx, budget, p.worker, locationLeft).wait(p)
+}
+
+// spentBudget refuses an exchange whose budgets are already used up, with err nil while it may go on. startLeft is the
+// start-up time it may spend, capped by the request scope's bound (WithRequestScope). asked is true when the refusal
+// is the location's, so that a deadline is a location that did not answer and not a checker that did not start.
+func spentBudget(b *budget, startLeft, locationLeft time.Duration) (start time.Duration, asked bool, err error) {
+	boundLeft, bounded := b.untilLeft()
+	if bounded {
+		startLeft = min(startLeft, boundLeft)
+	}
+	if startLeft <= 0 {
+		if bounded && boundLeft <= 0 {
+			if err := b.refusal(); err != nil {
+				return 0, true, err
+			}
+			if err := b.startRefusal(); err != nil {
+				return 0, false, err
+			}
+			return 0, false, fmt.Errorf("the time of this request is spent: %w", context.DeadlineExceeded)
+		}
+		if err := b.startRefusal(); err != nil {
+			return 0, false, err
+		}
+		return 0, false, fmt.Errorf("the start-up budget of this request is spent: %w", context.DeadlineExceeded)
+	}
+	if locationLeft <= 0 {
+		if err := b.refusal(); err != nil {
+			return 0, true, err
+		}
+		return 0, true, &unavailableError{err: fmt.Errorf("the location budget of this request is spent: %w", context.DeadlineExceeded), fault: faultUnread}
+	}
+	return startLeft, false, nil
+}
+
+// takeGate takes the session's gate within startCtx. A free gate is taken even when the budget has just ended: the
+// refusal then comes from the slot wait, which says how many helpers are alive, and does not depend on which of two
+// ready channels a select picks.
+func takeGate(startCtx context.Context, session *helperSession) error {
+	select {
+	case <-session.gate:
+		return nil
+	default:
+	}
+	select {
+	case <-startCtx.Done():
+		return startCtx.Err()
+	case <-session.gate:
+		return nil
+	}
+}
+
+// workerFor makes sure the session has a started helper, and returns the credentials the request goes out with.
+// Capture the current caller on every exchange. A session cannot keep using an earlier caller's authority if the
+// service changes its thread credentials.
+func workerFor(startCtx context.Context, session *helperSession) (helperCredentials, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	as, err := readHelperCredentials()
+	if err == nil && session.worker == nil {
+		session.worker, err = startHelper(startCtx, as)
+	}
+	return as, err
+}
+
+// transaction is one request on its way to the session's worker: the worker's reply (done) and the control frames it
+// sends before the reply (events). Closing stop releases the goroutine that carries the frames.
+type transaction struct {
+	session *helperSession
+	worker  *helperWorker
+	done    chan exchangeResult
+	events  chan frameEvent
+	stop    chan struct{}
+}
+
+func startTransaction(ctx context.Context, session *helperSession, as helperCredentials, request []byte) *transaction {
+	p := &transaction{session: session, worker: session.worker, done: make(chan exchangeResult, 1),
+		events: make(chan frameEvent), stop: make(chan struct{})}
 	go func() {
-		done <- worker.transact(ctx, as, request, func(e frameEvent) {
+		p.done <- p.worker.transact(ctx, as, request, func(e frameEvent) {
 			select {
-			case events <- e:
-			case <-stop:
+			case p.events <- e:
+			case <-p.stop:
 			}
 		})
 	}()
-	abandon := func(err error) ([]byte, error) {
-		// Closing both ends interrupts pipe I/O in the exchange goroutine. The
-		// worker alone retains its kernel lease until the actual mount recovers.
-		// No service goroutine waits for that recovery or for an abandoned reply.
-		worker.close()
-		session.worker = nil
-		return nil, err
+	return p
+}
+
+// abandon gives the worker up. Closing both ends interrupts pipe I/O in the exchange goroutine. The worker alone
+// retains its kernel lease until the actual mount recovers. No service goroutine waits for that recovery or for an
+// abandoned reply.
+func (p *transaction) abandon(err error) ([]byte, error) {
+	p.worker.close()
+	p.session.worker = nil
+	return nil, err
+}
+
+// finish is the worker's reply, unless bound says it cannot be trusted. A worker whose reply was an error it cannot
+// be used again after is let go.
+func (p *transaction) finish(result exchangeResult, bound error) ([]byte, error) {
+	if bound != nil {
+		return p.abandon(bound)
 	}
-	finish := func(result exchangeResult, bound error) ([]byte, error) {
-		if bound != nil {
-			return abandon(bound)
-		}
-		if result.err != nil && !result.reusable {
-			worker.close()
-			session.worker = nil
-		}
-		return result.body, result.err
+	if result.err != nil && !result.reusable {
+		p.worker.close()
+		p.session.worker = nil
 	}
-	// Until the ready frame: the start-up budget.
-	for ready := false; !ready; {
-		select {
-		case result := <-done:
-			// Answered, or failed, before a ready frame: nothing has asked the location.
-			budget.chargeStart(time.Since(started))
-			return finish(result, startCtx.Err())
-		case e := <-events:
-			if e.kind != frameReady {
-				budget.chargeStart(time.Since(started))
-				return abandon(errors.New("filesystem helper sent a control frame before it was ready"))
-			}
-			ready = true
-		case <-startCtx.Done():
-			budget.chargeStart(time.Since(started))
-			return abandon(startCtx.Err())
-		}
-	}
-	budget.chargeStart(time.Since(started))
-	asked = true
-	budget.markAsked()
-	// From the ready frame: the location budget, which runs while the helper touches the location and stops while it
-	// says it does something else (a pause frame), for no longer than it says it needs. When it runs out, the kernel's
-	// counters for the helper say whether it was blocked, starved of a CPU, or unreadable (Watch): a starved helper
-	// is given another step, up to the scope's cap, and only a blocked one is a location that did not answer.
-	watch := NewWatchWith(readScheduler, worker.pid, worker.start, time.Now)
-	var (
-		clock   = time.NewTimer(locationLeft)
-		pauseAt = time.NewTimer(time.Hour)
-		running = time.Now() // when the clock last started
-		left    = locationLeft
-		granted time.Duration
-		paused  = false
-	)
-	pauseAt.Stop()
-	// bound ends the exchange when the request scope's bound does (WithRequestScope), whatever the budgets would
-	// still allow: a nil channel when the scope has none.
-	var boundC <-chan time.Time
-	if left, ok := budget.untilLeft(); ok {
-		boundTimer := time.NewTimer(max(left, 0))
-		defer boundTimer.Stop()
-		boundC = boundTimer.C
-	}
-	defer clock.Stop()
-	defer pauseAt.Stop()
-	defer func() {
-		if !paused {
-			left -= time.Since(running)
-		}
-		budget.chargeLocation(locationLeft + granted - left)
-	}()
-	// expire decides what the end of the location budget means. It returns nil when the helper was starved, was
-	// working on a CPU or was waiting for this computer's disk, and the scope may give it another step (the clock then runs on), and otherwise the refusal,
-	// in the words of what the counters said. A helper that was blocked is stuck on its slot (stuck says so); one
-	// that could not be read, or that was starved or working to the cap, is not known to be.
-	local := localCheck(ctx)
-	expire := func(stuck bool) error {
-		verdict := watch.JudgeAt(local)
-		switch verdict {
-		case Starved, Running, BlockedDisk:
-			// grant gives nothing past the request scope's bound, so a helper still starved, working or waiting for the
-			// disk at that bound is refused as one at the cap. A wait for this computer's own disk is slow, not stuck:
-			// the disk will answer, so it is given the steps a starved helper is; a wait in a mount is not.
-			if step := budget.grant(local && verdict == BlockedDisk); step > 0 {
-				if local && verdict == BlockedDisk {
-					noteDiskWait(ctx, budget)
-				}
-				granted += step
-				left += step
-				clock.Reset(max(left-time.Since(running), 0))
-				return nil
-			}
-			switch verdict {
-			case Running:
-				return budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultWorking})
-			case BlockedDisk:
-				// The helper holds its slot until the disk answers.
-				if stuck {
-					markStuck(worker, local)
-				}
-				return budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultDisk})
-			}
-			return budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultStarved})
-		case Unreadable:
-			return budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultUnread})
-		}
-		if stuck {
-			markStuck(worker, false)
-		}
-		return budget.refuse(&unavailableError{err: context.DeadlineExceeded})
-	}
-	// bound is why a reply that has arrived cannot be trusted: the caller's own deadline or cancellation, or a
-	// location budget that ran out before the reply was read (the deadline also wins a race with a reply, unless the
-	// helper was starved and is given more time).
-	bound := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !paused && time.Since(running) >= left {
-			return expire(false)
-		}
-		return nil
-	}
+	return result.body, result.err
+}
+
+// awaitReady waits for the helper's ready frame within startCtx. answered is true when the exchange is over before
+// it: the worker replied or failed first (nothing has asked the location), or sent a frame it must not before it was
+// ready, or the start-up budget ran out.
+func (p *transaction) awaitReady(startCtx context.Context) (body []byte, answered bool, err error) {
 	for {
 		select {
-		case result := <-done:
-			return finish(result, bound())
-		case e := <-events:
+		case result := <-p.done:
+			body, err = p.finish(result, startCtx.Err())
+			return body, true, err
+		case e := <-p.events:
+			if e.kind != frameReady {
+				body, err = p.abandon(errors.New("filesystem helper sent a control frame before it was ready"))
+				return body, true, err
+			}
+			return nil, false, nil
+		case <-startCtx.Done():
+			body, err = p.abandon(startCtx.Err())
+			return body, true, err
+		}
+	}
+}
+
+// locationPhase is the location budget of one exchange, from the helper's ready frame: it runs while the helper
+// touches the location and stops while the helper says it does something else (a pause frame), for no longer than it
+// says it needs. When it runs out, the kernel's counters for the helper say whether it was blocked, starved of a CPU,
+// or unreadable (Watch): a starved helper is given another step, up to the scope's cap, and only a blocked one is a
+// location that did not answer.
+type locationPhase struct {
+	ctx    context.Context
+	budget *budget
+	worker *helperWorker
+	watch  *Watch
+	local  bool
+
+	clock, pauseAt *time.Timer
+	// boundTimer ends the exchange when the request scope's bound does (WithRequestScope), whatever the budgets would
+	// still allow; nil when the scope has none.
+	boundTimer   *time.Timer
+	running      time.Time // when the clock last started
+	left         time.Duration
+	locationLeft time.Duration // what the budget held when the phase began
+	granted      time.Duration
+	paused       bool
+}
+
+func newLocationPhase(ctx context.Context, budget *budget, worker *helperWorker, locationLeft time.Duration) *locationPhase {
+	l := &locationPhase{ctx: ctx, budget: budget, worker: worker, local: localCheck(ctx),
+		watch:   NewWatchWith(readScheduler, worker.pid, worker.start, time.Now),
+		clock:   time.NewTimer(locationLeft),
+		pauseAt: time.NewTimer(time.Hour), running: time.Now(), left: locationLeft, locationLeft: locationLeft}
+	l.pauseAt.Stop()
+	if left, ok := budget.untilLeft(); ok {
+		l.boundTimer = time.NewTimer(max(left, 0))
+	}
+	return l
+}
+
+// boundC is the channel the request scope's bound ends on: nil, which blocks, when the scope has none.
+func (l *locationPhase) boundC() <-chan time.Time {
+	if l.boundTimer == nil {
+		return nil
+	}
+	return l.boundTimer.C
+}
+
+// end stops the timers and charges the scope for the time the location was asked.
+func (l *locationPhase) end() {
+	if !l.paused {
+		l.left -= time.Since(l.running)
+	}
+	l.budget.chargeLocation(l.locationLeft + l.granted - l.left)
+	l.pauseAt.Stop()
+	l.clock.Stop()
+	if l.boundTimer != nil {
+		l.boundTimer.Stop()
+	}
+}
+
+// expire decides what the end of the location budget means. It returns nil when the helper was starved, was working
+// on a CPU or was waiting for this computer's disk, and the scope may give it another step (the clock then runs on),
+// and otherwise the refusal, in the words of what the counters said. A helper that was blocked is stuck on its slot
+// (stuck says so); one that could not be read, or that was starved or working to the cap, is not known to be.
+func (l *locationPhase) expire(stuck bool) error {
+	verdict := l.watch.JudgeAt(l.local)
+	switch verdict {
+	case Starved, Running, BlockedDisk:
+		// grant gives nothing past the request scope's bound, so a helper still starved, working or waiting for the
+		// disk at that bound is refused as one at the cap. A wait for this computer's own disk is slow, not stuck:
+		// the disk will answer, so it is given the steps a starved helper is; a wait in a mount is not.
+		if step := l.budget.grant(l.local && verdict == BlockedDisk); step > 0 {
+			if l.local && verdict == BlockedDisk {
+				noteDiskWait(l.ctx, l.budget)
+			}
+			l.granted += step
+			l.left += step
+			l.clock.Reset(max(l.left-time.Since(l.running), 0))
+			return nil
+		}
+		switch verdict {
+		case Running:
+			return l.budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultWorking})
+		case BlockedDisk:
+			// The helper holds its slot until the disk answers.
+			if stuck {
+				markStuck(l.worker, l.local)
+			}
+			return l.budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultDisk})
+		}
+		return l.budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultStarved})
+	case Unreadable:
+		return l.budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultUnread})
+	}
+	if stuck {
+		markStuck(l.worker, false)
+	}
+	return l.budget.refuse(&unavailableError{err: context.DeadlineExceeded})
+}
+
+// bound is why a reply that has arrived cannot be trusted: the caller's own deadline or cancellation, or a location
+// budget that ran out before the reply was read (the deadline also wins a race with a reply, unless the helper was
+// starved and is given more time).
+func (l *locationPhase) bound() error {
+	if err := l.ctx.Err(); err != nil {
+		return err
+	}
+	if !l.paused && time.Since(l.running) >= l.left {
+		return l.expire(false)
+	}
+	return nil
+}
+
+// pause stops the location clock until the helper resumes, for at most limit.
+func (l *locationPhase) pause(limit time.Duration) {
+	l.left -= time.Since(l.running)
+	l.paused = true
+	l.watch.Pause()
+	if !l.clock.Stop() {
+		select {
+		case <-l.clock.C:
+		default:
+		}
+	}
+	l.pauseAt.Reset(limit)
+}
+
+// resume starts the location clock again.
+func (l *locationPhase) resume() {
+	l.paused = false
+	l.watch.Resume()
+	l.running = time.Now()
+	l.clock.Reset(max(l.left, 0))
+	if !l.pauseAt.Stop() {
+		select {
+		case <-l.pauseAt.C:
+		default:
+		}
+	}
+}
+
+// wait runs the location budget until the worker answers or the exchange is refused.
+func (l *locationPhase) wait(p *transaction) ([]byte, error) {
+	defer l.end()
+	for {
+		select {
+		case result := <-p.done:
+			return p.finish(result, l.bound())
+		case e := <-p.events:
 			switch {
-			case e.kind == framePause && !paused:
-				left -= time.Since(running)
-				paused = true
-				watch.Pause()
-				if !clock.Stop() {
-					select {
-					case <-clock.C:
-					default:
-					}
-				}
-				pauseAt.Reset(max(min(e.max, PauseLimit), 0))
-			case e.kind == frameResume && paused:
-				paused = false
-				watch.Resume()
-				running = time.Now()
-				clock.Reset(max(left, 0))
-				if !pauseAt.Stop() {
-					select {
-					case <-pauseAt.C:
-					default:
-					}
-				}
+			case e.kind == framePause && !l.paused:
+				l.pause(max(min(e.max, PauseLimit), 0))
+			case e.kind == frameResume && l.paused:
+				l.resume()
 			default:
-				return abandon(errors.New("filesystem helper sent an unexpected control frame"))
+				return p.abandon(errors.New("filesystem helper sent an unexpected control frame"))
 			}
-		case <-clock.C:
+		case <-l.clock.C:
 			// The location budget ran out: starved, the helper is given more; otherwise it stays, on its slot.
-			if err := expire(true); err != nil {
-				return abandon(err)
+			if err := l.expire(true); err != nil {
+				return p.abandon(err)
 			}
-		case <-boundC:
+		case <-l.boundC():
 			// The request's own time is spent (WithRequestScope). A helper that is paused is a compile that did not
 			// finish; any other is judged by its counters, with nothing more to give it.
-			if paused {
-				return abandon(CompileNotFinished(context.DeadlineExceeded))
+			if l.paused {
+				return p.abandon(CompileNotFinished(context.DeadlineExceeded))
 			}
-			if err := expire(true); err != nil {
-				return abandon(err)
+			if err := l.expire(true); err != nil {
+				return p.abandon(err)
 			}
-			return abandon(budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultStarved}))
-		case <-pauseAt.C:
+			return p.abandon(l.budget.refuse(&unavailableError{err: context.DeadlineExceeded, fault: faultStarved}))
+		case <-l.pauseAt.C:
 			// The helper said its other work would take at most so long, and it has not ended. Nobody asked the
 			// location while it was paused, so this is not the mount's words.
-			return abandon(CompileNotFinished(context.DeadlineExceeded))
-		case <-ctx.Done():
-			return abandon(ctx.Err())
+			return p.abandon(CompileNotFinished(context.DeadlineExceeded))
+		case <-l.ctx.Done():
+			return p.abandon(l.ctx.Err())
 		}
 	}
 }

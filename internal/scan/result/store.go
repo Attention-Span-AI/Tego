@@ -117,18 +117,7 @@ func Save(home string, uid uint32, s Snapshot) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	old, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err == nil {
-		var st unix.Stat_t
-		e := old.Fstat(&st)
-		_ = old.Close()
-		if e != nil {
-			return e
-		}
-		if st.Mode&unix.S_IFMT == unix.S_IFDIR || st.Uid != uid {
-			return ErrUnsafe
-		}
-	} else if !errors.Is(err, unix.ENOENT) {
+	if err = refuseUnsafeLast(d, uid); err != nil {
 		return err
 	}
 	var nonce [16]byte
@@ -141,7 +130,46 @@ func Save(home string, uid uint32, s Snapshot) error {
 		return err
 	}
 	defer func() { _ = d.Borrow(func(n int) error { return unix.Unlinkat(n, name, 0) }) }()
-	if err = fd.Borrow(func(n int) error { return unix.Fchmod(n, 0600) }); err != nil {
+	if err = writeTemp(fd, b, uid); err != nil {
+		return err
+	}
+	err = d.Borrow(func(n int) error { return unix.Renameat(n, name, n, "last.json") })
+	if err != nil {
+		return err
+	}
+	if err = d.Fsync(); err != nil {
+		return ErrSync
+	}
+	return nil
+}
+
+// refuseUnsafeLast refuses to replace a last.json that is a directory or belongs to someone else. A missing one is
+// fine.
+func refuseUnsafeLast(d *sys.FD, uid uint32) error {
+	old, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	e := old.Fstat(&st)
+	_ = old.Close()
+	if e != nil {
+		return e
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR || st.Uid != uid {
+		return ErrUnsafe
+	}
+	return nil
+}
+
+// writeTemp checks the temporary file just created is a private regular file of this user, writes b to it and syncs
+// it. It closes fd.
+func writeTemp(fd *sys.FD, b []byte, uid uint32) error {
+	err := fd.Borrow(func(n int) error { return unix.Fchmod(n, 0600) })
+	if err != nil {
 		_ = fd.Close()
 		return err
 	}
@@ -167,17 +195,7 @@ func Save(home string, uid uint32, s Snapshot) error {
 	if err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return err
-	}
-	err = d.Borrow(func(n int) error { return unix.Renameat(n, name, n, "last.json") })
-	if err != nil {
-		return err
-	}
-	if err = d.Fsync(); err != nil {
-		return ErrSync
-	}
-	return nil
+	return err
 }
 
 func checkedFile(st unix.Stat_t, uid uint32) error {
@@ -201,66 +219,9 @@ func Read(home string, uid uint32, boot string, now time.Time) (ReadResult, erro
 		return ReadResult{}, err
 	}
 	defer func() { _ = d.Close() }()
-	pin, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	b, before, err := readLast(d, uid)
 	if err != nil {
 		return ReadResult{}, err
-	}
-	defer func() { _ = pin.Close() }()
-	var before unix.Stat_t
-	if err = pin.Fstat(&before); err != nil {
-		return ReadResult{}, err
-	}
-	if before.Nlink == 0 {
-		// A Save renamed a newer result over the name between the pin and its fstat: the pinned file has no name
-		// left. That is a change, not an unsafe file; nothing of it is read.
-		return ReadResult{}, ErrChanged
-	}
-	if err = checkedFile(before, uid); err != nil {
-		return ReadResult{}, err
-	}
-	var fd *sys.FD
-	err = pin.ProcPath(func(path string) error {
-		var e error
-		fd, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
-		return e
-	})
-	if err != nil {
-		return ReadResult{}, err
-	}
-	f, err := fd.Release("scan-result")
-	if err != nil {
-		_ = fd.Close()
-		return ReadResult{}, err
-	}
-	defer func() { _ = f.Close() }()
-	var opened unix.Stat_t
-	if err = sys.FstatFile(f, &opened); err != nil {
-		return ReadResult{}, err
-	}
-	if !unchanged(before, opened) {
-		return ReadResult{}, ErrChanged
-	}
-	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
-	if err != nil {
-		return ReadResult{}, err
-	}
-	if len(b) > MaxBytes {
-		return ReadResult{}, ErrSize
-	}
-	var after unix.Stat_t
-	if err = sys.FstatFile(f, &after); err != nil {
-		return ReadResult{}, err
-	}
-	if !unchanged(before, after) {
-		return ReadResult{}, ErrChanged
-	}
-	current, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return ReadResult{}, ErrChanged
-	}
-	defer func() { _ = current.Close() }()
-	if err = current.Fstat(&after); err != nil || !unchanged(before, after) {
-		return ReadResult{}, ErrChanged
 	}
 	s, err := Decode(b)
 	if err == nil && s.As.Recipient != uid {
@@ -270,6 +231,73 @@ func Read(home string, uid uint32, boot string, now time.Time) (ReadResult, erro
 		return ReadResult{}, err
 	}
 	return ReadResult{Snapshot: s, Freshness: freshness(s, boot, now), Identity: fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d:%d", before.Dev, before.Ino, before.Uid, before.Mode, before.Size, before.Mtim.Sec, before.Mtim.Nsec, before.Ctim.Sec, before.Ctim.Nsec)}, nil
+}
+
+// readLast returns the bytes of last.json and the identity of the inode they were read from. The inode is checked
+// before and after the read, and the name is checked to still lead to it.
+func readLast(d *sys.FD, uid uint32) ([]byte, unix.Stat_t, error) {
+	var before unix.Stat_t
+	pin, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, before, err
+	}
+	defer func() { _ = pin.Close() }()
+	if err = pin.Fstat(&before); err != nil {
+		return nil, before, err
+	}
+	if before.Nlink == 0 {
+		// A Save renamed a newer result over the name between the pin and its fstat: the pinned file has no name
+		// left. That is a change, not an unsafe file; nothing of it is read.
+		return nil, before, ErrChanged
+	}
+	if err = checkedFile(before, uid); err != nil {
+		return nil, before, err
+	}
+	var fd *sys.FD
+	err = pin.ProcPath(func(path string) error {
+		var e error
+		fd, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
+		return e
+	})
+	if err != nil {
+		return nil, before, err
+	}
+	f, err := fd.Release("scan-result")
+	if err != nil {
+		_ = fd.Close()
+		return nil, before, err
+	}
+	defer func() { _ = f.Close() }()
+	var opened unix.Stat_t
+	if err = sys.FstatFile(f, &opened); err != nil {
+		return nil, before, err
+	}
+	if !unchanged(before, opened) {
+		return nil, before, ErrChanged
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil {
+		return nil, before, err
+	}
+	if len(b) > MaxBytes {
+		return nil, before, ErrSize
+	}
+	var after unix.Stat_t
+	if err = sys.FstatFile(f, &after); err != nil {
+		return nil, before, err
+	}
+	if !unchanged(before, after) {
+		return nil, before, ErrChanged
+	}
+	current, err := d.Openat("last.json", unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, before, ErrChanged
+	}
+	defer func() { _ = current.Close() }()
+	if err = current.Fstat(&after); err != nil || !unchanged(before, after) {
+		return nil, before, ErrChanged
+	}
+	return b, before, nil
 }
 
 func freshness(s Snapshot, boot string, now time.Time) string {

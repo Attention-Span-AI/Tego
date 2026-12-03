@@ -168,7 +168,7 @@ func (p *Pattern) singlePathMatches(r *Reading) bool {
 
 // mayNeedTail keeps both finality checks open for arguments that either pattern
 // reading could acquire. Value binding can give the compatibility parse a
-// different subcommand path from the literal parse (ADR 0048, round 3).
+// different subcommand path from the literal parse (ADR 0048).
 func (p *Pattern) mayNeedTail(r *Reading) bool {
 	return !p.Bare && p.NamesArgs() && p.pathMatches(r) || p.compat != nil && p.compat.mayNeedTail(r) || p.released != nil && p.released.mayNeedTail(r)
 }

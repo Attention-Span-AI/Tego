@@ -5,9 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,9 +51,8 @@ func TestBusinessRulesRunRefusesBeforeSetup(t *testing.T) {
 	}
 	t.Setenv("TEGO_CONFIG", cfg)
 	buildsTiers(t, backend.TierBPFLSM)
-	const bundle = `{"adapter":"square.refund.v1","rules":[{"codes":["USD"],"id":"currencies","kind":"currencies"},{"currency":"USD","id":"refund-cap","kind":"per_call","limit":"10000"}],"server":"square","version":1}`
 	path := filepath.Join(base, "agent.yaml")
-	yaml := fmt.Sprintf(`version: 0
+	yaml := `version: 0
 name: business
 command: [true]
 tier: bpflsm
@@ -65,13 +62,8 @@ mcp:
   - name: square
     command: [/opt/tego/workers/square/node, /opt/tego/workers/square/server.js]
     tools: {allow: [make_api_request]}
-    business_rules:
-      version: 1
-      topology: trusted-stdio-worker-v1
-      worker_digest: '%s'
-      bundle_sha256: '%x'
-      bundle_json: '%s'
-`, strings.Repeat("1", 64), sha256.Sum256([]byte(bundle)), bundle)
+    business_rules: {reserved: true}
+`
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -33,8 +33,8 @@ func (k *compiler) nameReach() bool {
 // A launch retains its existing policy and supplies no prediction callback.
 //
 // It is where a step of the deny_read and name-entry compile says a permission failure cut it short: root
-// finishes that step, so the table this process built is not the table a root tier is given (ADR 0043, amendment
-// 2026-11-18, review finding 2). The steps are the pattern expansion's directory listings and its link resolutions
+// finishes that step, so the table this process built is not the table a root tier is given (ADR 0043).
+// The steps are the pattern expansion's directory listings and its link resolutions
 // (compile_glob.go), each matched or declared path's walk to where it leads (walkCut), a name entry's scope, the
 // built-in list's own paths and its .env traversal (builtIn, envFiles), an exemption's file, and a covered file's
 // directory flags (compactionFacts).
@@ -64,7 +64,7 @@ func (k *compiler) cut(reach CutReach, path string, err error) {
 }
 
 // CutReach is how far what lies behind a place a permission failure kept from a normal user can change a root tier's
-// answer (ADR 0043, amendment 2026-11-19). Its zero value is the widest, so a step that names no reach fails closed.
+// answer (ADR 0043). Its zero value is the widest, so a step that names no reach fails closed.
 type CutReach uint8
 
 const (

@@ -332,16 +332,16 @@ var (
 	// and sums the skip counters of the shared programs the run's rules rely on (SkipCounter, ADR 0148).
 	_ SkipCounter = cgroupHandle{}
 	_ SkipCounter = (*cgroupenforce.Handle)(nil)
-	// and names the open deputy to its plane before Arm (DeputyExempter, ADR 0128 amended 2026-11-21).
+	// and names the open deputy to its plane before Arm (DeputyExempter, ADR 0128).
 	_ DeputyExempter = cgroupHandle{}
 	_ DeputyExempter = (*cgroupenforce.Handle)(nil)
-	// and puts live path, read and write blocks in force in its plane (PlaneBlocker, ADR 0124 amended 2026-11-21).
+	// and puts live path, read and write blocks in force in its plane (PlaneBlocker, ADR 0124).
 	_ PlaneBlocker = cgroupHandle{}
 	_ PlaneBlocker = (*cgroupenforce.Handle)(nil)
 )
 
-// DeputyExempter is the optional Handle extension of a tier whose decision plane guards descriptor imports (ADR 0128,
-// amended 2026-11-21): ExemptDeputy writes the run's open deputy, its pid and its start time in USER_HZ ticks, into the
+// DeputyExempter is the optional Handle extension of a tier whose decision plane guards descriptor imports (ADR 0128):
+// ExemptDeputy writes the run's open deputy, its pid and its start time in USER_HZ ticks, into the
 // run's slot, after the deputy's hello and before Arm. A run whose slot is not flagged needs nothing; an error refuses
 // the run.
 type DeputyExempter interface {
@@ -349,7 +349,7 @@ type DeputyExempter interface {
 }
 
 // PlaneBlocker is the optional Handle extension of a tier whose decision plane decides file changes in the kernel (ADR
-// 0124, amended 2026-11-21): PlaneBlocks is the run's live-block writer, false where the run has none.
+// 0124): PlaneBlocks is the run's live-block writer, false where the run has none.
 type PlaneBlocker interface {
 	PlaneBlocks() (PlaneBlockWriter, bool)
 }

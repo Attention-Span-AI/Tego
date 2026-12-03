@@ -9,7 +9,7 @@ import (
 )
 
 // ErrBusinessUnavailable forbids legacy routes before any worker is started.
-// A business entry must use ADR 0152's trusted pipes and durable owner. Neither
+// A business entry needs a trusted worker pipe and a durable owner. Neither
 // protocol 3 nor HTTP can supply those authorities on this implementation.
 var ErrBusinessUnavailable = errors.New("mcprelay: business rules require the trusted out-of-run worker and durable admission owner; legacy protocol 3 and HTTP are unsupported")
 

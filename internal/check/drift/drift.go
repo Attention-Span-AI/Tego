@@ -4,18 +4,15 @@ package drift
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/check/gaps"
-	"github.com/attention-span-ai/tego/internal/check/mirror"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
-	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -269,30 +266,8 @@ func ComputeCtx(ctx context.Context, r *ledger.Reader, rt *agent.RuleTable) (*Re
 	if r == nil {
 		return nil, fmt.Errorf("drift: no reader")
 	}
-	rep := &Report{Runs: 1}
-	b := newBuckets()
-	b.declare(rt)
-	var (
-		gapTally gaps.Tally
-		// mcpSeen is R15's "the record could have carried an mcp event", per
-		// transport: the run names a producer of that transport in
-		// run_start.parsers, or one wrote at least one mcp event of it.
-		mcpSeen = map[string]bool{}
-		// readsBlind is H10's "the record could not have carried a read":
-		// run_start's capability line has record.reads_mmap_chmod false, or
-		// the run wrote gap why=unprivileged-tier, which a run_start written
-		// before the capability line existed still carries.
-		readsBlind bool
-		// allowedBlind: run_start's capability line has record.exec_open_connect false (record: off),
-		// so the run recorded refusals only and no allowed event.
-		allowedBlind bool
-		// fileless and dropped are R17a's lists, filled from the exec lines' own flags.
-		fileless, dropped flagged
-		// pairs tells a refused line that mirrors a refused action from one written on its own. It takes every
-		// line, the ones the loop passes over below included: its window counts lines.
-		pairs mirror.Pairs
-		lines int
-	)
+	t := newRunTally(rt)
+	lines := 0
 	for e, err := range r.Iter() {
 		if err != nil {
 			return nil, fmt.Errorf("drift: %w: %w", ErrRead, err)
@@ -300,137 +275,11 @@ func ComputeCtx(ctx context.Context, r *ledger.Reader, rt *agent.RuleTable) (*Re
 		if lines++; lines%ctxEvery == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if rep.Run == "" {
-			rep.Run, rep.Agent = e.Run, e.Agent
+		if err := t.take(e); err != nil {
+			return nil, err
 		}
-		mirrored := pairs.Take(e)
-		gapTally.Add(e)
-		rep.Ended = rep.Ended || e.Kind == record.KindRunEnd
-		if e.Kind == record.KindRunStart {
-			var p record.RunStartPayload
-			if err := e.DecodePayload(&p); err != nil {
-				return nil, fmt.Errorf("drift: decode run_start: %w", err)
-			}
-			rep.ContractHash = p.ContractHash
-			rep.BestEffort = p.BestEffort
-			for _, t := range MCPTransports(p.Parsers) {
-				mcpSeen[t] = true
-			}
-			if reads, ok := p.Capabilities[string(backend.CapRecordReads)]; ok && !reads {
-				readsBlind = true
-			}
-			if ex, ok := p.Capabilities[string(backend.CapRecordExecOpenNet)]; ok && !ex {
-				allowedBlind = true
-			}
-			continue
-		}
-		if e.Kind == record.KindGap && !readsBlind {
-			var p record.GapPayload
-			if e.DecodePayload(&p) == nil && p.What == gapWhatRecord && p.Why == gapWhyUnprivilegedTier {
-				readsBlind = true
-			}
-		}
-		if e.Kind == record.KindMCP {
-			// Every line an exec-path writer wrote is a stdio server's start; one whose transport cannot be read is
-			// read as that.
-			var p record.MCPPayload
-			if e.DecodePayload(&p) != nil || p.Transport != mcpHTTP {
-				p.Transport = mcpStdio
-			}
-			mcpSeen[p.Transport] = true
-		}
-		if e.Kind == record.KindSSLRequest {
-			// A request the forwarder or the uprobes read names the models[]
-			// entry it went to by provider (its endpoint field), and it is
-			// that entry's use, though no action verdict rides on it (R14).
-			// One whose endpoint cannot be read uses nothing, so the entry
-			// is still reported undone rather than assumed used.
-			var p struct {
-				Endpoint string `json:"endpoint"`
-			}
-			if e.DecodePayload(&p) == nil && p.Endpoint != "" {
-				b.use(SectionNet, modelsRule(p.Endpoint))
-			}
-			continue
-		}
-		if e.Kind == record.KindExec && e.Verdict == record.VerdictAllow {
-			// An exec a constrained tool's allow entry admitted names it in command_rule (ADR 0048 (8)): the entry
-			// is used, beside the image rule the line counts against.
-			var p struct {
-				CommandRule string `json:"command_rule"`
-				CommandList string `json:"command_list"`
-			}
-			if e.DecodePayload(&p) == nil && p.CommandRule != "" && p.CommandList == "allow" {
-				b.use(SectionExec, "exec.allow["+p.CommandRule+"]")
-			}
-		}
-		if e.Kind == record.KindExec {
-			// An exec line says itself whether its image was fileless or dropped (R17a), whatever its verdict and
-			// whichever source wrote it; the refused line that mirrors a refused exec carries neither, so no exec
-			// is listed twice.
-			var p struct {
-				Path     string `json:"path"`
-				PathBlob string `json:"path_blob"`
-				Fileless bool   `json:"fileless"`
-				Dropped  bool   `json:"dropped"`
-			}
-			if e.DecodePayload(&p) == nil && (p.Fileless || p.Dropped) {
-				name := p.Path
-				if name == "" && p.PathBlob != "" {
-					// The ledger stored a path over its blob threshold apart: named by its blob,
-					// as the line names it, rather than as an image with no name.
-					name = "path_blob:" + p.PathBlob
-				}
-				if p.Fileless {
-					fileless.add(flaggedOne(name, e.Verdict))
-				}
-				if p.Dropped {
-					dropped.add(flaggedOne(name, e.Verdict))
-				}
-			}
-		}
-		section, ok := sectionOf(e.Kind)
-		if !ok {
-			// A refused line that mirrors a refused action line before it was already counted from
-			// the action's verdict; counting it again would count one occurrence twice. One written on its
-			// own (a keyring or mount-family refusal) is the only record of that refusal, and counts.
-			if e.Kind == record.KindRefused && !mirrored {
-				b.count(SectionOther, e.Rule, record.VerdictRefused)
-				rep.Actions++
-			}
-			continue
-		}
-		if e.Kind == record.KindFS && e.Verdict == record.VerdictAllow && e.Authority == record.AuthorityHuman {
-			var p struct {
-				AlternateFor string `json:"alternate_for"`
-			}
-			if e.DecodePayload(&p) == nil && p.AlternateFor != "" {
-				b.countAlternate(section, e.Rule)
-				rep.Actions++
-				continue
-			}
-		}
-		b.count(section, e.Rule, e.Verdict)
-		rep.Actions++
 	}
-	if rt != nil && rt.Hash != ([32]byte{}) {
-		rep.CurrentHash = hex.EncodeToString(rt.Hash[:])
-	}
-	rep.HashChanged = rep.CurrentHash != "" && rep.ContractHash != "" && rep.ContractHash != rep.CurrentHash
-	b.fill(rep)
-	rep.Undone, rep.GuardsNotExercised = b.splitGuards(rep.Undone)
-	rep.Used = b.usedEntries()
-	rep.UnusedMCP, rep.UnobservableMCP = splitObservedMCP(rep.UnusedMCP, rt, mcpSeen)
-	if readsBlind {
-		rep.Undone, rep.UnobservableFS = b.splitReadOnly(rep.Undone)
-	}
-	if allowedBlind {
-		rep.Undone, rep.UnobservableRecord = nil, rep.Undone
-	}
-	rep.Fileless, rep.FilelessMore = fileless.result()
-	rep.Dropped, rep.DroppedMore = dropped.result()
-	rep.Gaps = gapTally.Counts()
-	return rep, nil
+	return t.report(rt), nil
 }
 
 // flagged accumulates one of R17a's lists: the first maxFlagged images it is given, each with its execs by verdict,
@@ -775,6 +624,18 @@ func (b *buckets) declare(rt *agent.RuleTable) {
 	if rt == nil {
 		return
 	}
+	b.declareFS(rt)
+	b.declareNet(rt)
+	b.declareExec(rt)
+	if rt.Contract == nil {
+		return
+	}
+	b.declareMCPAndModels(rt.Contract)
+}
+
+// declareFS declares the file entries. Read-only entries (a deny_read or watch, a name entry) can be recorded only for
+// a read.
+func (b *buckets) declareFS(rt *agent.RuleTable) {
 	for _, r := range rt.FS {
 		if r.Kind == agent.FSImplicit {
 			continue
@@ -806,6 +667,10 @@ func (b *buckets) declare(rt *agent.RuleTable) {
 	for _, r := range rt.FSAsk {
 		b.entry(SectionFS, r.RuleName(), true)
 	}
+}
+
+// declareNet declares the network entries, listeners and HTTP rules.
+func (b *buckets) declareNet(rt *agent.RuleTable) {
 	for _, r := range rt.Net {
 		// A rule an HTTP MCP server's url derived (NetRule.MCP) is that server's, reported
 		// idle under mcp, never as a net entry the author declared and never used.
@@ -820,6 +685,10 @@ func (b *buckets) declare(rt *agent.RuleTable) {
 	for _, rule := range rt.HTTP.RuleNames() {
 		b.entry(SectionNet, rule, true)
 	}
+}
+
+// declareExec declares the exec entries and the command rules of constrained tools.
+func (b *buckets) declareExec(rt *agent.RuleTable) {
 	for _, r := range rt.Exec {
 		// Only an exec.allow entry is an exec declaration of the author's: the
 		// implicit grants (the agent's own command, an MCP server's binary, a
@@ -842,13 +711,14 @@ func (b *buckets) declare(rt *agent.RuleTable) {
 			}
 		}
 	}
-	if rt.Contract == nil {
-		return
-	}
-	for _, m := range rt.Contract.MCP {
+}
+
+// declareMCPAndModels declares the contract's MCP servers and its model endpoints.
+func (b *buckets) declareMCPAndModels(c *agent.Contract) {
+	for _, m := range c.MCP {
 		b.entry(SectionMCP, "mcp["+m.Name+"]", true)
 	}
-	for _, m := range rt.Contract.Models {
+	for _, m := range c.Models {
 		// A model endpoint belongs to the net section, and the record names
 		// it two ways. By provider: the frozen v1 fixture's net line
 		// (models[anthropic]) and every ssl_request's endpoint field (ComputeCtx).

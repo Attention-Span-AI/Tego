@@ -36,6 +36,27 @@ func TestUnixDiagNoteOnEveryTier(t *testing.T) {
 	}
 }
 
+// TestUnixDiagNoteOnATierWithNoOtherNotes: the observe and auto tiers have no note of their own, and the sock_diag note is
+// still said there, as the only one; where the kernel answers, a tier with no notes has none.
+func TestUnixDiagNoteOnATierWithNoOtherNotes(t *testing.T) {
+	no, yes := false, true
+	for _, tier := range []backend.Tier{backend.TierObserve, backend.TierAuto} {
+		t.Run(string(tier)+"/missing", func(t *testing.T) {
+			_, notes := state(func(st *probeState) { st.unixDiag = &no }).machineMatrix(tier)
+			if len(notes) != 1 || !strings.Contains(notes[backend.CapUnixSockets], "unix-origin-unread") {
+				t.Fatalf("notes %v: want the sock_diag note on the unix sockets row, alone", notes)
+			}
+		})
+		for name, diag := range map[string]*bool{"present": &yes, "not asked": nil} {
+			t.Run(string(tier)+"/"+name, func(t *testing.T) {
+				if _, notes := state(func(st *probeState) { st.unixDiag = diag }).machineMatrix(tier); notes != nil {
+					t.Fatalf("notes %v: want none", notes)
+				}
+			})
+		}
+	}
+}
+
 // TestUnixDiagAskedByDoctorOnly: doctor's scope asks whether sock_diag for AF_UNIX works; a run's scope (ForRun's
 // reach) does not, so a run's start pays nothing for it — its supervisor warns on its own.
 func TestUnixDiagAskedByDoctorOnly(t *testing.T) {

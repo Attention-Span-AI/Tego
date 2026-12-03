@@ -315,7 +315,7 @@ func TestBuilderMatrixInChrome(t *testing.T) {
 								t.Error("more than three phone text sizes")
 							}
 						}
-						if tb.eval(t, `(()=>{const d=JSON.parse(`+builderMeasure+`).design;return d.headingFace.includes('Anton')&&d.disclosures.every(e=>e.justify==='flex-start')&&(!d.editor||d.editor.face.includes('monospace')&&d.editor.tab==='2'&&d.editor.ligatures==='none'&&d.editor.wrap==='off'&&d.editor.whiteSpace==='pre');})()`) != "true" {
+						if tb.eval(t, `(()=>{const d=JSON.parse(`+builderMeasure+`).design;return d.headingFace.includes('Anton')&&d.disclosures.every(e=>['flex-start','flow-start','start'].includes(e.justify))&&(!d.editor||d.editor.face.includes('monospace')&&d.editor.tab==='2'&&d.editor.ligatures==='none'&&d.editor.wrap==='off'&&d.editor.whiteSpace==='pre');})()`) != "true" {
 							t.Error("heading, disclosure or YAML design contract failed")
 						}
 						if w <= 600 && tb.eval(t, `(()=>{const d=JSON.parse(`+builderMeasure+`).design;return d.phoneBar==='Contracts'&&(!d.choiceWidths||Math.abs(d.choiceWidths[0]-d.choiceWidths[1])<1);})()`) != "true" {

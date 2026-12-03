@@ -1145,7 +1145,7 @@ has no separate published JSON schema. These fields assert config completeness, 
 written `MinorLearn`, not an available principal or baseline revision. Declared
 revisions 32 to 35 retain deployment, secrets/vault/redactions, shares and
 stopped_by; 36 is the unwritten team principal reservation; 37 is held for the
-unmerged local-roles profile; business rules are allocated unwritten revision 38.
+unmerged local-roles profile; revision 38 is reserved and unwritten.
 The former instruction to add a constant for reserved 31 is superseded. Baseline
 remains unallocated and takes the next free revision only when its writer lands.
 This correction changed no record constant, validator, wire shape or default minor at that checkpoint. Minor 39 was subsequently allocated on 2026-11-17 and is implemented as MinorBaseline while keeping 36 through 38 unsupported.
@@ -1566,3 +1566,23 @@ milliseconds of CPU time, the five seconds spent on one write exchange.
 - A failing local disk, not a busy one, is still reported as busy: its reads fail with `EIO`, which is its own refusal,
   but a disk that stalls and never answers ends in the disk words at the cap, not in words about hardware.
 - The wait function of an undumpable helper is still unreadable, so a kernel's exact reason is never shown.
+
+## A draft that is not checked yet is "still checking" (amendment, 2026-12-02)
+
+The builder's draft check is bounded: a compile child that has not answered when its time ends (3 s of compile time,
+extended while the kernel's counters say it was starved of a CPU, to a cap of 20 s in a request) leaves the check
+unfinished. An unfinished check is no verdict on the draft, and the builder used to show it as a failure.
+
+- The plan (`rules.NewPlan`) now carries `Checking`: set when the draft check, the folder check or the preset
+  composition did not finish and no compile error is known. It shows no error, and Save is not offered: Save needs a
+  check that passed, as before (the review is kept only for a plan that is `OK`).
+- The page says "Still checking…" and asks again by itself (static/builder.js, every two seconds), sending how long it has asked (`waited`). A request that carries a `waited` of `rules.CheckCeiling` (one
+  minute) or more is a failure again, in the check's own words. A real compile error is a failure at once. Without
+  scripts the page offers the same Check choices button.
+- The compile budget, its extensions and the request bound are unchanged. The ceiling lives in the asking, not in a
+  longer compile: one compile cannot run longer than the helper protocol's pause bound (`contracts.PauseLimit`, 55 s)
+  nor than the request (25 s). Each ask is a fresh check, so a check that needs more than one request's time still
+  does not finish; a machine that is only busy answers on a later ask.
+- Not changed: a compile child that is blocked, not starved, is still ended at the first 3 s and refused in words that
+  claim no cause (`CompileNoAnswer`). Removing the starvation reading would delay that end to the request's bound, which is
+  a weaker guarantee for a hung filesystem; it is left as it is.

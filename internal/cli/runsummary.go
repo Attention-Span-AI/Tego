@@ -27,7 +27,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// The end-of-run summary (H08): once the agent has exited (on its own, stopped, or by a limit), tego run says
+// The end-of-run summary: once the agent has exited (on its own, stopped, or by a limit), tego run says
 // in two lines what the run did and where to read the rest, so nobody scrapes a run id out of the agent's own output:
 //
 //	tego run: <run> ended (<outcome>) · tier <tier> · refused N (top rules) · asked M (a approved, d denied) · wrote K files · chain verified

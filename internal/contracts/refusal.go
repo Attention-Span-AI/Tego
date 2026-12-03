@@ -14,8 +14,7 @@ import (
 )
 
 // The words of a refusal say what happened, and a caller tells them apart by type, never by substring where it
-// carries an error. This file holds the ones of ADR 0144's 2026-11-20 amendments that are not the mount's or the
-// busy machine's: a checker that could not start, a caller that gave up, a compile that did not finish, and a pool
+// carries an error. This file holds the ones (ADR 0144) that are not the mount's or the busy machine's: a checker that could not start, a caller that gave up, a compile that did not finish, and a pool
 // whose every slot is held by a check that is stuck on a location.
 
 // StartFailure is the explanation for a check whose helper could not be started, or refused its credential check, or

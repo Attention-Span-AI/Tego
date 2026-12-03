@@ -135,67 +135,117 @@ func fromContract(c *agent.Contract, file string) Declaration {
 	d.CmdPos, _ = c.Pos("command")
 	d.HostSockets = c.HostSockets
 	d.Setuid = c.Setuid
+	r := &contractReader{c: c, d: &d}
+	r.mcp()
+	r.fs()
+	r.exec()
+	r.net()
+	r.env()
+	r.models()
+	r.limits()
+	ReadAsk(&d, &c.Ask, func(key string) agent.Pos { p, _ := c.Pos(key); return p })
+	r.gate()
+	return d
+}
+
+// contractReader copies a merged contract's sections into a Declaration, each entry with its position.
+type contractReader struct {
+	c *agent.Contract
+	d *Declaration
+}
+
+// add appends the entries of the list at key, each with where the contract wrote it.
+func (r *contractReader) add(key string, entries []string) {
+	for i, e := range entries {
+		p, _ := r.c.Pos(key + "." + strconv.Itoa(i))
+		r.d.Lists[key] = append(r.d.Lists[key], Item{Entry: e, Pos: p})
+	}
+}
+
+func (r *contractReader) mcp() {
+	c, d := r.c, r.d
 	d.MCP = len(c.MCP)
 	for i, m := range c.MCP {
 		p, _ := c.Pos("mcp." + strconv.Itoa(i))
 		d.MCPServers = append(d.MCPServers, MCPServer{Name: m.Name, Command: slices.Clone(m.Command), URL: m.URL,
 			Relayed: m.Relayed(), BusinessRules: m.BusinessRules != nil, Pos: p})
 	}
-	add := func(key string, entries []string) {
-		for i, e := range entries {
-			p, _ := c.Pos(key + "." + strconv.Itoa(i))
-			d.Lists[key] = append(d.Lists[key], Item{Entry: e, Pos: p})
-		}
+}
+
+func (r *contractReader) fs() {
+	c, d := r.c, r.d
+	if c.FS == nil {
+		return
 	}
-	if c.FS != nil {
-		d.HasFS = true
-		add(kFSWrite, c.FS.Write)
-		add(kFSAsk, c.FS.Ask)
-		add(kFSDenyRead, c.FS.DenyRead)
-		add(kFSAskRead, c.FS.AskRead)
-		add(kFSDenyWrite, c.FS.DenyWrite)
-		add(kFSWatch, c.FS.Watch)
-		if c.FS.DenyRead != nil && len(c.FS.DenyRead) == 0 {
-			d.DenyReadOff = true
-			d.DenyReadPos, _ = c.Pos(kFSDenyRead)
-		}
+	d.HasFS = true
+	r.add(kFSWrite, c.FS.Write)
+	r.add(kFSAsk, c.FS.Ask)
+	r.add(kFSDenyRead, c.FS.DenyRead)
+	r.add(kFSAskRead, c.FS.AskRead)
+	r.add(kFSDenyWrite, c.FS.DenyWrite)
+	r.add(kFSWatch, c.FS.Watch)
+	if c.FS.DenyRead != nil && len(c.FS.DenyRead) == 0 {
+		d.DenyReadOff = true
+		d.DenyReadPos, _ = c.Pos(kFSDenyRead)
 	}
-	// The section's presence only picks the default's words; its mode is the contract's one spelling (ADR 0048 (1)).
-	if ex := c.Exec; ex != nil {
-		d.HasExec = true
-		d.ExecAllowKey = !c.ExecUnrestricted()
-		add(kExecAllow, ex.Allow)
-		add(kExecDeny, ex.Deny)
-		add(kExecAsk, ex.Ask)
-		add(kExecPriv, ex.Privileged)
+}
+
+// exec reads the exec section. Its presence only picks the default's words; its mode is the contract's one spelling
+// (ADR 0048 (1)).
+func (r *contractReader) exec() {
+	ex := r.c.Exec
+	if ex == nil {
+		return
 	}
-	if c.Net != nil {
-		d.HasNet = true
-		add(kNetAllow, c.Net.Allow)
-		add(kNetAsk, c.Net.Ask)
-		add(kNetListen, c.Net.Listen)
-		for i, h := range c.Net.HTTP {
-			p, _ := c.Pos("net.http." + strconv.Itoa(i))
-			d.HTTP = append(d.HTTP, HTTPRule{Host: h.Host, Allow: slices.Clone(h.Allow), Methods: slices.Clone(h.Methods), Pos: p})
-		}
-		d.IngressKey = c.Net.Ingress != nil
-		for i, r := range c.Net.Ingress {
-			p, _ := c.Pos("net.ingress." + strconv.Itoa(i))
-			d.Ingress = append(d.Ingress, IngressRule{From: r.From, To: r.To, Pos: p})
-		}
+	r.d.HasExec = true
+	r.d.ExecAllowKey = !r.c.ExecUnrestricted()
+	r.add(kExecAllow, ex.Allow)
+	r.add(kExecDeny, ex.Deny)
+	r.add(kExecAsk, ex.Ask)
+	r.add(kExecPriv, ex.Privileged)
+}
+
+func (r *contractReader) net() {
+	c, d := r.c, r.d
+	if c.Net == nil {
+		return
 	}
+	d.HasNet = true
+	r.add(kNetAllow, c.Net.Allow)
+	r.add(kNetAsk, c.Net.Ask)
+	r.add(kNetListen, c.Net.Listen)
+	for i, h := range c.Net.HTTP {
+		p, _ := c.Pos("net.http." + strconv.Itoa(i))
+		d.HTTP = append(d.HTTP, HTTPRule{Host: h.Host, Allow: slices.Clone(h.Allow), Methods: slices.Clone(h.Methods), Pos: p})
+	}
+	d.IngressKey = c.Net.Ingress != nil
+	for i, rule := range c.Net.Ingress {
+		p, _ := c.Pos("net.ingress." + strconv.Itoa(i))
+		d.Ingress = append(d.Ingress, IngressRule{From: rule.From, To: rule.To, Pos: p})
+	}
+}
+
+func (r *contractReader) env() {
+	c, d := r.c, r.d
 	d.EnvPassKey = c.Env.Pass != nil
-	add(kEnvPass, c.Env.Pass)
-	add(kEnvDeny, c.Env.Deny)
+	r.add(kEnvPass, c.Env.Pass)
+	r.add(kEnvDeny, c.Env.Deny)
 	for _, name := range SortedKeys(c.Env.Set) {
 		p, _ := c.Pos("env.set." + name)
 		d.Lists[kEnvSet] = append(d.Lists[kEnvSet], Item{Entry: name, Pos: p})
 	}
-	for i, m := range c.Models {
-		p, _ := c.Pos("models." + strconv.Itoa(i))
-		d.Lists[kModels] = append(d.Lists[kModels], Item{Entry: HostPort(m.Host, m.Port), Pos: p})
+}
+
+func (r *contractReader) models() {
+	for i, m := range r.c.Models {
+		p, _ := r.c.Pos("models." + strconv.Itoa(i))
+		r.d.Lists[kModels] = append(r.d.Lists[kModels], Item{Entry: HostPort(m.Host, m.Port), Pos: p})
 	}
-	l := c.Limits
+}
+
+// limits lists the limits the contract sets, in LimitKeys' order, each as the text a person would write.
+func (r *contractReader) limits() {
+	l := r.c.Limits
 	vals := map[string]string{}
 	if l.Wall != nil {
 		vals["wall"] = l.Wall.String()
@@ -229,20 +279,23 @@ func fromContract(c *agent.Contract, file string) Declaration {
 	}
 	for _, k := range LimitKeys {
 		if v, ok := vals[k]; ok {
-			p, _ := c.Pos("limits." + k)
-			d.Limits = append(d.Limits, Limit{Key: k, Value: v, Pos: p})
+			p, _ := r.c.Pos("limits." + k)
+			r.d.Limits = append(r.d.Limits, Limit{Key: k, Value: v, Pos: p})
 		}
 	}
-	SortLimits(d.Limits)
-	ReadAsk(&d, &c.Ask, func(key string) agent.Pos { p, _ := c.Pos(key); return p })
-	if c.Gate.Kind != 0 {
-		d.Gate, d.GateBad = ReadGate(c)
-		for i := range d.Gate.Rules() {
-			p, _ := c.Pos("gate.rules." + strconv.Itoa(i))
-			d.GatePos = append(d.GatePos, p)
-		}
+	SortLimits(r.d.Limits)
+}
+
+func (r *contractReader) gate() {
+	c, d := r.c, r.d
+	if c.Gate.Kind == 0 {
+		return
 	}
-	return d
+	d.Gate, d.GateBad = ReadGate(c)
+	for i := range d.Gate.Rules() {
+		p, _ := c.Pos("gate.rules." + strconv.Itoa(i))
+		d.GatePos = append(d.GatePos, p)
+	}
 }
 
 // ReadGate reads a contract's gate as the compiler does (without the home: a read pattern keeps its ~), so the view

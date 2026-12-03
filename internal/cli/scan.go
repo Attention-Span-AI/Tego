@@ -80,225 +80,257 @@ var scanLedgerRoot = func(home string, uid uint32) (string, error) {
 	return ledgerRootOf(m)
 }
 
+// scanUsage is the usage text of `tego scan`, in its command table and in its own usage message.
+const scanUsage = "[--advanced] [--json] [-v|--verbose] [--check [--allow-unreadable-programs]] [--all-mine] [--signature <rule>]... [--no-default-signatures]"
+
+// scanFlags is what `tego scan`'s flags resolved to.
+type scanFlags struct {
+	asJSON, verbose, check, all, advanced, noDefaults, allowUnreadable bool
+	specs                                                              []string
+	oversized                                                          bool // a --signature too long, or more than 64
+}
+
 func cmdScan() Command {
-	var asJSON, verbose, check, all, advanced, noDefaults, allowUnreadable bool
-	specs := []string{}
-	oversized := false
-	return Command{Name: "scan", Summary: "look for your running agents, installed candidates and settings metadata", Usage: "[--advanced] [--json] [-v|--verbose] [--check [--allow-unreadable-programs]] [--all-mine] [--signature <rule>]... [--no-default-signatures]",
-		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&asJSON, "json", false, "one versioned JSON object, including coverage")
-			fs.BoolVar(&verbose, "verbose", false, "include rule ids, identity and source details")
-			fs.BoolVar(&verbose, "v", false, "include rule ids, identity and source details")
-			fs.BoolVar(&check, "check", false, "exit 1 for an observed outside match; never save the result")
-			fs.BoolVar(&allowUnreadable, "allow-unreadable-programs", false, "with --check, accept reported own processes whose program file cannot be read. "+result.UnreadableProgramsWarning+" With this flag, exit 0 does NOT mean no agent runs outside Tego")
-			fs.BoolVar(&all, "all-mine", false, "list other interpreters whose purpose is unknown")
-			fs.BoolVar(&advanced, "advanced", false, "as initial-namespace root, read all users' processes and fixed units, system units, cron and container cgroup hints")
-			fs.BoolVar(&noDefaults, "no-default-signatures", false, "use only your supplied signatures")
-			fs.Func("signature", "add, replace or remove a signature (repeatable; match input is never printed)", func(s string) error {
-				if len(s) > 4096 || len(specs) >= 64 {
-					oversized = true
-					return nil
-				}
-				specs = append(specs, s)
-				return nil
-			})
-			fs.Usage = func() {
-				fmt.Fprintln(fs.Output(), "usage: tego scan [--advanced] [--json] [-v|--verbose] [--check [--allow-unreadable-programs]] [--all-mine] [--signature <rule>]... [--no-default-signatures]")
-				visible := flag.NewFlagSet("tego scan", flag.ContinueOnError)
-				visible.SetOutput(fs.Output())
-				fs.VisitAll(func(f *flag.Flag) {
-					{
-						visible.Var(f.Value, f.Name, f.Usage)
-						visible.Lookup(f.Name).DefValue = f.DefValue
-					}
-				})
-				visible.PrintDefaults()
+	var f scanFlags
+	return Command{Name: "scan", Summary: "look for your running agents, installed candidates and settings metadata", Usage: scanUsage,
+		Flags: f.register, Run: f.run}
+}
+
+func (f *scanFlags) register(fs *flag.FlagSet) {
+	fs.BoolVar(&f.asJSON, "json", false, "one versioned JSON object, including coverage")
+	fs.BoolVar(&f.verbose, "verbose", false, "include rule ids, identity and source details")
+	fs.BoolVar(&f.verbose, "v", false, "include rule ids, identity and source details")
+	fs.BoolVar(&f.check, "check", false, "exit 1 for an observed outside match; never save the result")
+	fs.BoolVar(&f.allowUnreadable, "allow-unreadable-programs", false, "with --check, accept reported own processes whose program file cannot be read. "+result.UnreadableProgramsWarning+" With this flag, exit 0 does NOT mean no agent runs outside Tego")
+	fs.BoolVar(&f.all, "all-mine", false, "list other interpreters whose purpose is unknown")
+	fs.BoolVar(&f.advanced, "advanced", false, "as initial-namespace root, read all users' processes and fixed units, system units, cron and container cgroup hints")
+	fs.BoolVar(&f.noDefaults, "no-default-signatures", false, "use only your supplied signatures")
+	fs.Func("signature", "add, replace or remove a signature (repeatable; match input is never printed)", func(s string) error {
+		if len(s) > 4096 || len(f.specs) >= 64 {
+			f.oversized = true
+			return nil
+		}
+		f.specs = append(f.specs, s)
+		return nil
+	})
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: tego scan "+scanUsage)
+		visible := flag.NewFlagSet("tego scan", flag.ContinueOnError)
+		visible.SetOutput(fs.Output())
+		fs.VisitAll(func(fl *flag.Flag) {
+			visible.Var(fl.Value, fl.Name, fl.Usage)
+			visible.Lookup(fl.Name).DefValue = fl.DefValue
+		})
+		visible.PrintDefaults()
+	}
+}
+
+// emptyResult is a scan result with nothing found yet, for a collector and a recipient: the advanced scan's
+// kind when --advanced, and a check result still "unknown" when --check.
+func (f *scanFlags) emptyResult(collector, recipient uint32, version string) result.Snapshot {
+	s := result.New(time.Now(), collector, version)
+	if f.advanced {
+		s = result.NewAdvanced(time.Now(), collector, recipient, version)
+	}
+	if f.check {
+		s.Check = "unknown"
+	}
+	return s
+}
+
+// ownResult is an empty result for a scan by the calling user, who is its own recipient.
+func (f *scanFlags) ownResult() result.Snapshot {
+	uid := uint32(os.Getuid())
+	return f.emptyResult(uid, uid, "dev")
+}
+
+// panicResult is the result of a scan that panicked: a failure of kind bug, and "not performed" when collection had not
+// begun. The recipient is the one the scan had reached.
+func (f *scanFlags) panicResult(recipient uint32, collectionStarted bool) result.Snapshot {
+	s := f.emptyResult(uint32(os.Getuid()), recipient, "dev")
+	if !collectionStarted {
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+	}
+	s.AddFailure("meta", "bug")
+	return s
+}
+
+// advancedRefusal is why --advanced cannot run here, as the result's failure reason and the line that says it, or ""
+// when it can: the caller is not root in the initial user namespace, or the Go runtime would adapt to a cgroup quota
+// during collection.
+func (f *scanFlags) advancedRefusal() (reason, line string) {
+	switch {
+	case !f.advanced:
+		return "", ""
+	case !scanPrivileged():
+		return "privilege", "tego scan: --advanced needs root in the initial user namespace; use tego scan for your own processes [privilege]"
+	case !scanRuntimeQuotaClosed(os.Getenv("GODEBUG")):
+		return "unsupported", "tego scan: --advanced requires GODEBUG=containermaxprocs=0 to disable runtime quota adaptation before collection [unsupported]"
+	}
+	return "", ""
+}
+
+func (f *scanFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) (code int) {
+	s := f.ownResult()
+	collectionStarted := false
+	// Catch scan-local parser and collector panics before Main's own-log recovery.
+	defer func() {
+		if recover() != nil {
+			s = f.panicResult(s.As.Recipient, collectionStarted)
+			_ = result.Render(stdout, stderr, s, f.asJSON, f.verbose, nil)
+			code = identity.ExitError
+		}
+	}()
+	rows, err := scanRules(f.noDefaults, f.specs)
+	if fs.NArg() != 0 || f.allowUnreadable && !f.check || f.oversized || err != nil {
+		fmt.Fprintln(stderr, "tego scan: invalid arguments or signature [usage]")
+		fs.Usage()
+		return identity.ExitUsage
+	}
+	if reason, line := f.advancedRefusal(); reason != "" {
+		s.AddFailure("meta", reason)
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+		fmt.Fprintln(stderr, line)
+		_ = result.Render(stdout, stderr, s, f.asJSON, f.verbose, nil)
+		return identity.ExitError
+	}
+	duration := 2 * time.Second
+	if f.advanced {
+		duration = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	o := scanInputs()
+	o.Rows = rows
+	o.Check = f.check
+	o.AllowUnreadablePrograms = f.allowUnreadable
+	o.AllMine = f.all
+	o.Advanced = f.advanced
+	recipientReady, dropFailed := !f.advanced, false
+	if f.advanced {
+		o.BeforeRecipient = func(uid, gid uint32) error {
+			s.As.Recipient = uid
+			err := scanDrop(uid, gid)
+			recipientReady, dropFailed = err == nil, err != nil
+			return err
+		}
+	}
+	collectionStarted = true
+	outcome := scanCollect(ctx, o)
+	s = outcome.Snapshot
+	if f.advanced && !recipientReady && s.Status != "failed" {
+		s.AddFailure("result", "privilege")
+	}
+	if dropFailed {
+		fmt.Fprintln(stderr, "tego scan: recipient sources not read and result not saved; could not drop privilege to its recipient [privilege]")
+	}
+	live := f.probeRunRecords(ctx, &s, outcome.Home)
+	// Validate every mode, so text and disk cannot bypass the JSON contract.
+	if _, err := result.Encode(s); err != nil {
+		s = f.emptyResult(o.Caller.UID, o.Caller.Recipient, o.Version)
+		s.AddFailure("meta", "bug")
+	}
+	if !f.check && s.Status != "failed" {
+		saveScan(outcome.Home, &s, stderr)
+	}
+	if err := result.Render(stdout, stderr, s, f.asJSON, f.verbose, live); err != nil {
+		_ = result.Footer(stderr, s, false)
+		return identity.ExitError
+	}
+	nameLaunchers(ctx, stderr, outcome.Home, s)
+	return s.ExitCode()
+}
+
+// maxRecordProbes is how many runs' records a scan checks. Collection reserves source space for this many, one
+// remainder and save failures: repeated unprobed ids must not use the source allowance and erase the observed items.
+const maxRecordProbes = 8
+
+// probeRunRecords checks the record of each run id a process names, at most maxRecordProbes of them and within the
+// command's deadline, and says which are live. Each probe is a source of the result, read or not.
+func (f *scanFlags) probeRunRecords(ctx context.Context, s *result.Snapshot, home string) map[string]bool {
+	live := map[string]bool{}
+	probed := map[string]bool{}
+	root := ""
+	rootRead := false
+	var rootErr error
+	for _, i := range s.Items {
+		if s.Status == "failed" {
+			break
+		}
+		if i.Kind != "process" {
+			continue
+		}
+		p := i.Process()
+		if p.RunID == nil || probed[*p.RunID] {
+			continue
+		}
+		if len(probed) == maxRecordProbes {
+			s.Sources = append(s.Sources, result.Source{ID: fmt.Sprintf("source-%d", len(s.Sources)+1), Kind: "meta", State: "not-read", Reason: "limit", NotRead: 1})
+			if !slices.Contains(s.Limits, "source-limit") {
+				s.Limits = append(s.Limits, "source-limit")
 			}
-		}, Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) (code int) {
-			// Catch scan-local parser/collector panics before Main's own-log recovery.
-			collectorUID := uint32(os.Getuid())
-			s := result.New(time.Now(), collectorUID, "dev")
-			if advanced {
-				s = result.NewAdvanced(time.Now(), collectorUID, collectorUID, "dev")
+			if s.Status == "ok" {
+				s.Status = "partial"
 			}
-			if check {
-				s.Check = "unknown"
+			break
+		}
+		probed[*p.RunID] = true
+		ok, reason := false, "limit"
+		if ctx.Err() != nil {
+			reason = "deadline"
+		}
+		if ctx.Err() == nil {
+			if !rootRead {
+				root, rootErr = scanLedgerRoot(home, s.As.Recipient)
+				rootRead = true
 			}
-			collectionStarted := false
-			defer func() {
-				if recover() != nil {
-					recipient := s.As.Recipient
-					s = result.New(time.Now(), collectorUID, "dev")
-					if advanced {
-						s = result.NewAdvanced(time.Now(), collectorUID, recipient, "dev")
-					}
-					if check {
-						s.Check = "unknown"
-					}
-					if !collectionStarted {
-						s.Exclusions = append(s.Exclusions, "scan-not-performed")
-					}
-					s.AddFailure("meta", "bug")
-					_ = result.Render(stdout, stderr, s, asJSON, verbose, nil)
-					code = identity.ExitError
+			if rootErr == nil {
+				if f.advanced {
+					ok, reason = scanRecordProbeFor(ctx, root, *p.RunID, s.Finished, s.As.Recipient)
+				} else {
+					ok, reason = scanRecordProbe(ctx, root, *p.RunID, s.Finished)
 				}
-			}()
-			rows, err := scanRules(noDefaults, specs)
-			if fs.NArg() != 0 || allowUnreadable && !check || oversized || err != nil {
-				fmt.Fprintln(stderr, "tego scan: invalid arguments or signature [usage]")
-				fs.Usage()
-				return identity.ExitUsage
+			} else {
+				reason = "io"
 			}
-			if advanced && !scanPrivileged() {
-				s = result.NewAdvanced(time.Now(), uint32(os.Getuid()), uint32(os.Getuid()), "dev")
-				if check {
-					s.Check = "unknown"
-				}
-				s.AddFailure("meta", "privilege")
-				s.Exclusions = append(s.Exclusions, "scan-not-performed")
-				fmt.Fprintln(stderr, "tego scan: --advanced needs root in the initial user namespace; use tego scan for your own processes [privilege]")
-				_ = result.Render(stdout, stderr, s, asJSON, verbose, nil)
-				return identity.ExitError
+		}
+		live[*p.RunID] = ok
+		state, read, notRead := "read", 1, 0
+		if !ok {
+			state, read, notRead = "not-read", 0, 1
+			if s.Status == "ok" {
+				s.Status = "partial"
 			}
-			if advanced && !scanRuntimeQuotaClosed(os.Getenv("GODEBUG")) {
-				s.AddFailure("meta", "unsupported")
-				s.Exclusions = append(s.Exclusions, "scan-not-performed")
-				fmt.Fprintln(stderr, "tego scan: --advanced requires GODEBUG=containermaxprocs=0 to disable runtime quota adaptation before collection [unsupported]")
-				_ = result.Render(stdout, stderr, s, asJSON, verbose, nil)
-				return identity.ExitError
-			}
-			duration := 2 * time.Second
-			if advanced {
-				duration = 10 * time.Second
-			}
-			ctx, cancel := context.WithTimeout(ctx, duration)
-			defer cancel()
-			o := scanInputs()
-			o.Rows = rows
-			o.Check = check
-			o.AllowUnreadablePrograms = allowUnreadable
-			o.AllMine = all
-			o.Advanced = advanced
-			recipientReady, dropFailed := !advanced, false
-			if advanced {
-				o.BeforeRecipient = func(uid, gid uint32) error {
-					s.As.Recipient = uid
-					err := scanDrop(uid, gid)
-					recipientReady, dropFailed = err == nil, err != nil
-					return err
-				}
-			}
-			collectionStarted = true
-			outcome := scanCollect(ctx, o)
-			s = outcome.Snapshot
-			if advanced && !recipientReady && s.Status != "failed" {
-				s.AddFailure("result", "privilege")
-			}
-			if dropFailed {
-				fmt.Fprintln(stderr, "tego scan: recipient sources not read and result not saved; could not drop privilege to its recipient [privilege]")
-			}
-			live := map[string]bool{}
-			probed := map[string]bool{}
-			root := ""
-			rootRead := false
-			var rootErr error
-			for _, i := range s.Items {
-				if s.Status == "failed" {
-					break
-				}
-				if i.Kind != "process" {
-					continue
-				}
-				p := i.Process()
-				if p.RunID == nil || probed[*p.RunID] {
-					continue
-				}
-				if len(probed) == 8 {
-					// Collection reserves source space for eight record checks, one
-					// remainder and save failures. Repeated unprobed ids must not
-					// consume the source allowance and erase the observed items.
-					s.Sources = append(s.Sources, result.Source{ID: fmt.Sprintf("source-%d", len(s.Sources)+1), Kind: "meta", State: "not-read", Reason: "limit", NotRead: 1})
-					if !slices.Contains(s.Limits, "source-limit") {
-						s.Limits = append(s.Limits, "source-limit")
-					}
-					if s.Status == "ok" {
-						s.Status = "partial"
-					}
-					break
-				}
-				probed[*p.RunID] = true
-				// At most eight bounded record probes, and the command-wide deadline.
-				ok, reason := false, "limit"
-				if ctx.Err() != nil {
-					reason = "deadline"
-				}
-				if ctx.Err() == nil {
-					if !rootRead {
-						root, rootErr = scanLedgerRoot(outcome.Home, s.As.Recipient)
-						rootRead = true
-					}
-					if rootErr == nil {
-						if advanced {
-							ok, reason = scanRecordProbeFor(ctx, root, *p.RunID, s.Finished, s.As.Recipient)
-						} else {
-							ok, reason = scanRecordProbe(ctx, root, *p.RunID, s.Finished)
-						}
-					} else {
-						reason = "io"
-					}
-				}
-				live[*p.RunID] = ok
-				state, read, notRead := "read", 1, 0
-				if !ok {
-					state, read, notRead = "not-read", 0, 1
-					if s.Status == "ok" {
-						s.Status = "partial"
-					}
-				}
-				locator := (*string)(nil)
-				if root != "" {
-					locator = result.CheckedPath(filepath.Join(root, *p.RunID))
-				}
-				s.Sources = append(s.Sources, result.Source{ID: fmt.Sprintf("source-%d", len(s.Sources)+1), Kind: "meta", Locator: locator, State: state, Reason: reason, Read: read, NotRead: notRead})
-			}
-			// Validate every mode, so text and disk cannot bypass the JSON contract.
-			if _, err := result.Encode(s); err != nil {
-				s = result.New(time.Now(), o.Caller.UID, o.Version)
-				if advanced {
-					s = result.NewAdvanced(time.Now(), o.Caller.UID, o.Caller.Recipient, o.Version)
-				}
-				if check {
-					s.Check = "unknown"
-				}
-				s.AddFailure("meta", "bug")
-			}
-			if !check && s.Status != "failed" {
-				if s.Status != "failed" {
-					if err := scanSave(outcome.Home, s.As.Recipient, s); err != nil {
-						s.AddFailure("result", "io")
-						switch {
-						case errors.Is(err, result.ErrMode):
-							fmt.Fprintln(stderr, "tego scan: saved result refused; fix its directory: chmod 700 ~/.tego/scan [io]")
-						case errors.Is(err, result.ErrSync):
-							fmt.Fprintln(stderr, "tego scan: saved result state unknown after replacement [io]")
-						default:
-							fmt.Fprintln(stderr, "tego scan: result not saved; the prior saved result, if any, remains [io]")
-						}
-					}
-				}
-			}
-			if err := result.Render(stdout, stderr, s, asJSON, verbose, live); err != nil {
-				_ = result.Footer(stderr, s, false)
-				return identity.ExitError
-			}
-			nameLaunchers(ctx, stderr, outcome.Home, s)
-			return s.ExitCode()
-		}}
+		}
+		locator := (*string)(nil)
+		if root != "" {
+			locator = result.CheckedPath(filepath.Join(root, *p.RunID))
+		}
+		s.Sources = append(s.Sources, result.Source{ID: fmt.Sprintf("source-%d", len(s.Sources)+1), Kind: "meta", Locator: locator, State: state, Reason: reason, Read: read, NotRead: notRead})
+	}
+	return live
+}
+
+// saveScan stores the result for its recipient, and says on stderr why it could not.
+func saveScan(home string, s *result.Snapshot, stderr io.Writer) {
+	err := scanSave(home, s.As.Recipient, *s)
+	if err == nil {
+		return
+	}
+	s.AddFailure("result", "io")
+	switch {
+	case errors.Is(err, result.ErrMode):
+		fmt.Fprintln(stderr, "tego scan: saved result refused; fix its directory: chmod 700 ~/.tego/scan [io]")
+	case errors.Is(err, result.ErrSync):
+		fmt.Fprintln(stderr, "tego scan: saved result state unknown after replacement [io]")
+	default:
+		fmt.Fprintln(stderr, "tego scan: result not saved; the prior saved result, if any, remains [io]")
+	}
 }
 
 // nameLaunchers says, beside the unreadable count, which of the unreadable programs is the launcher of a live run: a
-// launcher holds secrets, so it makes itself undumpable and its program file cannot be read (ADR 0126, "Amendment
-// 2026-11-21: the secret-holding launcher is not dumpable"). It only attributes. The pid stays in the scan's own list,
+// launcher holds secrets, so it makes itself undumpable and its program file cannot be read (ADR 0126). It only
+// attributes. The pid stays in the scan's own list,
 // the count and the exit code do not change, and a pid is named only when the run's lock proves it the holder (the proof
 // `tego stop` makes), never by its name or a lock line alone: a program that wrote a lock line could otherwise make
 // itself disappear from the scan. The lines go to stderr, so the JSON result keeps its published shape.

@@ -344,7 +344,7 @@ const seccompModeUnknown = -1
 // cloneFailure classes a failed clone3 as ErrClone and, for the two errnos an *outer* sandbox produces,
 // names that sandbox rather than leaving the operator with a bare "operation not permitted".
 //
-// Case 20 used to frame EINVAL/ENOSYS as kernel age alone, but the failure that actually happens in the
+// Case 20 does not frame EINVAL/ENOSYS as kernel age alone: the failure that actually happens in the
 // field is moby#42680 (berrange): a container runtime's default seccomp profile answered an
 // unlisted clone3 with EPERM, which glibc 2.34+ treats as fatal instead of falling back to clone(2);
 // runtimes then switched their default to ENOSYS. A systemd unit with SystemCallFilter= does the same,

@@ -29,7 +29,8 @@ var sudoLiteral = regexp.MustCompile(`sudo(?:[ \t]+(?:(?:-[uUgGhHpPCTrtDR]|--(?:
 func TestSudoSites(t *testing.T) {
 	sites := map[string]string{
 		"internal/check/compiledview/build.go:buildAlwaysOn": "",
-		"internal/cli/adopt.go:cmdAdopt":                     "sudoSelf",
+		"internal/cli/adopt.go:register":                     "", // prose: the --uid help names the sudo user; runs none
+		"internal/cli/adopt.go:run":                          "sudoSelf",
 		"internal/cli/adopt.go:releaseRequester":             "",
 		"internal/cli/agents.go:agentsPrivilegeMessage":      "sudoSelf",
 		"internal/cli/agents.go:sudoSelf":                    "Sudo",
@@ -45,7 +46,7 @@ func TestSudoSites(t *testing.T) {
 		"internal/cli/setup.go:refuseSetup":                  "sudoTego",
 		"internal/cli/rootrun_read.go:rootRunWords":          "sudoSelf",
 		"internal/cli/uninstall.go:closing":                  "", // prose: names the sudo lines listed above it, and linger's own off command; runs none
-		"internal/cli/uninstall.go:runUninstall":             "", // prose: prints the lines the scan made, runs none
+		"internal/cli/uninstall.go:refuseStart":              "", // prose: tells a root caller to run it without sudo; runs none
 		"internal/cli/uninstall_scan.go:scanSystem":          "", // system tools only (rm, systemctl): no Tego program named
 		"internal/cli/uninstall_scan.go:scanPrograms":        "", // sudo rm <path>: deletes the file, never runs it
 		"internal/cli/userbus.go:classifyUserBus":            "", // prose: the apt line for a missing package; no Tego program named

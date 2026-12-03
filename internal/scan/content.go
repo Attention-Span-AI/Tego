@@ -5,6 +5,7 @@ package scan
 import (
 	"context"
 	"io"
+	"os"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"golang.org/x/sys/unix"
@@ -67,14 +68,8 @@ func readContentWithRootMode(ctx context.Context, root *sys.FD, name string, uid
 	if e = pin.Fstat(&before); e != nil {
 		return e
 	}
-	if before.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return unix.ELOOP
-	}
-	if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 {
-		return errType
-	}
-	if before.Uid != 0 && before.Uid != uid {
-		return errOwner
+	if e = checkRegularFile(before, uid); e != nil {
+		return e
 	}
 	if e = checkPinnedMode(ctx, pin, before, uid); e != nil {
 		return e
@@ -86,18 +81,8 @@ func readContentWithRootMode(ctx context.Context, root *sys.FD, name string, uid
 	if before.Size < 0 || before.Size > manifestBytes {
 		return errSize
 	}
-	var fd *sys.FD
-	e = pin.ProcPath(func(path string) error {
-		var x error
-		fd, x = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
-		return x
-	})
+	f, e := openPinned(pin, "scan-content")
 	if e != nil {
-		return e
-	}
-	f, e := fd.Release("scan-content")
-	if e != nil {
-		_ = fd.Close()
 		return e
 	}
 	defer func() { _ = f.Close() }()
@@ -115,16 +100,8 @@ func readContentWithRootMode(ctx context.Context, root *sys.FD, name string, uid
 	if !sameInode(before, after) {
 		return errChanged
 	}
-	current, e := projectPath(root, name)
-	if e != nil {
-		return errChanged
-	}
-	defer func() { _ = current.Close() }()
-	if e = current.Fstat(&after); e != nil {
+	if e = recheckName(root, name, before); e != nil {
 		return e
-	}
-	if !sameInode(before, after) {
-		return errChanged
 	}
 	if e = ctx.Err(); e != nil {
 		return e
@@ -133,4 +110,71 @@ func readContentWithRootMode(ctx context.Context, root *sys.FD, name string, uid
 		return e
 	}
 	return parseErr
+}
+
+// checkRegularFile refuses a file that is a link, is not a regular file, has other hard links, or is owned by a user
+// other than uid and root.
+func checkRegularFile(st unix.Stat_t, uid uint32) error {
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return unix.ELOOP
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
+		return errType
+	}
+	if st.Uid != uid && st.Uid != 0 {
+		return errOwner
+	}
+	return nil
+}
+
+// openPinned opens the file a pin names for reading, without blocking, and hands its descriptor to an *os.File named
+// purpose.
+func openPinned(pin *sys.FD, purpose string) (*os.File, error) {
+	var fd *sys.FD
+	err := pin.ProcPath(func(path string) error {
+		var e error
+		fd, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	f, err := fd.Release(purpose)
+	if err != nil {
+		_ = fd.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// openDirectoryFile reopens a pinned directory for listing its entries, adding flags to the open, and hands its
+// descriptor to an *os.File named purpose.
+func openDirectoryFile(pin *sys.FD, purpose string, flags int) (*os.File, error) {
+	fd, err := pin.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	f, err := fd.Release(purpose)
+	if err != nil {
+		_ = fd.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// recheckName confirms that name under root still names the inode that was checked.
+func recheckName(root *sys.FD, name string, before unix.Stat_t) error {
+	current, e := projectPath(root, name)
+	if e != nil {
+		return errChanged
+	}
+	defer func() { _ = current.Close() }()
+	var after unix.Stat_t
+	if e = current.Fstat(&after); e != nil {
+		return e
+	}
+	if !sameInode(before, after) {
+		return errChanged
+	}
+	return nil
 }

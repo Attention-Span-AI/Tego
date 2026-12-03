@@ -147,7 +147,7 @@ func parseOSReleaseFamily(text string) (debian bool, id string) {
 // writeUserBusProblem prints the problem as the guide does: what is wrong, the lines to type, and the foreground way.
 // failed is whether the dashboard is what the person asked for (tego dashboard: it did not start, the exit says so, and
 // the mark is the red cross); in tego start's recap the run works and the dashboard is one step among them, so the
-// mark is the "something for you to do" one, never the cross that reads as "the run failed" (public issue 89).
+// mark is the "something for you to do" one, never the cross that reads as "the run failed".
 func writeUserBusProblem(g *walk, p userBusProblem, failed bool) {
 	say := g.todo
 	if failed {

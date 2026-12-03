@@ -407,7 +407,7 @@ type readMemo struct {
 const maxReadMemo = 256
 
 // readView is the contract at path's view, read through every write guard once for each version of the file. A
-// rules page or line page that refreshes while an agent runs used to repeat the guarded read of every contract
+// rules page or line page that refreshes while an agent runs would repeat the guarded read of every contract
 // about once a second. The key is the file's identity, size, mode, owner and times and its folder's and every
 // ancestor's identity, mode and owner, so a write (rulefile replaces by rename: a new inode), an edit in place, or a folder whose owner or mode
 // changed reads again. The view only fills the page; every plan and every write reads the file through the guards itself, so a

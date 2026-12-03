@@ -429,7 +429,7 @@ type planeFiller struct {
 	prog, clear    *ebpf.Program
 	config, wants  *ebpf.Map
 	rows, execRows *ebpf.Map
-	// blocks is the plane's tego_plane_blocks (ADR 0124, amendment 2026-11-21), which the fill writes a live block's
+	// blocks is the plane's tego_plane_blocks (ADR 0124), which the fill writes a live block's
 	// rows into; nil for a fill adopted from a build that has none.
 	blocks *ebpf.Map
 	// Load is what loading took.

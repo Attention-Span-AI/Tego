@@ -17,7 +17,7 @@ const ParserVersion = "openai-2026-11-1"
 // Provider is the models[] provider name this parser claims (R25).
 const Provider = "openai"
 
-// The endpoints whose answers state usage, as OpenAI's API reference names them (ADR 0037, amended 2026-11-26 lists the pages read).
+// The endpoints whose answers state usage, as OpenAI's API reference names them (ADR 0037 lists the pages read).
 const (
 	ChatCompletionsPath = "/v1/chat/completions"
 	ResponsesPath       = "/v1/responses"
@@ -96,7 +96,7 @@ func (u *respUsage) record() (record.Usage, error) {
 	return counts("response usage", "input_tokens", "output_tokens", u.Input, u.Output, cached)
 }
 
-// counts maps an OpenAI-style usage onto the ledger's counters, the way ADR 0037, amended 2026-11-26 states: the budget counts input plus
+// counts maps an OpenAI-style usage onto the ledger's counters, the way ADR 0037 states: the budget counts input plus
 // output tokens with cache tokens excluded (docs/OPERATIONS.md), and OpenAI reports its prompt count with the cached
 // tokens inside it, so Input is the prompt minus the cached part, CacheRead the cached part and Output the whole
 // completion count (reasoning tokens are billed as output and are inside it). Both counters must be stated: a usage

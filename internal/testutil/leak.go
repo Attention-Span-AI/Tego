@@ -35,8 +35,8 @@ const (
 
 // LeakCheckMain runs m's tests and returns the exit code TestMain should pass to os.Exit: m.Run's own
 // code, or 1 when the tests passed and the goroutineleak profile then names a leaked goroutine, whose
-// stacks it writes to stderr. On a toolchain without the profile it returns 1 as well: it used to pass
-// there, and a gate that passes when it cannot look passes vacuously (ADR 0029 step 1).
+// stacks it writes to stderr. On a toolchain without the profile it returns 1 as well: a gate that passes when it
+// cannot look passes vacuously (ADR 0029 step 1).
 func LeakCheckMain(m *testing.M) int { return leakCheckAfter(m.Run) }
 
 // leakCheckAfter is LeakCheckMain over the call that runs the tests and returns their code: m.Run, or GuardedMain

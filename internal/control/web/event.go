@@ -255,7 +255,7 @@ type actView struct {
 	Wider     int
 	WiderOpen bool
 	// Actions are the possible actions at the picked scope, Lead first; Others the impossible ones with why, folded
-	// under "Why not the others" (F12). Their Effect and Why name paths short, with the full words in their titles.
+	// under "Why not the others". Their Effect and Why name paths short, with the full words in their titles.
 	Actions, Others []choiceView
 	// Effect, Summary and Sentences are the picked change's, paths short; EffectTitle is Effect in full.
 	Effect, Summary, EffectTitle string
@@ -271,7 +271,7 @@ type actView struct {
 	Observe bool
 	// CLI is the picked change's `tego rule` twin.
 	CLI string
-	// LiveKind and LiveValue are the Block now form's kind and value at the picked scope (F19), "" when the run is
+	// LiveKind and LiveValue are the Block now form's kind and value at the picked scope, "" when the run is
 	// not live, the line names nothing to block, or the picked change offers "Also apply now" on this run instead.
 	LiveKind, LiveValue string
 	// LiveShown is LiveValue in short paths, for the button (its title keeps the full value).
@@ -444,28 +444,8 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 			"(Origin check). Open the line again and confirm from there.")
 		return
 	}
-	rr, err := ledgerview.LoadRun(s.cfg.Ledger, run)
-	if errors.Is(err, os.ErrNotExist) {
-		s.fail(w, http.StatusNotFound, "No such run", "No run "+run+" is in this ledger root.")
-		return
-	}
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "The run could not be read", err.Error())
-		return
-	}
-	if rr.Cut && seq < ^uint64(0)-contextLines-1 {
-		retained, _, _, present := ledgerview.Context(rr, seq, contextLines)
-		if !present || len(retained) < contextLines {
-			rr, err = ledgerview.WindowBefore(s.cfg.Ledger, rr, seq+contextLines+1)
-			if err != nil {
-				s.fail(w, http.StatusInternalServerError, "The line could not be read", err.Error())
-				return
-			}
-		}
-	}
-	before, at, after, ok := ledgerview.Context(rr, seq, contextLines)
+	rr, before, at, after, ok := s.loadLine(w, run, seq)
 	if !ok {
-		s.fail(w, http.StatusNotFound, "No such line", "Run "+run+" has no line #"+strconv.FormatUint(seq, 10)+".")
 		return
 	}
 	if post {
@@ -498,23 +478,7 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 	d.F = s.buildFacts(r.Context(), rr, &at)
 	d.FullCommand, _ = ledgerview.BlobCommand(s.cfg.Ledger, run, at.Raw)
 	d.CLI = lineCLI(run, seq)
-	d.Label = ruleLabel(at, rulesview.RunLists(s.cfg.Ledger, run))
-	isMark := false
-	if l, ok := blockLabels(rr)[at.Rule]; ok {
-		m := watchedMarkLabel(rr, &at, l)
-		isMark = m != l
-		d.Label = sameFileLabel(m, &at)
-	}
-	if v, ok := strings.CutPrefix(at.Rule, "exec.deny["); ok && d.Label == at.Rule {
-		d.Label = "Denied command: " + strings.TrimSuffix(v, "]")
-	}
-	// The Rule row shows this label when the rule is not found (a profile rule, a gone rules file); it folds the run's
-	// home and working directory as the row's other texts do (runText), not the owner's ~/…/with/home path. A watched
-	// line's rule decided nothing, and the label says so.
-	d.Label = runText(d.Label, ledgerview.RunHome(rr), rr.Cwd)
-	if ledgerview.WatchedLine(rr, &at) && !isMark {
-		d.Label = watchedRule(at.Rule, d.Label)
-	}
+	d.Label = s.lineRuleLabel(rr, &at)
 	switch at.Kind {
 	case "fs", "exec", "net", "refused", "ask", "mcp":
 		d.AgentText = true
@@ -524,6 +488,74 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Similar = ledgerview.FindSimilar(snap, &at)
 	d.Changes = changesOfLine(s.feed(r.Context()), rr.ID, at.Seq)
+	d.setGuard(&at)
+	s.fillLineAct(r.Context(), &d, q)
+	c := s.chromeOf(snap, "Line #"+strconv.FormatUint(seq, 10)+" · "+shortRun(run), "runs")
+	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
+	if fw, ok := w.(*flashWriter); ok {
+		c.Flash = fw.flash
+	}
+	t, err := eventPage()
+	if err != nil {
+		http.Error(w, "tego-control serve: template event: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	renderPage(w, http.StatusOK, t, "event", page{chrome: c, Data: d})
+}
+
+// loadLine reads run and the lines around line seq. When the run's retained window does not reach the line's context,
+// it reads the window before it. ok is false once the page has said why the line cannot be shown.
+func (s *Server) loadLine(w http.ResponseWriter, run string, seq uint64) (rr *ledgerview.Run, before []ledgerview.Event, at ledgerview.Event, after []ledgerview.Event, ok bool) {
+	rr, err := ledgerview.LoadRun(s.cfg.Ledger, run)
+	if errors.Is(err, os.ErrNotExist) {
+		s.fail(w, http.StatusNotFound, "No such run", "No run "+run+" is in this ledger root.")
+		return nil, nil, at, nil, false
+	}
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "The run could not be read", err.Error())
+		return nil, nil, at, nil, false
+	}
+	if rr.Cut && seq < ^uint64(0)-contextLines-1 {
+		retained, _, _, present := ledgerview.Context(rr, seq, contextLines)
+		if !present || len(retained) < contextLines {
+			rr, err = ledgerview.WindowBefore(s.cfg.Ledger, rr, seq+contextLines+1)
+			if err != nil {
+				s.fail(w, http.StatusInternalServerError, "The line could not be read", err.Error())
+				return nil, nil, at, nil, false
+			}
+		}
+	}
+	before, at, after, ok = ledgerview.Context(rr, seq, contextLines)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "No such line", "Run "+run+" has no line #"+strconv.FormatUint(seq, 10)+".")
+		return nil, nil, at, nil, false
+	}
+	return rr, before, at, after, true
+}
+
+// lineRuleLabel is the words the Rule row shows when the line's rule is not found (a profile rule, a gone rules file).
+// It folds the run's home and working directory as the row's other texts do (runText), not the owner's ~/…/with/home
+// path. A watched line's rule decided nothing, and the label says so.
+func (s *Server) lineRuleLabel(rr *ledgerview.Run, at *ledgerview.Event) string {
+	label := ruleLabel(*at, rulesview.RunLists(s.cfg.Ledger, rr.ID))
+	isMark := false
+	if l, ok := blockLabels(rr)[at.Rule]; ok {
+		m := watchedMarkLabel(rr, at, l)
+		isMark = m != l
+		label = sameFileLabel(m, at)
+	}
+	if v, ok := strings.CutPrefix(at.Rule, "exec.deny["); ok && label == at.Rule {
+		label = "Denied command: " + strings.TrimSuffix(v, "]")
+	}
+	label = runText(label, ledgerview.RunHome(rr), rr.Cwd)
+	if ledgerview.WatchedLine(rr, at) && !isMark {
+		label = watchedRule(at.Rule, label)
+	}
+	return label
+}
+
+// setGuard says, for a refused read of a protected place, what guards it.
+func (d *eventData) setGuard(at *ledgerview.Event) {
 	if at.Refused() && (strings.HasPrefix(at.Rule, "fs.deny_read[") || at.Rule == "builtin.host_ipc" || at.Rule == "builtin.tego_surface") {
 		d.GuardBuiltin = !strings.HasPrefix(at.Rule, "fs.deny_read[")
 		d.Guard = d.Label
@@ -531,12 +563,18 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 			d.Guard = d.F.Rule.Sentence
 		}
 	}
+}
+
+// fillLineAct adds what the "What to do about this" panel offers: the rule a person can make from the line, or why none
+// can be made.
+func (s *Server) fillLineAct(ctx context.Context, d *eventData, q url.Values) {
+	at := &d.Ev
 	if as, isAct := s.cfg.Rules.(ActService); noActKinds[at.Kind] {
 		d.NoAct = true
 	} else if !isAct {
 		d.ActErr = "Contract editing is off in this dashboard"
 	} else {
-		s.act(r.Context(), as, &d, q)
+		s.act(ctx, as, d, q)
 		if w := actErrWords(d.ActErr); w != d.ActErr {
 			d.ActErr = "No rule can be made from this line: " + w + "."
 		}
@@ -553,23 +591,12 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 		d.Act, d.ActErr = nil, askActWords(d.F)
 	}
 	if d.Act != nil {
-		home := ledgerview.RunHome(rr)
+		home := ledgerview.RunHome(d.Run)
 		if home == "" {
 			home = d.Act.Plan.Home
 		}
 		d.Head = headOf(d.Act.Plan, home)
 	}
-	c := s.chromeOf(snap, "Line #"+strconv.FormatUint(seq, 10)+" · "+shortRun(run), "runs")
-	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
-	if fw, ok := w.(*flashWriter); ok {
-		c.Flash = fw.flash
-	}
-	t, err := eventPage()
-	if err != nil {
-		http.Error(w, "tego-control serve: template event: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	renderPage(w, http.StatusOK, t, "event", page{chrome: c, Data: d})
 }
 
 // act fills the panel: a change saved here (?saved=<id>, the Saved panel with its Undo), else the options at the
@@ -956,11 +983,53 @@ func askedConn(e *ledgerview.Event) (askConn, bool) {
 func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgerview.Event) *actView {
 	v := &actView{Plan: p, Scope: sc, Never: p.EntryScope != nil}
 	sh := actShortener(p, rr)
+	if (p.Kind == "read" || p.Kind == "write") && sc.Level >= len(p.Levels) {
+		v.Scope = rules.Scope{}
+	}
+	v.Scopes = scopeViews(p, sh)
+	if v.Scope.Command && p.Command == "" || v.Scope.Host && p.Host == "" {
+		v.Scope = rules.Scope{}
+	}
+	v.linkScopes(p, sh, "/runs/"+url.PathEscape(rr.ID)+"/lines/"+strconv.FormatUint(e.Seq, 10)+"?")
+	v.foldWider(p)
+	v.Lead = p.Action
+	v.addChoices(p, sh)
+	v.Effect, v.Summary, v.PickErr = sh.brief(p.Effect), sh.brief(p.Summary), sh.brief(p.PickErr)
+	v.EffectTitle = sh.title(p.Effect)
+	for _, s := range p.Sentences {
+		v.Sentences = append(v.Sentences, sayView{Sentence: rules.Sentence{Before: sh.brief(s.Before), After: sh.brief(s.After), Direction: s.Direction},
+			BeforeTitle: sh.title(s.Before), AfterTitle: sh.title(s.After)})
+	}
+	offered := v.addNow(p, sh, rr)
+	for _, l := range p.Live {
+		l.Err = sh.brief(l.Err)
+		v.Live = append(v.Live, liveOut{LiveResult: l, This: l.Run == rr.ID, Shown: sh.brief(l.Block)})
+	}
+	if p.Action != "" {
+		v.CLI = "tego rule " + rr.ID + " " + strconv.FormatUint(e.Seq, 10) + " --" + p.Action
+		switch {
+		case v.Scope.Command:
+			v.CLI += " --command"
+		case v.Scope.Host:
+			v.CLI += " --host"
+		case v.Scope.Level == 1:
+			v.CLI += " --folder"
+		case v.Scope.Level > 1:
+			v.CLI += " --level " + strconv.Itoa(v.Scope.Level)
+		}
+	}
+	if rr.Live && !(offered && !p.Saved) {
+		v.offerLiveBlock(p, sh, rr.ID)
+	}
+	return v
+}
+
+// scopeViews are the widths a rule from the line can be made at: for a read or write the file and each folder above it,
+// for a program the program and its command, for a connection the destination and its whole host.
+func scopeViews(p *rules.ActPlan, sh shortener) []scopeView {
+	var out []scopeView
 	switch p.Kind {
 	case "read", "write":
-		if sc.Level >= len(p.Levels) {
-			v.Scope = rules.Scope{}
-		}
 		// The breadcrumb reads from the widest folder down to the file. The run's home is "~/" and its working
 		// directory "./", the words the rest of the panel uses for them.
 		for i := len(p.Levels) - 1; i >= 0; i-- {
@@ -981,25 +1050,27 @@ func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgervie
 			if p.EntryScope != nil && p.EntryScope.Level == i {
 				title += " (the folder that asked)"
 			}
-			v.Scopes = append(v.Scopes, scopeView{Scope: rules.Scope{Level: i}, Text: text, Mono: true, Title: title})
+			out = append(out, scopeView{Scope: rules.Scope{Level: i}, Text: text, Mono: true, Title: title})
 		}
 	case "exec":
-		v.Scopes = append(v.Scopes, scopeView{Scope: rules.Scope{}, Text: "This program: " + path.Base(p.Program), Title: p.Program})
+		out = append(out, scopeView{Scope: rules.Scope{}, Text: "This program: " + path.Base(p.Program), Title: p.Program})
 		if p.Command != "" {
-			v.Scopes = append(v.Scopes, scopeView{Scope: rules.Scope{Command: true}, Text: "This command: " + p.Command,
+			out = append(out, scopeView{Scope: rules.Scope{Command: true}, Text: "This command: " + p.Command,
 				Title: "Only " + p.Command + ", however its options are spelled"})
 		}
 	case "net":
-		v.Scopes = append(v.Scopes, scopeView{Scope: rules.Scope{}, Text: "This destination: " + p.Dest})
+		out = append(out, scopeView{Scope: rules.Scope{}, Text: "This destination: " + p.Dest})
 		if p.Host != "" {
-			v.Scopes = append(v.Scopes, scopeView{Scope: rules.Scope{Host: true}, Text: "The whole host: " + p.Host,
+			out = append(out, scopeView{Scope: rules.Scope{Host: true}, Text: "The whole host: " + p.Host,
 				Title: "Every port of " + p.Host})
 		}
 	}
-	if v.Scope.Command && p.Command == "" || v.Scope.Host && p.Host == "" {
-		v.Scope = rules.Scope{}
-	}
-	line := "/runs/" + url.PathEscape(rr.ID) + "/lines/" + strconv.FormatUint(e.Seq, 10) + "?"
+	return out
+}
+
+// linkScopes marks the chosen scope and gives each one the address of the line page at that scope. line is the page's
+// address up to the "?".
+func (v *actView) linkScopes(p *rules.ActPlan, sh shortener, line string) {
 	for i := range v.Scopes {
 		sv := &v.Scopes[i]
 		sv.Current = sv.Scope == v.Scope
@@ -1012,8 +1083,10 @@ func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgervie
 			sv.URL = line + scopeKey(sv.Scope) + "=" + scopeVal(sv.Scope) + "&a=" + p.Action + "#act-check"
 		}
 	}
-	v.foldWider(p)
-	v.Lead = p.Action
+}
+
+// addChoices lists the actions the service offers at the chosen scope, the lead first, and those it cannot offer.
+func (v *actView) addChoices(p *rules.ActPlan, sh shortener) {
 	for _, c := range p.Choices {
 		if c.Scope != v.Scope {
 			continue
@@ -1039,13 +1112,11 @@ func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgervie
 		}
 		return 0
 	})
-	v.Effect, v.Summary, v.PickErr = sh.brief(p.Effect), sh.brief(p.Summary), sh.brief(p.PickErr)
-	v.EffectTitle = sh.title(p.Effect)
-	for _, s := range p.Sentences {
-		v.Sentences = append(v.Sentences, sayView{Sentence: rules.Sentence{Before: sh.brief(s.Before), After: sh.brief(s.After), Direction: s.Direction},
-			BeforeTitle: sh.title(s.Before), AfterTitle: sh.title(s.After)})
-	}
-	offered := false
+}
+
+// addNow lists the live runs a change can also be applied to now, each with the blocks it would get or why it cannot,
+// this run's first. It reports whether a block is offered on this run.
+func (v *actView) addNow(p *rules.ActPlan, sh shortener, rr *ledgerview.Run) (offered bool) {
 	for _, o := range p.Now {
 		i := slices.IndexFunc(v.Now, func(n nowView) bool { return n.Run == o.Run })
 		if i < 0 {
@@ -1074,65 +1145,50 @@ func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgervie
 		}
 		return 0
 	})
+	return offered
+}
+
+// offerLiveBlock sets the "Block now" offer for a live run: what kind of block, of what value, in words.
+func (v *actView) offerLiveBlock(p *rules.ActPlan, sh shortener, run string) {
+	switch p.Kind {
+	case "exec":
+		v.LiveKind, v.LiveValue = "exec", p.Program
+		if v.Scope.Command {
+			v.LiveNote = "A live block names a whole program, so this blocks every " + path.Base(p.Program) + " command, not only " + p.Command + "."
+		}
+	case "net":
+		v.LiveKind, v.LiveValue = "net", p.Dest
+		if v.Scope.Host && p.Host != "" {
+			v.LiveValue = p.Host // a host without a port: every port (liveblock)
+		}
+	case "read", "write":
+		v.LiveKind, v.LiveValue = "path", p.What
+		if v.Scope.Level > 0 && v.Scope.Level < len(p.Levels) {
+			v.LiveValue = p.Levels[v.Scope.Level]
+		}
+	}
+	v.LiveShown = sh.brief(v.LiveValue)
+	// Saved with "Also apply now" having placed this block on this run (or, for a program, the block of its name,
+	// which refuses it under any path: liveblock): Block now would only say it again.
+	same := []string{v.LiveKind + ":" + v.LiveValue}
+	switch v.LiveKind {
+	case "exec":
+		same = append(same, "exec:"+path.Base(v.LiveValue))
+	case "path":
+		// A read or write block "Also apply now" placed on the same path: the narrowing is already live there.
+		same = append(same, "read:"+v.LiveValue, "write:"+v.LiveValue)
+	}
 	for _, l := range p.Live {
-		l.Err = sh.brief(l.Err)
-		v.Live = append(v.Live, liveOut{LiveResult: l, This: l.Run == rr.ID, Shown: sh.brief(l.Block)})
-	}
-	if p.Action != "" {
-		v.CLI = "tego rule " + rr.ID + " " + strconv.FormatUint(e.Seq, 10) + " --" + p.Action
-		switch {
-		case v.Scope.Command:
-			v.CLI += " --command"
-		case v.Scope.Host:
-			v.CLI += " --host"
-		case v.Scope.Level == 1:
-			v.CLI += " --folder"
-		case v.Scope.Level > 1:
-			v.CLI += " --level " + strconv.Itoa(v.Scope.Level)
+		if p.Saved && l.OK && l.Run == run && slices.Contains(same, l.Block) {
+			v.LiveKind, v.LiveValue, v.LiveShown, v.LiveNote = "", "", "", ""
+			break
 		}
 	}
-	if rr.Live && !(offered && !p.Saved) {
-		switch p.Kind {
-		case "exec":
-			v.LiveKind, v.LiveValue = "exec", p.Program
-			if v.Scope.Command {
-				v.LiveNote = "A live block names a whole program, so this blocks every " + path.Base(p.Program) + " command, not only " + p.Command + "."
-			}
-		case "net":
-			v.LiveKind, v.LiveValue = "net", p.Dest
-			if v.Scope.Host && p.Host != "" {
-				v.LiveValue = p.Host // a host without a port: every port (liveblock)
-			}
-		case "read", "write":
-			v.LiveKind, v.LiveValue = "path", p.What
-			if v.Scope.Level > 0 && v.Scope.Level < len(p.Levels) {
-				v.LiveValue = p.Levels[v.Scope.Level]
-			}
-		}
-		v.LiveShown = sh.brief(v.LiveValue)
-		// Saved with "Also apply now" having placed this block on this run (or, for a program, the block of its name,
-		// which refuses it under any path: liveblock): Block now would only say it again.
-		same := []string{v.LiveKind + ":" + v.LiveValue}
-		switch v.LiveKind {
-		case "exec":
-			same = append(same, "exec:"+path.Base(v.LiveValue))
-		case "path":
-			// A read or write block "Also apply now" placed on the same path: the narrowing is already live there.
-			same = append(same, "read:"+v.LiveValue, "write:"+v.LiveValue)
-		}
-		for _, l := range p.Live {
-			if p.Saved && l.OK && l.Run == rr.ID && slices.Contains(same, l.Block) {
-				v.LiveKind, v.LiveValue, v.LiveShown, v.LiveNote = "", "", "", ""
-				break
-			}
-		}
-	}
-	return v
 }
 
 // shortener writes absolute paths under the run's working directory as ./… and under the home as ~/…, and either
 // folder itself as ./ or ~/, so the panel's options and sentences read in the words the contract uses instead of
-// repeating /home/… (F12). It folds whole paths only, never a folder name inside another path (foldRoots). The full
+// repeating /home/…. It folds whole paths only, never a folder name inside another path (foldRoots). The full
 // text stays in the line's own facts and the diff.
 type shortener struct{ cwd, home string }
 

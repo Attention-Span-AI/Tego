@@ -49,81 +49,84 @@ var launchEnviron = os.Environ
 // included) in place of the rule table, once it has compiled: the one rule file a run records as contract.yaml, whose
 // sha256 is contract_hash (R13, ADR 0068).
 //
-// --upgrade is the rewrite of a contract to the next contract version (docs/VERSIONING.md §3). Contract
-// version 0 is the only one that exists, so there is nothing to rewrite to: the flag is accepted and
-// refused with exit 2, saying so, rather than rejected as unknown or passed over in silence. The
-// rewrite lands with contract version 1 (errUpgradeNoTarget).
+// --upgrade rewrites a contract to the next contract version (docs/VERSIONING.md §3). Version 0 is the only one, so the
+// flag is accepted and refused with exit 2, saying so, rather than rejected as unknown or ignored (errUpgradeNoTarget).
 func cmdCompile() Command {
-	var (
-		offline   bool
-		asJSON    bool
-		upgrade   bool
-		merged    bool
-		effective bool
-		testTable string
-		tiers     string
-		execLine  string
-	)
+	var f compileFlags
 	return Command{
 		Name:    "compile",
 		Summary: "load a contract, validate it and print the rule table",
 		Usage:   "<agent.yaml | name | - for stdin> [--test <table.yaml> [--tier <t>[,<t>]]] [--offline] [--json] [--merged | --effective] [--upgrade]",
-		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&offline, "offline", false, "an unresolvable host is a warning; run resolves it")
-			fs.BoolVar(&asJSON, "json", false, "print the compiled table as one JSON object")
-			fs.StringVar(&testTable, "test", "", "evaluate a table of action/expected-verdict rows against the compiled table")
-			fs.StringVar(&tiers, "tier", "", "with --test: the tiers to answer in, comma-separated (default: every tier a run of the contract can get)")
-			fs.BoolVar(&upgrade, "upgrade", false, "rewrite the contract to the newest contract version (none newer than 0 exists yet)")
-			fs.BoolVar(&merged, "merged", false, "print the merged contract, every profile it extends laid in: the one rule file, whose sha256 is contract_hash")
-			fs.BoolVar(&effective, "effective", false, "print the effective contract with the machine baseline applied, whose sha256 is effective_hash")
-			fs.StringVar(&execLine, "exec", "", "evaluate one command line against the exec rules in every tier, words split on spaces, quotes grouping (ADR 0048)")
-		},
+		Flags:   f.register,
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			if fs.NArg() != 1 || fs.Arg(0) == "" {
 				message(stderr, "", 0, 0, "tego compile: exactly one contract file or agent name", codeUsage)
 				return identity.ExitUsage // R25: usage error
 			}
-			if upgrade {
-				message(stderr, fs.Arg(0), 0, 0, "tego compile: --upgrade: "+errUpgradeNoTarget.Error(), codeUsage)
-				return identity.ExitUsage // R25: usage error — nothing this binary can rewrite to
-			}
-			var only []backend.Tier
-			if effective && (merged || testTable != "" || execLine != "" || asJSON) {
-				message(stderr, "", 0, 0, "tego rules check: --effective is a separate output; give one print option", codeUsage)
-				return identity.ExitUsage
-			}
-			if merged && (testTable != "" || execLine != "" || asJSON) {
-				message(stderr, "", 0, 0, "tego compile: --merged prints the merged contract; --test, --exec and --json are other prints, give one", codeUsage)
+			req, file, problem := f.request()
+			if problem != "" {
+				if file {
+					message(stderr, fs.Arg(0), 0, 0, problem, codeUsage)
+				} else {
+					message(stderr, "", 0, 0, problem, codeUsage)
+				}
 				return identity.ExitUsage // R25: usage error
 			}
-			if execLine != "" && testTable != "" {
-				message(stderr, "", 0, 0, "tego compile: --exec and --test are two ways to ask; give one", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if execLine != "" && asJSON {
-				message(stderr, "", 0, 0, "tego compile: --exec prints a report to read, with no --json form; use --test with --json for output a script parses", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if execLine != "" {
-				if argv, _, err := execmatch.SplitWords(execLine); err != nil || len(argv) == 0 {
-					message(stderr, "", 0, 0, "tego compile: --exec: write a command line, words split on spaces, \"...\" or '...' grouping one", codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-			}
-			if tiers != "" {
-				if testTable == "" && execLine == "" {
-					message(stderr, "", 0, 0, "tego compile: --tier needs --test: it names the tiers a test table answers in", codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-				var err error
-				if only, err = parseTierList(tiers); err != nil {
-					message(stderr, "", 0, 0, "tego compile: --tier: "+err.Error(), codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-			}
-			return runCompile(ctx, fs.Arg(0), compileRequest{testTable: testTable, execLine: execLine, tiers: only, offline: offline, asJSON: asJSON, merged: merged, effective: effective}, stdout, stderr)
+			return runCompile(ctx, fs.Arg(0), req, stdout, stderr)
 		},
 	}
+}
+
+// compileFlags is what `tego compile`'s flags said, before they are checked.
+type compileFlags struct {
+	offline, asJSON, upgrade, merged, effective bool
+	testTable, tiers, execLine                  string
+}
+
+func (f *compileFlags) register(fs *flag.FlagSet) {
+	fs.BoolVar(&f.offline, "offline", false, "an unresolvable host is a warning; run resolves it")
+	fs.BoolVar(&f.asJSON, "json", false, "print the compiled table as one JSON object")
+	fs.StringVar(&f.testTable, "test", "", "evaluate a table of action/expected-verdict rows against the compiled table")
+	fs.StringVar(&f.tiers, "tier", "", "with --test: the tiers to answer in, comma-separated (default: every tier a run of the contract can get)")
+	fs.BoolVar(&f.upgrade, "upgrade", false, "rewrite the contract to the newest contract version (none newer than 0 exists yet)")
+	fs.BoolVar(&f.merged, "merged", false, "print the merged contract, every profile it extends laid in: the one rule file, whose sha256 is contract_hash")
+	fs.BoolVar(&f.effective, "effective", false, "print the effective contract with the machine baseline applied, whose sha256 is effective_hash")
+	fs.StringVar(&f.execLine, "exec", "", "evaluate one command line against the exec rules in every tier, words split on spaces, quotes grouping (ADR 0048)")
+}
+
+// request checks the print options against each other and resolves them into what one compile is asked for. A problem
+// is the line to say; file says it names the contract's file.
+func (f *compileFlags) request() (req compileRequest, file bool, problem string) {
+	switch {
+	case f.upgrade:
+		// Nothing this binary can rewrite to.
+		return req, true, "tego compile: --upgrade: " + errUpgradeNoTarget.Error()
+	case f.effective && (f.merged || f.testTable != "" || f.execLine != "" || f.asJSON):
+		return req, false, "tego rules check: --effective is a separate output; give one print option"
+	case f.merged && (f.testTable != "" || f.execLine != "" || f.asJSON):
+		return req, false, "tego compile: --merged prints the merged contract; --test, --exec and --json are other prints, give one"
+	case f.execLine != "" && f.testTable != "":
+		return req, false, "tego compile: --exec and --test are two ways to ask; give one"
+	case f.execLine != "" && f.asJSON:
+		return req, false, "tego compile: --exec prints a report to read, with no --json form; use --test with --json for output a script parses"
+	}
+	if f.execLine != "" {
+		if argv, _, err := execmatch.SplitWords(f.execLine); err != nil || len(argv) == 0 {
+			return req, false, "tego compile: --exec: write a command line, words split on spaces, \"...\" or '...' grouping one"
+		}
+	}
+	var only []backend.Tier
+	if f.tiers != "" {
+		if f.testTable == "" && f.execLine == "" {
+			return req, false, "tego compile: --tier needs --test: it names the tiers a test table answers in"
+		}
+		var err error
+		if only, err = parseTierList(f.tiers); err != nil {
+			return req, false, "tego compile: --tier: " + err.Error()
+		}
+	}
+	return compileRequest{testTable: f.testTable, execLine: f.execLine, tiers: only, offline: f.offline, asJSON: f.asJSON,
+		merged: f.merged, effective: f.effective}, false, ""
 }
 
 // errUpgradeNoTarget is compile --upgrade until a contract version after 0 exists. It is buildable the
@@ -194,9 +197,61 @@ func pidNamespaceTierDiagnostics(rt *agent.RuleTable, ds []agent.Diagnostic, ava
 	return out
 }
 
+// checkOptions is what `tego compile` hands Compile: the caller's environment and the tiers this binary builds.
+func checkOptions(ctx context.Context, m *config.Machine, req compileRequest, set doctor.AutoSet, pred *rootPrediction) []agent.CompileOption {
+	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithEnviron(launchEnviron()), agent.WithClock(time.Now), agent.WithTiers(set.Tiers...)}
+	// Prediction describes the requested tier, rather than this caller's launch privileges.
+	// Keep WithTiers and Reach unchanged: they still describe what this caller can launch.
+	rootTier := func(t backend.Tier) bool { return t == backend.TierCgroup || t == backend.TierBPFLSM }
+	if slices.ContainsFunc(req.tiers, rootTier) || slices.ContainsFunc(set.Tiers, rootTier) ||
+		slices.ContainsFunc(set.NeedRoot, rootTier) || slices.ContainsFunc(set.NeedBPFLSM, rootTier) || slices.ContainsFunc(set.NeedPIDNamespace, rootTier) {
+		opts = append(opts, agent.WithNamePrediction(pred.cutTable))
+	}
+	if req.resolver != nil {
+		opts = append(opts, agent.WithResolver(req.resolver))
+	}
+	if m.Home != "" {
+		opts = append(opts, agent.WithHome(m.Home))
+	}
+	// The same chain anchor `run` guards, so compile and run agree on R10.
+	opts = append(opts, anchorCompileOptions(m)...)
+	if req.offline {
+		opts = append(opts, agent.Offline())
+	}
+	return opts
+}
+
+// writeRuleTable prints the compiled rule table: as the JSON document, or as the source line and the table with what
+// follows it (the harness' provisioning, the plane's compaction, what is frozen, the effective settings), stopping at
+// the first write that fails.
+func writeRuleTable(stdout, stderr io.Writer, ref contractRef, m *config.Machine, rt *agent.RuleTable, label string, asJSON bool) error {
+	if asJSON {
+		t := tableJSON(rt)
+		t.Source = sourceJSON(ref, rt)
+		t.Machine = machineJSON(m)
+		return writeJSON(stdout, t)
+	}
+	if err := printSource(stdout, ref); err != nil {
+		return err
+	}
+	if err := agent.PrintRuleTable(stdout, rt); err != nil {
+		return err
+	}
+	if err := printHarnessProvision(stdout, stderr, label, rt); err != nil {
+		return err
+	}
+	if err := printPlaneCompaction(stdout, rt); err != nil {
+		return err
+	}
+	if err := printFrozen(stdout, rt); err != nil {
+		return err
+	}
+	return printEffective(stdout, m)
+}
+
 // runCompile is the in-process body of compile.
 func runCompile(ctx context.Context, path string, req compileRequest, stdout, stderr io.Writer) int {
-	testTable, offline, asJSON := req.testTable, req.offline, req.asJSON
+	testTable, asJSON := req.testTable, req.asJSON
 	m, cds, err := loadMachine(config.TrustAbort)
 	writeConfigDiagnostics(stderr, cds)
 	if err != nil {
@@ -220,25 +275,7 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 	}
 	set := autoSet()
 	pred := &rootPrediction{rerun: rerunArgs(path, req)}
-	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithEnviron(launchEnviron()), agent.WithClock(time.Now), agent.WithTiers(set.Tiers...)}
-	// Prediction describes the requested tier, rather than this caller's launch privileges.
-	// Keep WithTiers and Reach unchanged: they still describe what this caller can launch.
-	rootTier := func(t backend.Tier) bool { return t == backend.TierCgroup || t == backend.TierBPFLSM }
-	if slices.ContainsFunc(req.tiers, rootTier) || slices.ContainsFunc(set.Tiers, rootTier) ||
-		slices.ContainsFunc(set.NeedRoot, rootTier) || slices.ContainsFunc(set.NeedBPFLSM, rootTier) || slices.ContainsFunc(set.NeedPIDNamespace, rootTier) {
-		opts = append(opts, agent.WithNamePrediction(pred.cutTable))
-	}
-	if req.resolver != nil {
-		opts = append(opts, agent.WithResolver(req.resolver))
-	}
-	if m.Home != "" {
-		opts = append(opts, agent.WithHome(m.Home))
-	}
-	// The same chain anchor `run` guards, so compile and run agree on R10.
-	opts = append(opts, anchorCompileOptions(m)...)
-	if offline {
-		opts = append(opts, agent.Offline())
-	}
+	opts := checkOptions(ctx, m, req, set, pred)
 	rt, ds, err := agent.Compile(c, m, opts...)
 	if ctx.Err() != nil {
 		message(stderr, "", 0, 0, "tego compile: interrupted", codeIO)
@@ -276,29 +313,7 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 	if req.execLine != "" {
 		return runCompileExec(rt, m, req.execLine, req.tiers, pred, stdout, stderr)
 	}
-	if asJSON {
-		t := tableJSON(rt)
-		t.Source = sourceJSON(ref, rt)
-		t.Machine = machineJSON(m)
-		err = writeJSON(stdout, t)
-	} else {
-		err = printSource(stdout, ref)
-		if err == nil {
-			err = agent.PrintRuleTable(stdout, rt)
-		}
-		if err == nil {
-			err = printHarnessProvision(stdout, stderr, label, rt)
-		}
-		if err == nil {
-			err = printPlaneCompaction(stdout, rt)
-		}
-		if err == nil {
-			err = printFrozen(stdout, rt)
-		}
-		if err == nil {
-			err = printEffective(stdout, m)
-		}
-	}
+	err = writeRuleTable(stdout, stderr, ref, m, rt, label, asJSON)
 	if err != nil {
 		message(stderr, "", 0, 0, "tego compile: "+err.Error(), codeIO)
 		return identity.ExitError // R25: Tego's own error
@@ -373,6 +388,32 @@ func warnCostUnpriced(stderr io.Writer, path string, rt *agent.RuleTable, m *con
 	_ = agent.WriteDiagnostics(stderr, []agent.Diagnostic{d})
 }
 
+// writeTestResults prints a compile --test run as text: the tiers answered in, what the columns assume, one line per
+// row, and the totals.
+func writeTestResults(stdout io.Writer, rt *agent.RuleTable, path string, tiers []backend.Tier, from string, results []agent.TestResult, failed int, plane *decide.PlaneEvaluator) {
+	fmt.Fprintf(stdout, "tiers %s (%s)\n", tierList(tiers), from)
+	if rt.NetworkAssurance() == agent.NetAssuranceKernel {
+		// A contract that holds its opens is no exception (ADR 0128): the plane passes the open deputy by its identity
+		// and refuses every other task's control receive.
+		fmt.Fprintf(stdout, "net.assurance: %s\n", AssuranceImportsNote)
+	}
+	if plane != nil {
+		note := PlaneColumnNote
+		if plane.NameEntries() > 0 {
+			note += "; " + PlaneColumnNamesNote
+		}
+		fmt.Fprintf(stdout, "bpflsm: %s\n", note)
+	}
+	for _, r := range results {
+		if r.Pass {
+			fmt.Fprintf(stdout, "PASS %s%s%s\n", record.Printable(r.Row.Label()), resolvedNote(r.Resolved), bestEffortNote(r.Columns))
+			continue
+		}
+		fmt.Fprintf(stdout, "FAIL %s%s%s (%s:%d): %s\n", record.Printable(r.Row.Label()), resolvedNote(r.Resolved), bestEffortNote(r.Columns), record.Printable(path), r.Row.Line, testFailure(rt, r))
+	}
+	fmt.Fprintf(stdout, "%d rows: %d passed, %d failed\n", len(results), len(results)-failed, failed)
+}
+
 // runCompileTest evaluates a `compile --test` table against the compiled rule table (R28): a line
 // naming the tiers the table answers in, one PASS or FAIL line per row, in file order, and a summary.
 // A malformed table is a usage error and no row runs (§7); a failing row is a finding, exit 1 (R25).
@@ -380,9 +421,8 @@ func warnCostUnpriced(stderr io.Writer, path string, rt *agent.RuleTable, m *con
 // A row answers in every tier a run of the contract can get (RuleTable.Reach: the pinned tier, or every tier
 // this binary builds that a run by this process can get here, autoSet), or in --tier's, and passes only if it holds
 // in each (ADR 0019); the first line names where the tiers came from (reachOrigin). A row's own tier: narrows it to
-// that tier. Rows used to be answered in the tier auto compiled to,
-// bpflsm, which no build then contained, and so certified refusals the run's own tier did not make. No machine
-// is probed (R33).
+// that tier: answering in the tier auto compiled to (bpflsm, which no build contained) would certify refusals the run's
+// own tier did not make. No machine is probed (R33).
 func runCompileTest(rt *agent.RuleTable, m *config.Machine, path string, tiers []backend.Tier, asJSON bool, pred *rootPrediction, stdout, stderr io.Writer) int {
 	table, ds, err := agent.LoadTestTable(path)
 	_ = agent.WriteDiagnostics(stderr, ds)
@@ -434,27 +474,7 @@ func runCompileTest(rt *agent.RuleTable, m *config.Machine, path string, tiers [
 			return identity.ExitError // R25: Tego's own error
 		}
 	} else {
-		fmt.Fprintf(stdout, "tiers %s (%s)\n", tierList(tiers), from)
-		if rt.NetworkAssurance() == agent.NetAssuranceKernel {
-			// A contract that holds its opens is no exception (ADR 0128, amended 2026-11-21): the plane passes the open
-			// deputy by its identity and refuses every other task's control receive.
-			fmt.Fprintf(stdout, "net.assurance: %s\n", AssuranceImportsNote)
-		}
-		if plane != nil {
-			note := PlaneColumnNote
-			if plane.NameEntries() > 0 {
-				note += "; " + PlaneColumnNamesNote
-			}
-			fmt.Fprintf(stdout, "bpflsm: %s\n", note)
-		}
-		for _, r := range results {
-			if r.Pass {
-				fmt.Fprintf(stdout, "PASS %s%s%s\n", record.Printable(r.Row.Label()), resolvedNote(r.Resolved), bestEffortNote(r.Columns))
-				continue
-			}
-			fmt.Fprintf(stdout, "FAIL %s%s%s (%s:%d): %s\n", record.Printable(r.Row.Label()), resolvedNote(r.Resolved), bestEffortNote(r.Columns), record.Printable(path), r.Row.Line, testFailure(rt, r))
-		}
-		fmt.Fprintf(stdout, "%d rows: %d passed, %d failed\n", len(results), len(results)-failed, failed)
+		writeTestResults(stdout, rt, path, tiers, from, results, failed, plane)
 	}
 	if unknown {
 		pred.explain(stderr)
@@ -469,8 +489,8 @@ func runCompileTest(rt *agent.RuleTable, m *config.Machine, path string, tiers [
 // testEnv is the machine env compile --test answers rows in, read as a run reads it at start: the resolver
 // endpoints R14's exception covers (dns.MachineResolvers), so a row connecting to one is answered
 // net.resolver as the supervisor and the tier-2 recorder name it. Under net.dns.mode off or broker the run
-// grants none (agent.DNSPolicy.SystemResolvers, runtime runResolvers), and neither does this env: it used to
-// read the machine config alone and answered net.resolver allow for a query the run refuses.
+// grants none (agent.DNSPolicy.SystemResolvers, runtime runResolvers), and neither does this env: reading
+// the machine config alone would answer net.resolver allow for a query the run refuses.
 func testEnv(rt *agent.RuleTable, m *config.Machine) decide.Env {
 	if rt != nil && !rt.DNS.SystemResolvers() {
 		return decide.Env{}
@@ -663,7 +683,7 @@ type TestReportCell struct {
 }
 
 // AssuranceImportsNote is the line compile --test prints under the tiers line for a contract with net.assurance: kernel
-// (ADR 0128, amended): who answers recvmsg(2), the descriptor-import guard. The plane's socket_recvmsg refuses a
+// (ADR 0128): who answers recvmsg(2), the descriptor-import guard. The plane's socket_recvmsg refuses a
 // receive that carries a control buffer (EACCES, rule socket-import) wherever a plane mode runs the run, and interface
 // lists work; a run with no plane (tier landlock, or tier cgroup on the fanotify fallback) keeps the filter's ENOSYS for
 // every recvmsg, so glibc's if_nameindex and getifaddrs and Node's os.networkInterfaces() fail there. No row of the table
@@ -785,7 +805,7 @@ func loadCode(err error) string {
 }
 
 // printFrozen writes one note naming the directories a run of rt will list once at launch to build its deny_read
-// entries (decide.FrozenLevels, GAPS A12), in which a name made during the run is unreadable to it.
+// entries (decide.FrozenLevels), in which a name made during the run is unreadable to it.
 // Every contract tier builds that ruleset (a root tier composes tier 1's); nothing is printed when none is listed. A run
 // names the directories it did list in run_start.deny_read_frozen and prints the same sentence; an --observe run
 // builds no ruleset and lists none.
@@ -1065,32 +1085,20 @@ func tableReads(rt *agent.RuleTable) TableReads {
 
 func tableJSON(rt *agent.RuleTable) Table {
 	t := Table{
-		Name:         rt.Contract.Name,
-		ContractHash: hex.EncodeToString(rt.Hash[:]),
-		Baseline:     tableBaseline(rt),
-		Revision:     rt.Contract.Revision,
-		Tier:         string(rt.Tier),
-		Reach:        tierNames(rt.Reach),
-		Capture:      string(rt.Capture),
-		Record:       string(rt.Record),
-		Limits: TableLimits{
-			CPU:        boundedValue(rt.Limits, agent.BudgetCPU, rt.Limits.CPU),
-			CPUWeight:  boundedValue(rt.Limits, agent.BudgetCPUWeight, rt.Limits.CPUWeight),
-			Memory:     boundedValue(rt.Limits, agent.BudgetMemory, rt.Limits.MemoryB),
-			MemoryHigh: boundedValue(rt.Limits, agent.BudgetMemoryHigh, rt.Limits.MemoryHigh),
-			Pids:       boundedValue(rt.Limits, agent.BudgetPids, rt.Limits.Pids),
-			Tokens:     boundedValue(rt.Limits, agent.BudgetTokens, rt.Limits.Tokens),
-			CostUSD:    boundedValue(rt.Limits, agent.BudgetCostUSD, rt.Limits.CostUSD),
-			Wall:       boundedValue(rt.Limits, agent.BudgetWall, durationText(rt.Limits.Wall)),
-			StallAfter: boundedValue(rt.Limits, agent.BudgetStallAfter, durationText(rt.Limits.StallAfter)),
-			Repeats:    boundedValue(rt.Limits, agent.BudgetRepeats, rt.Limits.Repeats),
-			Window:     windowText(rt.Limits.Window),
-		},
-		FS:               []TableFS{},
+		Name:             rt.Contract.Name,
+		ContractHash:     hex.EncodeToString(rt.Hash[:]),
+		Baseline:         tableBaseline(rt),
+		Revision:         rt.Contract.Revision,
+		Tier:             string(rt.Tier),
+		Reach:            tierNames(rt.Reach),
+		Capture:          string(rt.Capture),
+		Record:           string(rt.Record),
+		Limits:           tableLimits(rt),
+		FS:               tableFS(rt),
 		Reads:            tableReads(rt),
 		Exec:             []TableExec{},
+		Net:              tableNet(rt),
 		ExecUnrestricted: rt.ExecUnrestricted(),
-		Net:              []TableNet{},
 		NetUnrestricted:  rt.NetUnrestricted(),
 		// The unix half of a contract with no net: section (ADR 0070).
 		HostSocketsRefused: rt.HostSocketsRefused(),
@@ -1109,16 +1117,6 @@ func tableJSON(rt *agent.RuleTable) Table {
 		}
 	}
 	maps.Copy(t.EnvSet, rt.Set)
-	kernel := rt.FilesystemAssurance() == agent.FSAssuranceKernel
-	for _, r := range append(append([]agent.FSRule(nil), rt.FS...), rt.DenyWrite...) {
-		deny := r.Unenforced && r.Kind == agent.FSDenyWrite
-		t.FS = append(t.FS, TableFS{Path: r.Path, Kind: string(r.Kind), Raw: r.Raw, Mount: r.Mount,
-			FSType: r.Filesystem, Missing: r.Missing, BuiltIn: r.BuiltIn, Rule: r.BuiltinRule,
-			MountPoint: r.IsMountPoint, Overlay: r.Overlay, Btrfs: r.Btrfs, AskRead: r.AskRead && r.Kind == agent.FSDenyRead,
-			Unenforced:          r.Unenforced && r.Kind != agent.FSDenyWrite,
-			KernelPlaneRequired: deny && kernel,
-			BestEffort:          deny && !kernel})
-	}
 	for _, r := range rt.Exec {
 		t.Exec = append(t.Exec, TableExec{Raw: r.Raw, Path: r.Path, Basename: r.Basename, Interp: r.Interp,
 			Source: r.Source, IsDir: r.IsDir})
@@ -1133,15 +1131,54 @@ func tableJSON(rt *agent.RuleTable) Table {
 			t.ExecCommands = append(t.ExecCommands, tc)
 		}
 	}
+	t.Harness = string(rt.Harness)
+	return t
+}
+
+// tableLimits is the contract's budgets and ceilings, each with what bounds it.
+func tableLimits(rt *agent.RuleTable) TableLimits {
+	return TableLimits{
+		CPU:        boundedValue(rt.Limits, agent.BudgetCPU, rt.Limits.CPU),
+		CPUWeight:  boundedValue(rt.Limits, agent.BudgetCPUWeight, rt.Limits.CPUWeight),
+		Memory:     boundedValue(rt.Limits, agent.BudgetMemory, rt.Limits.MemoryB),
+		MemoryHigh: boundedValue(rt.Limits, agent.BudgetMemoryHigh, rt.Limits.MemoryHigh),
+		Pids:       boundedValue(rt.Limits, agent.BudgetPids, rt.Limits.Pids),
+		Tokens:     boundedValue(rt.Limits, agent.BudgetTokens, rt.Limits.Tokens),
+		CostUSD:    boundedValue(rt.Limits, agent.BudgetCostUSD, rt.Limits.CostUSD),
+		Wall:       boundedValue(rt.Limits, agent.BudgetWall, durationText(rt.Limits.Wall)),
+		StallAfter: boundedValue(rt.Limits, agent.BudgetStallAfter, durationText(rt.Limits.StallAfter)),
+		Repeats:    boundedValue(rt.Limits, agent.BudgetRepeats, rt.Limits.Repeats),
+		Window:     windowText(rt.Limits.Window),
+	}
+}
+
+// tableFS is the file rules, then the deny_write rules, one row each.
+func tableFS(rt *agent.RuleTable) []TableFS {
+	rows := []TableFS{}
+	kernel := rt.FilesystemAssurance() == agent.FSAssuranceKernel
+	for _, r := range append(append([]agent.FSRule(nil), rt.FS...), rt.DenyWrite...) {
+		deny := r.Unenforced && r.Kind == agent.FSDenyWrite
+		rows = append(rows, TableFS{Path: r.Path, Kind: string(r.Kind), Raw: r.Raw, Mount: r.Mount,
+			FSType: r.Filesystem, Missing: r.Missing, BuiltIn: r.BuiltIn, Rule: r.BuiltinRule,
+			MountPoint: r.IsMountPoint, Overlay: r.Overlay, Btrfs: r.Btrfs, AskRead: r.AskRead && r.Kind == agent.FSDenyRead,
+			Unenforced:          r.Unenforced && r.Kind != agent.FSDenyWrite,
+			KernelPlaneRequired: deny && kernel,
+			BestEffort:          deny && !kernel})
+	}
+	return rows
+}
+
+// tableNet is the network rules, one row each, with the addresses a name resolved to.
+func tableNet(rt *agent.RuleTable) []TableNet {
+	rows := []TableNet{}
 	for _, r := range rt.Net {
 		n := TableNet{Raw: r.Raw, Host: r.Host, Port: r.Port, Proto: r.Proto, Static: r.Static, Rule: r.RuleName()}
 		for _, ip := range r.IPs {
 			n.IPs = append(n.IPs, ip.String())
 		}
-		t.Net = append(t.Net, n)
+		rows = append(rows, n)
 	}
-	t.Harness = string(rt.Harness)
-	return t
+	return rows
 }
 
 // durationText renders a limit duration. Unbounded is the caller's null, not a spelling here: a

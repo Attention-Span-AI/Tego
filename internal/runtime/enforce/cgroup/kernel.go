@@ -1261,8 +1261,8 @@ var pinnedRunSetLiveAt = pinnedRunSetLive
 //
 // Every link is unpinned through k.released (teardown.unpinLink), which records the program it ran, and close,
 // once this launcher holds no descriptor of the build, waits until the kernel has freed those programs, which it
-// does only once it has released every link over them (perf-cold C3, gate G-H2): the next run's load no longer
-// waits in bpf_trampoline_get for a detach this launcher left behind. A shared link's pin is removed before its
+// does only once it has released every link over them: the next run's load does not
+// wait in bpf_trampoline_get for a detach this launcher left behind. A shared link's pin is removed before its
 // descriptor is closed, so where the pin's release is immediate (6.17) this launcher's close(2) is the last reference
 // and frees the link in this process. The free is what costs: each fentry link waits out an RCU Tasks grace period
 // in the kernel's ftrace unregistration, serialised under its lock, 110–200 ms a link after the first and 0.47–0.87 s

@@ -57,7 +57,7 @@ type Facts interface {
 	// Permitted is capget's permitted set of this process (step 4b).
 	Permitted() (uint64, error)
 	// Seccomp is prctl(PR_GET_SECCOMP): 0 with no filter. It is read after step 4b and recorded on the answer for a
-	// diagnostic (Describe), never judged: the signed rule's fact 4c is removed (ADR 0100, 2026-11-19).
+	// diagnostic (Describe), never judged: the signed rule has no fact 4c (ADR 0100).
 	Seccomp() (int, error)
 	// AnchoredCgroup is this process's cgroup file read again, as self/cgroup through a /proc descriptor shown to be
 	// the root of a procfs (step 5). An anchoring failure wraps ErrUnanchored; any other error is the read's.
@@ -81,7 +81,7 @@ type Facts interface {
 // and whose user's service manager, in its exact cgroup, answers on its socket (Prove). The caller's seccomp mode is
 // read there too and recorded on the answer, never judged. In either branch an answer of Outside then meets the gate
 // (Facts.Withheld), which holds it back as Unknown where the rule is not proven yet: on WSL in both branches, and
-// outside WSL beyond the first namespace (ADR 0100, amended 2026-11-19).
+// outside WSL beyond the first namespace (ADR 0100).
 func Decide(f Facts) Answer {
 	b, err := f.OwnCgroup()
 	if a, settled := ownPath(b, err); settled {

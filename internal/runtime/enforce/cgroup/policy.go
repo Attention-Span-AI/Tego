@@ -289,7 +289,7 @@ var ErrListenerAlias = errors.New("cgroup: fanotify cannot hold a deny_read tree
 
 // ErrListenerSetuid is a run the fanotify listener would decide, with a deny_read
 // entry or a name entry, under setuid: true: a setuid program the run starts can regain
-// CAP_SYS_ADMIN and clone a mount tree with open_tree(2), whose copy no mark asks about (fix round 1, finding 5).
+// CAP_SYS_ADMIN and clone a mount tree with open_tree(2), whose copy no mark asks about.
 var ErrListenerSetuid = errors.New("cgroup: the fanotify listener cannot hold this contract's reads under setuid: true")
 
 // existingAncestor is p, or its nearest ancestor that exists: the mount a program created at p later would be on.

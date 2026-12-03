@@ -489,45 +489,9 @@ func runPlaneProbe(m bpfobj.PlaneMode, spec *btf.Spec, o bpfobj.Object, uid int,
 		rig.close()
 		endDetach()
 	}()
-	endAttach := startphase.Begin(nil, phase+".attach")
-	for i := range rows {
-		if rows[i].Absent {
-			continue
-		}
-		rows[i].Object = string(o)
-		j := rig.progOf(rows[i])
-		if j < 0 || rig.progs[j] == nil {
-			rows[i].Detail = "load: the loader returned no program"
-			continue
-		}
-		rows[i].Loaded = true
-		var l link.Link
-		if m == bpfobj.PlaneLSM {
-			l, err = attachLSM(link.LSMOptions{Program: rig.progs[j]})
-		} else {
-			l, err = attachTracing(link.TracingOptions{Program: rig.progs[j], AttachType: ebpf.AttachModifyReturn})
-		}
-		if err != nil {
-			rows[i].Detail = "attach: " + verifierTail(err)
-			if f := attachFault(rows[i].Hook, err); f != nil {
-				endAttach()
-				return planeRun{}, f
-			}
-			continue
-		}
-		rig.links = append(rig.links, l)
-		rows[i].Attached = true
+	if err := attachPlaneRows(m, o, rig, rows, phase); err != nil {
+		return planeRun{}, err
 	}
-	if rig.execPin != nil {
-		// The exec pin program's attach fails the exec pin cell, never the mode: a run of it is then unpinned.
-		l, err := link.AttachTracing(link.TracingOptions{Program: rig.execPin, AttachType: ebpf.AttachTraceRawTp})
-		if err != nil {
-			rig.execPinWhy = "attach " + bpfobj.PlaneExecPinProgram(m) + ": " + verifierTail(err)
-		} else {
-			rig.links = append(rig.links, l)
-		}
-	}
-	endAttach()
 	for _, r := range rows {
 		if !r.Attached && !r.Absent {
 			return planeRun{}, nil // the rows say which; the mode fails on them
@@ -548,21 +512,71 @@ func runPlaneProbe(m bpfobj.PlaneMode, spec *btf.Spec, o bpfobj.Object, uid int,
 	if sc.Inside == 0 || sc.Outside != 0 {
 		return run, nil
 	}
+	err = run.answerKnown(m, o, rig, known, uid, phase)
+	return run, err
+}
+
+// attachPlaneRows loads each row's program into the rig and attaches it, and the exec pin program beside them. An
+// attach that fails with a fault ends the probe; any other failure is the row's detail.
+func attachPlaneRows(m bpfobj.PlaneMode, o bpfobj.Object, rig *planeRig, rows []HookResult, phase string) error {
+	defer startphase.Begin(nil, phase+".attach")()
+	for i := range rows {
+		if rows[i].Absent {
+			continue
+		}
+		rows[i].Object = string(o)
+		j := rig.progOf(rows[i])
+		if j < 0 || rig.progs[j] == nil {
+			rows[i].Detail = "load: the loader returned no program"
+			continue
+		}
+		rows[i].Loaded = true
+		var l link.Link
+		var err error
+		if m == bpfobj.PlaneLSM {
+			l, err = attachLSM(link.LSMOptions{Program: rig.progs[j]})
+		} else {
+			l, err = attachTracing(link.TracingOptions{Program: rig.progs[j], AttachType: ebpf.AttachModifyReturn})
+		}
+		if err != nil {
+			rows[i].Detail = "attach: " + verifierTail(err)
+			if f := attachFault(rows[i].Hook, err); f != nil {
+				return f
+			}
+			continue
+		}
+		rig.links = append(rig.links, l)
+		rows[i].Attached = true
+	}
+	if rig.execPin != nil {
+		// The exec pin program's attach fails the exec pin cell, never the mode: a run of it is then unpinned.
+		l, err := link.AttachTracing(link.TracingOptions{Program: rig.execPin, AttachType: ebpf.AttachTraceRawTp})
+		if err != nil {
+			rig.execPinWhy = "attach " + bpfobj.PlaneExecPinProgram(m) + ": " + verifierTail(err)
+		} else {
+			rig.links = append(rig.links, l)
+		}
+	}
+	return nil
+}
+
+// answerKnown fills the run with the mode's known answers and its exec pin cell: those kept from an earlier probe of
+// this boot, else exercised now. Once the known answers matched the exec pin cell (ADR 0048 (7)) runs; a cell that could
+// not run to its end is pins off for this probe and is not kept.
+func (run *planeRun) answerKnown(m bpfobj.PlaneMode, o bpfobj.Object, rig *planeRig, known *planeKnownRows, uid int, phase string) (err error) {
 	if kept, ok := known.kept[m]; ok {
 		run.known, run.execPin = kept.known, kept.execPin
 		run.knownTook = planeKnownTiming{Total: kept.took,
 			Phases: []string{fmt.Sprintf("read from an earlier probe of this boot %v", kept.took.Round(10*time.Microsecond))}}
-		return run, nil
+		return nil
 	}
 	endKnown := startphase.Begin(nil, phase+".known")
 	run.known, run.knownTook, err = exercisePlaneKnown(rig, known, uid)
 	endKnown()
 	if err != nil || !knownAllMatch(run.known) {
 		known.cache.store(m, o, run.known, nil)
-		return run, err
+		return err
 	}
-	// The exec pin cell (ADR 0048 (7)) runs once the known answers matched; a cell that could not run to its end is
-	// pins off for this probe and is not kept.
 	endPin, pinStart := startphase.Begin(nil, phase+".exec_pin"), time.Now()
 	cell, perr := exercisePlaneExecPin(rig, known, uid)
 	endPin()
@@ -574,7 +588,7 @@ func runPlaneProbe(m bpfobj.PlaneMode, spec *btf.Spec, o bpfobj.Object, uid int,
 	if perr == nil {
 		known.cache.store(m, o, run.known, cell)
 	}
-	return run, nil
+	return nil
 }
 
 // exercisePlane runs the probe syscalls against an attached rig: the child's inside the scratch cgroup with the
@@ -957,69 +971,24 @@ func planeXattrPassed(err error) error {
 // socket hooks connect pre.stream to dir's "sock" and send one datagram on pre.dgram to its "dg"; step C's hooks
 // map pre.mapfd (planeMap). What pre holds below 0 is made and closed around the syscall.
 func planeAction(hook, dir string, pre planePre) error {
-	image := pre.image
+	if action, ok := planeDirActions[hook]; ok {
+		return action(dir)
+	}
 	switch hook {
 	case "capable":
-		// move_mount checks may_mount before looking up either descriptor, on
-		// every supported kernel. Invalid descriptors make this probe harmless:
-		// EBADF proves the capability check passed; EPERM is its refusal. The
-		// program's run count must also grow (probePlaneSyscalls).
-		// Keep the invalid fd positive: kernels with null-path support take
-		// a different pathname branch for an empty name and a negative fd.
-		const invalidFD = 1<<31 - 1
-		err := unix.MoveMount(invalidFD, "", invalidFD, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
-		if errors.Is(err, unix.EBADF) {
-			return nil
-		}
-		if errors.Is(err, unix.EPERM) {
-			return unix.EACCES
-		}
-		return fmt.Errorf("move_mount capability probe: unexpected result %v", err)
+		return planeCapableAction()
 	case "socket_bind", "socket_listen", "ptrace_access_check", "ptrace_traceme", "bpf", "key_permission":
 		return planeControlAction(hook, pre)
 	case "mmap_file", "file_mprotect":
 		return planeMap(hook, pre.mapfd)
 	case "socket_connect":
-		fd, done, err := planeSocket(pre.stream, unix.SOCK_STREAM)
-		if err != nil {
-			return planeFixtureErr("socket fixture", err)
-		}
-		defer done()
-		return unix.Connect(fd, &unix.SockaddrUnix{Name: filepath.Join(dir, "sock")})
+		return planeConnectAction(dir, pre)
 	case "unix_may_send":
-		fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
-		if err != nil {
-			return planeFixtureErr("socket fixture", err)
-		}
-		defer done()
-		if pre.dgram < 0 {
-			if err := unix.Connect(fd, &unix.SockaddrUnix{Name: filepath.Join(dir, "dg")}); err != nil {
-				return planeFixtureErr("socket fixture (connect before send)", err)
-			}
-		}
-		_, err = unix.Write(fd, []byte{0})
-		return err
+		return planeUnixSendAction(dir, pre)
 	case "socket_recvmsg":
-		// A non-blocking receive that carries a control buffer, which is what the hook refuses, on the datagram socket
-		// the sendmsg probe uses: inside a run the plane answers EACCES before the receive can run, and outside one the
-		// receive finds nothing queued (EAGAIN), which is the hook having run and let it by.
-		fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
-		if err != nil {
-			return planeFixtureErr("socket fixture", err)
-		}
-		defer done()
-		_, _, _, _, err = unix.Recvmsg(fd, make([]byte, 1), make([]byte, unix.CmsgSpace(4)), unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
-		if errors.Is(err, unix.EAGAIN) {
-			return nil
-		}
-		return err
+		return planeRecvAction(pre)
 	case "socket_sendmsg":
-		fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
-		if err != nil {
-			return planeFixtureErr("socket fixture", err)
-		}
-		defer done()
-		return unix.Sendto(fd, []byte{0}, 0, &unix.SockaddrUnix{Name: filepath.Join(dir, "dg")})
+		return planeSendAction(dir, pre)
 	case "file_open":
 		fd, err := unix.Open(filepath.Join(dir, "open"), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if err == nil {
@@ -1027,11 +996,11 @@ func planeAction(hook, dir string, pre planePre) error {
 		}
 		return err
 	case "bprm_check":
-		if image < 0 {
+		if pre.image < 0 {
 			return errors.New("no exec image")
 		}
 		// The image goes to the child as descriptor 3 on a duplicate, which the os.File owns and closes.
-		dup, err := unix.Dup(image)
+		dup, err := unix.Dup(pre.image)
 		if err != nil {
 			return fmt.Errorf("the exec image: %w", err)
 		}
@@ -1050,46 +1019,8 @@ func planeAction(hook, dir string, pre planePre) error {
 			return fmt.Errorf("the exec'd noop ended: %w", err)
 		}
 		return nil
-	case "path_rename":
-		return unix.Rename(filepath.Join(dir, "ren"), filepath.Join(dir, "ren.to"))
-	case "path_link":
-		return unix.Link(filepath.Join(dir, "lnk"), filepath.Join(dir, "lnk.to"))
-	case "path_unlink":
-		return unix.Unlink(filepath.Join(dir, "unl"))
-	case "path_rmdir":
-		return unix.Rmdir(filepath.Join(dir, "rmd"))
-	case "path_mknod":
-		return unix.Mknod(filepath.Join(dir, "fifo"), unix.S_IFIFO|0o600, 0)
-	case "path_mkdir":
-		return unix.Mkdir(filepath.Join(dir, "mkd"), 0o700)
-	case "path_symlink":
-		return unix.Symlink("open", filepath.Join(dir, "sym"))
-	case "path_truncate":
-		return unix.Truncate(filepath.Join(dir, "trn"), 0)
 	case "file_truncate":
-		fd := pre.trunc
-		if fd < 0 {
-			var err error
-			if fd, err = unix.Open(filepath.Join(dir, "ftr"), unix.O_WRONLY|unix.O_CLOEXEC, 0); err != nil {
-				return planeFixtureErr("the file to truncate", err)
-			}
-			defer func() { _ = unix.Close(fd) }()
-		}
-		return unix.Ftruncate(fd, 0)
-	case "path_chmod":
-		return unix.Chmod(filepath.Join(dir, "chm"), 0o600)
-	case "path_chown":
-		return unix.Chown(filepath.Join(dir, "cho"), -1, -1)
-	case "inode_setxattr":
-		// trusted.* asks for CAP_SYS_ADMIN before the xattr hook. Use user.*
-		// so the topology floor does not preempt the hook being proved here.
-		return planeXattrPassed(unix.Setxattr(filepath.Join(dir, "xat"), "user.tego-probe", []byte("1"), 0))
-	case "inode_removexattr":
-		return planeXattrPassed(unix.Removexattr(filepath.Join(dir, "xat"), "user.tego-probe"))
-	case "inode_set_acl":
-		return planeXattrPassed(unix.Setxattr(filepath.Join(dir, "acl"), "system.posix_acl_access", planeACL, 0))
-	case "inode_remove_acl":
-		return planeXattrPassed(unix.Removexattr(filepath.Join(dir, "acl"), "system.posix_acl_access"))
+		return planeTruncateAction(dir, pre)
 	case "socket_create":
 		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 		if err == nil {
@@ -1098,6 +1029,117 @@ func planeAction(hook, dir string, pre planePre) error {
 		return err
 	}
 	return fmt.Errorf("no probe syscall for hook %s", hook)
+}
+
+// planeDirActions are the hooks one syscall on a fixture named in dir exercises, whatever else the run holds.
+var planeDirActions = map[string]func(dir string) error{
+	"path_rename":   func(dir string) error { return unix.Rename(filepath.Join(dir, "ren"), filepath.Join(dir, "ren.to")) },
+	"path_link":     func(dir string) error { return unix.Link(filepath.Join(dir, "lnk"), filepath.Join(dir, "lnk.to")) },
+	"path_unlink":   func(dir string) error { return unix.Unlink(filepath.Join(dir, "unl")) },
+	"path_rmdir":    func(dir string) error { return unix.Rmdir(filepath.Join(dir, "rmd")) },
+	"path_mknod":    func(dir string) error { return unix.Mknod(filepath.Join(dir, "fifo"), unix.S_IFIFO|0o600, 0) },
+	"path_mkdir":    func(dir string) error { return unix.Mkdir(filepath.Join(dir, "mkd"), 0o700) },
+	"path_symlink":  func(dir string) error { return unix.Symlink("open", filepath.Join(dir, "sym")) },
+	"path_truncate": func(dir string) error { return unix.Truncate(filepath.Join(dir, "trn"), 0) },
+	"path_chmod":    func(dir string) error { return unix.Chmod(filepath.Join(dir, "chm"), 0o600) },
+	"path_chown":    func(dir string) error { return unix.Chown(filepath.Join(dir, "cho"), -1, -1) },
+	// trusted.* asks for CAP_SYS_ADMIN before the xattr hook. Use user.* so the topology floor does not preempt the
+	// hook being proved here.
+	"inode_setxattr": func(dir string) error {
+		return planeXattrPassed(unix.Setxattr(filepath.Join(dir, "xat"), "user.tego-probe", []byte("1"), 0))
+	},
+	"inode_removexattr": func(dir string) error {
+		return planeXattrPassed(unix.Removexattr(filepath.Join(dir, "xat"), "user.tego-probe"))
+	},
+	"inode_set_acl": func(dir string) error {
+		return planeXattrPassed(unix.Setxattr(filepath.Join(dir, "acl"), "system.posix_acl_access", planeACL, 0))
+	},
+	"inode_remove_acl": func(dir string) error {
+		return planeXattrPassed(unix.Removexattr(filepath.Join(dir, "acl"), "system.posix_acl_access"))
+	},
+}
+
+// planeCapableAction proves the capability check. move_mount checks may_mount before looking up either descriptor, on
+// every supported kernel. Invalid descriptors make this probe harmless: EBADF proves the capability check passed; EPERM
+// is its refusal. The program's run count must also grow (probePlaneSyscalls).
+func planeCapableAction() error {
+	// Keep the invalid fd positive: kernels with null-path support take a different pathname branch for an empty name
+	// and a negative fd.
+	const invalidFD = 1<<31 - 1
+	err := unix.MoveMount(invalidFD, "", invalidFD, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
+	if errors.Is(err, unix.EBADF) {
+		return nil
+	}
+	if errors.Is(err, unix.EPERM) {
+		return unix.EACCES
+	}
+	return fmt.Errorf("move_mount capability probe: unexpected result %v", err)
+}
+
+// planeConnectAction connects the stream socket to dir's "sock".
+func planeConnectAction(dir string, pre planePre) error {
+	fd, done, err := planeSocket(pre.stream, unix.SOCK_STREAM)
+	if err != nil {
+		return planeFixtureErr("socket fixture", err)
+	}
+	defer done()
+	return unix.Connect(fd, &unix.SockaddrUnix{Name: filepath.Join(dir, "sock")})
+}
+
+// planeUnixSendAction writes one byte on the datagram socket, connecting it to dir's "dg" first when it was not made
+// connected.
+func planeUnixSendAction(dir string, pre planePre) error {
+	fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
+	if err != nil {
+		return planeFixtureErr("socket fixture", err)
+	}
+	defer done()
+	if pre.dgram < 0 {
+		if err := unix.Connect(fd, &unix.SockaddrUnix{Name: filepath.Join(dir, "dg")}); err != nil {
+			return planeFixtureErr("socket fixture (connect before send)", err)
+		}
+	}
+	_, err = unix.Write(fd, []byte{0})
+	return err
+}
+
+// planeRecvAction is a non-blocking receive that carries a control buffer, which is what the hook refuses, on the
+// datagram socket the sendmsg probe uses: inside a run the plane answers EACCES before the receive can run, and outside
+// one the receive finds nothing queued (EAGAIN), which is the hook having run and let it by.
+func planeRecvAction(pre planePre) error {
+	fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
+	if err != nil {
+		return planeFixtureErr("socket fixture", err)
+	}
+	defer done()
+	_, _, _, _, err = unix.Recvmsg(fd, make([]byte, 1), make([]byte, unix.CmsgSpace(4)), unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
+	if errors.Is(err, unix.EAGAIN) {
+		return nil
+	}
+	return err
+}
+
+// planeSendAction sends one datagram to dir's "dg".
+func planeSendAction(dir string, pre planePre) error {
+	fd, done, err := planeSocket(pre.dgram, unix.SOCK_DGRAM)
+	if err != nil {
+		return planeFixtureErr("socket fixture", err)
+	}
+	defer done()
+	return unix.Sendto(fd, []byte{0}, 0, &unix.SockaddrUnix{Name: filepath.Join(dir, "dg")})
+}
+
+// planeTruncateAction truncates the held file, or opens dir's "ftr" for it.
+func planeTruncateAction(dir string, pre planePre) error {
+	fd := pre.trunc
+	if fd < 0 {
+		var err error
+		if fd, err = unix.Open(filepath.Join(dir, "ftr"), unix.O_WRONLY|unix.O_CLOEXEC, 0); err != nil {
+			return planeFixtureErr("the file to truncate", err)
+		}
+		defer func() { _ = unix.Close(fd) }()
+	}
+	return unix.Ftruncate(fd, 0)
 }
 
 // planeOutcome names a syscall's result: passed, refused (EACCES, the plane's one refusal, R2), or the error.

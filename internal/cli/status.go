@@ -218,15 +218,7 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 	}
 	snaps, skipped, err := collectStatus(ctx, root, runID, all || agentName != "", time.Now())
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return readFailed(stderr, "status", err)
-		}
-		if runRefUsage(err) {
-			message(stderr, "", 0, 0, "tego status: "+err.Error(), codeUsage)
-			return identity.ExitUsage // R25: usage error
-		}
-		message(stderr, "", 0, 0, "tego status: "+readText(err), readCode(err))
-		return identity.ExitError
+		return statusFailed(err, stderr)
 	}
 	if agentName != "" {
 		snaps = slices.DeleteFunc(snaps, func(s *status.Snapshot) bool { return s.Agent != agentName })
@@ -235,58 +227,14 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 			snaps = snaps[:1]
 		}
 	}
-	// E26: a run this command could not read is reported as itself — one diagnostic line naming the
-	// run and the errno — never folded into a shorter table or into "no runs", which would read as
-	// "there is nothing there". §6 case 8 still holds: the runs that could be read are printed below.
-	// A run that belongs to root (a root-tier run, going or lost) is not this user's to read: it is listed as root's, with
-	// the command that reads it, and never fails the listing of the others (it is no fault of theirs, nor of this
-	// command's). A command that names that one run still fails with the same sentence.
-	var rootRuns []*ledger.OtherOwnerError
-	for _, e := range skipped {
-		if errors.Is(e, os.ErrNotExist) {
-			continue // a run directory with no ledger recorded nothing: not a fault (see unreadable)
-		}
-		if o, ok := ledger.AsOtherOwner(e); ok {
-			rootRuns = append(rootRuns, o)
-			continue
-		}
-		message(stderr, "", 0, 0, "tego status: "+readText(e), readCode(e))
-		logOwn("status: " + e.Error())
-	}
+	rootRuns := reportSkippedRuns(skipped, stderr)
 	for _, s := range snaps {
 		warnNewer(stderr, "status", filepath.Join(root, s.Run), s.SkippedNewer)
 		warnAnomalies(stderr, "status", filepath.Join(root, s.Run), s.Anomalies())
 	}
 	bad := unreadable(skipped)
 	if len(snaps) == 0 {
-		if bad > 0 {
-			// Every run under the root was unreadable: there is no report at all, so the exit code
-			// is §7's "a ledger check/* could not read", never the 0 that means "nothing is wrong".
-			return identity.ExitError
-		}
-		// --json is always JSON (R31): an empty listing, never the table's words, which a jq pipeline
-		// cannot parse.
-		if asJSON {
-			if err := writeJSON(stdout, statusListJSON{Runs: []statusJSON{}, RootRuns: rootRunObjects(rootRuns)}); err != nil {
-				message(stderr, "", 0, 0, "tego status: "+err.Error(), codeIO)
-				return identity.ExitError
-			}
-			return identity.ExitOK
-		}
-		if len(rootRuns) > 0 {
-			writeRootRuns(stdout, rootRuns)
-			return identity.ExitOK
-		}
-		fmt.Fprintln(stdout, "no runs")
-		if agentName != "" {
-			fmt.Fprintf(stdout, "No recorded run has agent name %s; tego status --all lists the other agents.\n", agentName)
-		} else {
-			// The one command a newcomer starts from (ADR 0142 (5)): tego setup says which step this
-			// machine is on and what to type next. It was tego init's preset line, which skipped the check and the
-			// recorded run a contract is best learned from.
-			fmt.Fprintln(stdout, "next: tego setup")
-		}
-		return identity.ExitOK
+		return writeNoRuns(stdout, stderr, agentName, asJSON, bad, rootRuns)
 	}
 	pauses := runPauses(root, snaps)
 	for id, pause := range pauses {
@@ -307,11 +255,74 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 	return statusExit(snaps, pauses)
 }
 
+// statusFailed says why the runs could not be collected, and returns the exit code.
+func statusFailed(err error, stderr io.Writer) int {
+	if errors.Is(err, context.Canceled) {
+		return readFailed(stderr, "status", err)
+	}
+	if runRefUsage(err) {
+		message(stderr, "", 0, 0, "tego status: "+err.Error(), codeUsage)
+		return identity.ExitUsage // R25: usage error
+	}
+	message(stderr, "", 0, 0, "tego status: "+readText(err), readCode(err))
+	return identity.ExitError
+}
+
+// reportSkippedRuns says which runs this command could not read: one diagnostic line naming the run and the errno
+// (E26), never folded into a shorter table or into "no runs", which would read as "there is nothing there"; §6 case 8
+// still holds: the runs that could be read are printed after. A run that belongs to root (a root-tier run, going or
+// lost) is not this user's to read: it is returned, to be listed as root's with the command that reads it, and it
+// never fails the listing of the others. A command that names that one run still fails with the same sentence.
+func reportSkippedRuns(skipped []error, stderr io.Writer) (rootRuns []*ledger.OtherOwnerError) {
+	for _, e := range skipped {
+		if errors.Is(e, os.ErrNotExist) {
+			continue // a run directory with no ledger recorded nothing: not a fault (see unreadable)
+		}
+		if o, ok := ledger.AsOtherOwner(e); ok {
+			rootRuns = append(rootRuns, o)
+			continue
+		}
+		message(stderr, "", 0, 0, "tego status: "+readText(e), readCode(e))
+		logOwn("status: " + e.Error())
+	}
+	return rootRuns
+}
+
+// writeNoRuns is the answer when no run was found: the exit code, and what it says. bad is how many runs could not be
+// read; when every run under the root was unreadable there is no report at all, so the exit code is §7's "a ledger
+// check/* could not read", never the 0 that means "nothing is wrong".
+func writeNoRuns(stdout, stderr io.Writer, agentName string, asJSON bool, bad int, rootRuns []*ledger.OtherOwnerError) int {
+	if bad > 0 {
+		return identity.ExitError
+	}
+	// --json is always JSON (R31): an empty listing, never the table's words, which a jq pipeline cannot parse.
+	if asJSON {
+		if err := writeJSON(stdout, statusListJSON{Runs: []statusJSON{}, RootRuns: rootRunObjects(rootRuns)}); err != nil {
+			message(stderr, "", 0, 0, "tego status: "+err.Error(), codeIO)
+			return identity.ExitError
+		}
+		return identity.ExitOK
+	}
+	if len(rootRuns) > 0 {
+		writeRootRuns(stdout, rootRuns)
+		return identity.ExitOK
+	}
+	fmt.Fprintln(stdout, "no runs")
+	if agentName != "" {
+		fmt.Fprintf(stdout, "No recorded run has agent name %s; tego status --all lists the other agents.\n", agentName)
+	} else {
+		// The one command a newcomer starts from (ADR 0142 (5)): tego setup says which step this machine is on and what
+		// to type next.
+		fmt.Fprintln(stdout, "next: tego setup")
+	}
+	return identity.ExitOK
+}
+
 // collectStatus resolves the argument: one named run, every run with --all, or the most recent run
 // when neither is given (a run id sorts by mint time within one host). It returns the snapshots it
 // derived and, separately, one error per run it could not read — §6 case 8 keeps one corrupt or
 // foreign-uid run from hiding the rest, and E26 forbids turning that run into no data at all. The
-// named run is a whole run id or an abbreviation of one (runIDUnder, H08).
+// named run is a whole run id or an abbreviation of one (runIDUnder).
 func collectStatus(ctx context.Context, root, ref string, all bool, now time.Time) ([]*status.Snapshot, []error, error) {
 	if ref != "" {
 		runID, err := runIDUnder(ref, root)

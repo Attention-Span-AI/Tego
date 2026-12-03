@@ -94,7 +94,7 @@ type Entry struct {
 	// Until is when the block ends by itself (ADR 0125 decision 4): from then on it refuses nothing, and the launcher
 	// writes its live-block-expired line. Zero is no end: the rest of the run.
 	Until time.Time `json:"until,omitzero"`
-	// Boot and UntilBoot are Until's pin, kept with it (ADR 0125 decision 4, amendment 2026-11-18): the boot the
+	// Boot and UntilBoot are Until's pin, kept with it (ADR 0125 decision 4): the boot the
 	// write that set the limit ran in (Clock.BootID) and the CLOCK_BOOTTIME instant Until fell at then. The launcher
 	// takes them as its pin and a writer drops the entry by them (UntilPin), so both judge the limit's end on the
 	// same two readings. Both are unset on a block with no limit, on one written by a tego from before them, and

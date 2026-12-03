@@ -5,7 +5,6 @@ package scan
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strconv"
 )
 
@@ -23,37 +22,9 @@ func collectAdvancedUnitsOwned(ctx context.Context, accounts []localAccount, use
 		budget.unitCache.finish(&users, &system)
 		budget.unitCache = nil
 	}()
-	sourceBytes, itemBytes := 0, 0
-	seenSources := map[string]bool{}
-	add := func(dst *unitSnapshot, got unitSnapshot, uid *uint32, isSystem bool) bool {
-		for _, p := range got.Sources {
-			key := p.Path + "\x00" + p.State + "\x00" + p.Reason
-			if seenSources[key] {
-				continue
-			}
-			seenSources[key] = true
-			b, _ := json.Marshal(p)
-			if len(users.Sources)+len(system.Sources) >= 1700 || sourceBytes+len(b) > 350<<10 {
-				dst.Sources = append(dst.Sources, projectSource("", errLimit))
-				return false
-			}
-			sourceBytes += len(b)
-			dst.Sources = append(dst.Sources, p)
-		}
-		for _, p := range got.Items {
-			p.UID, p.System = uid, isSystem
-			b, _ := json.Marshal(p)
-			if len(users.Items)+len(system.Items) >= 512 || itemBytes+len(b) > 450<<10 {
-				dst.Sources = append(dst.Sources, projectSource("", errLimit))
-				return false
-			}
-			itemBytes += len(b)
-			dst.Items = append(dst.Items, p)
-		}
-		return true
-	}
+	merge := &advancedMerge{users: &users, system: &system, seenSources: map[string]bool{}}
 	// System configuration is read once with root ownership checks.
-	if !add(&system, collectUnits(ctx, systemRoots, machineUID, budget), nil, true) {
+	if !merge.add(merge.system, collectUnits(ctx, systemRoots, machineUID, budget), nil, true) {
 		return users, system
 	}
 	seen := map[string]bool{}
@@ -63,16 +34,8 @@ func collectAdvancedUnitsOwned(ctx context.Context, accounts []localAccount, use
 			continue
 		}
 		seen[key] = true
-		paths := []string{filepath.Join(a.Home, ".config/systemd/user")}
-		if len(userRoots) > 0 {
-			paths = append(paths, userRoots[0])
-		}
-		paths = append(paths, filepath.Join(a.Home, ".local/share/systemd/user"))
-		if len(userRoots) > 1 {
-			paths = append(paths, userRoots[1])
-		}
 		uid := a.UID
-		if !add(&users, collectUnits(ctx, paths, a.UID, budget), &uid, false) {
+		if !merge.add(merge.users, collectUnits(ctx, userUnitRoots(a.Home, userRoots), a.UID, budget), &uid, false) {
 			break
 		}
 		if ctx.Err() != nil || budget.remaining <= 0 || budget.files >= budget.maxFiles() {
@@ -81,4 +44,41 @@ func collectAdvancedUnitsOwned(ctx context.Context, accounts []localAccount, use
 		}
 	}
 	return users, system
+}
+
+// advancedMerge adds each account's units to the result, within the sources and items the whole result may hold.
+type advancedMerge struct {
+	users, system          *unitSnapshot
+	sourceBytes, itemBytes int
+	seenSources            map[string]bool
+}
+
+// add appends the sources and items of got to dst and reports whether the result still has room. The items are
+// marked with the account that owns them, or as the machine's.
+func (m *advancedMerge) add(dst *unitSnapshot, got unitSnapshot, uid *uint32, isSystem bool) bool {
+	for _, p := range got.Sources {
+		key := p.Path + "\x00" + p.State + "\x00" + p.Reason
+		if m.seenSources[key] {
+			continue
+		}
+		m.seenSources[key] = true
+		b, _ := json.Marshal(p)
+		if len(m.users.Sources)+len(m.system.Sources) >= 1700 || m.sourceBytes+len(b) > 350<<10 {
+			dst.Sources = append(dst.Sources, projectSource("", errLimit))
+			return false
+		}
+		m.sourceBytes += len(b)
+		dst.Sources = append(dst.Sources, p)
+	}
+	for _, p := range got.Items {
+		p.UID, p.System = uid, isSystem
+		b, _ := json.Marshal(p)
+		if len(m.users.Items)+len(m.system.Items) >= 512 || m.itemBytes+len(b) > 450<<10 {
+			dst.Sources = append(dst.Sources, projectSource("", errLimit))
+			return false
+		}
+		m.itemBytes += len(b)
+		dst.Items = append(dst.Items, p)
+	}
+	return true
 }

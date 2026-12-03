@@ -353,7 +353,7 @@ func validateMCP(ds *diags, c *Contract) {
 	if c.Exec == nil {
 		return
 	}
-	// Only ordinary MCP commands are implicitly granted (ADR 0152).
+	// Only ordinary MCP commands are implicitly granted.
 	byName := map[string]string{}
 	for _, s := range c.MCP {
 		if len(s.Command) > 0 && s.BusinessRules == nil {

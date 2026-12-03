@@ -30,7 +30,7 @@ const EnvTestLinger = "TEGO_TEST_LINGER"
 // EnvTestSerialLoad set to 1 is bpf.load: serial, and EnvTestParallelLoad set to 1 is bpf.load: parallel (serial wins
 // when both are set), for a binary built with -tags tegotesthooks, as /etc/tego/config.yaml would set it: the
 // cold-start rows of a guest run the same binary with parallel and with serial loads side by side without writing the
-// host's /etc (public issue 64). Any other value sets nothing. Ignored under AT_SECURE, as EnvTestPlane is.
+// host's /etc. Any other value sets nothing. Ignored under AT_SECURE, as EnvTestPlane is.
 const (
 	EnvTestSerialLoad   = "TEGO_TEST_SERIAL_LOAD"
 	EnvTestParallelLoad = "TEGO_TEST_PARALLEL_LOAD"

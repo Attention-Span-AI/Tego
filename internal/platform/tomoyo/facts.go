@@ -28,7 +28,7 @@ var factsState struct {
 
 // SetFactsDir makes dir the directory TOMOYO's three facts are read from, in place of the kernel's
 // /sys/kernel/security/tomoyo ("" restores it): the machine config's tomoyo.facts_dir, which only the administrator's
-// /etc/tego/config.yaml sets (ADR 0041, 2026-11-22). It is set once when a command loads the machine config. A dir
+// /etc/tego/config.yaml sets (ADR 0041). It is set once when a command loads the machine config. A dir
 // that is not a clean absolute path is returned as an error, and every fact is then refused, so a bad setting never
 // falls back to the kernel's path.
 func SetFactsDir(dir string) error {

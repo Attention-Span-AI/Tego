@@ -462,9 +462,9 @@ type execMatch struct {
 }
 
 // matchExec asks the decision core, through decide.Evaluate in the run's own tier (on the fs index, as matchFS
-// asks: FSIndex.EvaluateExec), which entry an exec of path belongs to and what it implies. The recorder used to keep its own matcher, and it had drifted
-// from Evaluate's: its basename arm matched any entry by final component, so with an entry declared by path
-// a same-named binary elsewhere was stamped with that entry and allow, and drift never saw the undeclared
+// asks: FSIndex.EvaluateExec), which entry an exec of path belongs to and what it implies. It keeps no matcher of its own, which would drift
+// from Evaluate's: a basename arm matching any entry by final component would, with an entry declared by path,
+// stamp a same-named binary elsewhere with that entry and allow, and drift would never see the undeclared
 // exec. Evaluate matches by name only an entry the author wrote as a name, and only in the root tiers
 // (SEMANTICS §4).
 //

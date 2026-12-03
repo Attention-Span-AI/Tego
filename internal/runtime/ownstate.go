@@ -49,7 +49,7 @@ import (
 // modes of the run's own directory, which root makes and holds until Close hands it to the user, nor of a runtime
 // directory, since root makes none; what it can take is the user's own state above, which the user's next unprivileged
 // `tego run` restores at its start (and `tego gc` the part of it the config is read from). The same run restores, at its
-// start, the run directories of the user's earlier, orphaned and live runs (restoreRunDirs, A48), and gc those of the
+// start, the run directories of the user's earlier, orphaned and live runs (restoreRunDirs), and gc those of the
 // ledger root it then reads; a run directory of another user's is nobody's to restore here.
 
 // runTreeDepth bounds the walk below a run directory at its end: blobs/ is the only directory the writer makes in it.
@@ -168,7 +168,7 @@ func RestoreOwnState(s OwnState) ([]ModeRestored, error) {
 }
 
 // restoreRunDirs gives the owner back their rights on every run directory under the ledger root that the user owns: a
-// live run's, whose agent took it while it ran, an orphan's and an earlier run's (GAPS C52, A48), which no run end
+// live run's, whose agent took it while it ran, an orphan's and an earlier run's (GAPS C52), which no run end
 // restores. Each is looked at by its own handle, opened under the root's: a run directory, and in it the three names
 // tego reads a run through (events.jsonl, its lock file and blobs/), lacking an owner right; when any was restored, the
 // rest of the directory's tree is walked as at a run's end (restoreTree), since a tree taken whole is taken in every

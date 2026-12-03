@@ -19,7 +19,7 @@
 // truncated, oversized or malformed file cannot rule out another principal sharing it. A group that can be joined
 // with a password (a usable password field in /etc/group, or in /etc/gshadow when the caller can read it) refuses
 // too: newgrp admits accounts no file lists. A normal user cannot read /etc/gshadow, so a password set only there is
-// not seen (ADR 0142, 2026-11-18, group passwords). Access ACLs or unavailable
+// not seen (ADR 0142, group passwords). Access ACLs or unavailable
 // ACL metadata refuse the non-sticky
 // group-write exception. Sticky directories protect trusted children from rename (as in /tmp), irrespective of
 // group membership, but never protect file contents. Missing stat metadata fails closed. A refusal says to install

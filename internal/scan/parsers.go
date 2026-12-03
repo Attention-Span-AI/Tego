@@ -39,6 +39,8 @@ type statusInfo struct {
 	capsSeen int
 }
 
+// parseStatus reads the lines of /proc/PID/status the scan needs: the four uids, the namespace pid chain and the
+// capability sets. Each appears once; a line of any other key is skipped.
 func parseStatus(b []byte) (statusInfo, error) {
 	var out statusInfo
 	if len(b) > maxProcText {
@@ -67,45 +69,67 @@ func parseStatus(b []byte) (statusInfo, error) {
 		}
 		seen[k] = true
 		fields := bytes.Fields(v)
+		var e error
 		switch k {
 		case "Uid":
-			if len(fields) != 4 {
-				return statusInfo{}, errSyntax
-			}
-			for i, f := range fields {
-				n, e := strconv.ParseUint(string(f), 10, 32)
-				if e != nil || n == 4294967295 {
-					return statusInfo{}, errSyntax
-				}
-				out.uids[i] = uint32(n)
-			}
+			e = out.readUIDs(fields)
 		case "NSpid":
-			if len(fields) == 0 || len(fields) > 32 {
-				return statusInfo{}, errSyntax
-			}
-			for _, f := range fields {
-				n, e := strconv.ParseUint(string(f), 10, 31)
-				if e != nil || n == 0 {
-					return statusInfo{}, errSyntax
-				}
-			}
-			out.nspids = len(fields)
+			e = out.readNSpid(fields)
 		default:
-			if len(fields) != 1 || len(fields[0]) > 16 {
-				return statusInfo{}, errSyntax
-			}
-			n, e := strconv.ParseUint(string(fields[0]), 16, 64)
-			if e != nil {
-				return statusInfo{}, errSyntax
-			}
-			out.caps |= n
-			out.capsSeen++
+			e = out.readCapabilities(fields)
+		}
+		if e != nil {
+			return statusInfo{}, e
 		}
 	}
 	if !seen["Uid"] {
 		return statusInfo{}, errSyntax
 	}
 	return out, nil
+}
+
+// readUIDs reads the real, effective, saved and filesystem uids.
+func (s *statusInfo) readUIDs(fields [][]byte) error {
+	if len(fields) != 4 {
+		return errSyntax
+	}
+	for i, f := range fields {
+		n, e := strconv.ParseUint(string(f), 10, 32)
+		if e != nil || n == 4294967295 {
+			return errSyntax
+		}
+		s.uids[i] = uint32(n)
+	}
+	return nil
+}
+
+// readNSpid keeps only how many namespaces deep the process is.
+func (s *statusInfo) readNSpid(fields [][]byte) error {
+	if len(fields) == 0 || len(fields) > 32 {
+		return errSyntax
+	}
+	for _, f := range fields {
+		n, e := strconv.ParseUint(string(f), 10, 31)
+		if e != nil || n == 0 {
+			return errSyntax
+		}
+	}
+	s.nspids = len(fields)
+	return nil
+}
+
+// readCapabilities adds one capability set (inheritable, permitted, effective or ambient) to the union.
+func (s *statusInfo) readCapabilities(fields [][]byte) error {
+	if len(fields) != 1 || len(fields[0]) > 16 {
+		return errSyntax
+	}
+	n, e := strconv.ParseUint(string(fields[0]), 16, 64)
+	if e != nil {
+		return errSyntax
+	}
+	s.caps |= n
+	s.capsSeen++
+	return nil
 }
 
 type statInfo struct {

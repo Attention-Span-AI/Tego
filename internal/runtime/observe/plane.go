@@ -57,7 +57,7 @@ type planeLine struct {
 // deny_read entry at its canonical path, path, is named by that entry (ADR 0043 D8's first choice): an expansion
 // entry compaction dropped from the rows, so the kernel's walk met the name entry instead.
 func (r *Recorder) planeFS(rec *Record, op, path string) (planeLine, bool) {
-	// A live block's refusal (ADR 0124, amendment 2026-11-21): the block's own rule, and the reason the operation's
+	// A live block's refusal (ADR 0124): the block's own rule, and the reason the operation's
 	// refusal has (a read's read-denied), as the supervisor names a live block's refusal of what it sees.
 	if id, ok := bpf.PlaneLiveBlockID(rec.RuleIdx); ok {
 		switch bpf.ReasonCode(rec.Reason) {
@@ -264,7 +264,7 @@ func (r *Recorder) handlePlaneAttr(rec *Record) {
 	case bpf.ReasonWriteOutsideContract:
 		reason = record.ReasonWriteOutsideContract
 		if id, ok := bpf.PlaneLiveBlockID(rec.RuleIdx); ok {
-			rule = r.liveBlockRule(id) // a live block on changes (ADR 0124, amendment 2026-11-21)
+			rule = r.liveBlockRule(id) // a live block on changes (ADR 0124)
 		} else if rows, rt := r.planeRows(), r.rules.rt; rows != nil && rec.RuleIdx != bpf.PlaneRuleNone {
 			rule = rows.RowName(rt, int(rec.RuleIdx), decide.PlaneProtect, 1)
 		}

@@ -34,7 +34,7 @@ func UserScopeFailure(ctx context.Context) string {
 
 // ThroughScopeFact is what doctor, tego setup's check and tego start say of a shell outside the user manager's cgroup
 // from which entry into a user scope was just rehearsed and worked: the commands that start a run open one themselves,
-// so the shell is no blocker (ADR 0142, amendment of 2026-11-19, round 4).
+// so the shell is no blocker (ADR 0142).
 const ThroughScopeFact = "this shell is outside your user manager's cgroup; tego run, watch and test open a user scope for each run (checked)"
 
 // noteScope sets UserScopeFailure from ctx on a report of a shell that is outside the user manager's cgroup and was

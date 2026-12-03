@@ -9,7 +9,7 @@ import (
 )
 
 // The old Rule page's address. GET /rule?run=<id>&seq=<n> redirects to the event page's Act on this panel, the one
-// rule UI (F11). POST /rule, the Confirm form an older Rule page served, is retired (SEC-1): it wrote a widening with
+// rule UI. POST /rule, the Confirm form an older Rule page served, is retired (SEC-1): it wrote a widening with
 // no acknowledgement and on no previewed base, so it now answers 410 Gone with a link to the line's page and writes
 // nothing. Every rule is made on the event page (event.go) or on Change rules (rules_change.go), through the rule
 // service's guards.

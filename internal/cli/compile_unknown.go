@@ -19,13 +19,13 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// rootPrediction is what compile, run by this user, could not finish that root finishes (ADR 0043, amendment
-// 2026-11-18): a prediction for a root tier says what the same contract decides when root compiles and launches it,
+// rootPrediction is what compile, run by this user, could not finish that root finishes (ADR 0043):
+// a prediction for a root tier says what the same contract decides when root compiles and launches it,
 // so a step a permission failure cut short leaves the answers that depend on it unknown, never allowed. compile --test
 // and compile --exec share it, and unknown is the one decision both print.
 //
 // A place the compile could not read makes unknown only the rows whose own answer depends on what lies behind it
-// (ADR 0043, amendment 2026-11-19): by the step that met it (agent.CutReach), a row about a path at, beneath or above
+// (ADR 0043): by the step that met it (agent.CutReach), a row about a path at, beneath or above
 // the place, every exec row, or every file-backed row. The rows left unknown are named once per place (explain).
 type rootPrediction struct {
 	// cuts holds each place a step of the compile was cut short at (agent.WithNamePrediction's callback), by the
@@ -141,7 +141,7 @@ func (c rootCut) scope() string {
 }
 
 // explain says, once per folder, which folder this user could not read and which rows that left unknown at a root
-// tier, then the one command that gives root's answer (ADR 0043, amendment 2026-11-19). It says nothing when no
+// tier, then the one command that gives root's answer (ADR 0043). It says nothing when no
 // column was unknown: a place nothing depends on changes no answer.
 func (p *rootPrediction) explain(stderr io.Writer) {
 	if p == nil || len(p.notes) == 0 {

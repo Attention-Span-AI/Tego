@@ -677,7 +677,7 @@ func (r *runner) unwind(ctx context.Context) {
 			r.log.Warn("run: kill child", "err", err)
 		}
 	}
-	// Abandon, the removal and the clear wait for the handle and the scope as shutdown's clear does (L4): with the
+	// Abandon, the removal and the clear wait for the handle and the scope as shutdown's clear does: with the
 	// directory and its entry still there, a launcher that exits first leaves an empty run whose scope the next
 	// sweep removes (the ledger's empty-run hook), not a scope nothing names. A scope that could not be removed
 	// keeps both, as shutdown keeps its entry: removed, the scope and its root launch record were left with

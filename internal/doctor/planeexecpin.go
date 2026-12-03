@@ -445,60 +445,94 @@ func (c *planePinCell) try(t planePinTry, g *planePinGate) (string, error) {
 	return fmt.Sprintf("status %#x, the probe wrote %q%s", int(ws), mark, wrote), nil
 }
 
-// exercisePlaneExecPin runs mode m's exec pin cell on an attached rig whose maps are known's, after its known answers
-// matched. The cell is nil with an error when it could not run to its end; otherwise it says whether every answer
-// held, and the first that did not.
-func exercisePlaneExecPin(rig *planeRig, known *planeKnownRows, uid int) (cell *PlaneExecPinCell, err error) {
-	gateImg, probeImg := planePinGateImage(), planePinProbeImage()
+// planePinCannotRun is the cell's answer when this machine cannot run it, nil when it can.
+func planePinCannotRun(rig *planeRig, gateImg []byte) *PlaneExecPinCell {
 	switch {
 	case gateImg == nil:
-		return &PlaneExecPinCell{Detail: "the cell's gate and probe are x86-64 code; this is " + runtime.GOARCH}, nil
+		return &PlaneExecPinCell{Detail: "the cell's gate and probe are x86-64 code; this is " + runtime.GOARCH}
 	case rig.execPinWhy != "":
-		return &PlaneExecPinCell{Detail: rig.execPinWhy}, nil
+		return &PlaneExecPinCell{Detail: rig.execPinWhy}
 	}
 	if err := enforcecg.BootOffsetZero(); err != nil {
-		return &PlaneExecPinCell{Detail: "8 (time namespace): " + err.Error()}, nil
+		return &PlaneExecPinCell{Detail: "8 (time namespace): " + err.Error()}
 	}
-	c := &planePinCell{rows: known.rows, slot: planeKnownSlot(rig.mode)}
-	if _, err := unix.Getrandom(c.key[:], 0); err != nil {
-		return nil, fmt.Errorf("exec pin cell: getrandom: %w", err)
-	}
-	// The slot's table is one read-deny row on a directory of doctor's that nothing opens.
+	return nil
+}
+
+// fillSlot puts the slot's table in the known answers' maps: one read-deny row on a directory of doctor's that nothing
+// opens. The returned function releases the directory and the descriptors held on it.
+func (c *planePinCell) fillSlot() (release func(), err error) {
 	base, err := makeFixtureDir(planeScratchPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("exec pin cell: fixtures: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(base) }()
+	held := planeKnownHeld{}
+	release = func() {
+		held.close()
+		_ = os.RemoveAll(base)
+	}
 	deny := filepath.Join(base, "pd")
 	if err := os.Mkdir(deny, 0o700); err != nil {
+		release()
 		return nil, fmt.Errorf("exec pin cell: fixtures: %w", err)
 	}
 	table := &decide.PlaneRows{FS: []decide.PlaneRow{{Path: deny, Kind: decide.PlaneReadDeny}}}
-	held := planeKnownHeld{}
-	defer held.close()
 	if err := held.open(table); err != nil {
+		release()
 		return nil, fmt.Errorf("exec pin cell: %w", err)
 	}
 	if err := c.rows.FillPinned(c.slot, planePinGen, table, held.held, c.key); err != nil {
+		release()
 		return nil, fmt.Errorf("exec pin cell: fill slot %d: %w", c.slot, err)
 	}
+	return release, nil
+}
+
+// planePinImages makes the cell's three executables as memory files: the gate, the probe, and a script that names the
+// probe's interpreter. The returned function closes them.
+func planePinImages(gateImg, probeImg []byte) (gate, probe, script *sys.FD, release func(), err error) {
 	var fds []*sys.FD
-	defer func() {
+	release = func() {
 		for _, fd := range fds {
 			_ = fd.Close()
 		}
-	}()
+	}
 	for _, img := range []struct {
 		name string
 		b    []byte
 	}{{planePinGateName, gateImg}, {planePinProbeName, probeImg}, {planePinScriptName, []byte("#!" + planePinInterp + "\n")}} {
 		fd, err := planePinMemfd(img.name, img.b)
 		if err != nil {
-			return nil, fmt.Errorf("exec pin cell: %w", err)
+			release()
+			return nil, nil, nil, nil, fmt.Errorf("exec pin cell: %w", err)
 		}
 		fds = append(fds, fd)
 	}
-	gate, probe, script := fds[0], fds[1], fds[2]
+	return fds[0], fds[1], fds[2], release, nil
+}
+
+// exercisePlaneExecPin runs mode m's exec pin cell on an attached rig whose maps are known's, after its known answers
+// matched. The cell is nil with an error when it could not run to its end; otherwise it says whether every answer
+// held, and the first that did not.
+func exercisePlaneExecPin(rig *planeRig, known *planeKnownRows, uid int) (cell *PlaneExecPinCell, err error) {
+	gateImg, probeImg := planePinGateImage(), planePinProbeImage()
+	if cannot := planePinCannotRun(rig, gateImg); cannot != nil {
+		return cannot, nil
+	}
+	c := &planePinCell{rows: known.rows, slot: planeKnownSlot(rig.mode)}
+	if _, err := unix.Getrandom(c.key[:], 0); err != nil {
+		return nil, fmt.Errorf("exec pin cell: getrandom: %w", err)
+	}
+	releaseSlot, err := c.fillSlot()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseSlot()
+	gate, probe, script, releaseImages, err := planePinImages(gateImg, probeImg)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseImages()
 	probeID, err := planePinIdent(probe)
 	if err != nil {
 		return nil, fmt.Errorf("exec pin cell: %w", err)

@@ -264,11 +264,11 @@ func (h *Handle) fillPlane(rt *agent.RuleTable) error {
 		h.pinOff = err.Error()
 		pin = nil
 	}
-	// ADR 0128 (amended): a net.assurance: kernel run whose plane reports socket_recvmsg attached has that hook refuse
+	// ADR 0128: a net.assurance: kernel run whose plane reports socket_recvmsg attached has that hook refuse
 	// a receive carrying a control buffer, and the filter (preparePlaneFilter) leaves recvmsg to it
 	// (landlock.Handle.recvmsgInPlane makes the same choice, so the two stay in step). A run that starts the open deputy,
 	// which receives its request sockets and dirfds that way inside the run's cgroup, is flagged too: the launcher writes
-	// the deputy's identity into the slot before Arm (ExemptDeputy), and the hook passes it alone (amendment 2026-11-21).
+	// the deputy's identity into the slot before Arm (ExemptDeputy), and the hook passes it alone.
 	importsDenied := rt.NetworkAssurance() == agent.NetAssuranceKernel && h.plane.hooks()[ebpfbindings.PlaneHookSocketRecvmsg]
 	rep, err := h.plane.fill(planeFillRequest{Slot: h.slot, Gen: h.gen, Rows: h.planeRows, Table: rt, Held: held,
 		ListenHeld: listenHeld, KeyringAllowed: rt.Contract != nil && rt.Contract.Keyring,
@@ -295,7 +295,7 @@ func (h *Handle) fillPlane(rt *agent.RuleTable) error {
 // deputy makes, and so every held open.
 var ErrDeputyNotExempt = errors.New("cgroup: the open deputy could not be exempted from the descriptor-import guard")
 
-// ExemptDeputy is ADR 0128's amendment of 2026-11-21: it writes the run's open deputy, pid in this launcher's pid
+// ExemptDeputy (ADR 0128) writes the run's open deputy, pid in this launcher's pid
 // namespace and startTicks its start time in USER_HZ ticks since boot (/proc/<pid>/stat field 22), into the run's slot
 // header, so the plane's socket_recvmsg passes the deputy's control receives and refuses every other task's. It must be
 // called after the deputy's hello and before Arm, when no hook decides for the run. A run whose slot is not flagged

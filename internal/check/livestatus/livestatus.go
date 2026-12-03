@@ -89,7 +89,7 @@ type Facts struct {
 	// supervisor, so a write block cannot be promised to refuse it.
 	KernelDecidesChanges bool
 	// PlaneBlocks is a run whose launcher puts path, read and write blocks in force in its kernel decision plane too (the
-	// run directory's liveblock.PlaneName mark, ADR 0124 amendment 2026-11-21): there the plane refuses the changes, and
+	// run directory's liveblock.PlaneName mark, ADR 0124): there the plane refuses the changes, and
 	// the reads, it decides, so such a block is in force on a KernelDecidesChanges run. The ledger does not carry it; a
 	// reader that has the run directory sets it.
 	PlaneBlocks bool
@@ -151,7 +151,7 @@ func Status(kind string, f Facts, serial, confirmed uint64) Result {
 	case confirmed < serial:
 		return Result{Waiting, SentenceWaiting}
 	case (kind == KindWrite || kind == KindPath || kind == KindRead) && f.KernelDecidesChanges && f.PlaneBlocks:
-		// The plane refuses what it decides too, reads included (ADR 0124, amendment 2026-11-21).
+		// The plane refuses what it decides too, reads included (ADR 0124).
 		return Result{InForce, SentenceInForce}
 	case (kind == KindWrite || kind == KindPath) && f.KernelDecidesChanges:
 		if kind == KindPath && !f.ReadsSeen {

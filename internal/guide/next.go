@@ -126,7 +126,7 @@ func (f *facts) next() Next {
 	n := f.pick()
 	if n.Command != "" && !plain(n.Command) {
 		// Every value in a command comes from a verified record or a registry and is checked where it is read; this is the
-		// last check, so a command that would print as another one is never offered (the confirm pass).
+		// last check, so a command that would print as another one is never offered.
 		n.Command, n.Text, n.Placeholder = "", UnsafeCommandText, false
 	}
 	if f.in.As != nil {

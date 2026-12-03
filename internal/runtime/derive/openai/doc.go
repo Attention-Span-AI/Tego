@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package openai reads the token usage of OpenAI-style model answers, so a limits.tokens or limits.cost_usd budget
-// can count them (ADR 0037, amended 2026-11-26): the Chat Completions API (POST /v1/chat/completions, whole or streamed) and the
+// can count them (ADR 0037): the Chat Completions API (POST /v1/chat/completions, whole or streamed) and the
 // Responses API (POST /v1/responses, whole or streamed). It reads usage, the model and the response id, and nothing
 // else: the tool calls of an answer are not decisions this parser derives, so a limits.repeats budget does not count
 // them.

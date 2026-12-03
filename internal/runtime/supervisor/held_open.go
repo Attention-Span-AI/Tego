@@ -277,8 +277,8 @@ const tmpfileBit = unix.O_TMPFILE &^ unix.O_DIRECTORY
 
 // openFlagsInvalid reports whether the kernel refuses open flags with EINVAL before it reads the pathname
 // (build_open_flags): O_CREAT with O_DIRECTORY (Linux 6.4 on), O_TMPFILE with O_CREAT or without write access. A held
-// open whose walk fails would otherwise answer the walk's errno where the task's own open gets EINVAL (review finding
-// F4's family). The kernel itself is asked, with an empty pathname, which it refuses ENOENT once the flags pass, so the
+// open whose walk fails would otherwise answer the walk's errno where the task's own open gets EINVAL.
+// The kernel itself is asked, with an empty pathname, which it refuses ENOENT once the flags pass, so the
 // answer is the running kernel's whatever its version; only flags that carry O_CREAT or __O_TMPFILE are asked about,
 // the only ones open(2) and openat(2) can refuse so.
 func openFlagsInvalid(flags int) bool {

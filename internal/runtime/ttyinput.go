@@ -9,7 +9,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
-// inputActivity is the stall check's source for a person typing at the terminal the agent shares (G7). The
+// inputActivity is the stall check's source for a person typing at the terminal the agent shares. The
 // kernel stamps a terminal's access time each time a read of it returns bytes, so a new atime on the terminal
 // device means the agent consumed input since the last tick. The run reads nothing from the terminal and sees
 // no key: it fstats a file descriptor it already holds.
@@ -41,7 +41,7 @@ func (t *sharedTerminal) inputActivity(now func() uint64) func() uint64 {
 }
 
 // wireInputActivity has the watcher count the person's input on the terminal the agent shares as activity, for a run
-// that bounds stall_after (G7). A run whose stdin is not a terminal has no such input, and wall stays a hard cap.
+// that bounds stall_after. A run whose stdin is not a terminal has no such input, and wall stays a hard cap.
 func (r *runner) wireInputActivity(t *sharedTerminal) {
 	if t == nil || t.in == nil || r.budget == nil || r.rt == nil || !r.rt.Limits.Bounded(agent.BudgetStallAfter) {
 		return

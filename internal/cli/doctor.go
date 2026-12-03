@@ -129,73 +129,14 @@ func runDoctorMode(ctx context.Context, asJSON, verbose bool, require string, no
 		return identity.ExitError // R25: Tego's own error
 	}
 	notePlaneProbes(nil, "tego doctor", rep)
-	lc := checkLedger(m, stderr)
-	var builds []cgroupenforce.BuildInfo
-	var rings *cgroupenforce.RingUse
-	if rep.RootStateVisible() {
-		builds = listBuilds(stderr, m)
-		rings = ringUse(builds, m)
-	}
-	dash := checkDashboard()
-	dunit := checkDashboardUnit()
-	ub := checkUserBus()
-	mc := checkMulticall()
-	rc := checkRouting(hostaddr.ReadLocalTable)
-	membership := membershipLine(selfAnswer())
-	// The probe above has just kept its machine answer where this process may (doctor.Run); the line reads it back.
-	var machine *doctor.MachineAnswer
-	if rep.RootStateVisible() {
-		uid, _ := config.InvokingUID()
-		a := doctor.ReadMachineAnswer(rep.Kernel, uid)
-		machine = &a
-	}
+	f := gatherDoctorFacts(m, rep, stderr)
 	switch {
 	case asJSON:
-		baseline := &doctorBaseline{Known: m.BaselineKnown()}
-		for _, layer := range m.LayerSources() {
-			if layer.State == config.LayerUnknown {
-				baseline.Reasons = append(baseline.Reasons, fmt.Sprintf("%s layer %s: %s", layer.Layer, layer.File, layer.Reason))
-			}
-		}
-		err = writeJSON(stdout, doctorReport{Version: buildInfo(debug.ReadBuildInfo), Report: rep, Ledger: lc, Builds: builds,
-			Rings: rings, MachineAnswer: machine, Dashboard: dash, DashboardUnit: dunit, UserBus: ub, Multicall: mc, Routing: rc, Baseline: baseline, RunMembership: membership})
+		err = writeJSON(stdout, f.report(m, rep))
 	case !verbose:
-		err = writeDoctorBrief(stdout, stderr, rep, doctor.Brief{Extra: briefExtras(dash, dunit, ub, lc)})
+		err = writeDoctorBrief(stdout, stderr, rep, doctor.Brief{Extra: briefExtras(f.dash, f.dunit, f.ub, f.ledger)})
 	default:
-		if _, err = fmt.Fprintln(stdout, buildInfo(debug.ReadBuildInfo).Line()); err == nil {
-			err = rep.WriteText(stdout)
-		}
-		if err == nil {
-			// The note a run used to print before it started (deny-read-frozen): its fact, said once, here.
-			_, err = fmt.Fprint(stdout, doctorFrozenFact)
-		}
-		if err == nil && membership != "" {
-			_, err = fmt.Fprintln(stdout, membership)
-		}
-		if err == nil && machine != nil {
-			_, err = fmt.Fprintln(stdout, machine.Line())
-		}
-		if err == nil {
-			err = writeMulticallCheck(stdout, mc)
-		}
-		if err == nil {
-			err = writeRoutingCheck(stdout, rc)
-		}
-		if err == nil {
-			err = writeDashboardCheck(stdout, dash)
-		}
-		if err == nil && dunit != nil {
-			err = writeDashboardUnitCheck(stdout, *dunit)
-		}
-		if err == nil && ub != nil {
-			err = writeUserBusCheck(stdout, *ub)
-		}
-		if err == nil && lc != nil {
-			err = writeLedgerCheck(stdout, *lc)
-		}
-		if err == nil && len(builds) > 0 {
-			err = writeBuilds(stdout, builds, m.BPF.Linger.Value, rings)
-		}
+		err = f.writeFull(stdout, m, rep)
 	}
 	if err != nil {
 		message(stderr, "", 0, 0, "tego doctor: "+err.Error(), codeIO)
@@ -210,6 +151,108 @@ func runDoctorMode(ctx context.Context, asJSON, verbose bool, require string, no
 		}
 	}
 	return rep.ExitCode()
+}
+
+// doctorFacts are the checks doctor makes beside the machine probe: the ledger, the tier-2 builds and their rings, the
+// dashboard and its unit, the user bus, the multicall binary, routing and the run membership.
+type doctorFacts struct {
+	ledger     *tegoruntime.LedgerCheck
+	builds     []cgroupenforce.BuildInfo
+	rings      *cgroupenforce.RingUse
+	dash       dashboardCheck
+	dunit      *dashboardUnitCheck
+	ub         *userBusCheck
+	mc         *multicallCheck
+	rc         *routingCheck
+	membership string
+	machine    *doctor.MachineAnswer
+}
+
+func gatherDoctorFacts(m *config.Machine, rep *doctor.Report, stderr io.Writer) doctorFacts {
+	f := doctorFacts{ledger: checkLedger(m, stderr)}
+	if rep.RootStateVisible() {
+		f.builds = listBuilds(stderr, m)
+		f.rings = ringUse(f.builds, m)
+	}
+	f.dash = checkDashboard()
+	f.dunit = checkDashboardUnit()
+	f.ub = checkUserBus()
+	f.mc = checkMulticall()
+	f.rc = checkRouting(hostaddr.ReadLocalTable)
+	f.membership = membershipLine(selfAnswer())
+	// The probe has just kept its machine answer where this process may (doctor.Run); the line reads it back.
+	if rep.RootStateVisible() {
+		uid, _ := config.InvokingUID()
+		a := doctor.ReadMachineAnswer(rep.Kernel, uid)
+		f.machine = &a
+	}
+	return f
+}
+
+// report is the --json document: the probe's report with every check beside it, and the baseline the config gave.
+func (f doctorFacts) report(m *config.Machine, rep *doctor.Report) doctorReport {
+	baseline := &doctorBaseline{Known: m.BaselineKnown()}
+	for _, layer := range m.LayerSources() {
+		if layer.State == config.LayerUnknown {
+			baseline.Reasons = append(baseline.Reasons, fmt.Sprintf("%s layer %s: %s", layer.Layer, layer.File, layer.Reason))
+		}
+	}
+	return doctorReport{Version: buildInfo(debug.ReadBuildInfo), Report: rep, Ledger: f.ledger, Builds: f.builds,
+		Rings: f.rings, MachineAnswer: f.machine, Dashboard: f.dash, DashboardUnit: f.dunit, UserBus: f.ub, Multicall: f.mc,
+		Routing: f.rc, Baseline: baseline, RunMembership: f.membership}
+}
+
+// writeFull is the full text report (--verbose): the build line, the probe's report, then each check, stopping at the
+// first write that fails.
+func (f doctorFacts) writeFull(stdout io.Writer, m *config.Machine, rep *doctor.Report) error {
+	if _, err := fmt.Fprintln(stdout, buildInfo(debug.ReadBuildInfo).Line()); err != nil {
+		return err
+	}
+	if err := rep.WriteText(stdout); err != nil {
+		return err
+	}
+	// The note about folders a deny_read lists once (deny-read-frozen): its fact, said once, here.
+	if _, err := fmt.Fprint(stdout, doctorFrozenFact); err != nil {
+		return err
+	}
+	if f.membership != "" {
+		if _, err := fmt.Fprintln(stdout, f.membership); err != nil {
+			return err
+		}
+	}
+	if f.machine != nil {
+		if _, err := fmt.Fprintln(stdout, f.machine.Line()); err != nil {
+			return err
+		}
+	}
+	if err := writeMulticallCheck(stdout, f.mc); err != nil {
+		return err
+	}
+	if err := writeRoutingCheck(stdout, f.rc); err != nil {
+		return err
+	}
+	if err := writeDashboardCheck(stdout, f.dash); err != nil {
+		return err
+	}
+	if f.dunit != nil {
+		if err := writeDashboardUnitCheck(stdout, *f.dunit); err != nil {
+			return err
+		}
+	}
+	if f.ub != nil {
+		if err := writeUserBusCheck(stdout, *f.ub); err != nil {
+			return err
+		}
+	}
+	if f.ledger != nil {
+		if err := writeLedgerCheck(stdout, *f.ledger); err != nil {
+			return err
+		}
+	}
+	if len(f.builds) > 0 {
+		return writeBuilds(stdout, f.builds, m.BPF.Linger.Value, f.rings)
+	}
+	return nil
 }
 
 // writeDoctorVerdict is what doctor says on stderr after its report, when the guidance lines are on: the Ready or
@@ -293,10 +336,9 @@ func writeDoctorNext(stderr io.Writer, rep *doctor.Report, brief bool) {
 // noManagerHint is the next: block when no tier can run only because no user manager runs for the user
 // (doctor.Report.NoUserManager, cgroup.ErrNoUserManager): the command that starts one without a login, which the fix:
 // line names too. The block names it so the next step is never tego setup, which would name tego doctor again before
-// anything changed (acceptance 2B, 2026-11-11). Where systemd starts no manager for the account's name, linger or not
-// (acceptance 3), no command would change anything: the fix: line says what to do and the block names none. tego doctor,
+// anything changed. Where systemd starts no manager for the account's name, linger or not, no command would change anything: the fix: line says what to do and the block names none. tego doctor,
 // run, watch and test say it alike: the last three exit 125 with the fix: text at the end of their error line, and
-// ended with no next: block at all (acceptance 4, 2026-11-11, stumble 5).
+// ended with no next: block at all.
 func noManagerHint(stderr io.Writer) {
 	if !hintsOn(stderr) {
 		return
@@ -388,6 +430,60 @@ func loadModeText(mode string) string {
 	return ""
 }
 
+// buildState says whether a tier-2 build is in use, and when it is not, why it is kept or when it goes.
+func buildState(b cgroupenforce.BuildInfo, linger time.Duration) string {
+	state := "in use by a run"
+	switch {
+	case b.InUse:
+	case b.Kept == cgroupenforce.KeptLive || b.Kept == cgroupenforce.KeptUnread:
+		state = "idle " + b.Idle.String() + ", kept: " + b.Kept
+		if b.Kept == cgroupenforce.KeptUnread {
+			state += " (ADR 0022 (5))"
+		}
+		if b.KeptCause != "" {
+			state += ": " + b.KeptCause
+		}
+		state += "; tego gc --builds does not remove it while that holds" + keptTimerText(b)
+	case b.Kept != "":
+		state = "idle " + b.Idle.String() + ", kept: " + b.Kept + ": " + b.KeptCause + keptTimerText(b)
+	default:
+		state = "idle " + b.Idle.String()
+		switch left := (linger - b.Idle).Round(time.Second); {
+		case left <= 0:
+			state += ", past bpf.linger: the next sweep removes it"
+		case b.Timer:
+			state += fmt.Sprintf(", removed in about %s by its timer (pid %d)", left, b.TimerPID)
+		default:
+			state += ", past bpf.linger in about " + left.String() + "; no timer runs for it: the next run, " +
+				"tego session stop or tego gc removes it after that"
+		}
+		state += "; tego gc --builds removes it now"
+	}
+	return state
+}
+
+// buildWhat counts what a tier-2 build holds: programs, links, runs' cgroup links, rings, capture probes and memlock.
+func buildWhat(b cgroupenforce.BuildInfo) string {
+	what := fmt.Sprintf("%d programs, %d links", b.Programs, b.Links)
+	if len(b.Runs) > 0 {
+		what += fmt.Sprintf(", cgroup links of %d run(s) %s", len(b.Runs), strings.Join(b.Runs, " "))
+	}
+	if b.Rings > 0 {
+		what += fmt.Sprintf(", %d run rings (%s)", b.Rings, config.ByteSize(b.RingBytes))
+	}
+	if b.CaptureProbes > 0 {
+		what += fmt.Sprintf(", %d capture probes on %d librar", b.CaptureProbes, len(b.CaptureLibraries))
+		if len(b.CaptureLibraries) == 1 {
+			what += "y"
+		} else {
+			what += "ies"
+		}
+	}
+	what += ", memlock " + memlockText(b.MemlockBytes, b.MemlockUnreported)
+	what += loadModeText(b.LoadMode)
+	return what
+}
+
 // writeBuilds writes the host's ring budget and its use (ADR 0026 (2)) and the memory every build's objects charge,
 // then one line per tier-2 build (ADR 0022 (8)): whether a run holds it; or how long it has lingered and, while its
 // timer runs, when that timer removes it, or that no timer does and what will; or why the sweep kept it past its
@@ -407,50 +503,7 @@ func writeBuilds(w io.Writer, builds []cgroupenforce.BuildInfo, linger time.Dura
 	}
 	lines := []string{head + "; their programs and maps charge " + memlockText(memlock, unreported) + "):"}
 	for _, b := range builds {
-		state := "in use by a run"
-		switch {
-		case b.InUse:
-		case b.Kept == cgroupenforce.KeptLive || b.Kept == cgroupenforce.KeptUnread:
-			state = "idle " + b.Idle.String() + ", kept: " + b.Kept
-			if b.Kept == cgroupenforce.KeptUnread {
-				state += " (ADR 0022 (5))"
-			}
-			if b.KeptCause != "" {
-				state += ": " + b.KeptCause
-			}
-			state += "; tego gc --builds does not remove it while that holds" + keptTimerText(b)
-		case b.Kept != "":
-			state = "idle " + b.Idle.String() + ", kept: " + b.Kept + ": " + b.KeptCause + keptTimerText(b)
-		default:
-			state = "idle " + b.Idle.String()
-			switch left := (linger - b.Idle).Round(time.Second); {
-			case left <= 0:
-				state += ", past bpf.linger: the next sweep removes it"
-			case b.Timer:
-				state += fmt.Sprintf(", removed in about %s by its timer (pid %d)", left, b.TimerPID)
-			default:
-				state += ", past bpf.linger in about " + left.String() + "; no timer runs for it: the next run, " +
-					"tego session stop or tego gc removes it after that"
-			}
-			state += "; tego gc --builds removes it now"
-		}
-		what := fmt.Sprintf("%d programs, %d links", b.Programs, b.Links)
-		if len(b.Runs) > 0 {
-			what += fmt.Sprintf(", cgroup links of %d run(s) %s", len(b.Runs), strings.Join(b.Runs, " "))
-		}
-		if b.Rings > 0 {
-			what += fmt.Sprintf(", %d run rings (%s)", b.Rings, config.ByteSize(b.RingBytes))
-		}
-		if b.CaptureProbes > 0 {
-			what += fmt.Sprintf(", %d capture probes on %d librar", b.CaptureProbes, len(b.CaptureLibraries))
-			if len(b.CaptureLibraries) == 1 {
-				what += "y"
-			} else {
-				what += "ies"
-			}
-		}
-		what += ", memlock " + memlockText(b.MemlockBytes, b.MemlockUnreported)
-		what += loadModeText(b.LoadMode)
+		state, what := buildState(b, linger), buildWhat(b)
 		lines = append(lines, fmt.Sprintf("  %s  %s; %s (%s)", b.Hash, state, what, b.Path))
 	}
 	if _, err := fmt.Fprintln(w, strings.Join(lines, "\n")); err != nil {
@@ -568,6 +621,6 @@ func briefExtras(dash dashboardCheck, dunit *dashboardUnitCheck, ub *userBusChec
 }
 
 // doctorFrozenFact is the fact a run's note about the folders a deny_read lists at launch states (runtime.FrozenNote), said
-// once in the full report now that a terminal run no longer prints the note before every run.
+// once in the full report, since a terminal run does not print the note before every run.
 const doctorFrozenFact = "\nnote: a deny_read rule lists its folders once, when a run starts: a file or directory made directly in one of " +
 	"them during that run cannot be read until the run ends, and the next run lists them again; the receipt's Coverage names the folders\n"

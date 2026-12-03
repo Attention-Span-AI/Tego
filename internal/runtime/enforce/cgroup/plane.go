@@ -118,7 +118,7 @@ type planeFillRequest struct {
 	// Pin is the run's exec pin state (ADR 0048 (3) P2), nil for a run that is not pinned.
 	Pin *planePin
 	// ImportsDenied is a net.assurance: kernel run whose plane has socket_recvmsg attached: the slot header says so
-	// (PlaneSlotImportsDenied), and the hook refuses a receive carrying a control buffer (ADR 0128, amended).
+	// (PlaneSlotImportsDenied), and the hook refuses a receive carrying a control buffer (ADR 0128).
 	ImportsDenied bool
 }
 
@@ -298,7 +298,7 @@ type bpfPlane struct {
 	// slots is the slot headers' map (bpf.MapPlaneSlots).
 	slots *ebpf.Map
 	// blocks and blockStates are the slots' live-block rows and states (bpf.MapPlaneBlocks, MapPlaneBlockStates; ADR
-	// 0124, amendment 2026-11-21); blockInner is the block rows map's definition.
+	// 0124); blockInner is the block rows map's definition.
 	blocks, blockStates *ebpf.Map
 	blockInner          *ebpf.MapSpec
 	// unixPolicy is the slot-indexed step D policy map; unix is whether the step D hooks were loaded and attached.
@@ -430,7 +430,7 @@ func newBPFPlane(ctx context.Context, k *bpfKernel, hash string, setup PlaneSetu
 	p.nameRows = coll.Maps[ebpfbindings.MapPlaneNameRows]
 	// The same holds for the exec pin maps (ADR 0048 (3) P2): the pin program reads them in every slot it is flagged in.
 	p.execPins, p.pinKeys = coll.Maps[ebpfbindings.MapPlaneExecPins], coll.Maps[ebpfbindings.MapPlanePinKeys]
-	// And the live-block maps (ADR 0124, amendment 2026-11-21): every fs hook reads the state.
+	// And the live-block maps (ADR 0124): every fs hook reads the state.
 	p.blocks, p.blockStates = coll.Maps[ebpfbindings.MapPlaneBlocks], coll.Maps[ebpfbindings.MapPlaneBlockStates]
 	if p.rows == nil || p.execRows == nil || p.listenRows == nil || p.counters == nil || p.unixPolicy == nil || p.slots == nil ||
 		p.nameRows == nil || p.execPins == nil || p.pinKeys == nil || p.blocks == nil || p.blockStates == nil {
@@ -843,7 +843,7 @@ func (p *bpfPlane) prepareSlot(slot uint32) error {
 	if err := makeSlotMaps(p.rows, p.execRows, p.innerSpec, slot, p.listenRows); err != nil {
 		return err
 	}
-	// The slot's live-block rows map (ADR 0124, amendment 2026-11-21), made once and kept like its rows map.
+	// The slot's live-block rows map (ADR 0124), made once and kept like its rows map.
 	if p.blocks != nil {
 		if err := makeSlotMap(p.blocks, ebpfbindings.MapPlaneBlocks, p.innerSpec, slot); err != nil {
 			return err
@@ -974,7 +974,7 @@ func (p *bpfPlane) fill(req planeFillRequest) (planeFillReport, error) {
 	if err := p.putPins(req); err != nil {
 		return rep, err
 	}
-	// The slot's live-block state: the run's gen, nothing on (ADR 0124, amendment 2026-11-21). Written whole before Arm,
+	// The slot's live-block state: the run's gen, nothing on (ADR 0124). Written whole before Arm,
 	// when no hook decides for the run, so a previous run's state is never read as this one's.
 	if err := p.blockStates.Put(req.Slot, &ebpfbindings.PlaneBlockState{Gen: req.Gen}); err != nil {
 		return rep, fmt.Errorf("cgroup: write slot %d's %s: %w", req.Slot, ebpfbindings.MapPlaneBlockStates, err)
@@ -1272,7 +1272,7 @@ func openPinnedPlanes(base, hash string, state *hoststate.Dir) ([]*bpfPlane, err
 			errs = append(errs, err)
 			continue
 		}
-		// The live-block rows (ADR 0124, amendment 2026-11-21); a build pinned before them has none, and its fill reads none.
+		// The live-block rows (ADR 0124); a build pinned before them has none, and its fill reads none.
 		blocks, err := loadPinnedMap(lay.Maps, ebpfbindings.MapPlaneBlocks)
 		if err != nil {
 			errs = append(errs, err)

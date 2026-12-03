@@ -63,7 +63,7 @@ func (h *Handle) NetworkGuarantees() backend.NetworkGuarantees {
 	}); ok {
 		client := inherited.NetworkGuarantees()
 		g.SocketImportsDenied, g.ListenersDenied = client.SocketImportsDenied, client.ListenersDenied
-		// ADR 0128 (amended): where the filter leaves recvmsg(2) to the plane, the guard is the plane's
+		// ADR 0128: where the filter leaves recvmsg(2) to the plane, the guard is the plane's
 		// socket_recvmsg, which needs the hook attached and this run's slot flagged. The filter's ENOSYS or the plane's
 		// refusal: a run with neither has no import guard, and is refused before it starts.
 		if h.importsInPlane {

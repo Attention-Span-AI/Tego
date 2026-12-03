@@ -57,7 +57,8 @@ func (l *stepLog) Kill(cgroup.Cgroup) error {
 // TestTheGateClosesBeforeTheLimitLineIsRecorded: Closed is false while the run is under every ceiling and true from the
 // breach that ends it, and the order inside the breach is the facade told (a refusal could otherwise end the agent before the
 // run's reason was the limit), then the gate closed, then the limit line handed over, then the kill: so no request is
-// admitted once the limit line is in the record, and the kill, last as before, finds the gate closed.
+// admitted once the limit line is in the record, and the kill finds the gate closed. The facade's slow work (the log
+// line) comes after the kill, and finds the gate closed too.
 func TestTheGateClosesBeforeTheLimitLineIsRecorded(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -79,11 +80,15 @@ func TestTheGateClosesBeforeTheLimitLineIsRecorded(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log, clk := &stepLog{}, &fakeClock{}
-			var closedAtBreach bool
+			var closedAtBreach, closedAfterTrip bool
 			w := NewWatcher(c.lim, testTable(), log, cgroup.Cgroup{Path: "/sys/fs/cgroup/test"}, clk, log,
 				WithOnBreach(func(Breach) {
 					_, closedAtBreach = log.w.Closed()
 					log.note("facade told")
+				}),
+				WithAfterTrip(func(Breach) {
+					_, closedAfterTrip = log.w.Closed()
+					log.note("after trip")
 				}))
 			log.w = w
 			w.Observe(runStart(1_000))
@@ -95,7 +100,7 @@ func TestTheGateClosesBeforeTheLimitLineIsRecorded(t *testing.T) {
 			if !closed || b.Which != c.which {
 				t.Fatalf("Closed() = %+v, %v after the %s breach", b, closed, c.which)
 			}
-			if got, want := strings.Join(log.steps, ", "), "facade told, limit line, kill"; got != want {
+			if got, want := strings.Join(log.steps, ", "), "facade told, limit line, kill, after trip"; got != want {
 				t.Fatalf("the breach did %q, want %q", got, want)
 			}
 			if closedAtBreach {
@@ -106,6 +111,9 @@ func TestTheGateClosesBeforeTheLimitLineIsRecorded(t *testing.T) {
 			}
 			if !log.closedAtKill {
 				t.Error("the gate was open when the kill was written")
+			}
+			if !closedAfterTrip {
+				t.Error("the gate was open when the facade's slow work ran")
 			}
 		})
 	}

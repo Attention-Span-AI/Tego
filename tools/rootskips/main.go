@@ -1,71 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command rootskips finds the tests that may skip for want of root, read from the Go syntax tree, so a new one that no
-// skip list names is found without running a test, as root or not.
+// skip list names is found without running a test, as root or not. scripts/check-skiplists.sh holds the tests it names
+// to test/integration-skips.txt, test/vm/root-must-pass.txt and test/vm/root-skips.txt with skipgate.sh's own rule.
 //
-// Why it exists: scripts/skipgate.sh judges the skips of a run, so a needs-root test that nobody listed in
-// test/integration-skips.txt (and, as scripts/check-skiplists.sh asks of a root skip, in test/vm/root-must-pass.txt
-// or test/vm/root-skips.txt) was found only when the whole unprivileged integration step ran, about half an hour
-// after a merge; it happened twice (TestRootLiveBlockInPlane, TestIntegrationDenyReadSnapshotAtRootTiers). This
-// command is the half that needs no run: it names the tests, scripts/check-skiplists.sh holds them to the lists
-// with skipgate.sh's own rule.
+// A pass is NOT "no unlisted needs-root skip exists": it is a sound over-approximation for the shapes below, and where
+// it cannot tell it reports a candidate. A candidate skipped for another reason is cleared by a true list entry or by
+// removing the id from its condition; the tool never lists a test on its own.
 //
-// A pass of this tool is NOT "no unlisted needs-root skip exists". It is a sound over-approximation for the shapes
-// named below and blind to the ones named after them: where it cannot tell, it reports the test as a candidate.
+//   - "test": one of the test's own statements (not in a closure or a loop) skips for a process that is not root:
+//     `if os.Geteuid() != 0 { t.Skip(...) }` (Getuid, `> 0`, a negated `== 0`, an || chain, the else of `== 0`), a switch
+//     clause for it, a skip whose message says it needs root or a capability, or a call of, or reference to, a function
+//     that does one of these (package, method matched by name alone, or other module package), to a fixed point.
+//   - "sub": any other test whose body, a closure included, holds a skip that may be for want of root: under a
+//     condition that mentions an id call or a value derived from one, a call of a function that contains a skip given
+//     such an expression, or a reference to a "test" helper. It needs a list entry for the test or one of its subtests.
 //
-// Two levels. A top-level test is kind "test" when one of its own statements (not inside a closure or a loop; an if
-// chain, a switch and a bare block are read through) skips for a process that is not root:
+// Not recognised: a skip decided at run time by a probe that is not an id call (the run's own skip gate holds those); a
+// root flag kept in a struct field, map, channel or interface; a helper outside this module or reached by reflection; an
+// id read through anything but a function named Geteuid or Getuid; Fuzz, Benchmark, Example and TestMain.
 //
-//   - `if <not root> { ... t.Skip*(...) ... }`, with or without an else branch, where <not root> is `os.Geteuid() != 0`
-//     (or Getuid, a `> 0`, a negated `== 0`, or an || chain with such a term: an && chain skips only when every term
-//     holds), or the same skip in the else branch of an `== 0` test;
-//   - a switch clause with such a case expression (`case os.Geteuid() != 0:`), or a `switch os.Geteuid()` clause other
-//     than `case 0`, or the default clause beside a root case, whose body skips;
-//   - a skip whose message literal says the test needs root or a capability (`needs root`, `needs cap_bpf`,
-//     `; run as root`, `root only`, `root tier`) under a condition that is not an `== 0` test;
-//   - a call of, or a reference to, a function that does one of these as its own statement or calls such a function (to
-//     a fixed point): a plain function of the package (`requireRoot(t)`, `c := newCrossOwner(t, "x")`), a method
-//     (`env{}.requireRoot(t)`; any receiver, matched by the method's name alone in the whole tree), or a function of
-//     another package of this module that is imported by name, by alias or with a dot (`zzhelp.RequireRoot(t)`),
-//     whether the helper is written in a test file or a non-test file.
-//
-// Every other test whose body, a closure of it included, holds a skip that is or may be for want of root is kind
-// "sub": its skips are not at its own statement level (inside a t.Run closure, a closure kept in a variable and passed
-// to t.Run, a nested condition, a loop), or the root test is a value this tool follows only loosely. A "sub" test needs
-// a list entry for the test or for one of its subtests. A skip is read as possibly for want of root when it is
-//
-//   - called, or reached through a reference such as `skip := t.Skip`, inside an if, a switch clause or a for whose
-//     controlling expression mentions an id call (Geteuid or Getuid), a local variable assigned from one, a package
-//     variable initialised from one, or a call of a function that returns a value computed from one (found to a fixed
-//     point, in this module); a skip that sits only in the then branch of an `== 0` test (also with && terms) is
-//     the root run's skip and is not read;
-//   - a call of a function that contains any skip, with such a tainted expression among its arguments or under such a
-//     control;
-//   - a reference to, or a call of, a helper of the first level, anywhere in the body (conditional, in a closure, or
-//     in a loop): the helper skips for a process that is not root whenever it runs, so the test may skip.
-//
-// Not recognised, so a pass says nothing about them:
-//
-//   - a skip decided at run time by a probe that is not an id call (mkdir refused, `fanotify_init` or a capability
-//     probe refused, a file mode, /proc/self/status read for CapEff): the run's own skip gate holds those;
-//   - a root flag kept in a struct field, a map, a channel or an interface value, and a function stored in one of
-//     those and called later: only locals, package variables and the functions found by name are followed;
-//   - a helper in a package outside this module, or one reached by reflection, a go:generate step or an exec of go test;
-//   - an id read through anything but a method or function named Geteuid or Getuid (a reading of /proc, os/user,
-//     CapEff, `id -u` through exec);
-//   - tests that go test runs but this tool does not name: Fuzz, Benchmark and Example functions, TestMain, and a
-//     TestX whose name begins with a lower-case letter after Test (go test does not run it either);
-//   - a skip message that says root without one of the phrases above, under a condition that mentions no id;
-//   - a method call is matched by its name only, so two methods of one name are one helper (over-reporting, never
-//     under-reporting, but a method call through a function value is not a call this tool sees).
-//
-// Over-reporting: a candidate whose skip is for another reason (a tool is missing, a kernel feature is absent) under
-// a condition that also mentions an id is named. It is cleared by a list entry that is true, or by removing the id
-// from the condition; this tool never lists a test on its own.
-//
-// The files are the ones git lists, tracked or untracked but not ignored, that the go tool builds in the named
-// build: go/build's own matching of the file name and the //go:build line (release tags go1.N included), for
-// linux/amd64 with the given tags. Non-test files are read too, for the helpers they hold.
+// The files are the ones git lists that go/build builds for linux/amd64 with the given tags. Non-test files are read too.
 //
 // Usage: go run ./tools/rootskips [-tags a,b] [-cgo] [root]   (root defaults to the working directory)
 // Output, one line per test, tab-separated: <package directory> <test> <kind: test or sub> <file:line>
@@ -1189,8 +1144,7 @@ func (p *loosePass) ref(n ast.Node, keys []string, name string, taint, exempt bo
 // KVM guest) reports them skipped, and scripts/skipgate.sh refuses a skip no root list names. Scan reads the skips of
 // a process that is not root, which the unprivileged steps see; a test that skips for root alone (`if os.Geteuid() == 0
 // { t.Skip(...) }`, the usual shape of a test that makes its failure with a mode bit, which root passes) is no
-// candidate there, and was found only by a root run: the strict skip gate printed UNLISTED five of them after a
-// three-hour guest run.
+// candidate there: only a root run shows it.
 //
 // Kind "test" is a skip at the test's own level, kind "sub" one inside a t.Run closure, the test then named
 // Test/sub/... as go test prints it (a space is an underscore; a name that is not a literal is "*"). The shapes read:

@@ -59,6 +59,60 @@ func compileAgentEnv(rt *agent.RuleTable) []string {
 	return env
 }
 
+// provisionText is the lines `tego compile` prints for what the harness would make: its summary, each user file a run
+// merges in, each file it writes, the argv and variables it adds, and its hook with whether the exec rules admit it.
+func provisionText(name harness.Name, rt *agent.RuleTable, prov harness.Provision, unread []string, stateDir string, d tegoruntime.HookDecision) string {
+	var b strings.Builder
+	if prov.Summary != "" {
+		fmt.Fprintf(&b, "harness   %s provisions: %s\n", name, prov.Summary)
+	}
+	for _, path := range unread {
+		// The path is the contract's, escaped here: a newline in it would otherwise split the line before the
+		// per-line escaping, and forge one.
+		fmt.Fprintf(&b, "harness   %s merges %s into the file at run time (compile reads none of the user's files, so the sizes "+
+			"below are without it; a run is refused if it cannot read or merge it)\n", name, record.Printable(path))
+	}
+	for _, f := range prov.Files {
+		mode := "0444"
+		if f.Dir == harness.CodexHome {
+			mode = "0600; only in a run that routes codex through the forwarder, which a run without one refuses"
+		}
+		fmt.Fprintf(&b, "harness   file %s/%s (%d bytes, %s)\n", f.Dir, filepath.Base(f.Name), len(f.Bytes), mode)
+	}
+	if prov.Argv != nil {
+		fmt.Fprintf(&b, "harness   argv %q\n", prov.Argv)
+	}
+	for _, kv := range prov.Env {
+		k, _, _ := strings.Cut(kv, "=")
+		fmt.Fprintf(&b, "harness   env %s\n", k)
+	}
+	if prov.Hook != nil {
+		fmt.Fprintf(&b, "harness   hook %q\n", prov.Hook.Argv)
+		if d.Granted {
+			b.WriteString(rt.HarnessHookNote() + "\n")
+		}
+		b.WriteString("harness   hook-state " + stateDir + " (the one place in the runtime directory the agent may write)\n")
+	}
+	if rt.Env == nil || len(rt.Env) > 0 {
+		b.WriteString(compileInheritedNote + "\n")
+	}
+	return b.String()
+}
+
+// writeEscapedLines writes text a line at a time, each escaped for the terminal: a provision's argv and names come
+// from the user's command and files.
+func writeEscapedLines(w io.Writer, text string) error {
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if line == "" {
+			continue
+		}
+		if _, err := io.WriteString(w, record.Printable(strings.TrimSuffix(line, "\n"))+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // printHarnessProvision prints, after the rule table, what the harness's provisioner would make for a run of the
 // contract's own command, and warns harness-hook-refused, naming the rule, when the table's exec rules would not admit
 // its hook (the run then provisions nothing). It prints nothing for none, for auto (a contract with no command), or for
@@ -101,49 +155,9 @@ func printHarnessProvision(stdout, stderr io.Writer, label string, rt *agent.Rul
 		_, werr := fmt.Fprintln(stdout, record.Printable(fmt.Sprintf("harness   %s provisions nothing: %v (a run is refused)", name, err)))
 		return werr
 	}
-	var b strings.Builder
-	if prov.Summary != "" {
-		fmt.Fprintf(&b, "harness   %s provisions: %s\n", name, prov.Summary)
-	}
-	for _, path := range unread {
-		// The path is the contract's, escaped here: a newline in it would otherwise split the line before the
-		// per-line escaping below, and forge one.
-		fmt.Fprintf(&b, "harness   %s merges %s into the file at run time (compile reads none of the user's files, so the sizes "+
-			"below are without it; a run is refused if it cannot read or merge it)\n", name, record.Printable(path))
-	}
-	for _, f := range prov.Files {
-		mode := "0444"
-		if f.Dir == harness.CodexHome {
-			mode = "0600; only in a run that routes codex through the forwarder, which a run without one refuses"
-		}
-		fmt.Fprintf(&b, "harness   file %s/%s (%d bytes, %s)\n", f.Dir, filepath.Base(f.Name), len(f.Bytes), mode)
-	}
-	if prov.Argv != nil {
-		fmt.Fprintf(&b, "harness   argv %q\n", prov.Argv)
-	}
-	for _, kv := range prov.Env {
-		k, _, _ := strings.Cut(kv, "=")
-		fmt.Fprintf(&b, "harness   env %s\n", k)
-	}
 	d := tegoruntime.AdmitHook(rt, rt.Tier, exe, prov.Hook)
-	if prov.Hook != nil {
-		fmt.Fprintf(&b, "harness   hook %q\n", prov.Hook.Argv)
-		if d.Granted {
-			b.WriteString(rt.HarnessHookNote() + "\n")
-		}
-		b.WriteString("harness   hook-state " + run.StateDir + " (the one place in the runtime directory the agent may write)\n")
-	}
-	if rt.Env == nil || len(rt.Env) > 0 {
-		b.WriteString(compileInheritedNote + "\n")
-	}
-	for _, line := range strings.SplitAfter(b.String(), "\n") {
-		if line == "" {
-			continue
-		}
-		// Each line escaped for the terminal: a provision's argv and names come from the user's command and files.
-		if _, err := io.WriteString(stdout, record.Printable(strings.TrimSuffix(line, "\n"))+"\n"); err != nil {
-			return err
-		}
+	if err := writeEscapedLines(stdout, provisionText(name, rt, prov, unread, run.StateDir, d)); err != nil {
+		return err
 	}
 	if d.Why != "" {
 		detail := ""

@@ -113,16 +113,9 @@ func cmdReceipt() Command {
 
 func runReceipt(ctx context.Context, ref string, asJSON, verify, verbose bool, stdout, stderr io.Writer) int {
 	mc := &machineOnce{stderr: stderr}
-	var dir string
-	var err error
-	if ref == "" {
-		dir, err = newestRunDir(mc)
-		if err != nil {
-			message(stderr, "", 0, 0, "tego receipt: "+err.Error()+"; run tego rules create --preset no-secrets,repo-only-writes --write ./out, then tego run agent.yaml", codeNotFound)
-			return identity.ExitError
-		}
-	} else if dir, err = resolveRunDir("receipt", ref, true, mc); err != nil {
-		return runRefFailed(stderr, "receipt", err)
+	dir, code := receiptRunDir(ref, mc, stderr)
+	if dir == "" {
+		return code
 	}
 	r, err := ledger.OpenReader(dir)
 	if err != nil {
@@ -158,27 +151,7 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify, verbose bool, s
 		}
 		return readFailed(stderr, "receipt", err)
 	}
-	write := func(w io.Writer) error {
-		// At a terminal the long sentences are broken at their words; to a pipe or a file the text is what it was.
-		var b strings.Builder
-		text := rc.Short
-		if verbose {
-			text = rc.Text
-		}
-		if err := text(&b); err != nil {
-			return err
-		}
-		_, err := io.WriteString(w, fitTerminal(w, b.String()))
-		return err
-	}
-	if asJSON {
-		write = rc.JSON
-		if b := rc.Binding; b != nil && b.Error != "" {
-			message(stderr, "", 0, 0, fmt.Sprintf("warning: tego receipt: %s: the receipt is not bound to its record: %s",
-				receipt.RecordName(r), b.Error), codeUnverified)
-		}
-	}
-	if err := write(stdout); err != nil {
+	if err := writeReceipt(stdout, stderr, rc, r, asJSON, verbose); err != nil {
 		message(stderr, "", 0, 0, "tego receipt: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
@@ -186,6 +159,47 @@ func runReceipt(ctx context.Context, ref string, asJSON, verify, verbose bool, s
 		return verifyReceiptChain(ctx, dir, asJSON, mc, along, stdout, stderr)
 	}
 	return identity.ExitOK
+}
+
+// receiptRunDir is the run directory the receipt is of: the one named, or the newest. An empty directory is a refusal
+// already printed, with its exit code.
+func receiptRunDir(ref string, mc *machineOnce, stderr io.Writer) (string, int) {
+	if ref != "" {
+		dir, err := resolveRunDir("receipt", ref, true, mc)
+		if err != nil {
+			return "", runRefFailed(stderr, "receipt", err)
+		}
+		return dir, identity.ExitOK
+	}
+	dir, err := newestRunDir(mc)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego receipt: "+err.Error()+"; run tego rules create --preset no-secrets,repo-only-writes --write ./out, then tego run agent.yaml", codeNotFound)
+		return "", identity.ExitError
+	}
+	return dir, identity.ExitOK
+}
+
+// writeReceipt prints the receipt as JSON or as text (the short one, or all of it with --verbose), after warning when
+// the JSON receipt could not be bound to its record.
+func writeReceipt(stdout, stderr io.Writer, rc *receipt.Receipt, r *ledger.Reader, asJSON, verbose bool) error {
+	if asJSON {
+		if b := rc.Binding; b != nil && b.Error != "" {
+			message(stderr, "", 0, 0, fmt.Sprintf("warning: tego receipt: %s: the receipt is not bound to its record: %s",
+				receipt.RecordName(r), b.Error), codeUnverified)
+		}
+		return rc.JSON(stdout)
+	}
+	// At a terminal the long sentences are broken at their words; to a pipe or a file the text is what it was.
+	var b strings.Builder
+	text := rc.Short
+	if verbose {
+		text = rc.Text
+	}
+	if err := text(&b); err != nil {
+		return err
+	}
+	_, err := io.WriteString(stdout, fitTerminal(stdout, b.String()))
+	return err
 }
 
 // verifyReceiptChain is --verify: the run's hash chain and its chain.log anchor, checked as `events --verify`

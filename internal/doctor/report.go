@@ -26,7 +26,7 @@ const MinLandlockABI = 2
 // with this machine's own values in it.
 type Report struct {
 	// BusinessRules is separate from the kernel tier: a tier label proves no exclusive business route.
-	BusinessRules BusinessRulesStatus `json:"business_rules"`
+	BusinessRules *BusinessRulesStatus `json:"business_rules,omitempty"`
 
 	// PendingWSL names containment proofs that this release has not completed on WSL.
 	// It qualifies readiness, not the measured kernel capabilities or run admission.
@@ -252,8 +252,8 @@ func (r *Report) WhyNot(t backend.Tier) string {
 // tier `only` when it is not "" (`tego run --tier`), with every refusal carrying WhyNot for the tier that
 // was refused. It is the one way `tego run` selects, so the tier a run gets is the tier this report
 // derived and a refusal gives the reasons `tego doctor` prints for that tier, not a sentence
-// of its own: `--tier cgroup` on a machine with tier landlock used to answer "no enforcement tier
-// available on this machine", which was false and named neither the build nor root.
+// of its own: on a machine with tier landlock, `--tier cgroup` must not answer "no enforcement tier available on this
+// machine", which is false and names neither the build nor root.
 func (r *Report) Select(m *config.Machine, rt *agent.RuleTable, only backend.Tier) (enforce.Backend, []enforce.Diagnostic) {
 	opts := []enforce.SelectOption{enforce.Explain(r.WhyNot)}
 	if only != "" {
@@ -355,11 +355,7 @@ func (r *Report) WriteText(w io.Writer) error {
 			return fmt.Errorf("doctor: write require: %w", err)
 		}
 	}
-	if _, err := fmt.Fprintf(w, "\nbusiness rules: %s\n", r.BusinessRules.Reason); err != nil {
-		return fmt.Errorf("doctor: write business rules: %w", err)
-	}
-
-	return nil
+	return writeBusinessRules(w, r.BusinessRules)
 }
 
 // Verdict is the line for a person who reads only the end of doctor's report, which `tego doctor` writes on stderr
@@ -491,8 +487,8 @@ func (r *Report) printedFix() string {
 }
 
 // summary is the line WriteText prints between the probes and the matrix: the tier, a machine config that caps
-// every run at it, and what each tier above it needs, by name. The tier line used to be the first answer a reader
-// met, after the matrix's rows (R27 Output). The summary says nothing the lines after the matrix
+// every run at it, and what each tier above it needs, by name. It comes before the matrix's rows (R27 Output). The
+// summary says nothing the lines after the matrix
 // do not, and it never starts with "tier: ": test/vm's scripts read the tier line by that prefix.
 func (r *Report) summary() string {
 	line := "summary: tier " + r.tierText()

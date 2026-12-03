@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func TestDashboardLogFileSafety(t *testing.T) {
 				}
 			}
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-			got := guideDashboard(context.Background(), home)
+			got := guideDashboard(context.Background(), home, io.Discard)
 			if b, _ := os.ReadFile(outside); string(b) != "unchanged" {
 				t.Fatalf("outside clobbered: %q", b)
 			}
@@ -90,10 +91,39 @@ func TestDashboardRotatesExposedSignIn(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if got := guideDashboard(context.Background(), home); got != link {
+	if got := guideDashboard(context.Background(), home, io.Discard); got != link {
 		t.Fatalf("exposed link not rotated: %q, want %q", got, link)
 	}
 	if fi, err := os.Stat(dashboardLog(home)); err != nil || fi.Mode().Perm() != 0600 {
 		t.Fatalf("new log: %v %v", fi, err)
+	}
+}
+
+func TestIgnoredDashboardLogIsToldOnTheGuidesWriter(t *testing.T) {
+	server := dashboardStandIn(t)
+	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".tego"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), dashboardLog(home)); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	for name, text := range map[string]string{
+		"systemctl":   "exit 0\n",
+		"systemd-run": "printf '%s\\n' '" + server.URL + "/?t=0123abcd'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	var out strings.Builder
+	guideDashboard(context.Background(), home, &out)
+	if !strings.HasPrefix(out.String(), "Ignored dashboard log: ") {
+		t.Fatalf("the guide's writer got %q", out.String())
 	}
 }

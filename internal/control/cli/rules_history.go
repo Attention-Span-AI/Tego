@@ -29,7 +29,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// `tego rules history <agent | file> [--json]` and `tego rules undo <agent | file> [<id>] [--yes]` (C130): the dashboard's
+// `tego rules history <agent | file> [--json]` and `tego rules undo <agent | file> [<id>] [--yes]`: the dashboard's
 // change history and its Undo, from a terminal. Both go through rules.Service, the one reader the dashboard uses
 // (History, Revert), so what a terminal lists and undoes is what the page lists and undoes: the same entries, the same
 // wording (HistoryEntry.What), the same rule for which entry can be undone (HistoryEntry.Undoable) and the same

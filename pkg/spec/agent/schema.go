@@ -263,15 +263,8 @@ var contractSchema = mapping(map[string]*field{
 		"name":    text(scalar(regexCheck(nameRE, "mcp name must match ^[a-z0-9-]{1,40}$"))),
 		"command": seq(scalar(nonEmpty("mcp command entry"))),
 		// Read by validateMCP (ParseMCPURL), which also asks for exactly one of command and url (R16a).
-		"url": scalar(nonEmpty("mcp url")),
-		"business_rules": nullRefused(requiring(mapping(map[string]*field{
-			"version":       number(scalar(intRange("business version", 1, 1))),
-			"topology":      text(scalar(enumCheck("business topology", "trusted-stdio-worker-v1"))),
-			"worker_digest": text(scalar(businessDigestText)),
-			"bundle_sha256": text(scalar(businessDigestText)),
-			"bundle_json":   text(scalar(businessBundleText)),
-		}), "version", "topology", "worker_digest", "bundle_sha256", "bundle_json"),
-			"a business rule cannot be disabled by null", "remove it only in a newly reviewed contract"),
+		"url":            scalar(nonEmpty("mcp url")),
+		"business_rules": businessRulesNode,
 		// Per-tool rules behind Tego's MCP relay (R16b, ADR 0126); validateMCPTools reads the names. A key with no value
 		// parsed as absent: tools: left the server off the relay, and allow: allowed every tool, the opposite of allow: [].
 		"tools": nullRefused(mapping(map[string]*field{

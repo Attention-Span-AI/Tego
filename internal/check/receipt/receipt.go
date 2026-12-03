@@ -407,52 +407,12 @@ func (b *builder) line(e *record.Event) error {
 	switch e.Kind {
 	case record.KindRunStart:
 		if b.startMono == 0 {
-			b.startMono = e.MonoNS
-			ts := e.TS
-			rc.Started = &ts
-			if err := e.DecodePayload(&b.runStart); err != nil {
-				return fmt.Errorf("receipt run_start: %w", err)
-			}
-			b.runStart.RecordMinor, _ = e.RunStartMinor() // malformed or folded revision grants no attribution
-			rc.startBy = MadeBy{TegoVersion: b.runStart.TegoVersion, Commit: b.runStart.Commit}
-			rc.startMinor = b.runStart.RecordMinor
-			if src := b.runStart.ContractSource; b.runStart.RecordMinor >= record.MinorLearn && src != nil && src.Learn != nil && src.Learn.Validate() == nil {
-				b.learned = src.Learn
-			}
-			rc.LocalApprovalAuthority = record.ValidatedLocalApprovalAuthority(e.Payload)
-			if err := b.runStart.ValidateBaseline(); err != nil {
+			if err := b.firstRunStart(e); err != nil {
 				return err
-			}
-			rc.Baseline = baselineSummary(b.runStart)
-			// The home the run recorded: run_start.home (record minor 41, every new run), else the machine baseline's
-			// owner home, else none, and the text says so.
-			if rc.home == "" {
-				switch bl := b.runStart.Baseline; {
-				case b.runStart.RecordMinor >= record.MinorEveryLaunch && filepath.IsAbs(b.runStart.Home):
-					rc.home = filepath.Clean(b.runStart.Home)
-				case b.runStart.BaselineRecorded() && bl.OwnerKnown && filepath.IsAbs(bl.Home):
-					rc.home = filepath.Clean(bl.Home)
-				}
-			}
-			rc.Tier, rc.Capture, rc.Command, rc.Cwd = b.runStart.Tier, b.runStart.Capture, b.runStart.Command, b.runStart.Cwd
-			if l := b.runStart.Limits; l != nil && l.StallAfter != "" {
-				if d, err := time.ParseDuration(l.StallAfter); err == nil && d > 0 {
-					b.stallAfter = d
-				}
 			}
 		}
 	case record.KindRunEnd:
-		if rc.Ended {
-			rc.Notes = append(rc.Notes, fmt.Sprintf("a second run_end line at seq %d is ignored", e.Seq))
-			break
-		}
-		rc.Ended, rc.EndReason, rc.Signal, rc.Escalated = true, p.Reason, p.Signal, p.Escalated
-		ts := e.TS
-		rc.Finished = &ts
-		if p.Reason == "exit" {
-			code := p.ExitCode
-			rc.ExitCode = &code
-		}
+		b.runEnd(e, &p)
 	case record.KindFS:
 		b.file(e, &p)
 		b.sensitive(e, &p)
@@ -468,23 +428,7 @@ func (b *builder) line(e *record.Event) error {
 		p.AnswerAuthority = record.AnswerAuthorityOf(e.Payload, b.runStart.RecordMinor, b.rc.LocalApprovalAuthority != nil)
 		b.answer(&p)
 	case record.KindSSLResponse:
-		rc.Tokens.ModelCalls++
-		if u, ok := ledger.Usage(e); ok {
-			rc.Tokens.Metered++
-			rc.Tokens.In = ledger.SatAdd(rc.Tokens.In, u.In)
-			rc.Tokens.Out = ledger.SatAdd(rc.Tokens.Out, u.Out)
-			rc.Tokens.CacheRead = ledger.SatAdd(rc.Tokens.CacheRead, u.CacheRead)
-			rc.Tokens.CacheWrite = ledger.SatAdd(rc.Tokens.CacheWrite, u.CacheWrite)
-			// The cost is measure's R20 estimate over the same decode (ledger.Usage) and the same Prices, so the
-			// receipt and `tego measure` print one figure.
-			if b.prices == nil {
-				rc.Tokens.Unpriced++
-			} else if c, ok := b.prices.Cost(u); ok {
-				rc.Tokens.EstCostUSD += c
-			} else {
-				rc.Tokens.Unpriced++
-			}
-		}
+		b.modelResponse(e)
 	case record.KindGap:
 		b.gap(e)
 	case record.KindLimit:
@@ -506,6 +450,86 @@ func (b *builder) line(e *record.Event) error {
 		b.held.Note(opOf(e, &p), target(e, &p), e.Rule)
 	}
 	return nil
+}
+
+// firstRunStart takes what the run's first run_start line says: when it started, the producer, what the contract was
+// learned from, the baseline, the home, the command and the stall budget.
+func (b *builder) firstRunStart(e *record.Event) error {
+	rc := b.rc
+	b.startMono = e.MonoNS
+	ts := e.TS
+	rc.Started = &ts
+	if err := e.DecodePayload(&b.runStart); err != nil {
+		return fmt.Errorf("receipt run_start: %w", err)
+	}
+	b.runStart.RecordMinor, _ = e.RunStartMinor() // malformed or folded revision grants no attribution
+	rc.startBy = MadeBy{TegoVersion: b.runStart.TegoVersion, Commit: b.runStart.Commit}
+	rc.startMinor = b.runStart.RecordMinor
+	if src := b.runStart.ContractSource; b.runStart.RecordMinor >= record.MinorLearn && src != nil && src.Learn != nil && src.Learn.Validate() == nil {
+		b.learned = src.Learn
+	}
+	rc.LocalApprovalAuthority = record.ValidatedLocalApprovalAuthority(e.Payload)
+	if err := b.runStart.ValidateBaseline(); err != nil {
+		return err
+	}
+	rc.Baseline = baselineSummary(b.runStart)
+	// The home the run recorded: run_start.home (record minor 41, every new run), else the machine baseline's owner
+	// home, else none, and the text says so.
+	if rc.home == "" {
+		switch bl := b.runStart.Baseline; {
+		case b.runStart.RecordMinor >= record.MinorEveryLaunch && filepath.IsAbs(b.runStart.Home):
+			rc.home = filepath.Clean(b.runStart.Home)
+		case b.runStart.BaselineRecorded() && bl.OwnerKnown && filepath.IsAbs(bl.Home):
+			rc.home = filepath.Clean(bl.Home)
+		}
+	}
+	rc.Tier, rc.Capture, rc.Command, rc.Cwd = b.runStart.Tier, b.runStart.Capture, b.runStart.Command, b.runStart.Cwd
+	if l := b.runStart.Limits; l != nil && l.StallAfter != "" {
+		if d, err := time.ParseDuration(l.StallAfter); err == nil && d > 0 {
+			b.stallAfter = d
+		}
+	}
+	return nil
+}
+
+// runEnd records how the run ended; a second run_end line is noted and ignored.
+func (b *builder) runEnd(e *record.Event, p *payload) {
+	rc := b.rc
+	if rc.Ended {
+		rc.Notes = append(rc.Notes, fmt.Sprintf("a second run_end line at seq %d is ignored", e.Seq))
+		return
+	}
+	rc.Ended, rc.EndReason, rc.Signal, rc.Escalated = true, p.Reason, p.Signal, p.Escalated
+	ts := e.TS
+	rc.Finished = &ts
+	if p.Reason == "exit" {
+		code := p.ExitCode
+		rc.ExitCode = &code
+	}
+}
+
+// modelResponse counts a model call and, when its usage can be read, its tokens and estimated cost.
+func (b *builder) modelResponse(e *record.Event) {
+	t := &b.rc.Tokens
+	t.ModelCalls++
+	u, ok := ledger.Usage(e)
+	if !ok {
+		return
+	}
+	t.Metered++
+	t.In = ledger.SatAdd(t.In, u.In)
+	t.Out = ledger.SatAdd(t.Out, u.Out)
+	t.CacheRead = ledger.SatAdd(t.CacheRead, u.CacheRead)
+	t.CacheWrite = ledger.SatAdd(t.CacheWrite, u.CacheWrite)
+	// The cost is measure's R20 estimate over the same decode (ledger.Usage) and the same Prices, so the receipt and
+	// `tego measure` print one figure.
+	if b.prices == nil {
+		t.Unpriced++
+	} else if c, ok := b.prices.Cost(u); ok {
+		t.EstCostUSD += c
+	} else {
+		t.Unpriced++
+	}
 }
 
 // target is what a refused line names: a path, a destination, or a program path (never an argv).
@@ -586,8 +610,8 @@ func (b *builder) refusal(e *record.Event, p *payload) {
 // when a notification arrives (R23a), then by ledger position for lines of one instant. The ledger's own order is not
 // that order across threads: the supervisor answers a call and then writes its line (R23), and it keeps the order of
 // one thread's lines only. An agent whose child is refused an exec, then reads a secret itself, has the child's line and
-// its own on two threads, and either may be written first; the receipt of that run listed the read before the exec in
-// gate 35 (TestIntegrationReceiptOfAScriptedRunAtTierLandlock). Received order is the order the agent made the calls
+// its own on two threads, and either may be written first; the receipt of that run could list the read before the exec
+// (TestIntegrationReceiptOfAScriptedRunAtTierLandlock). Received order is the order the agent made the calls
 // in, whenever one call's answer led to the next (a child that reported its failure, a thread that waited for another),
 // and the same for every reading of one ledger. A line a writer stamped itself (another source of lines, or an old
 // ledger) keeps the clock it was stamped with, which is the same CLOCK_MONOTONIC. mono[i] is list[i]'s mono_ns; both
@@ -789,6 +813,24 @@ func (b *builder) compactWindows() {
 func (b *builder) finish(opt Options) {
 	rc := b.rc
 	rc.startMono, rc.lastMono = b.startMono, b.lastMono
+	end := b.timeTaken(opt)
+	b.finishRefusals(end)
+	b.finishStall(opt)
+	b.finishFiles()
+	b.foldTempRenames()
+	b.finishActivity()
+	rc.Tests.Note = "not recorded: no ledger line records a tests result yet"
+	b.finishTokens()
+	if b.restored > 0 {
+		rc.Notes = append(rc.Notes, restoredNote(b.restored))
+	}
+	b.coverage()
+}
+
+// timeTaken sets the run's time from the monotonic readings and returns the reading it ends at: the last line, or, for a
+// live run, now (its current quiet tail is then a stall window).
+func (b *builder) timeTaken(opt Options) (end uint64) {
+	rc := b.rc
 	end, live := b.lastMono, false
 	if !rc.Ended && opt.NowMonoNS > b.lastMono {
 		end, live = opt.NowMonoNS, true
@@ -805,9 +847,14 @@ func (b *builder) finish(opt Options) {
 	if live && !b.prevGap && len(b.openSSL) == 0 && b.prevMono > 0 && end > b.prevMono {
 		b.windows = append(b.windows, time.Duration(end-b.prevMono)) // a live run's current quiet tail
 	}
+	return end
+}
 
+// finishRefusals orders the refusals and counts them by rule, most first, then by rule, and pads the per-minute counts
+// to the minute the run ended in.
+func (b *builder) finishRefusals(end uint64) {
+	rc := b.rc
 	rc.Refusals.List, b.refusalMono = byReceipt(rc.Refusals.List, b.refusalMono)
-	// refusals by rule: most first, then by rule
 	for k, n := range b.rules {
 		rc.Refusals.ByRule = append(rc.Refusals.ByRule, RuleCount{Rule: k[0], Reason: k[1], Count: n})
 	}
@@ -827,8 +874,12 @@ func (b *builder) finish(opt Options) {
 			rc.OverTime.Counts = append(rc.OverTime.Counts, 0)
 		}
 	}
+}
 
-	// stall
+// finishStall counts the quiet windows at least as long as the threshold: the caller's, else the default or the run's
+// own stall limit when that is shorter.
+func (b *builder) finishStall(opt Options) {
+	rc := b.rc
 	th := opt.StallThreshold
 	if th <= 0 {
 		th = DefaultStallThreshold
@@ -849,29 +900,30 @@ func (b *builder) finish(opt Options) {
 	if rc.Capture == "" || rc.Capture == string(backend.CaptureOff) {
 		st.Note = "model traffic was not captured, so time spent waiting on the model counts as quiet"
 	}
+}
 
-	// files: recorded only when the run's tier records allowed opens. A ledger with no capabilities line shows it by a
-	// line for an allowed write, one to a device included.
-	f := &rc.Files
-	if caps := b.runStart.Capabilities; caps == nil {
+// finishFiles says whether the files section was recorded: only when the run's tier records allowed opens. A ledger with
+// no capabilities line shows it by a line for an allowed write, one to a device included.
+func (b *builder) finishFiles() {
+	f := &b.rc.Files
+	caps := b.runStart.Capabilities
+	switch {
+	case caps == nil:
 		f.Recorded, f.Note = b.devWrite || len(f.Written)+len(f.Created)+len(f.Deleted)+len(f.Renamed) > 0,
 			"this run's ledger does not say whether allowed writes were recorded"
 		if !f.Recorded {
 			f.Note = "not recorded: this run's ledger has no line for an allowed write"
 		}
-	} else if caps[string(backend.CapRecordExecOpenNet)] {
+	case caps[string(backend.CapRecordExecOpenNet)]:
 		f.Recorded = true
-	} else {
-		f.Recorded, f.Note = false, "not recorded: tier "+rc.Tier+" records refused writes only, not the ones it allowed"
+	default:
+		f.Recorded, f.Note = false, "not recorded: tier "+b.rc.Tier+" records refused writes only, not the ones it allowed"
 	}
+}
 
-	b.foldTempRenames()
-	b.finishActivity()
-
-	// tests
-	rc.Tests.Note = "not recorded: no ledger line records a tests result yet"
-
-	// tokens
+// finishTokens says whether the token counts were recorded, and prices them.
+func (b *builder) finishTokens() {
+	rc := b.rc
 	t := &rc.Tokens
 	switch {
 	case rc.Capture == "" || rc.Capture == string(backend.CaptureOff):
@@ -885,10 +937,6 @@ func (b *builder) finish(opt Options) {
 		}
 	}
 	priceTokens(t)
-	if b.restored > 0 {
-		rc.Notes = append(rc.Notes, restoredNote(b.restored))
-	}
-	b.coverage()
 }
 
 // gap sorts one gap line by what it means (gaps.Classify, tego status's reading too). Only a gap that may have lost

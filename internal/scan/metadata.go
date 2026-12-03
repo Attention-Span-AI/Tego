@@ -32,95 +32,38 @@ func metadataPath(ctx context.Context, path string, links bool) (*sys.FD, string
 	if err != nil {
 		return nil, "", err
 	}
-	stack := []*sys.FD{root}
-	names := []string{}
-	defer func() {
-		for _, d := range stack {
-			_ = d.Close()
-		}
-	}()
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	hops, steps := 0, 0
-	for len(parts) > 0 {
+	w := &pathWalker{ctx: ctx, links: links, stack: []*sys.FD{root}, parts: strings.Split(strings.TrimPrefix(path, "/"), "/")}
+	defer w.closeStack()
+	for len(w.parts) > 0 {
+		w.steps++
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		steps++
-		if steps > 512 {
+		if w.steps > 512 {
 			return nil, "", errLimit
 		}
-		name := parts[0]
-		parts = parts[1:]
-		if name == "" || name == "." {
+		name := w.parts[0]
+		w.parts = w.parts[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			w.up()
 			continue
 		}
-		if name == ".." {
-			if len(stack) > 1 {
-				_ = stack[len(stack)-1].Close()
-				stack = stack[:len(stack)-1]
-				names = names[:len(names)-1]
-			}
-			continue
-		}
-		fd, err := stack[len(stack)-1].Openat(name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		fd, st, err := w.open(name)
 		if err != nil {
 			return nil, "", err
 		}
-		var st unix.Stat_t
-		if err := fd.Fstat(&st); err != nil {
-			_ = fd.Close()
-			return nil, "", err
-		}
 		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-			if !links {
-				_ = fd.Close()
-				return nil, "", unix.ELOOP
-			}
-			hops++
-			if hops > 8 {
-				_ = fd.Close()
-				return nil, "", errLimit
-			}
-
-			budget, _ := ctx.Value(metadataBudgetKey{}).(*metadataBudget)
-			if budget != nil && budget.remaining < maxProcText+1 {
-				_ = fd.Close()
-				return nil, "", errLimit
-			}
-			buf := make([]byte, maxProcText+1)
-			n := 0
-			err = fd.Borrow(func(raw int) error { var e error; n, e = unix.Readlinkat(raw, "", buf); return e })
-			_ = fd.Close()
-			if budget != nil {
-				cost := n
-				if err != nil {
-					cost = maxProcText + 1
-				}
-				budget.remaining -= cost
-			}
-			if err != nil {
+			if err := w.expandLink(fd); err != nil {
 				return nil, "", err
 			}
-			if n > maxProcText {
-				return nil, "", errSize
-			}
-			target := string(buf[:n])
-			if target == "" || !plainPath("/"+strings.TrimPrefix(target, "/")) {
-				return nil, "", errSyntax
-			}
-			if strings.HasPrefix(target, "/") {
-				for len(stack) > 1 {
-					_ = stack[len(stack)-1].Close()
-					stack = stack[:len(stack)-1]
-				}
-				names = nil
-			}
-			parts = append(strings.Split(target, "/"), parts...)
 			continue
 		}
-		names = append(names, name)
-		if len(parts) == 0 {
-			target := "/" + strings.Join(names, "/")
+		w.names = append(w.names, name)
+		if len(w.parts) == 0 {
+			target := "/" + strings.Join(w.names, "/")
 			if !plainPath(target) {
 				_ = fd.Close()
 				return nil, "", errSize
@@ -131,11 +74,95 @@ func metadataPath(ctx context.Context, path string, links bool) (*sys.FD, string
 			_ = fd.Close()
 			return nil, "", errType
 		}
-		stack = append(stack, fd)
+		w.stack = append(w.stack, fd)
 	}
 	// A directory such as a link to '/' is still pinned, but never executable.
-	fd, err := stack[len(stack)-1].Openat(".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	return fd, "/" + strings.Join(names, "/"), err
+	fd, err := w.stack[len(w.stack)-1].Openat(".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	return fd, "/" + strings.Join(w.names, "/"), err
+}
+
+// pathWalker walks a path one component at a time from "/", holding the directories opened so far.
+type pathWalker struct {
+	ctx         context.Context
+	links       bool
+	stack       []*sys.FD // the pinned directories; the first is "/"
+	names       []string  // the component names of the stack below "/"
+	parts       []string  // the components still to walk
+	hops, steps int
+}
+
+func (w *pathWalker) closeStack() {
+	for _, d := range w.stack {
+		_ = d.Close()
+	}
+}
+
+// up goes to the parent directory; ".." at "/" stays there.
+func (w *pathWalker) up() {
+	if len(w.stack) > 1 {
+		_ = w.stack[len(w.stack)-1].Close()
+		w.stack = w.stack[:len(w.stack)-1]
+		w.names = w.names[:len(w.names)-1]
+	}
+}
+
+// open pins the component name of the current directory without following it.
+func (w *pathWalker) open(name string) (*sys.FD, unix.Stat_t, error) {
+	var st unix.Stat_t
+	fd, err := w.stack[len(w.stack)-1].Openat(name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, st, err
+	}
+	if err := fd.Fstat(&st); err != nil {
+		_ = fd.Close()
+		return nil, st, err
+	}
+	return fd, st, nil
+}
+
+// expandLink replaces the symlink fd by its target in the components still to walk. An absolute target restarts
+// from "/". Reading links costs from the shared metadata budget, whether it succeeds or not.
+func (w *pathWalker) expandLink(fd *sys.FD) error {
+	defer func() { _ = fd.Close() }()
+	if !w.links {
+		return unix.ELOOP
+	}
+	w.hops++
+	if w.hops > 8 {
+		return errLimit
+	}
+	budget, _ := w.ctx.Value(metadataBudgetKey{}).(*metadataBudget)
+	if budget != nil && budget.remaining < maxProcText+1 {
+		return errLimit
+	}
+	buf := make([]byte, maxProcText+1)
+	n := 0
+	err := fd.Borrow(func(raw int) error { var e error; n, e = unix.Readlinkat(raw, "", buf); return e })
+	if budget != nil {
+		cost := n
+		if err != nil {
+			cost = maxProcText + 1
+		}
+		budget.remaining -= cost
+	}
+	if err != nil {
+		return err
+	}
+	if n > maxProcText {
+		return errSize
+	}
+	target := string(buf[:n])
+	if target == "" || !plainPath("/"+strings.TrimPrefix(target, "/")) {
+		return errSyntax
+	}
+	if strings.HasPrefix(target, "/") {
+		for len(w.stack) > 1 {
+			w.up()
+		}
+		w.names = nil
+	}
+	w.parts = append(strings.Split(target, "/"), w.parts...)
+	return nil
 }
 
 type fileObservation struct {
@@ -156,205 +183,237 @@ type metadataSource struct {
 // expanded only one level; PATH is metadata input, never a launch command.
 func collectMetadata(ctx context.Context, home, cwd, path string, uid uint32, rows []catalog.Row) metadataSnapshot {
 	budget := &metadataBudget{remaining: 1 << 20}
-	ctx = context.WithValue(ctx, metadataBudgetKey{}, budget)
-	out := metadataSnapshot{Programs: []fileObservation{}, Settings: []fileObservation{}, Sources: []metadataSource{}, Limits: []string{}}
-	seen := map[string]bool{}
-	candidates := 0
-	limited := map[string]bool{}
-	sourceBytes, itemBytes := 0, 0
-	addSource := func(kind, path string, err error) bool {
-		if limited[kind] {
-			return false
-		}
-		if path != "" && !plainPath(path) {
-			path = ""
-		}
-		v := procSource(path, err, false)
-		if errors.Is(err, os.ErrNotExist) {
-			v.State = "missing"
-			v.Reason = "none"
-			v.NotRead = 0
-		}
-		next := metadataSource{v, kind}
-		encoded, _ := json.Marshal(next)
-		if len(out.Sources) >= 1900 || sourceBytes+len(encoded) > 400<<10 {
-			out.Sources = append(out.Sources, metadataSource{procSource("", errLimit, false), kind})
-			out.Limits = append(out.Limits, "source-limit")
-			limited[kind] = true
-			return false
-		}
-		sourceBytes += len(encoded)
-		out.Sources = append(out.Sources, next)
-		return true
+	c := &metadataCollector{
+		ctx: context.WithValue(ctx, metadataBudgetKey{}, budget), uid: uid,
+		out:     metadataSnapshot{Programs: []fileObservation{}, Settings: []fileObservation{}, Sources: []metadataSource{}, Limits: []string{}},
+		seen:    map[string]bool{},
+		limited: map[string]bool{},
 	}
-	limit := func(kind, path, code string) {
-		if !limited[kind] {
-			addSource(kind, path, errLimit)
-			out.Limits = append(out.Limits, code)
-			limited[kind] = true
+	dirs := c.searchDirs(path, cwd)
+	for _, r := range rows {
+		for _, dir := range dirs {
+			for _, program := range r.Programs {
+				c.inspect("B", filepath.Join(dir, program), r)
+			}
+		}
+		for _, rel := range r.Install {
+			c.inspectInstall(filepath.Join(home, rel), strings.HasSuffix(rel, "/*"), r)
+		}
+		for _, rel := range r.Settings {
+			c.inspect("C", filepath.Join(home, rel), r)
 		}
 	}
-	inspect := func(kind, path string, r catalog.Row) {
-		key := kind + ":" + path
-		if seen[key] || limited[kind] {
-			return
+	if budget.remaining < maxProcText+1 {
+		c.out.Limits = appendUnique(c.out.Limits, "byte-limit")
+	}
+	return c.out
+}
+
+// metadataCollector looks at candidate program and settings paths. Kind B is a program file, kind C a settings file
+// or folder of the recipient. Each kind has its own source budget: once it is spent, its later candidates are skipped.
+type metadataCollector struct {
+	ctx                    context.Context
+	uid                    uint32
+	out                    metadataSnapshot
+	seen                   map[string]bool // kind and path already inspected
+	limited                map[string]bool // kinds whose budget is spent
+	candidates             int
+	sourceBytes, itemBytes int
+}
+
+// addSource records the result of looking at path and reports whether the row was kept.
+func (c *metadataCollector) addSource(kind, path string, err error) bool {
+	if c.limited[kind] {
+		return false
+	}
+	if path != "" && !plainPath(path) {
+		path = ""
+	}
+	v := procSource(path, err, false)
+	if errors.Is(err, os.ErrNotExist) {
+		v.State = "missing"
+		v.Reason = "none"
+		v.NotRead = 0
+	}
+	next := metadataSource{v, kind}
+	encoded, _ := json.Marshal(next)
+	if len(c.out.Sources) >= 1900 || c.sourceBytes+len(encoded) > 400<<10 {
+		c.out.Sources = append(c.out.Sources, metadataSource{procSource("", errLimit, false), kind})
+		c.out.Limits = append(c.out.Limits, "source-limit")
+		c.limited[kind] = true
+		return false
+	}
+	c.sourceBytes += len(encoded)
+	c.out.Sources = append(c.out.Sources, next)
+	return true
+}
+
+// limit ends the kind's candidates with one limit row and the given limit code.
+func (c *metadataCollector) limit(kind, path, code string) {
+	if !c.limited[kind] {
+		c.addSource(kind, path, errLimit)
+		c.out.Limits = append(c.out.Limits, code)
+		c.limited[kind] = true
+	}
+}
+
+// inspect looks at one candidate path once and keeps it as a program or settings item when it is what the kind needs.
+func (c *metadataCollector) inspect(kind, path string, r catalog.Row) {
+	key := kind + ":" + path
+	if c.seen[key] || c.limited[kind] {
+		return
+	}
+	c.seen[key] = true
+	if c.ctx.Err() != nil {
+		c.addSource(kind, path, c.ctx.Err())
+		c.limited[kind] = true
+		c.out.Limits = append(c.out.Limits, "deadline")
+		return
+	}
+	c.candidates++
+	if c.candidates > 2048 {
+		c.limit(kind, path, "file-limit")
+		return
+	}
+	if len(c.out.Programs)+len(c.out.Settings) >= 512 || len(c.out.Sources) >= 1900 {
+		c.limit(kind, path, "item-limit")
+		return
+	}
+	v, err := c.observe(kind, path, r)
+	if err != nil {
+		c.addSource(kind, path, err)
+		return
+	}
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		c.addSource(kind, path, errUnsupported)
+		return
+	}
+	if c.itemBytes+len(encoded) > 500<<10 {
+		c.limit(kind, path, "item-limit")
+		return
+	}
+	if !c.addSource(kind, path, nil) {
+		return
+	}
+	c.itemBytes += len(encoded)
+	if kind == "B" {
+		c.out.Programs = append(c.out.Programs, v)
+	} else {
+		c.out.Settings = append(c.out.Settings, v)
+	}
+}
+
+// observe pins path and reads its metadata, never its content. A program (B) must be an executable regular file and
+// may be reached through links; a settings entry (C) must be a regular file or a folder owned by the recipient.
+func (c *metadataCollector) observe(kind, path string, r catalog.Row) (fileObservation, error) {
+	fd, target, err := metadataPath(c.ctx, path, kind == "B")
+	if err != nil {
+		return fileObservation{}, err
+	}
+	defer func() { _ = fd.Close() }()
+	var st unix.Stat_t
+	if err = fd.Fstat(&st); err != nil {
+		return fileObservation{}, err
+	}
+	typ := st.Mode & unix.S_IFMT
+	fileType := "executable"
+	if kind == "B" {
+		if typ != unix.S_IFREG || st.Mode&0111 == 0 {
+			return fileObservation{}, errType
 		}
-		seen[key] = true
-		if ctx.Err() != nil {
-			addSource(kind, path, ctx.Err())
-			limited[kind] = true
-			out.Limits = append(out.Limits, "deadline")
-			return
+	} else {
+		if st.Uid != c.uid {
+			return fileObservation{}, errOwner
 		}
-		candidates++
-		if candidates > 2048 {
-			limit(kind, path, "file-limit")
-			return
+		switch typ {
+		case unix.S_IFREG:
+			fileType = "file"
+		case unix.S_IFDIR:
+			fileType = "directory"
+		default:
+			return fileObservation{}, errType
 		}
-		if len(out.Programs)+len(out.Settings) >= 512 || len(out.Sources) >= 1900 {
-			limit(kind, path, "item-limit")
-			return
-		}
-		fd, target, err := metadataPath(ctx, path, kind == "B")
-		if err != nil {
-			addSource(kind, path, err)
-			return
-		}
-		defer func() { _ = fd.Close() }()
-		var st unix.Stat_t
-		if err = fd.Fstat(&st); err != nil {
-			addSource(kind, path, err)
-			return
-		}
-		typ := st.Mode & unix.S_IFMT
-		fileType := "executable"
-		if kind == "B" {
-			if typ != unix.S_IFREG || st.Mode&0111 == 0 {
-				addSource(kind, path, errType)
-				return
-			}
-		} else {
-			if st.Uid != uid {
-				addSource(kind, path, errOwner)
-				return
-			}
-			switch typ {
-			case unix.S_IFREG:
-				fileType = "file"
-			case unix.S_IFDIR:
-				fileType = "directory"
-			default:
-				addSource(kind, path, errType)
-				return
-			}
-		}
-		var after unix.Stat_t
-		if err = fd.Fstat(&after); err != nil {
-			addSource(kind, path, err)
-			return
-		}
-		if !sameInode(st, after) {
-			addSource(kind, path, errChanged)
-			return
-		}
-		name, valid := catalog.ObservedName(r.ID)
-		if !valid {
-			addSource(kind, path, errSyntax)
-			return
-		}
-		v := fileObservation{RuleID: r.ID, Name: name, Path: path, FileType: fileType, Mtime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec).UTC()}
-		if kind == "B" && target != path {
-			v.Target = target
-		}
-		encoded, err := json.Marshal(v)
-		if err != nil {
-			addSource(kind, path, errUnsupported)
-			return
-		}
-		if itemBytes+len(encoded) > 500<<10 {
-			limit(kind, path, "item-limit")
-			return
-		}
-		if !addSource(kind, path, nil) {
-			return
-		}
-		itemBytes += len(encoded)
-		if kind == "B" {
-			out.Programs = append(out.Programs, v)
-		} else {
-			out.Settings = append(out.Settings, v)
-		}
+	}
+	var after unix.Stat_t
+	if err = fd.Fstat(&after); err != nil {
+		return fileObservation{}, err
+	}
+	if !sameInode(st, after) {
+		return fileObservation{}, errChanged
+	}
+	name, valid := catalog.ObservedName(r.ID)
+	if !valid {
+		return fileObservation{}, errSyntax
+	}
+	v := fileObservation{RuleID: r.ID, Name: name, Path: path, FileType: fileType, Mtime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec).UTC()}
+	if kind == "B" && target != path {
+		v.Target = target
+	}
+	return v, nil
+}
+
+// searchDirs lists the PATH directories to look for programs in, then the project's virtual environment. An unsafe
+// or relative PATH entry is counted, not kept as a locator.
+func (c *metadataCollector) searchDirs(path, cwd string) []string {
+	if len(path) > 64<<10 {
+		c.addSource("B", "", errLimit)
+		c.out.Limits = append(c.out.Limits, "path-limit")
+		path = ""
+		c.limited["B"] = true
 	}
 	dirs := []string{}
 	excluded := 0
-	if len(path) > 64<<10 {
-		addSource("B", "", errLimit)
-		out.Limits = append(out.Limits, "path-limit")
-		path = ""
-		limited["B"] = true
-	}
 	for _, dir := range strings.Split(path, ":") {
-		if limited["B"] {
+		if c.limited["B"] {
 			break
 		}
 		if !plainPath(dir) || filepath.Clean(dir) != dir {
-			// Do not retain an unsafe or relative PATH spelling as a locator.
 			excluded++
 			continue
 		}
 		if len(dirs) == 64 {
-			addSource("B", dir, errLimit)
-			out.Limits = append(out.Limits, "path-limit")
+			c.addSource("B", dir, errLimit)
+			c.out.Limits = append(c.out.Limits, "path-limit")
 			break
 		}
 		dirs = append(dirs, dir)
 	}
 	if excluded > 0 {
-		out.Sources = append(out.Sources, metadataSource{processSource: processSource{State: "excluded", Reason: "scope", NotRead: excluded}, Kind: "B"})
+		c.out.Sources = append(c.out.Sources, metadataSource{processSource: processSource{State: "excluded", Reason: "scope", NotRead: excluded}, Kind: "B"})
 	}
 	// A bounded local virtual environment is included without accepting a relative PATH entry.
 	if plainPath(cwd) {
 		dirs = append(dirs, filepath.Join(cwd, ".venv/bin"))
 	}
-	for _, r := range rows {
-		for _, dir := range dirs {
-			for _, program := range r.Programs {
-				inspect("B", filepath.Join(dir, program), r)
-			}
-		}
-		for _, rel := range r.Install {
-			path := filepath.Join(home, rel)
-			if !strings.HasSuffix(rel, "/*") {
-				inspect("B", path, r)
-				continue
-			}
-			dir := strings.TrimSuffix(path, "/*")
-			if limited["B"] {
-				continue
-			}
-			names, err := catalogGlob(ctx, dir)
-			if !addSource("B", dir, err) {
-				continue
-			}
-			out.Sources[len(out.Sources)-1].Read = 0
-			if errors.Is(err, errLimit) {
-				out.Limits = append(out.Limits, "glob-limit")
-			}
-			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				out.Limits = append(out.Limits, "deadline")
-			}
-			for _, name := range names {
-				inspect("B", filepath.Join(dir, name), r)
-			}
-		}
-		for _, rel := range r.Settings {
-			inspect("C", filepath.Join(home, rel), r)
-		}
+	return dirs
+}
+
+// inspectInstall looks at a fixed install path of a catalog row; one ending in /* stands for each entry of that
+// folder (one level only).
+func (c *metadataCollector) inspectInstall(path string, glob bool, r catalog.Row) {
+	if !glob {
+		c.inspect("B", path, r)
+		return
 	}
-	if budget.remaining < maxProcText+1 {
-		out.Limits = appendUnique(out.Limits, "byte-limit")
+	dir := strings.TrimSuffix(path, "/*")
+	if c.limited["B"] {
+		return
 	}
-	return out
+	names, err := catalogGlob(c.ctx, dir)
+	if !c.addSource("B", dir, err) {
+		return
+	}
+	c.out.Sources[len(c.out.Sources)-1].Read = 0
+	if errors.Is(err, errLimit) {
+		c.out.Limits = append(c.out.Limits, "glob-limit")
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		c.out.Limits = append(c.out.Limits, "deadline")
+	}
+	for _, name := range names {
+		c.inspect("B", filepath.Join(dir, name), r)
+	}
 }
 
 func catalogGlob(ctx context.Context, path string) ([]string, error) {
@@ -363,13 +422,8 @@ func catalogGlob(ctx context.Context, path string) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = pin.Close() }()
-	fd, err := pin.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	f, err := openDirectoryFile(pin, "scan-catalog-directory", 0)
 	if err != nil {
-		return nil, err
-	}
-	f, err := fd.Release("scan-catalog-directory")
-	if err != nil {
-		_ = fd.Close()
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()

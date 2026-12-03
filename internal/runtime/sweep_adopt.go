@@ -21,9 +21,9 @@ import (
 
 // The sweep of a lost run that is an adoption (ADR 0055 Decision 4). An adoption's scope is adopt-<id>.scope, which
 // a launched run's sweep (orphanScope, killOrphan) never looks for, and an adopted agent is never killed. With its
-// adopter and its reaper both dead the run reads lost, and the sweep used to end it `orphaned` while the agent stayed in
-// the scope and the plane went on refusing its writes with nothing recording them: the ledger said the run had ended
-// while it still held. Now run_end is written only once the tree is released: a root sweep releases it from the
+// adopter and its reaper both dead the run reads lost, and ending it `orphaned` at once would leave the agent in
+// the scope and the plane refusing its writes with nothing recording them: the ledger would say the run had ended
+// while it still held. So run_end is written only once the tree is released: a root sweep releases it from the
 // adoption's record, as the reaper would (holding the adopted process's lock), and otherwise the run stays lost
 // (errOrphanAlive), for a root sweep or `sudo tego adopt --release` to release.
 

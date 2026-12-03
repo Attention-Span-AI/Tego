@@ -103,7 +103,7 @@ func (r *Recorder) handleBindResult(rec *Record) {
 			}
 		} else if b.RuleIdx&bpf.PlaneRuleFSRow != 0 {
 			if id, ok := bpf.PlaneLiveBlockID(uint16(b.RuleIdx)); ok {
-				// The bind's new name refused by a live block (ADR 0124, amendment 2026-11-21): tego_mknod_bind's floor
+				// The bind's new name refused by a live block (ADR 0124): tego_mknod_bind's floor
 				// carries the block's id under the fs-row tag, which no contract row's index reaches.
 				rule = r.liveBlockRule(id)
 			} else if rows := r.planeRows(); rows != nil {

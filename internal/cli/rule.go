@@ -92,6 +92,21 @@ type ruleScope struct {
 	command, host bool
 }
 
+// ruleApplyFailed says why the rule change could not be made, and returns the exit code: a finding when the change
+// is nothing, is refused or is not supported, Tego's own error otherwise.
+func ruleApplyFailed(err error, contract string, stderr io.Writer) int {
+	what := "tego rule: " + err.Error()
+	if strings.Contains(what, agent.CodeExecNotOnPath) {
+		// The compile ran on this terminal's PATH (ruleContext), which is what "the run's PATH" there means here.
+		what += "; tego rule compiles the change on this terminal's PATH, so run it where the program is on PATH"
+	}
+	message(stderr, contract, 0, 0, what, codeUsage)
+	if errors.Is(err, rule.ErrNothing) || errors.Is(err, rule.ErrRefused) || errors.Is(err, rule.ErrUnsupported) {
+		return identity.ExitFinding
+	}
+	return identity.ExitError
+}
+
 func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc ruleScope, dry bool, stdout, stderr io.Writer) int {
 	mc := &machineOnce{stderr: stderr, strict: true}
 	dir, err := resolveRunDir("rule", ref, true, mc)
@@ -119,16 +134,7 @@ func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc rule
 	req.Level, req.Command, req.HostOnly = sc.level, sc.command, sc.host
 	res, err := rule.Apply(req)
 	if err != nil {
-		what := "tego rule: " + err.Error()
-		if strings.Contains(what, agent.CodeExecNotOnPath) {
-			// The compile ran on this terminal's PATH (ruleContext), which is what "the run's PATH" there means here.
-			what += "; tego rule compiles the change on this terminal's PATH, so run it where the program is on PATH"
-		}
-		message(stderr, found.Contract, 0, 0, what, codeUsage)
-		if errors.Is(err, rule.ErrNothing) || errors.Is(err, rule.ErrRefused) || errors.Is(err, rule.ErrUnsupported) {
-			return identity.ExitFinding
-		}
-		return identity.ExitError
+		return ruleApplyFailed(err, found.Contract, stderr)
 	}
 	if _, err := io.WriteString(stdout, res.Diff); err != nil {
 		return identity.ExitError

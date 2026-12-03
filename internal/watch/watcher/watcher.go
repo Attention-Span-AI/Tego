@@ -388,10 +388,10 @@ func (w *Watcher) consider(f facts, seen string) error {
 
 // onExit applies the exit of a task of a followed process. The process ends with the exit of the last of its tasks
 // the events say run (procconn.Group): its leader's in the usual case, its last thread's when the leader exited
-// first. The events alone tell it, never /proc read when an event
-// is handled: a zapped main thread's exit read late used to end an agent with code 0 whose exec'd program exited 3, an
-// exec that failed after de_thread left its session open, and a thread's exit read once the process had gone ended it
-// before its main thread's event, next in the socket, gave the status. A thread's exit of a process no session
+// first. The events alone tell it, never /proc read when an event is handled: a late read would let a zapped main
+// thread's exit end an agent with code 0 whose exec'd program exited 3, an exec that failed after de_thread leave its
+// session open, and a thread's exit end the process before its main thread's event, next in the socket, gave the
+// status. A thread's exit of a process no session
 // follows costs no read.
 func (w *Watcher) onExit(ev procconn.Event) error {
 	if w.tr.Owner(ev.TGID) == nil {

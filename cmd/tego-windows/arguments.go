@@ -32,7 +32,7 @@ func wslArguments(args []string) ([]string, error) {
 }
 
 // startupFailureWords is what the person reads when Tego's Linux did not confirm its user scope in time (a cold start
-// after a restart, or a PC short of memory, which the Windows walkthrough of 2026-11-19 met once, the same command
+// after a restart, or a PC short of memory; the same command
 // working a minute later). It says what to do: try the same command again, which is safe because a failed start was
 // stopped before anything of Tego's ran (startLinuxReady closes or ends the private client; nothing is armed), and
 // when it fails twice, the one command that shows why, run through the entry itself since `tego doctor` starts

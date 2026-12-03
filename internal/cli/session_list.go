@@ -83,27 +83,11 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		return identity.ExitError
 	}
 	root, snaps, err := allSessions(ctx, m)
-	// A run that cannot be read (a record with a segment missing, a torn middle line, an EACCES) is one damaged session,
-	// not a failed listing: it is named with the reason, the others are listed, and the exit is 125 because the table is
-	// missing a run (as `tego status --all` does). Only when there is nothing to list is the listing itself the failure.
 	var damaged []string
 	var rootRuns []*ledger.OtherOwnerError
 	bad := 0
 	if err != nil {
-		for _, e := range joinedErrors(err) {
-			if len(snaps) > 0 && errors.Is(e, os.ErrNotExist) {
-				continue // a run directory with no record recorded nothing
-			}
-			if o, ok := ledger.AsOtherOwner(e); ok {
-				rootRuns = append(rootRuns, o) // root's run: listed as that below, no fault of the listing
-				continue
-			}
-			message(stderr, "", 0, 0, "tego session list: "+e.Error(), codeIO)
-			bad++
-			if id, _, ok := strings.Cut(e.Error(), ": "); ok && ledger.IsRunID(id) {
-				damaged = append(damaged, id)
-			}
-		}
+		damaged, rootRuns, bad = unreadableSessions(err, len(snaps) > 0, stderr)
 		if len(snaps) == 0 && bad > 0 {
 			return identity.ExitError
 		}
@@ -116,6 +100,42 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "No sessions yet. Start one: tego run AGENT")
 		return identity.ExitOK
 	}
+	if err := writeSessionTable(ctx, stdout, root, snaps, damaged); err != nil {
+		message(stderr, "", 0, 0, "tego session list: "+err.Error(), codeIO)
+		return identity.ExitError
+	}
+	writeRootRuns(stdout, rootRuns)
+	if bad > 0 {
+		return identity.ExitError
+	}
+	return identity.ExitOK
+}
+
+// unreadableSessions names the runs the listing could not read. A run that cannot be read (a record with a segment
+// missing, a torn middle line, an EACCES) is one damaged session, not a failed listing: it is named with the reason,
+// the others are listed, and the exit is 125 because the table is missing a run (as `tego status --all` does). Only
+// when there is nothing to list is the listing itself the failure. damaged are the ids it could name, rootRuns the
+// runs that are root's (listed as that, no fault of the listing), bad how many it said on stderr.
+func unreadableSessions(err error, listed bool, stderr io.Writer) (damaged []string, rootRuns []*ledger.OtherOwnerError, bad int) {
+	for _, e := range joinedErrors(err) {
+		if listed && errors.Is(e, os.ErrNotExist) {
+			continue // a run directory with no record recorded nothing
+		}
+		if o, ok := ledger.AsOtherOwner(e); ok {
+			rootRuns = append(rootRuns, o)
+			continue
+		}
+		message(stderr, "", 0, 0, "tego session list: "+e.Error(), codeIO)
+		bad++
+		if id, _, ok := strings.Cut(e.Error(), ": "); ok && ledger.IsRunID(id) {
+			damaged = append(damaged, id)
+		}
+	}
+	return damaged, rootRuns, bad
+}
+
+// writeSessionTable writes a row for each session, then one for each damaged one.
+func writeSessionTable(ctx context.Context, stdout io.Writer, root string, snaps []*status.Snapshot, damaged []string) error {
 	pauses := runPauses(root, snaps)
 	now := time.Now()
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
@@ -128,29 +148,21 @@ func listSessions(ctx context.Context, stdout, stderr io.Writer) int {
 		case sessionRunning(s):
 			state = "running"
 		}
-		age := ""
-		if t := runMinted(s.Run); !t.IsZero() {
-			age = shortAge(now.Sub(t)) + " ago"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", record.Printable(sessionName(s.Agent, s.Run)), record.Printable(s.Agent), state, age,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", record.Printable(sessionName(s.Agent, s.Run)), record.Printable(s.Agent), state, startedAgo(s.Run, now),
 			blockedCount(ctx, filepath.Join(root, s.Run)))
 	}
 	for _, id := range damaged {
-		age := ""
-		if t := runMinted(id); !t.IsZero() {
-			age = shortAge(now.Sub(t)) + " ago"
-		}
-		fmt.Fprintf(tw, "%s\t-\tdamaged\t%s\t\n", record.Printable(id), age)
+		fmt.Fprintf(tw, "%s\t-\tdamaged\t%s\t\n", record.Printable(id), startedAgo(id, now))
 	}
-	if err := tw.Flush(); err != nil {
-		message(stderr, "", 0, 0, "tego session list: "+err.Error(), codeIO)
-		return identity.ExitError
+	return tw.Flush()
+}
+
+// startedAgo is how long before now the run was started, from its id, or "" when the id carries no time.
+func startedAgo(run string, now time.Time) string {
+	if t := runMinted(run); !t.IsZero() {
+		return shortAge(now.Sub(t)) + " ago"
 	}
-	writeRootRuns(stdout, rootRuns)
-	if bad > 0 {
-		return identity.ExitError
-	}
-	return identity.ExitOK
+	return ""
 }
 
 // blockedCount is how many actions Tego refused in a session, as its receipt counts them; "" when its record cannot

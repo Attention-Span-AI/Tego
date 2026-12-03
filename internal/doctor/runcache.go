@@ -41,7 +41,7 @@ import (
 //   - The MACHINE half is one file per boot, per build, per binary content and per namespace set. It holds what
 //     the kernel's hooks do whoever asks: D7's tracing rows, the decision plane's mode probe and the kernel's BTF
 //     answers. A root asker reads it only when every field of its key is equal (machineGate and the key), so a
-//     second terminal, a service or a new cgroup no longer pays the 12 s probe again.
+//     second terminal, a service or a new cgroup does not pay the 12 s probe again.
 //   - The PROCESS half is one file per set of process privileges, and holds what is about the asker's place: D7's
 //     cgroup rows attached in this uid's subtree, D8, and one tiny attach-free load of each program type. It is
 //     recomputed, not read from another process, whenever its own key misses.
@@ -335,10 +335,10 @@ func readLivepatches(dir string) (string, error) {
 // ownPrivilege reads this process's privilege from the calling thread's view, /proc/thread-self: the kernel
 // keeps credentials, labels, filters, namespaces and cgroup per thread, and every thread Go code runs on
 // shares the process's, which is what D7 and D8 ran under. /proc/self shows the main thread instead, which Go
-// parks for good, with whatever a locked goroutine left on it, when that goroutine exits. D5 used to be such
-// a goroutine, and /proc/self then read "Seccomp: 2" for a process none of whose running threads had a
-// filter, so the cache was never used after D5; D5 no longer runs on the main thread (onThrowawayThread), and
-// the calling thread's view does not depend on that.
+// parks for good, with whatever a locked goroutine left on it, when that goroutine exits: one that installed a seccomp
+// filter would leave /proc/self reading "Seccomp: 2" for a process none of whose running threads has a filter, and the
+// cache would never be used. D5 therefore runs on a throwaway thread (onThrowawayThread), and the calling thread's view
+// does not depend on that.
 func ownPrivilege(uid int) (processPrivilege, error) {
 	return readProcessPrivilege("/proc/thread-self", uid)
 }
@@ -679,8 +679,8 @@ func (c *runCache) dropNameIf(name string, id *entryID) {
 // order, each loaded and attached or an optional hook this kernel predates. It is the only answer the cache
 // keeps, and a loaded entry is held to it again, so an entry can never hold a failure a run would then miss.
 // A capability-only network row is kept as it was probed, failed or not: it gates no tier (programsVerdict,
-// missingHooks), so a run reading it misses nothing a probe would have refused. such a row
-// that failed used to fail the vouch, so one kernel without syscall tracepoints kept every root run probing.
+// missingHooks), so a run reading it misses nothing a probe would have refused. Such a row that failed would fail the
+// vouch, and one kernel without syscall tracepoints would keep every root run probing.
 func vouches(programs Result, rows []HookResult, fan Result, fanState FanotifyState) bool {
 	if programs.ID != CheckPrograms || !programs.OK || fan.ID != CheckFanotify || !fan.OK || !fanState.Refuses {
 		return false

@@ -258,8 +258,8 @@ func (b *Broker) handle(c *net.UnixConn) {
 	defer func() { _ = c.Close(); b.mu.Lock(); delete(b.conns, c); b.mu.Unlock() }()
 	// One deadline from the handler's start bounds the read and the upstream exchange; the connection keeps
 	// replyGrace past it so the reply that deadline produces (an answer, or SERVFAIL when it ran out) can
-	// still be written. The exchange used to get a fresh Timeout of its own after the decision was recorded,
-	// so a late answer was recorded as completed and then failed the connection's earlier write deadline.
+	// still be written. The exchange gets no fresh Timeout of its own after the decision is recorded:
+	// a late answer would be recorded as completed and then fail the connection's earlier write deadline.
 	deadline := time.Now().Add(b.opts.Timeout)
 	_ = c.SetDeadline(deadline.Add(replyGrace))
 	peer, err := socketPeer(c)

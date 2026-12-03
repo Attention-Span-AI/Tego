@@ -50,7 +50,7 @@ func (r *runner) followKernelRecord(bpfHash string, rec source.Source) {
 // followExits hands the kernel record's process exits to the run's attribute stage, which retires the
 // threads of an exited process (derive.Steps.Exit). A run's model traffic can come from far more threads
 // than are ever alive at once, one per short-lived process at tier 2 and 3 where the uprobe source reports
-// the real tid, and the stage used to keep every one of them for the rest of the run (P8). It runs when
+// the real tid, and the stage must not keep every one of them for the rest of the run. It runs when
 // attributeStage builds the stage, which is after startKernelRecord and before any source starts, as
 // AddProcessHook requires. With no recorder (tier 1, whose forwarder events all carry the launcher's own
 // tid, or a tier whose record could not be built) nothing reports an exit, and the stage keeps every thread:
@@ -149,8 +149,8 @@ func (r *runner) isChildStage(pid int, path string) bool {
 const childStageExe = "/proc/self/exe"
 
 // hookQueueSize bounds the execs and libssl opens waiting for one follower. Past it one is dropped and counted
-// (GapHookQueueFull), never waited for: the recorder's drain, and Stop's final drain behind it, used to wait for
-// room, so a follower slow in one OnExec behind a burst of opens stalled the kernel record again. Exits are not
+// (GapHookQueueFull), never waited for: the recorder's drain, and Stop's final drain behind it, would wait for
+// room, and a follower slow in one OnExec behind a burst of opens would stall the kernel record. Exits are not
 // bounded by it (hookQueue).
 const hookQueueSize = 4096
 

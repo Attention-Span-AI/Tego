@@ -60,13 +60,8 @@ func (p *procFS) close()    { _ = p.dir.Close() } // read-only descriptor, no pe
 func (p *processFS) close() { _ = p.dir.Close() }
 
 func directoryIDs(ctx context.Context, dir *sys.FD, limit int) ([]int, error) {
-	copyFD, err := dir.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	f, err := openDirectoryFile(dir, "scan-proc-directory", 0)
 	if err != nil {
-		return nil, err
-	}
-	f, err := copyFD.Release("scan-proc-directory")
-	if err != nil {
-		_ = copyFD.Close()
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
@@ -150,18 +145,8 @@ func (p *processFS) read(name string, limit int) ([]byte, error) {
 	if before.Size < 0 || before.Size > int64(limit) {
 		return nil, errSize
 	}
-	var data *sys.FD
-	err = pin.ProcPath(func(path string) error {
-		var e error
-		data, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
-		return e
-	})
+	f, err := openPinned(pin, "scan-proc-file")
 	if err != nil {
-		return nil, err
-	}
-	f, err := data.Release("scan-proc-file")
-	if err != nil {
-		_ = data.Close()
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()

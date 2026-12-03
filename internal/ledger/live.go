@@ -185,7 +185,7 @@ func sweepLive(ctx context.Context, root string, rd *sys.FD, repo *fsRunReposito
 			err  error
 		)
 		if o.isForeign(id) {
-			// Another host's run: its entry is that host's to clear (L3), until retention has removed the run.
+			// Another host's run: its entry is that host's to clear, until retention has removed the run.
 			// gc ages a foreign run out whatever it reads but running, and an entry
 			// whose run is gone would otherwise stay forever.
 			keep = !gone(rd, id)

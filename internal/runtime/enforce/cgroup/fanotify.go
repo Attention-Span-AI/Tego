@@ -450,10 +450,9 @@ func (f *fanotifyListener) loop(ctx context.Context) error {
 	// The marks come down before the answering stops, on every way out. A FAN_OPEN_PERM event with no
 	// listener reading the group is not failed open: the kernel blocks the opener in fanotify_get_response
 	// until a response arrives or the group is closed, and a mark on a mount holds every opener there, on the
-	// whole host (§6 E34). A cancelled loop used to stop reading first and remove the marks in Close, after
-	// the workers had finished: every open on a marked mount in between waited on a group nobody read, and was
-	// then released by the close with an allow nobody decided, a refusal the contract asked for included.
-	// Now the cancelled loop removes the marks, so no new event can enter the group, reads and decides what
+	// whole host (§6 E34). Removing the marks only in Close, after the workers had finished, would leave every open on a
+	// marked mount in between waiting on a group nobody read, then released by the close with an allow nobody decided, a
+	// refusal the contract asked for included. The cancelled loop therefore removes the marks, so no new event can enter the group, reads and decides what
 	// the group already holds (drain), and only then returns; the workers answer every event read on a
 	// descriptor that still exists (§8 I8), and the group is closed after them. Close is idempotent and guarded
 	// by a CompareAndSwap, so the Detach that follows stays a no-op (§8 I10).

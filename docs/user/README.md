@@ -42,6 +42,5 @@ check.
 | [ci-receipt.md](ci-receipt.md) | How do I run an AI agent in CI, retain a record and explicitly consent to optional signing? |
 | [presets.md](presets.md) | Which ready-made rules can my contract start from, how do I combine and pin them, and what does each not cover? (a draft) |
 | [live-modes.md](live-modes.md) | Can I change a running agent's rules, both ways and for a while, and what does Locked or Adjustable promise? (a draft) |
-| [business-rules.md](business-rules.md) | What submitted-refund declaration is checked, and why do business-bearing runs refuse to start? |
 | [local-approvals.md](local-approvals.md) | How can an administrator require a separate root terminal for each approval? |
 | [baseline.md](baseline.md) | What baseline configuration is parsed today, and why does it add no enforced rule yet? |

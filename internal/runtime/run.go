@@ -474,6 +474,8 @@ type runner struct {
 	// ended with (uncountedEnd), so an end another worker decided first never carries it.
 	uncounted       *Uncounted
 	uncountedDetail string
+	// budgetEndedRun is set by onBreach when the budget decided the terminal reason: logBreach logs the breach then.
+	budgetEndedRun atomic.Bool
 	// quiesced is set once no process of the run can spend any more: the run's cgroup is empty (awaitEmpty),
 	// or tego's own teardown has begun (the kill awaitExit or awaitEmpty sends when ctx ends, or shutdown).
 	// A report of spend capture could not count that arrives after it no longer decides the run's end
@@ -484,7 +486,7 @@ type runner struct {
 	// pause is the run's pause as the launcher applied it (livepause.go, record.MinorLiveControl).
 	pause pauseState
 	// liveRules are the live blocks' ids the plane's refusals carry, which the kernel recorder names them by, and
-	// planeBlocks the run's live blocks in its plane (liveblock_plane.go; ADR 0124, amendment 2026-11-21).
+	// planeBlocks the run's live blocks in its plane (liveblock_plane.go; ADR 0124).
 	liveRules   liveRules
 	planeBlocks *planeBlocks
 }
@@ -665,11 +667,11 @@ func (r *runner) run(ctx context.Context) (Result, error) {
 	r.startBudgetClock()
 	close(r.started) // the pipeline may write now: run_start is on disk (ledger.Append's precondition)
 	r.emitPostStartGaps()
-	term := saveTerminal(r.deps.Stdio) // before the agent can touch the terminal it shares with the person (G1)
-	r.wireInputActivity(term)          // its baseline is read here, before the agent can read the terminal (G7)
+	term := saveTerminal(r.deps.Stdio) // before the agent can touch the terminal it shares with the person
+	r.wireInputActivity(term)          // its baseline is read here, before the agent can read the terminal
 	if r.releaseAgent(ctx, r.child) {
 		r.startWatchers(gctx)
-		r.startStopFollower(gctx, term) // the agent's own stops reach the shell through tego (G2)
+		r.startStopFollower(gctx, term) // the agent's own stops reach the shell through tego
 		r.awaitExit(gctx)
 		r.repairTerminal(term)
 	}

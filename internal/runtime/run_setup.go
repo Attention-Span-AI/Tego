@@ -256,8 +256,8 @@ func splitCgroupPath(abs string) (mount, rel string) {
 //
 // A machine with no XDG_RUNTIME_DIR (or a relative one) gets no directory. That is no error for a run with no
 // openai listener; for one with a listener, where Codex is to be routed through the forwarder, it is refused
-// (ErrNoRuntimeDir, exit 125, naming the fix): the run used to go on with Codex unrouted and say nothing, and
-// Codex then failed for want of a state directory it could write.
+// (ErrNoRuntimeDir, exit 125, naming the fix): going on with Codex unrouted would say nothing, and
+// Codex would then fail for want of a state directory it could write.
 //
 // A table that lets the agent write tego's runtime parent, or inside another run's directory there, is refused
 // before anything is made (checkRuntimeParent), as compile refuses it (R10a): compile may have been given another

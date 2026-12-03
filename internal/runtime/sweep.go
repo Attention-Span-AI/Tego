@@ -272,7 +272,7 @@ func reclaimHeld(ctx context.Context, o sweepOptions, dir runDir, ref record.Run
 // links/run-<id> (ADR 0020 (1)), and once the scope is removed killOrphan purges them with the run-set rows of
 // vanished cgroups and the verdict rows of dead launchers' slots (purgeOrphan), which is what the run's reaper does
 // when it outlives its launcher. If it was the last launcher of its build, the shared pins stay until the build's
-// timer, a reaper or gc removes them (ADR 0022). A run of another host is left alone (L5).
+// timer, a reaper or gc removes them (ADR 0022). A run of another host is left alone.
 func endedListed(ctx context.Context, o sweepOptions, dir runDir, ref record.RunRef) (bool, error) {
 	if foreignRun(ref.ID) {
 		return true, nil

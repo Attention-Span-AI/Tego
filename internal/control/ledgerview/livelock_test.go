@@ -226,22 +226,15 @@ func TestTheLockProbeNeverDelaysALauncher(t *testing.T) {
 		if err := w.WriteRunStart(start); err != nil {
 			return err
 		}
-		// The writer holds the lock from here to its Close, so the store reads the run as running at its next look. Not
-		// at this very read: a page's snapshot that took the live index before the run was listed can apply that older
-		// view after this read has (the store keeps what the last reader to apply saw, until the next look), which
-		// failed this test in 7 of 100 runs under 16 busy loops, every time with running at the very next read. It is
-		// the product's own one-look lag, not a launcher met by a probe, which is what this test is about: the wait is
-		// for the store to settle on running, up to the tree's one wait ceiling.
-		testutil.EventuallyErr(t, func() error {
-			r, err := s.Run(id)
-			if err != nil {
-				return err
-			}
-			if r.State() != "running" {
-				return fmt.Errorf("launch %d while its writer holds the lock: %s, want running", i, r.State())
-			}
-			return nil
-		}, fmt.Sprintf("launch %d reads as running while its writer holds the lock", i))
+		// The writer holds the lock from here to its Close, so the very next read finds the run running, whichever
+		// request read the live index before it was listed and applies its older reading late (store.go, liveAfter).
+		r, err := s.Run(id)
+		if err != nil {
+			return err
+		}
+		if r.State() != "running" {
+			return fmt.Errorf("launch %d while its writer holds the lock: %s, want running", i, r.State())
+		}
 		if err := w.Close(record.RunEndPayload{Reason: "exit"}); err != nil {
 			return err
 		}

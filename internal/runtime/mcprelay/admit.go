@@ -268,7 +268,7 @@ func tcpInodes(pid int) (map[uint64]bool, bool) {
 // as the dashboard's peer check does; where the kernel has no TCP socket diagnostics, or answers no socket, it is the
 // row of the kernel's TCP table whose local address is the peer and whose remote address is this listener, which a read
 // of the whole table finds (and which a lookup that failed for any reason falls back to, so an error is never an
-// admission). C206.
+// admission).
 func peerSocketInode(peer, local netip.AddrPort) (uint64, error) {
 	if info, err := socketInfo(peer, local); err == nil && info.Inode != 0 {
 		return info.Inode, nil

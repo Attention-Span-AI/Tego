@@ -36,7 +36,7 @@ func (k sysKernel) CheckOpenLabel(tid, opener, flags int) error {
 	return checkOpenLabelAuthority(tid, opener, flags, readOpenLabelFile, sys.LSMListModules, handedInList, k.assumeAppArmorRoot)
 }
 
-// handedInList is the third way to learn the active module list (ADR 0041, 2026-11-25): the file the machine config's
+// handedInList is the third way to learn the active module list (ADR 0041): the file the machine config's
 // lsm.list_file names, believed only when it is the kernel's own bytes or what root wrote in this boot, and only for a
 // task that could not rewrite it. It is read fresh for every open, with the trapped task's own credentials.
 func handedInList(tid int) (string, error) {

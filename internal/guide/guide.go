@@ -282,35 +282,8 @@ func (f *facts) install() {
 
 // check: a stored check of this boot and build that says a tier runs from its place (Fresh standing for its own).
 func (f *facts) check() {
-	in := f.in
-	source := CheckPath(in.Home)
-	stored, err := ReadChecks(in.Home)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		f.notKnown = append(f.notKnown, "the stored machine check: "+errText(err))
-	}
-	var left []string
-	var before []Check // checks of places other than the fresh one's, from before this boot
-	switch {
-	case in.Host.BootID == "" || in.Build == "":
-		if len(stored) > 0 {
-			f.notKnown = append(f.notKnown, "whether the stored machine check is of this boot and this build: "+
-				"the boot id or the build could not be read")
-		}
-		stored = nil
-	default:
-		for _, c := range stored {
-			if c.BootID != in.Host.BootID && (in.Fresh == nil || c.Where != in.Fresh.Where) {
-				before = append(before, c)
-			}
-		}
-		stored, left = usable(stored, in.Host.BootID, in.Build)
-	}
-	if in.Fresh != nil {
-		stored = slices.DeleteFunc(stored, func(c Check) bool { return c.Where == in.Fresh.Where })
-		stored = append(stored, *in.Fresh)
-	}
+	source := CheckPath(f.in.Home)
+	stored, left, before, err := f.currentChecks()
 	f.checks = stored
 	if len(stored) == 0 {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -333,15 +306,64 @@ func (f *facts) check() {
 			stale += "; " + whereWords(w) + ": " + NotCheckedSinceStart
 		}
 	}
-	var here *Check
-	if in.As != nil {
+	here, ready := f.placeChecks(stored)
+	f.here = here
+	if ready == nil {
+		c := stored[0]
+		if here != nil {
+			c = *here
+		}
+		f.blocked = &c
+		f.set(StepCheck, Blocked, f.blockedFact(&c)+f.scopeMissing(&c)+f.scopeAs(&c)+stale, source)
+		return
+	}
+	f.ready = ready
+	f.set(StepCheck, Done, f.readyFact(ready, here)+stale, source)
+}
+
+// currentChecks is the stored checks that hold for this boot and build, with the fresh one standing for its own place.
+// left names what the stored ones leave out, before the checks of other places from before this boot, and err why
+// the stored file could not be read.
+func (f *facts) currentChecks() (stored []Check, left []string, before []Check, err error) {
+	in := f.in
+	stored, err = ReadChecks(in.Home)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		f.notKnown = append(f.notKnown, "the stored machine check: "+errText(err))
+	}
+	switch {
+	case in.Host.BootID == "" || in.Build == "":
+		if len(stored) > 0 {
+			f.notKnown = append(f.notKnown, "whether the stored machine check is of this boot and this build: "+
+				"the boot id or the build could not be read")
+		}
+		stored = nil
+	default:
+		for _, c := range stored {
+			if c.BootID != in.Host.BootID && (in.Fresh == nil || c.Where != in.Fresh.Where) {
+				before = append(before, c)
+			}
+		}
+		stored, left = usable(stored, in.Host.BootID, in.Build)
+	}
+	if in.Fresh != nil {
+		stored = slices.DeleteFunc(stored, func(c Check) bool { return c.Where == in.Fresh.Where })
+		stored = append(stored, *in.Fresh)
+	}
+	return stored, left, before, err
+}
+
+// placeChecks picks the check of the place the person is in (here), and the check that is ready: here's when it has a
+// tier, else the first place's that has one. Either may be nil.
+func (f *facts) placeChecks(stored []Check) (here, ready *Check) {
+	if as := f.in.As; as != nil {
 		for i := range stored {
-			if stored[i].Where == in.As.Where {
+			if stored[i].Where == as.Where {
 				here = &stored[i]
 			}
 		}
 	}
-	var ready *Check
 	for _, w := range places {
 		for i := range stored {
 			if stored[i].Where == w && stored[i].Tier != "" && ready == nil {
@@ -352,40 +374,41 @@ func (f *facts) check() {
 	if here != nil && here.Tier != "" {
 		ready = here
 	}
-	f.here = here
-	if ready == nil {
-		c := stored[0]
-		if here != nil {
-			c = *here
-		}
-		f.blocked = &c
-		fact := fmt.Sprintf("no tier enforces from %s, checked %s", whereWords(c.Where), when(c.Time))
-		switch {
-		case c.Cause == CauseOutsideUserManager && c.ScopeError != "":
-			fact = fmt.Sprintf("this shell is outside your user manager's cgroup and tego could not open a user scope from it (%s), checked %s",
-				c.ScopeError, when(c.Time))
-		case c.Cause == CauseOutsideUserManager:
-			fact = fmt.Sprintf("this shell is outside your user manager's cgroup, checked %s; run, watch and test can try a user scope",
-				when(c.Time))
-		case c.Cause == CauseNoUserManager && f.in.ManagerRefused != "":
-			fact = fmt.Sprintf("no user manager runs for you, so tego starts no run from %s, not even tego watch, checked %s; %s",
-				whereWords(c.Where), when(c.Time), f.in.ManagerRefused)
-		case c.Cause == CauseNoUserManager:
-			fact = fmt.Sprintf("no user manager runs for you, so tego starts no run from %s, not even tego watch, checked %s",
-				whereWords(c.Where), when(c.Time))
-			if c.FirstFix != "" {
-				fact += "; the check's fix: " + c.FirstFix
-			}
-		case c.FirstFix != "":
+	return here, ready
+}
+
+// blockedFact says why no tier enforces from c's place, and the fix the check names.
+func (f *facts) blockedFact(c *Check) string {
+	fact := fmt.Sprintf("no tier enforces from %s, checked %s", whereWords(c.Where), when(c.Time))
+	switch {
+	case c.Cause == CauseOutsideUserManager && c.ScopeError != "":
+		fact = fmt.Sprintf("this shell is outside your user manager's cgroup and tego could not open a user scope from it (%s), checked %s",
+			c.ScopeError, when(c.Time))
+	case c.Cause == CauseOutsideUserManager:
+		fact = fmt.Sprintf("this shell is outside your user manager's cgroup, checked %s; run, watch and test can try a user scope",
+			when(c.Time))
+	case c.Cause == CauseNoUserManager && f.in.ManagerRefused != "":
+		fact = fmt.Sprintf("no user manager runs for you, so tego starts no run from %s, not even tego watch, checked %s; %s",
+			whereWords(c.Where), when(c.Time), f.in.ManagerRefused)
+	case c.Cause == CauseNoUserManager:
+		fact = fmt.Sprintf("no user manager runs for you, so tego starts no run from %s, not even tego watch, checked %s",
+			whereWords(c.Where), when(c.Time))
+		if c.FirstFix != "" {
 			fact += "; the check's fix: " + c.FirstFix
 		}
-		f.set(StepCheck, Blocked, fact+f.scopeMissing(&c)+f.scopeAs(&c)+stale, source)
-		return
+	case c.FirstFix != "":
+		fact += "; the check's fix: " + c.FirstFix
 	}
+	return fact
+}
+
+// readyFact says which tier is ready and from where, and when the person's own place is not it (which also sets
+// f.hereCannot).
+func (f *facts) readyFact(ready, here *Check) string {
 	fact := fmt.Sprintf("ready: %s from %s, checked %s", tierWords(ready.Tier), whereWords(ready.Where), when(ready.Time))
 	if ready.ThroughUserScope {
 		// The shell is outside the user manager's cgroup, and the commands that start a run open a user scope for
-		// each run: entry was rehearsed from it and worked, so it is no blocker (ADR 0142, amended 2026-11-19).
+		// each run: entry was rehearsed from it and worked, so it is no blocker (ADR 0142).
 		fact = fmt.Sprintf("ready: %s, checked %s; %s", tierWords(ready.Tier), when(ready.Time), ThroughScopeFact)
 		if here != ready {
 			fact = fmt.Sprintf("ready: %s from %s, checked %s; from there tego run, watch and test open a user scope for each run (checked)",
@@ -409,8 +432,7 @@ func (f *facts) check() {
 		// A root check holds a run started as root (sudo), never one started as you.
 		fact += "; root's check holds only a run started as root, with sudo"
 	}
-	f.ready = ready
-	f.set(StepCheck, Done, fact+stale, source)
+	return fact
 }
 
 // ThroughScopeFact is the check's words for a shell outside the user manager's cgroup from which entry into a user
@@ -451,7 +473,7 @@ func scopeAsOpens(account string) string {
 // settleScopeAs corrects the check step's fact once the next step is known: scopeAs says the next command opens a
 // shell as the account, which holds only when it is the step that opens one. When the next command is a tego command
 // written with sudo -u (ForReader), the fact says that it runs as the account, so the line does not claim a shell that
-// is not opened (acceptance 4, 2026-11-11: after "every step is done" the step said the receipt opens a shell as svc).
+// is not opened.
 func (f *facts) settleScopeAs(n Next) {
 	as := f.in.As
 	if as == nil || as.ScopeAs == "" || n.Rule == RuleCheckOutside || n.Rule == RuleHereOutside {
@@ -589,8 +611,7 @@ func (f *facts) contract() {
 // preferred is the contract the contract step names, and why, among those that compile now: the one whose file the
 // newest ended run under a contract ran (run_start.contract_source.path), taken only when that run's record checks out
 // against the chain anchor; else the one named after the folder of the run the record step took, whose record checks
-// out too (the name learn --save proposes); else the first in name order. With several contracts the step used to name
-// the first in name order while the run used another. nil when none compiles.
+// out too (the name learn --save proposes); else the first in name order. nil when none compiles.
 func (f *facts) preferred() (*contract, string) {
 	cs := f.contracts
 	if cs == nil {

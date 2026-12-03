@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,7 +141,7 @@ func TestDashboardHostKinds(t *testing.T) {
 			t.Cleanup(func() { guideDashboard = old })
 			const link = "http://127.0.0.1:12345/?t=fixture"
 			started := false
-			guideDashboard = func(context.Context, string) string {
+			guideDashboard = func(context.Context, string, io.Writer) string {
 				started = true
 				return link
 			}
@@ -176,7 +177,7 @@ func TestDashboardNotStartedNamesALogWindowsCanRead(t *testing.T) {
 			t.Setenv("TEGO_WINDOWS_NATIVE", c.native)
 			old := guideDashboard
 			t.Cleanup(func() { guideDashboard = old })
-			guideDashboard = func(context.Context, string) string { return "" }
+			guideDashboard = func(context.Context, string, io.Writer) string { return "" }
 			if err := os.MkdirAll(filepath.Join(f.Home, ".tego"), 0o700); err != nil {
 				t.Fatal(err)
 			}

@@ -25,8 +25,8 @@ type Resolved struct {
 	// launcher pins each the first time it sees it (Clock.Pin). A limit with no pin is judged on the wall clock alone.
 	Boot map[string]time.Duration
 	// Others maps a path, read or write block's value (and its Real) to the other names the mount table gave its file
-	// when the launcher first saw the block (agent.OtherNames, compile's computation; ADR 0011, amended 2026-11-19,
-	// round 5): the block refuses the file under each, under its own rule. Mounts made later are not seen.
+	// when the launcher first saw the block (agent.OtherNames, compile's computation; ADR 0011): the block refuses the file
+	// under each, under its own rule. Mounts made later are not seen.
 	Others map[string][]string
 }
 

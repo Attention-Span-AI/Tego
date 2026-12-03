@@ -48,29 +48,24 @@ const codePlaneClock = "plane-clock"
 // (run_start record_minor below record.MinorLiveControl).
 const codeOldLauncher = "launcher-too-old"
 
-// cmdBlock is `tego block <run> <exec|net|path|read|write> <value>` and `tego block --list <run> [--json]`: a live block on a
-// running run (internal/liveblock), the same overlay the dashboard's Block now writes. The run's launcher reads it
-// within about a second, and from then on its supervisor refuses what the block names (an exec, a connection, a file
-// open) with EACCES and a refused line carrying the rule live.block[<kind>:<value>]. A live block only tightens: it
-// refuses more than the contract does and never allows anything. It is refused for a run that has ended, since
-// nothing would enforce it (exit 1). On a tego watch run the block is written and recorded on each matching line, but
-// refuses nothing (the watch supervisor continues every refusal): it says "recorded, not enforced" (exit 0). A relative
-// path is read against the working directory. A read block (reads only) is refused on a run whose supervisor does not
-// see its reads, since it would refuse nothing there (exit 1); a write block refuses changes only. --list prints the
-// run's blocks now, also for an ended run, each with
-// its state (internal/check/livestatus: in force, waiting for the launcher's confirming line, refusing changes only,
-// recorded only). From inside a run, a block is refused unless it names that same run (exit 1, [governed]): an agent
-// may narrow its own run, never another's (refuseCrossRun).
+// cmdBlock is `tego block <run> <exec|net|path|read|write> <value>` and `tego block --list <run> [--json]`: a live block
+// on a running run (internal/liveblock), the same overlay the dashboard's Block writes. The run's launcher reads it
+// within about a second, and its supervisor then refuses what the block names with EACCES and a refused line carrying
+// the rule live.block[<kind>:<value>]. A block only tightens, and from inside a run it must name that same run
+// (refuseCrossRun, [governed]). It is refused for a run that has ended, for a read block on a run whose supervisor
+// does not see reads (a write block refuses changes only), and, with a time limit, for a launcher older than time
+// limits ([launcher-too-old]), all with exit 1. On a tego watch run the block is written and recorded but refuses
+// nothing: "recorded, not enforced" (exit 0). A relative path is read against the working directory. --list prints
+// the run's blocks now, also for an ended run, each with its state (internal/check/livestatus).
 //
 // --for <duration> or --until <time> gives the block a time limit (ADR 0125 decision 4, internal/check/livetime): it
-// ends by itself then, and the run's launcher records live-block-expired. A block only narrows, so a limit never
-// shortens a block already held: the later end stays. A run started by a tego older than time limits refuses one
-// (exit 1, [launcher-too-old]); without a limit, nothing differs from before.
+// ends by itself, and the launcher records live-block-expired. A limit never shortens a block already held: the later
+// end stays.
 //
-// These refusals are liveblock's (liveblock.CheckBlock), which the dashboard's Block now and Remove make too. An exec
-// block says what its value reaches here beyond its own name (liveblock.ReachOf): a note says that a file with other
-// names, as a multi-call program's applets are, is refused under each of them, since the launcher matches the file's
-// identity, and that a bare name on no folder of this PATH, or a path that is no file, names nothing here now.
+// These refusals are liveblock's (liveblock.CheckBlock), which the dashboard makes too. An exec block says what its
+// value reaches beyond its own name (liveblock.ReachOf): a file with other names, as a multi-call program's applets
+// are, is refused under each of them, since the launcher matches the file's identity, and a bare name on no folder of
+// this PATH, or a path that is no file, names nothing here now.
 func cmdBlock() Command {
 	var list, asJSON bool
 	var lim liveLimit
@@ -207,6 +202,15 @@ func absPathValue(v string) (string, error) {
 	return abs, nil
 }
 
+// liveBlock is one block added to or removed from a run: which, on what, and until when (zero: no end).
+type liveBlock struct {
+	name, run string
+	add       bool
+	kind      liveblock.Kind
+	value     string
+	until     time.Time
+}
+
 // applyBlock adds or removes the block of kind on value on the run ref names, until until (zero: no end).
 func applyBlock(ctx context.Context, name string, add bool, ref string, kind liveblock.Kind, value string, until time.Time, stdout, stderr io.Writer) int {
 	if !add && refuseGoverned(name, stderr) { // a block only takes away; lifting one is the governed agent's to ask for
@@ -224,43 +228,18 @@ func applyBlock(ctx context.Context, name string, add bool, ref string, kind liv
 		return liveRunFailed(name, dir, err, stderr)
 	}
 	facts := startFacts(dir)
-	// The run's refusals are liveblock's, which runact makes for the dashboard too: a run that has ended is refused a
-	// block and an unblock alike, and a launcher too old for the change, or blind to the reads a read block would
-	// refuse, is refused it.
-	target := liveTarget(run, held, facts)
-	target.TakesWords = liveblock.TakesWords(dir)
-	target.PlaneHeld, target.PlaneClock = liveblock.TakesPlaneHeld(dir), liveblock.TakesPlaneClock(dir)
-	if err := liveblock.CheckBlock(target, kind, add, until); err != nil {
-		return blockRefused(name, run, add, value, err, stderr)
+	b := liveBlock{name: name, run: run, add: add, kind: kind, value: value, until: until}
+	if code := b.check(dir, liveTarget(run, held, facts), stderr); code != identity.ExitOK {
+		return code
 	}
-	if kind == liveblock.KindExec && liveblock.IsWords(value) {
-		if err := liveblock.CheckWords(target, add); err != nil {
-			return blockRefused(name, run, add, value, err, stderr)
-		}
-	}
-	by := liveblock.By("cli")
-	var word string
-	var after liveblock.Entry // the block the overlay holds after the change; Kind "" when it holds none
-	_, err = liveblock.Update(ctx, dir, run, func(o *liveblock.Overlay) (bool, error) {
-		var ok bool
-		var err error
-		// With a zero until AddUntil is Add and RemoveUntil is Remove: an untimed change is what it always was.
-		if add {
-			_, ok, err = o.AddUntil(kind, value, by, time.Now(), until)
-		} else {
-			_, ok, err = o.RemoveUntil(kind, value, by, time.Now(), until)
-		}
-		word = liveblock.BlockWord(add, ok)
-		after, _ = o.Find(kind, value)
-		return ok, err
-	})
+	word, after, err := b.update(ctx, dir)
 	if err != nil {
+		code, exit := codeIO, identity.ExitError
 		if errors.Is(err, liveblock.ErrInvalid) {
-			message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeUsage)
-			return identity.ExitUsage
+			code, exit = codeUsage, identity.ExitUsage
 		}
-		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
-		return identity.ExitError
+		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), code)
+		return exit
 	}
 	// A path written through a link is blocked by where it leads too, since the supervisor matches a file action by
 	// where its lookup lands. The block is in force with its value alone already; its real path is worked out now,
@@ -272,51 +251,99 @@ func applyBlock(ctx context.Context, name string, add bool, ref string, kind liv
 			fmt.Fprintf(stderr, "tego %s: the path the block leads to could not be added: %v\n", name, rerr)
 		}
 	}
-	// The first line keeps its form, "<run>: <word> <rule>", for scripts; what the block does to this run follows.
+	b.say(stdout, word, facts, after, link)
+	return identity.ExitOK
+}
+
+// check refuses a change the run's launcher cannot honour. The refusals are liveblock's, which runact makes for the
+// dashboard too: a run that has ended is refused a block and an unblock alike, and a launcher too old for the change,
+// or blind to the reads a read block would refuse, is refused it.
+func (b liveBlock) check(dir string, target liveblock.Target, stderr io.Writer) int {
+	target.TakesWords = liveblock.TakesWords(dir)
+	target.PlaneHeld, target.PlaneClock = liveblock.TakesPlaneHeld(dir), liveblock.TakesPlaneClock(dir)
+	if err := liveblock.CheckBlock(target, b.kind, b.add, b.until); err != nil {
+		return blockRefused(b.name, b.run, b.add, b.value, err, stderr)
+	}
+	if b.kind == liveblock.KindExec && liveblock.IsWords(b.value) {
+		if err := liveblock.CheckWords(target, b.add); err != nil {
+			return blockRefused(b.name, b.run, b.add, b.value, err, stderr)
+		}
+	}
+	return identity.ExitOK
+}
+
+// update writes the change under the overlay's lock. It returns what happened (a word) and the block the overlay holds
+// after it; Kind "" when it holds none.
+func (b liveBlock) update(ctx context.Context, dir string) (word string, after liveblock.Entry, err error) {
+	by := liveblock.By("cli")
+	_, err = liveblock.Update(ctx, dir, b.run, func(o *liveblock.Overlay) (bool, error) {
+		var ok bool
+		var err error
+		// With a zero until AddUntil is Add and RemoveUntil is Remove: an untimed change is what it always was.
+		if b.add {
+			_, ok, err = o.AddUntil(b.kind, b.value, by, time.Now(), b.until)
+		} else {
+			_, ok, err = o.RemoveUntil(b.kind, b.value, by, time.Now(), b.until)
+		}
+		word = liveblock.BlockWord(b.add, ok)
+		after, _ = o.Find(b.kind, b.value)
+		return ok, err
+	})
+	return word, after, err
+}
+
+// say tells what the change did and what it does to this run. The first line keeps its form, "<run>: <word> <rule>",
+// for scripts.
+func (b liveBlock) say(stdout io.Writer, word string, facts livestatus.Facts, after liveblock.Entry, link liveblock.RealOutcome) {
+	run, kind, value := b.run, b.kind, b.value
 	fmt.Fprintf(stdout, "%s: %s %s\n", run, word, liveblock.Rule(kind, value))
-	if !until.IsZero() {
-		fmt.Fprintln(stdout, limitWords(add, word, until, after))
+	if !b.until.IsZero() {
+		fmt.Fprintln(stdout, limitWords(b.add, word, b.until, after))
 	}
 	switch {
-	case add && facts.Observe:
+	case b.add && facts.Observe:
 		// A watched run's supervisor continues every refusal (tego watch records only), so the block refuses nothing.
 		fmt.Fprintf(stdout, "recorded, not enforced: run %s is a tego watch run, so matching actions are recorded and go on.\n", run)
 	case word == liveblock.WordBlocked:
-		partly := facts.KernelDecidesChanges && !facts.PlaneBlocks && (kind == liveblock.KindPath || kind == liveblock.KindWrite)
-		if partly {
-			// The kernel plane answers this run's write opens and file changes without asking the supervisor, which is
-			// the only part that applies a live block: say so rather than "in force".
-			fmt.Fprintf(stdout, "The run's launcher puts it partly in force within about a second; check with: tego block --list %s\n", run)
-			fmt.Fprintln(stdout, partlyKernelWords)
-		} else {
-			fmt.Fprintf(stdout, "The run's launcher puts it in force within about a second; check with: tego block --list %s\n", run)
-		}
-		if kind == liveblock.KindPath && !facts.ReadsDecided() {
-			fmt.Fprintln(stdout, "This run's reads are not seen, so the block refuses changes to it; reading it still works.")
-		}
-		if kind == liveblock.KindWrite {
-			fmt.Fprintln(stdout, "It refuses changes (writes, creates, deletes, renames); reading it still works.")
-		}
-		switch {
-		case kind == liveblock.KindExec && liveblock.IsWords(value):
-			fmt.Fprintln(stdout, wordsNote(value))
-		case kind == liveblock.KindExec:
-			if line := execWords(run, value, execReach(value, os.Getenv("PATH"))); line != "" {
-				fmt.Fprintln(stdout, line)
-			}
-		}
+		sayBlocked(stdout, run, kind, value, facts)
 	case word == liveblock.WordRemoved:
 		fmt.Fprintf(stdout, "The run's launcher lifts it within about a second; what the contract refuses stays refused (tego block --list %s).\n", run)
 	}
 	if line := realWords(run, kind, value, link); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
-	if add && word == liveblock.WordBlocked && !facts.Observe {
+	if b.add && word == liveblock.WordBlocked && !facts.Observe {
 		for _, line := range otherNamesWords(kind, value, link.Real) {
 			fmt.Fprintln(stdout, line)
 		}
 	}
-	return identity.ExitOK
+}
+
+// sayBlocked is what a new block does on a run that enforces it: when it takes hold, and what it does not cover.
+func sayBlocked(stdout io.Writer, run string, kind liveblock.Kind, value string, facts livestatus.Facts) {
+	partly := facts.KernelDecidesChanges && !facts.PlaneBlocks && (kind == liveblock.KindPath || kind == liveblock.KindWrite)
+	if partly {
+		// The kernel plane answers this run's write opens and file changes without asking the supervisor, which is the
+		// only part that applies a live block: say so rather than "in force".
+		fmt.Fprintf(stdout, "The run's launcher puts it partly in force within about a second; check with: tego block --list %s\n", run)
+		fmt.Fprintln(stdout, partlyKernelWords)
+	} else {
+		fmt.Fprintf(stdout, "The run's launcher puts it in force within about a second; check with: tego block --list %s\n", run)
+	}
+	if kind == liveblock.KindPath && !facts.ReadsDecided() {
+		fmt.Fprintln(stdout, "This run's reads are not seen, so the block refuses changes to it; reading it still works.")
+	}
+	if kind == liveblock.KindWrite {
+		fmt.Fprintln(stdout, "It refuses changes (writes, creates, deletes, renames); reading it still works.")
+	}
+	switch {
+	case kind == liveblock.KindExec && liveblock.IsWords(value):
+		fmt.Fprintln(stdout, wordsNote(value))
+	case kind == liveblock.KindExec:
+		if line := execWords(run, value, execReach(value, os.Getenv("PATH"))); line != "" {
+			fmt.Fprintln(stdout, line)
+		}
+	}
 }
 
 // partlyKernelWords is what a write or path block says on a run whose kernel decision plane decides file changes
@@ -332,7 +359,7 @@ var blockOtherNames = agent.OtherNames
 
 // otherNamesWords says, for a path, read or write block, that the mount table could not list every other name of the
 // file (the value's, and the real path's when it leads elsewhere), when that is so: the block then refuses the file under
-// the names that were listed and its own, and no more (ADR 0011, amended 2026-11-19, round 6). Nothing when the list
+// the names that were listed and its own, and no more (ADR 0011). Nothing when the list
 // is whole, and for a block of another kind.
 func otherNamesWords(kind liveblock.Kind, value, real string) []string {
 	if kind != liveblock.KindPath && kind != liveblock.KindRead && kind != liveblock.KindWrite || !strings.HasPrefix(value, "/") {
@@ -582,65 +609,83 @@ func runBlockList(ref string, asJSON bool, stdout, stderr io.Writer) int {
 		facts, confirmed, limits = liveFacts(dir, true)
 		facts.Ended = !held
 	}
-	now := time.Now()
-	stateOf := func(b liveblock.Entry) livestatus.Result {
+	l := blockListing{run: run, held: held, blocks: blocks, limits: limits, now: time.Now()}
+	l.stateOf = func(b liveblock.Entry) livestatus.Result {
 		s := o.Serial
 		for _, c := range o.Changes {
 			if c.Op == liveblock.OpAdd && c.Kind == b.Kind && c.Value == b.Value {
 				s = c.Serial
 			}
 		}
-		return livestatus.StatusRecorded(string(b.Kind), b.Value, facts, s, confirmed, now, b.From, b.Until, limits)
+		return livestatus.StatusRecorded(string(b.Kind), b.Value, facts, s, confirmed, l.now, b.From, b.Until, limits)
 	}
 	if asJSON {
-		out := struct {
-			V       int              `json:"v"`
-			Run     string           `json:"run"`
-			Running bool             `json:"running"`
-			Blocks  []blockEntryJSON `json:"blocks"`
-		}{blockJSONVersion, run, held, []blockEntryJSON{}}
-		for _, b := range blocks {
-			st := stateOf(b)
-			out.Blocks = append(out.Blocks, blockEntryJSON{string(b.Kind), b.Value, b.Rule(), b.By, b.At, string(st.State), st.Sentence, b.Until, b.From,
-				heldNotes(limits, b)})
-		}
-		if err := json.NewEncoder(stdout).Encode(out); err != nil {
-			return identity.ExitError
-		}
-		return identity.ExitOK
+		return l.writeJSON(stdout)
 	}
-	if len(blocks) == 0 {
-		fmt.Fprintf(stdout, "%s: no live blocks\n", run)
-		return identity.ExitOK
+	l.writeText(stdout)
+	return identity.ExitOK
+}
+
+// blockListing is the blocks of a run with what each is doing now.
+type blockListing struct {
+	run     string
+	held    bool // the run is going: its blocks are enforced
+	blocks  []liveblock.Entry
+	limits  livestatus.Limits
+	now     time.Time
+	stateOf func(liveblock.Entry) livestatus.Result
+}
+
+func (l blockListing) writeJSON(stdout io.Writer) int {
+	out := struct {
+		V       int              `json:"v"`
+		Run     string           `json:"run"`
+		Running bool             `json:"running"`
+		Blocks  []blockEntryJSON `json:"blocks"`
+	}{blockJSONVersion, l.run, l.held, []blockEntryJSON{}}
+	for _, b := range l.blocks {
+		st := l.stateOf(b)
+		out.Blocks = append(out.Blocks, blockEntryJSON{string(b.Kind), b.Value, b.Rule(), b.By, b.At, string(st.State), st.Sentence, b.Until, b.From,
+			heldNotes(l.limits, b)})
 	}
-	fmt.Fprintf(stdout, "%s: %d live block(s)", run, len(blocks))
-	if !held {
+	if err := json.NewEncoder(stdout).Encode(out); err != nil {
+		return identity.ExitError
+	}
+	return identity.ExitOK
+}
+
+func (l blockListing) writeText(stdout io.Writer) {
+	if len(l.blocks) == 0 {
+		fmt.Fprintf(stdout, "%s: no live blocks\n", l.run)
+		return
+	}
+	fmt.Fprintf(stdout, "%s: %d live block(s)", l.run, len(l.blocks))
+	if !l.held {
 		fmt.Fprint(stdout, " (the run has ended; they are no longer enforced)")
 	}
 	fmt.Fprintln(stdout)
 	timed := false
-	for _, b := range blocks {
+	for _, b := range l.blocks {
 		fmt.Fprintf(stdout, "  %-5s %s  (%s, %s)", b.Kind, record.Printable(b.Value), record.Printable(b.By), b.At.Local().Format(time.DateTime))
 		if !b.Until.IsZero() {
-			fmt.Fprintf(stdout, "  ends %s", livetime.At(b.Until, now, time.Local))
+			fmt.Fprintf(stdout, "  ends %s", livetime.At(b.Until, l.now, time.Local))
 			timed = true
 		}
-		if !b.From.IsZero() && now.Before(b.From) {
-			fmt.Fprintf(stdout, "  unblocked %s", livetime.Describe(b.From, now, time.Local))
+		if !b.From.IsZero() && l.now.Before(b.From) {
+			fmt.Fprintf(stdout, "  unblocked %s", livetime.Describe(b.From, l.now, time.Local))
 		}
 		timed = timed || !b.From.IsZero()
-		if held {
-			fmt.Fprintf(stdout, "  %s", stateOf(b).Sentence)
+		if l.held {
+			fmt.Fprintf(stdout, "  %s", l.stateOf(b).Sentence)
 		}
 		fmt.Fprintln(stdout)
-		for _, note := range heldNotes(limits, b) {
+		for _, note := range heldNotes(l.limits, b) {
 			fmt.Fprintf(stdout, "        held: %s\n", record.Printable(note))
 		}
 	}
-	if timed && held {
+	if timed && l.held {
 		fmt.Fprintln(stdout, timeCaveat)
 	}
-	return identity.ExitOK
 }
 
 // heldNotes are the launcher's live-unblock-held lines of block b's unblock for a while: what the kernel keeps refusing of

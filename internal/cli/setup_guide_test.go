@@ -565,7 +565,7 @@ func TestRunningDashboardIsReused(t *testing.T) {
 	if got := runningDashboard(home); got != link {
 		t.Errorf("running: %q, want %q", got, link)
 	}
-	if got := guideDashboard(context.Background(), home); got != link {
+	if got := guideDashboard(context.Background(), home, io.Discard); got != link {
 		t.Errorf("tego start restarted a running dashboard: %q", got)
 	}
 	startedBy(t, home, olderProgramFile(this), "tego serve: dashboard at "+link+"\n") // tego was updated since
@@ -586,7 +586,7 @@ func TestDashboardIsOneDashboard(t *testing.T) {
 	starts := 0
 	prev := guideDashboard
 	t.Cleanup(func() { guideDashboard = prev })
-	guideDashboard = func(_ context.Context, home string) string {
+	guideDashboard = func(_ context.Context, home string, _ io.Writer) string {
 		if u := runningDashboard(home); u != "" {
 			return u
 		}

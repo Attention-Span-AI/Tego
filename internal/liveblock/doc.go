@@ -31,7 +31,7 @@
 // at that instant, judged on the wall clock and on CLOCK_BOOTTIME, so a clock step never lengthens a loosening or
 // shortens a narrowing. The write that sets a block's limit keeps its BOOTTIME pin and the boot it was read in with
 // the entry (Entry.Boot, Entry.UntilBoot), so the launcher and every later writer end the block by the same two
-// readings (Update, dropEnded; ADR 0125 amendment 2026-11-18). An Adjustable run's overlay also carries lift and restore requests for its fence entries
+// readings (Update, dropEnded; ADR 0125). An Adjustable run's overlay also carries lift and restore requests for its fence entries
 // (lift.go); a lift is MAC'ed under the run's own key, and the launcher alone decides what takes effect. Encode writes
 // the lowest version that holds the content, so an overlay with neither is byte for byte the version 1 file. A
 // launcher marks in the run directory what it reads beyond version 1 (MarkControl: a pause; MarkReal: a real path;

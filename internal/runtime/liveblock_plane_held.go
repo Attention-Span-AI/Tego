@@ -14,7 +14,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// A held unblock (ADR 0124, amendment 2026-11-21, and its note of 2026-11-26). The kernel refuses more than an unblock for
+// A held unblock (ADR 0124). The kernel refuses more than an unblock for
 // a while lifts in three ways, never less:
 //   - the row of an object is shared with another block, and the row holds one instant for all its classes
 //     (blockRow.collapse): the kernel refuses a lifted block's class from the earliest instant of the row, which is now when

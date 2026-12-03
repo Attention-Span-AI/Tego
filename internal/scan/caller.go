@@ -144,46 +144,9 @@ func identifyCallerMode(ctx context.Context, fs procAccess, root, passwd, boot s
 		out.Recipient = c.Recipient
 		c.Sudo = false // Root is authorized; SUDO_UID chooses only the save recipient.
 	}
-	if ctx.Err() != nil {
-		return out, "deadline"
-	}
-	if c.UID != c.EUID || c.Sudo || unjudgedNamespace(c) {
-		return out, "privilege"
-	}
-	p, err := fs.open(c.PID)
-	if err != nil {
-		return out, "privilege"
-	}
-	defer p.close()
-	st, err := callerStatus(ctx, p)
-	if err != nil {
-		return out, "privilege"
-	}
-	owner, err := p.owner()
-	if err != nil || owner != c.UID {
-		return out, "privilege"
-	}
-	if reason := callerPrivilege(c, st, owner); reason != "" {
+	st, reason := guardCaller(ctx, fs, c)
+	if reason != "" {
 		return out, reason
-	}
-	if ctx.Err() != nil {
-		return out, "deadline"
-	}
-	b, err := p.read("cgroup", maxProcText)
-	if err != nil {
-		return out, "governed"
-	}
-	if _, err := parseCgroup(b, c.UID); err != nil {
-		return out, "governed"
-	}
-	cg, err := runscope.Unified(b)
-	if err != nil || runscope.LooksGoverned(cg) || runscope.OutsideNamespace(cg) || !c.Membership.Outside() {
-		return out, "governed"
-	}
-	after, err := callerStatus(ctx, p)
-	afterOwner, ownerErr := p.owner()
-	if err != nil || ownerErr != nil || owner != afterOwner || st != after {
-		return out, "privilege"
 	}
 	// More than one NSpid entry means this /proc is an outer namespace's; a nested namespace's own fresh /proc shows
 	// one entry, so the caller's own PID namespace inode is the proof of the initial one. A time, uts, ipc or mount
@@ -193,13 +156,75 @@ func identifyCallerMode(ctx context.Context, fs procAccess, root, passwd, boot s
 	out.OuterNamespace = st.nspids > 1 || c.PIDNamespace != 0 && c.PIDNamespace != InitPIDNS
 	out.NamespaceUnknown = st.nspids == 0 || c.PIDNamespace == 0
 	out.Sources = append(out.Sources, procSource(filepath.Join(root, strconv.Itoa(c.PID), "status"), nil, false), procSource(filepath.Join(root, strconv.Itoa(c.PID), "cgroup"), nil, false))
-	b, err = callerAccountBytes(ctx, passwd)
+	if reason := readCallerAccount(ctx, passwd, advanced, &out); reason != "" {
+		return out, reason
+	}
+	b, err := readLocalMetadata(ctx, boot, 64, c.UID)
+	if err == nil {
+		out.Boot, err = parseBoot(b)
+	}
+	out.Sources = append(out.Sources, procSource(boot, err, false))
+	return out, ""
+}
+
+// guardCaller refuses a caller the scan cannot judge: one that is privileged, governed by a run, or that changed while
+// it was read. Failed guard reads never become an outside answer, including a private cgroup namespace which hides
+// ancestors. It returns the caller's status for the namespace checks.
+func guardCaller(ctx context.Context, fs procAccess, c Caller) (statusInfo, string) {
+	if ctx.Err() != nil {
+		return statusInfo{}, "deadline"
+	}
+	if c.UID != c.EUID || c.Sudo || unjudgedNamespace(c) {
+		return statusInfo{}, "privilege"
+	}
+	p, err := fs.open(c.PID)
+	if err != nil {
+		return statusInfo{}, "privilege"
+	}
+	defer p.close()
+	st, err := callerStatus(ctx, p)
+	if err != nil {
+		return statusInfo{}, "privilege"
+	}
+	owner, err := p.owner()
+	if err != nil || owner != c.UID {
+		return statusInfo{}, "privilege"
+	}
+	if reason := callerPrivilege(c, st, owner); reason != "" {
+		return statusInfo{}, reason
+	}
+	if ctx.Err() != nil {
+		return statusInfo{}, "deadline"
+	}
+	b, err := p.read("cgroup", maxProcText)
+	if err != nil {
+		return statusInfo{}, "governed"
+	}
+	if _, err := parseCgroup(b, c.UID); err != nil {
+		return statusInfo{}, "governed"
+	}
+	cg, err := runscope.Unified(b)
+	if err != nil || runscope.LooksGoverned(cg) || runscope.OutsideNamespace(cg) || !c.Membership.Outside() {
+		return statusInfo{}, "governed"
+	}
+	after, err := callerStatus(ctx, p)
+	afterOwner, ownerErr := p.owner()
+	if err != nil || ownerErr != nil || owner != afterOwner || st != after {
+		return statusInfo{}, "privilege"
+	}
+	return st, ""
+}
+
+// readCallerAccount reads the account file for the recipient's home and group (and, in advanced scope, the local
+// accounts) and records it as a source. The reason is "owner" when the file cannot be trusted or read.
+func readCallerAccount(ctx context.Context, passwd string, advanced bool, out *callerIdentity) string {
+	b, err := callerAccountBytes(ctx, passwd)
 	out.Sources = append(out.Sources, procSource(passwd, err, false))
 	if err != nil {
 		source := &out.Sources[len(out.Sources)-1]
 		source.Reason = "owner"
 		source.AccountRepair = grouptrust.AccountRepair(err)
-		return out, "owner"
+		return "owner"
 	}
 	if advanced {
 		out.Accounts, err = parseLocalAccounts(b)
@@ -209,14 +234,9 @@ func identifyCallerMode(ctx context.Context, fs procAccess, root, passwd, boot s
 	}
 	if err != nil {
 		out.Sources[len(out.Sources)-1] = procSource(passwd, err, false)
-		return out, "owner"
+		return "owner"
 	}
-	b, err = readLocalMetadata(ctx, boot, 64, c.UID)
-	if err == nil {
-		out.Boot, err = parseBoot(b)
-	}
-	out.Sources = append(out.Sources, procSource(boot, err, false))
-	return out, ""
+	return ""
 }
 
 // Caller identity and discovery share the same resolver, root placement policy,
@@ -283,18 +303,8 @@ func withMetadataFile(ctx context.Context, pin *sys.FD, uid uint32, appendOnly b
 	if before.Size < 0 {
 		return errSize
 	}
-	var fd *sys.FD
-	err := pin.ProcPath(func(path string) error {
-		var e error
-		fd, e = sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0))
-		return e
-	})
+	f, err := openPinned(pin, "scan-local-metadata")
 	if err != nil {
-		return err
-	}
-	f, err := fd.Release("scan-local-metadata")
-	if err != nil {
-		_ = fd.Close()
 		return err
 	}
 	defer func() { _ = f.Close() }()
@@ -508,99 +518,138 @@ type CheckedFile struct {
 // not on the checked list. RecordReadReason says "changed" for it, and WithRecordBytes returns it before any other.
 var ErrRecordChanged = errChanged
 
-// WithRecordBytes pins a trusted run directory and the regular file of its record that holds line 0 (events.jsonl, or
-// segment 000000 of a split record), and the file the record grows in. The callback may use the directory for bounded
-// ledger state probes before and after calling readStart, which reads at most 64 KiB from the first file. Descriptors
-// stay owned here. names lists the record's files under the pinned directory; each is held to the trust checks of the
-// first before any data is opened, and the first and the last are pinned and compared again when the callback is done.
+// WithRecordBytes pins a trusted run directory and the files of its record, and calls visit with the descriptor of the
+// file that holds line 0 (events.jsonl, or segment 000000 of a split record). Each file that names lists meets the
+// trust checks before any data is opened. The callback may use the directory for bounded ledger state probes before
+// and after it calls readStart, which reads at most 64 KiB from the first file.
 //
-// For a record that is one file, visit is given the descriptor of the pinned, trust-checked inode (the Reader reads that
-// descriptor, as ADR 0145 requires) and no list. For a split record it is also given the checked list: the name and the
-// identity of every segment, in index order, and the reader opens exactly those. When visit is done, whatever it
-// returned, every pinned and listed file is compared with what the name holds now (a swap is ErrRecordChanged, and it
-// is returned before visit's own error), and only the newest segment may have grown: the others compare exactly.
+// A record of one file is read through the pinned, trust-checked inode itself (ADR 0145). A split record also gets the
+// checked list: the name and identity of every segment in index order, and the reader opens exactly those. When visit
+// returns, whatever it returned, every pinned and listed file is compared with what its name holds now: a swap is
+// ErrRecordChanged, returned before visit's own error, and only the newest segment may have grown.
 func WithRecordBytes(ctx context.Context, root, id string, uid uint32, names func(sys.Lender) (RecordNames, error), visit func(sys.Lender, *os.File, []CheckedFile, func() ([]byte, error)) error) error {
 	if !identity.RunID(id).Valid() || !plainPath(root) {
 		return errSyntax
 	}
-	dir, _, err := metadataPath(ctx, filepath.Join(root, id), false)
+	dir, before, err := openRecordDirectory(ctx, filepath.Join(root, id), uid)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	var before unix.Stat_t
-	if err := dir.Fstat(&before); err != nil {
-		return err
-	}
-	if before.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return errType
-	}
-	if before.Uid != uid && before.Uid != 0 || before.Mode&0022 != 0 {
-		return errOwner
-	}
 	rec, err := names(dir)
 	if err != nil {
 		return err
 	}
-	pin, err := dir.Openat(rec.First, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	record, err := pinRecord(dir, rec, uid)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = pin.Close() }()
-	// A record split into segments is read through its newest segment too (the state of the run is that file's tail):
-	// it is pinned now, and every file the reader will open meets the trust checks before any data is opened.
-	last := pin
-	var listed []unix.Stat_t // the trust-checked state of every file of a split record, compared again at the end
-	if rec.Last != rec.First {
-		if last, err = dir.Openat(rec.Last, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err != nil {
-			return err
-		}
-		defer func() { _ = last.Close() }()
-		listed = make([]unix.Stat_t, len(rec.All))
-		for i, name := range rec.All {
-			if err := dir.Fstatat(name, &listed[i], unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				return err
-			}
-			if err := trustedRecordFile(listed[i], uid); err != nil {
-				return err
-			}
-		}
-	}
+	defer record.close()
 	var checked []CheckedFile
-	for i, name := range rec.All[:len(listed)] {
-		checked = append(checked, CheckedFile{Name: name, Dev: uint64(listed[i].Dev), Ino: listed[i].Ino}) //nolint:unconvert // Dev's type differs between platforms
+	for i, name := range rec.All[:len(record.listed)] {
+		checked = append(checked, CheckedFile{Name: name, Dev: uint64(record.listed[i].Dev), Ino: record.listed[i].Ino}) //nolint:unconvert // Dev's type differs between platforms
 	}
 	var visitErr error
-	err = withMetadataFile(ctx, pin, uid, true, func(f *os.File, _ int64) error {
+	err = withMetadataFile(ctx, record.first, uid, true, func(f *os.File, _ int64) error {
 		// The compares below run whatever the visit says, and a change is told before the visit's own reason.
-		visitErr = visit(dir, f, checked, func() ([]byte, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			const limit = 64 << 10
-			b, err := bufio.NewReaderSize(io.NewSectionReader(f, 0, limit+1), limit+1).ReadSlice('\n')
-			if len(b) > limit || err == bufio.ErrBufferFull {
-				return nil, errSize
-			}
-			if err == io.EOF {
-				return nil, errSyntax
-			}
-			return b, err
-		})
+		visitErr = visit(dir, f, checked, func() ([]byte, error) { return firstRecordLine(ctx, f) })
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	// Directory timestamps may not advance when a name is swapped within one
-	// filesystem clock tick. Bind the current name to the pinned record too.
+	if err := record.recheck(dir, rec); err != nil {
+		return err
+	}
+	var after unix.Stat_t
+	if err := dir.Fstat(&after); err != nil {
+		return err
+	}
+	if !sameInode(before, after) {
+		return errChanged
+	}
+	if visitErr != nil {
+		return visitErr
+	}
+	return ctx.Err()
+}
+
+// openRecordDirectory pins the run directory and checks that its owner and mode can be trusted. It returns the
+// directory's identity for the check after the read.
+func openRecordDirectory(ctx context.Context, path string, uid uint32) (*sys.FD, unix.Stat_t, error) {
+	var before unix.Stat_t
+	dir, _, err := metadataPath(ctx, path, false)
+	if err != nil {
+		return nil, before, err
+	}
+	if err := dir.Fstat(&before); err != nil {
+		_ = dir.Close()
+		return nil, before, err
+	}
+	if before.Mode&unix.S_IFMT != unix.S_IFDIR {
+		_ = dir.Close()
+		return nil, before, errType
+	}
+	if before.Uid != uid && before.Uid != 0 || before.Mode&0022 != 0 {
+		_ = dir.Close()
+		return nil, before, errOwner
+	}
+	return dir, before, nil
+}
+
+// pinnedRecord holds the files of a record that were pinned and trust-checked before any data was opened.
+type pinnedRecord struct {
+	first, last *sys.FD       // the file with line 0, and the newest one; the same descriptor for a record of one file
+	listed      []unix.Stat_t // the trust-checked state of every file of a split record, compared again at the end
+}
+
+func (r *pinnedRecord) close() {
+	_ = r.first.Close()
+	if r.last != r.first {
+		_ = r.last.Close()
+	}
+}
+
+// pinRecord pins the record's first file. A record split into segments is read through its newest segment too (the
+// state of the run is that file's tail): it is pinned now, and every file the reader will open meets the trust checks
+// before any data is opened.
+func pinRecord(dir *sys.FD, rec RecordNames, uid uint32) (*pinnedRecord, error) {
+	first, err := dir.Openat(rec.First, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	r := &pinnedRecord{first: first, last: first}
+	if rec.Last == rec.First {
+		return r, nil
+	}
+	if r.last, err = dir.Openat(rec.Last, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err != nil {
+		_ = first.Close()
+		return nil, err
+	}
+	r.listed = make([]unix.Stat_t, len(rec.All))
+	for i, name := range rec.All {
+		if err := dir.Fstatat(name, &r.listed[i], unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			r.close()
+			return nil, err
+		}
+		if err := trustedRecordFile(r.listed[i], uid); err != nil {
+			r.close()
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// recheck binds each name to the file that was pinned: directory timestamps may not advance when a name is swapped
+// within one filesystem clock tick. Only the newest file may have grown; every other file compares exactly.
+func (r *pinnedRecord) recheck(dir *sys.FD, rec RecordNames) error {
 	type pinnedFile struct {
 		fd   *sys.FD
 		name string
 	}
-	pinned := []pinnedFile{{pin, rec.First}}
-	if last != pin {
-		pinned = append(pinned, pinnedFile{last, rec.Last})
+	pinned := []pinnedFile{{r.first, rec.First}}
+	if r.last != r.first {
+		pinned = append(pinned, pinnedFile{r.last, rec.Last})
 	}
 	for _, p := range pinned {
 		var was, named unix.Stat_t
@@ -614,23 +663,29 @@ func WithRecordBytes(ctx context.Context, root, id string, uid uint32, names fun
 			return errChanged
 		}
 	}
-	for i, name := range rec.All[:len(listed)] {
+	for i, name := range rec.All[:len(r.listed)] {
 		var named unix.Stat_t
-		if err := dir.Fstatat(name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameRecordFile(listed[i], named, name == rec.Last) {
+		if err := dir.Fstatat(name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameRecordFile(r.listed[i], named, name == rec.Last) {
 			return errChanged
 		}
 	}
-	var after unix.Stat_t
-	if err := dir.Fstat(&after); err != nil {
-		return err
+	return nil
+}
+
+// firstRecordLine reads the record's first line from the start of f, at most 64 KiB.
+func firstRecordLine(ctx context.Context, f *os.File) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if !sameInode(before, after) {
-		return errChanged
+	const limit = 64 << 10
+	b, err := bufio.NewReaderSize(io.NewSectionReader(f, 0, limit+1), limit+1).ReadSlice('\n')
+	if len(b) > limit || err == bufio.ErrBufferFull {
+		return nil, errSize
 	}
-	if visitErr != nil {
-		return visitErr
+	if err == io.EOF {
+		return nil, errSyntax
 	}
-	return ctx.Err()
+	return b, err
 }
 
 // sameRecordFile is whether the file the name holds now is the one that was checked: the newest file of a record may have

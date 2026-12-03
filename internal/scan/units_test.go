@@ -332,7 +332,7 @@ func TestMeasuredStockUnitLayouts(t *testing.T) {
 					t.Errorf("directory entry bound%d below10x%d", unitDirectoryEntries, r.Names)
 				}
 			}
-			if unitAliasHops < 10 || unitDirectoryCount < 10*dirs || unitTotalEntries < 10*entries || contentFileCount < 10*(units+layout.DropinFiles+6) {
+			if unitDirectoryCount < 10*dirs || unitTotalEntries < 10*entries || contentFileCount < 10*(units+layout.DropinFiles+6) {
 				t.Fatalf("bounds below10x measured layout: dirs%d entries%d units%d", dirs, entries, units)
 			}
 			if unitLineBytes < 10*layout.Maxima.Line || unitLineBytes < 10*layout.Maxima.Logical || unitTokenLimit < 10*layout.Maxima.Tokens || unitArgumentLimit < 10*(layout.Maxima.Words-1) || unitExecLimit < 10*layout.Maxima.Execs || 1<<20 < 10*layout.Maxima.File || 6<<20 < 10*layout.Bytes {
@@ -350,14 +350,17 @@ func TestMeasuredStockUnitLayouts(t *testing.T) {
 }
 
 // systemd v257 and v260 unit-file.c unit_ids_map_get uses FOLLOW_MAX=8,
-// counting the final regular file as one lookup.
+// counting the final regular file as one lookup: seven alias links load, eight do not.
 func TestUnitAliasSystemdLookupBoundary(t *testing.T) {
-	for _, hops := range []int{7, 8} {
-		t.Run(fmt.Sprint(hops), func(t *testing.T) {
+	if unitAliasLinks != 7 {
+		t.Fatalf("unitAliasLinks = %d, systemd follows seven links", unitAliasLinks)
+	}
+	for _, links := range []int{unitAliasLinks - 1, unitAliasLinks, unitAliasLinks + 1, 2 * unitAliasLinks} {
+		t.Run(fmt.Sprint(links), func(t *testing.T) {
 			root := unitFixtureRoot(t)
 			writeSettings(t, root, "actual.service", []byte("[Service]\nExecStart=/usr/bin/true\n"))
 			target := "actual.service"
-			for i := hops - 1; i >= 0; i-- {
+			for i := links - 1; i >= 0; i-- {
 				name := fmt.Sprintf("alias%d.service", i)
 				if e := os.Symlink(target, filepath.Join(root, name)); e != nil {
 					t.Fatal(e)
@@ -365,18 +368,20 @@ func TestUnitAliasSystemdLookupBoundary(t *testing.T) {
 				target = name
 			}
 			u := collectUnits(t.Context(), []string{root}, uint32(os.Getuid()), &contentBudget{remaining: 6 << 20})
-			read, unresolved := false, false
+			var state, reason string
 			for _, s := range u.Sources {
 				if s.Path == filepath.Join(root, "alias0.service") {
-					read = read || s.State == "read"
-					unresolved = unresolved || s.State == "not-read"
+					state, reason = s.State, s.Reason
 				}
 			}
-			if hops == 7 && (!read || unresolved) {
-				t.Fatal("systemd-loadable seven-link alias refused")
+			if links <= unitAliasLinks {
+				if state != "read" {
+					t.Fatalf("%d links: state %q, want read", links, state)
+				}
+				return
 			}
-			if hops == 8 && !unresolved {
-				t.Fatal("systemd-unloadable eight-link alias accepted")
+			if state != "not-read" || reason != "unsupported" {
+				t.Fatalf("%d links: state %q reason %q, want not-read unsupported", links, state, reason)
 			}
 		})
 	}
