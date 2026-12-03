@@ -108,7 +108,7 @@ func TestLearnSaveAndTheDashboardSaveTheSameFile(t *testing.T) {
 			// time"). A small durable write made over and over in the same filesystem says whether the disk stalled
 			// beside them: an independent measurement of the host. A refusal while it did is skipped, naming the
 			// numbers; a refusal while the disk was quiet fails.
-			endProbe := testutil.ProbeDurableWrites(t.TempDir(), testutil.DurableWrite)
+			endProbe := testutil.ProbeDurableWrites(t, t.TempDir(), testutil.DurableWrite)
 			req := rules.NewReq{Dir: project, Name: c.name, FromRun: id, Registry: true, Reads: c.reads}
 			p, err := s.PlanNew(t.Context(), req)
 			var cr *rules.Created

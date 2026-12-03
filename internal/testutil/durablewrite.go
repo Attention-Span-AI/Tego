@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -45,17 +46,21 @@ func DurableWrite(dir string) error {
 
 // ProbeDurableWrites makes write in dir over and over, ten times a second, until the returned function is called, which
 // stops it and returns the longest one took (the longest still running counts as far as it has run, and is not waited
-// for). A test whose own durable write missed a deadline asks it whether the disk stalled beside it: an independent
-// measurement of the host, like a quiet-host check, never a reason to pass a test whose disk was quiet. dir must be
-// in the same filesystem as the write under test, and must not be a directory the test lists.
-func ProbeDurableWrites(dir string, write func(dir string) error) (end func() time.Duration) {
+// for there: t's cleanup waits for it). A test whose own durable write missed a deadline asks it whether the disk
+// stalled beside it: an independent measurement of the host, like a quiet-host check, never a reason to pass a test
+// whose disk was quiet. dir must be in the same filesystem as the write under test, and must not be a directory the
+// test lists.
+func ProbeDurableWrites(t testing.TB, dir string, write func(dir string) error) (end func() time.Duration) {
 	var (
-		mu      sync.Mutex
-		worst   time.Duration
-		current time.Time
-		done    = make(chan struct{})
+		mu       sync.Mutex
+		worst    time.Duration
+		current  time.Time
+		done     = make(chan struct{})
+		finished = make(chan struct{})
+		stop     = sync.OnceFunc(func() { close(done) })
 	)
 	go func() {
+		defer close(finished)
 		for {
 			mu.Lock()
 			current = time.Now()
@@ -72,8 +77,14 @@ func ProbeDurableWrites(dir string, write func(dir string) error) (end func() ti
 			}
 		}
 	}()
+	// Registered after a t.TempDir() made for the call, so it runs before that directory is removed: the write in
+	// flight ends first. Removing the directory under it fails the test with "directory not empty".
+	t.Cleanup(func() {
+		stop()
+		<-finished
+	})
 	return func() time.Duration {
-		close(done)
+		stop()
 		mu.Lock()
 		defer mu.Unlock()
 		longest := worst

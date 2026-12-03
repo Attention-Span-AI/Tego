@@ -218,7 +218,7 @@ func TestBuilderGovernedPreviewsCannotEvictPersonsReview(t *testing.T) {
 			// uninterruptible sleep with almost no CPU time wanted or waited for, and the product rightly says its
 			// location did not answer. A small durable write of the same kind, made over and over in the same
 			// filesystem while the Save runs, says whether the disk was the one stalling.
-			endProbe := testutil.ProbeDurableWrites(t.TempDir(), testutil.DurableWrite)
+			endProbe := testutil.ProbeDurableWrites(t, t.TempDir(), testutil.DurableWrite)
 			begun := time.Now()
 			w = post(f.s, "/rules/change", form, own, "", f.c)
 			took := time.Since(begun)
