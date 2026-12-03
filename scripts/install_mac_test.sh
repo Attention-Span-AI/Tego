@@ -699,9 +699,18 @@ absent "failed guide opens no project shell" "last-project"
 # what is wrong with a path it cannot copy, and ends with the guide. tego setup asks for no project and gets no helper.
 vmhome="$tmp/vmhome"
 mkdir -p "$tmp/mac/my app/src" && echo x >"$tmp/mac/my app/src/a.txt"
+old_umask=$(umask); umask 0002
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
+umask "$old_umask"
 check "start copies the Mac folder the guide asks for" 0 "TEGO_MAC_COPY=1" "guide got: ok projects/my app" "last-project"
 [ -f "$vmhome/projects/my app/src/a.txt" ] || { echo 'FAIL the Mac folder is not in the VM'; fails=$((fails + 1)); }
+# A new VM's umask is 0002: the folders the helper makes first must still be private, or tego run refuses the registry.
+for d in "$vmhome/.config" "$vmhome/.config/tego" "$vmhome/.config/tego/mac-copy"; do
+	case "$(ls -ld "$d" | cut -c1-10)" in
+		drwx------) ;;
+		*) echo "FAIL the copy helper made $d with $(ls -ld "$d" | cut -c1-10)"; fails=$((fails + 1)) ;;
+	esac
+done
 shim_run SHIM_COMMAND=start FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
 check "a missing Mac folder is said, not copied" 0 "guide got: error /nonexistent isn't a folder on this Mac"
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=~" "FAKE_VM_HOME=$vmhome"

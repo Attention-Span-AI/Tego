@@ -655,7 +655,9 @@ open_dashboard() {
 # ~/.config/tego/mac-copy/request there; this helper, waiting beside the guide, copies that folder into ~/projects/ in
 # the VM and answers in response, "ok projects/<name>" or "error <why>" (internal/cli/setup_guide_maccopy.go). The VM
 # side of its wait ends when the guide is done (stop), when this command's connection is gone, or after two hours.
-mac_copy_vm() { limactl shell --workdir / "$vm" sh -c "$1"; }
+# umask 077: a folder this makes first, such as ~/.config/tego on a new VM whose umask is 0002, must not be group
+# writable, or tego refuses the agents registry under it (config-untrusted).
+mac_copy_vm() { limactl shell --workdir / "$vm" sh -c "umask 077; $1"; }
 mac_copy_answer() {
 	printf '%s\n' "$1" | mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; cat >"$d/response.tmp" && mv "$d/response.tmp" "$d/response"'
 }
