@@ -64,7 +64,7 @@ func TestScanSaysAnUndumpableProcessIsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.close()
-	got := readProcess(context.Background(), p, cmd.Process.Pid, uint32(os.Getuid()), catalog.Rows(), "/proc/helper")
+	got := readProcessMode(context.Background(), p, cmd.Process.Pid, uint32(os.Getuid()), catalog.Rows(), "/proc/helper", false)
 	if !got.unreadable || got.exited || got.critical {
 		t.Fatalf("an undumpable process of this user: unreadable %v exited %v critical %v; want unreadable, still there, not a failed read", got.unreadable, got.exited, got.critical)
 	}

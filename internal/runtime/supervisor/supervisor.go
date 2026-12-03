@@ -367,7 +367,7 @@ type metrics struct {
 	relayLimited atomic.Int64
 	// cmdRefused, cmdAmbiguous and cmdAsked count the execs the exec command rules refused, those refused on an
 	// ambiguous match, and those the reserved exec.ask list refused (ADR 0048 (8)). An observe run refuses nothing,
-	// so it counts nothing (F3): the lines are stamped observed and carry the rule for a learn or drift pass.
+	// so it counts nothing: the lines are stamped observed and carry the rule for a learn or drift pass.
 	cmdRefused, cmdAmbiguous, cmdAsked atomic.Int64
 	// pinRefused counts the execs of a pinned run refused for their pin (ADR 0048 (8), rule exec.pin with
 	// pin_unavailable): run_end's exec_rules.pin_refused, beside the plane's own pin refusals the recorder counts.

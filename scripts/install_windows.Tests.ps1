@@ -1046,6 +1046,70 @@ Describe 'a running program cannot be deleted but can be moved, and a held file 
         @(Remove-TegoFolder $root).Count | Should -Be 0
     }
 }
+Describe 'removing the folder never goes through a link inside it' {
+    BeforeAll {
+        $script:OnWindows = ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop')
+        # A made folder tree with a link in it: $script:Outside holds a file the removal must not touch.
+        function New-LinkedTree([string]$Name, [scriptblock]$MakeLink) {
+            $root = Join-Path $TestDrive $Name
+            $outside = Join-Path $TestDrive "$Name-outside"
+            [void](New-Item -ItemType Directory -Force (Join-Path $root 'bin'))
+            [void](New-Item -ItemType Directory -Force (Join-Path $outside 'deeper'))
+            Set-Content (Join-Path $root 'bin/tego.exe') 'program'
+            Set-Content (Join-Path $outside 'precious.txt') 'keep'
+            Set-Content (Join-Path $outside 'deeper/also.txt') 'keep'
+            & $MakeLink (Join-Path $root 'linked') $outside
+            return @{ Root = $root; Outside = $outside }
+        }
+    }
+    It 'leaves what a symbolic link inside the folder points to, and the folder is gone' {
+        $t = New-LinkedTree 'Tego-symlink' { param($link, $target) [void](New-Item -ItemType SymbolicLink -Path $link -Target $target) }
+        @(Remove-TegoFolder $t.Root).Count | Should -Be 0
+        Test-Path -LiteralPath $t.Root | Should -BeFalse
+        Get-Content (Join-Path $t.Outside 'precious.txt') | Should -Be 'keep'
+        Get-Content (Join-Path $t.Outside 'deeper/also.txt') | Should -Be 'keep'
+    }
+    It 'never asks Remove-Item to go through the folder recursively (Windows PowerShell 5.1 would follow a link)' {
+        # PowerShell 7 does not follow a link on -Recurse, so only the function's own text can show it is not used
+        (Get-Command Remove-TegoFolder).ScriptBlock.ToString() | Should -Not -Match '-Recurse'
+    }
+    It 'leaves what a symbolic link to a file points to' {
+        $root = Join-Path $TestDrive 'Tego-filelink'
+        [void](New-Item -ItemType Directory -Force $root)
+        $target = Join-Path $TestDrive 'Tego-filelink-target.txt'
+        Set-Content $target 'keep'
+        [void](New-Item -ItemType SymbolicLink -Path (Join-Path $root 'notes.txt') -Target $target)
+        @(Remove-TegoFolder $root).Count | Should -Be 0
+        Test-Path -LiteralPath $root | Should -BeFalse
+        Get-Content $target | Should -Be 'keep'
+    }
+    It 'removes a folder that is itself a link as a link only' {
+        $outside = Join-Path $TestDrive 'Tego-rootlink-outside'
+        [void](New-Item -ItemType Directory -Force $outside)
+        Set-Content (Join-Path $outside 'precious.txt') 'keep'
+        $root = Join-Path $TestDrive 'Tego-rootlink'
+        [void](New-Item -ItemType SymbolicLink -Path $root -Target $outside)
+        @(Remove-TegoFolder $root).Count | Should -Be 0
+        Test-Path -LiteralPath $root | Should -BeFalse
+        Get-Content (Join-Path $outside 'precious.txt') | Should -Be 'keep'
+    }
+    It 'removes a plain folder tree' {
+        $root = Join-Path $TestDrive 'Tego-plain'
+        [void](New-Item -ItemType Directory -Force (Join-Path $root 'a/b'))
+        Set-Content (Join-Path $root 'a/b/f.txt') 'x'
+        Set-Content (Join-Path $root 'g.txt') 'x'
+        @(Remove-TegoFolder $root).Count | Should -Be 0
+        Test-Path -LiteralPath $root | Should -BeFalse
+    }
+    It 'leaves what a junction inside the folder points to (Windows only)' {
+        if (-not $script:OnWindows) { Set-ItResult -Skipped -Because 'a junction exists only on Windows'; return }
+        $t = New-LinkedTree 'Tego-junction' { param($link, $target) [void](New-Item -ItemType Junction -Path $link -Target $target) }
+        @(Remove-TegoFolder $t.Root).Count | Should -Be 0
+        Test-Path -LiteralPath $t.Root | Should -BeFalse
+        Get-Content (Join-Path $t.Outside 'precious.txt') | Should -Be 'keep'
+        Get-Content (Join-Path $t.Outside 'deeper/also.txt') | Should -Be 'keep'
+    }
+}
 Describe 'real confirmation and digest functions' {
     It 'asks again for an answer that is not clearly yes or no, and takes the default on Enter' {
         $script:TegoYes=$false

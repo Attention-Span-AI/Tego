@@ -511,83 +511,114 @@ func planeFixtureFix(fixtures []string) string {
 		"/etc/tego/config.yaml. Nothing is cached, so the next run probes again"
 }
 
-// planeModeVerdict is one mode's result over its hook rows, the probe row's scope evidence and the known answers,
-// pure so the wording is held to what the rows and counters say.
-func planeModeVerdict(m bpfobj.PlaneMode, rows []HookResult, sc planeScope, known []PlaneKnownAnswer) PlaneModeResult {
-	var failed []string
-	decided := 0
-	var absent []string
-	faulted := false
+// What a mode's verdict tells the person to do when its rows or known answers fail.
+const (
+	planeBugFix = "report the failed rows' lines (tego machine check --json) as a tego bug, or pin bpf.plane to the " +
+		"other mode in /etc/tego/config.yaml"
+	planeFaultFix = "re-run once the host has space, processes and descriptors to spare; nothing is cached, so " +
+		"the next run probes again"
+)
+
+// planeRowTally is what a mode's hook rows add up to.
+type planeRowTally struct {
+	live    int      // rows for hooks this kernel has
+	failed  []string // hooks whose row did not hold
+	absent  []string // hooks this kernel does not have
+	decided int      // rows whose hook refused in the scratch cgroup and passed outside it
+	// faulted is a probe syscall that failed with an errno that may pass on its own, so the probe could not finish.
+	faulted bool
 	// fixtures are the rows whose own preparing step failed, one entry each: the hook, the leg and the step's error.
-	var fixtures []string
-	otherFault := false
+	fixtures   []string
+	otherFault bool // a fault that is not a fixture's
+}
+
+func tallyPlaneRows(rows []HookResult) planeRowTally {
+	var t planeRowTally
 	for _, r := range rows {
 		if r.Absent {
-			absent = append(absent, r.Hook)
+			t.absent = append(t.absent, r.Hook)
 			continue
 		}
+		t.live++
 		if !r.OK() {
-			failed = append(failed, r.Hook)
+			t.failed = append(t.failed, r.Hook)
 		}
 		for _, leg := range []struct{ name, outcome string }{{"inside the scratch cgroup", r.Inside},
 			{"outside it", r.Outside}} {
 			switch {
 			case planeOutcomeFixture(leg.outcome):
-				faulted = true
-				fixtures = append(fixtures, fmt.Sprintf("%s, %s: %s", r.Hook, leg.name,
+				t.faulted = true
+				t.fixtures = append(t.fixtures, fmt.Sprintf("%s, %s: %s", r.Hook, leg.name,
 					strings.TrimPrefix(leg.outcome, "failed: ")))
 			case planeOutcomeFaulted(leg.outcome):
-				faulted = true
-				otherFault = true
+				t.faulted = true
+				t.otherFault = true
 			}
 		}
 		if r.Decides {
-			decided++
+			t.decided++
 		}
 	}
-	rows = slices.DeleteFunc(slices.Clone(rows), func(r HookResult) bool { return r.Absent })
-	out := PlaneModeResult{Mode: m, Tested: true}
-	out.Detail = fmt.Sprintf("%d of %d hooks load, attach and run", len(rows)-len(failed), len(rows))
-	switch {
-	case decided == len(rows):
-		out.Detail += ", each refused in the scratch cgroup and passed outside it"
-	case decided == 0:
-		out.Detail += ", each passed in and outside the scratch cgroup (no hook decides yet)"
+	return t
+}
+
+// detail is how many hooks load, attach and run, how many decide, and which this kernel does not have.
+func (t planeRowTally) detail() string {
+	d := fmt.Sprintf("%d of %d hooks load, attach and run", t.live-len(t.failed), t.live)
+	switch t.decided {
+	case t.live:
+		d += ", each refused in the scratch cgroup and passed outside it"
+	case 0:
+		d += ", each passed in and outside the scratch cgroup (no hook decides yet)"
 	default:
-		out.Detail += fmt.Sprintf(", %d refused in the scratch cgroup, every one passed outside it (the other %d "+
-			"decide nothing yet)", decided, len(rows)-decided)
+		d += fmt.Sprintf(", %d refused in the scratch cgroup, every one passed outside it (the other %d "+
+			"decide nothing yet)", t.decided, t.live-t.decided)
 	}
-	fix := "report the failed rows' lines (tego machine check --json) as a tego bug, or pin bpf.plane to the " +
-		"other mode in /etc/tego/config.yaml"
-	if len(absent) > 0 {
-		out.Detail += "; not in this kernel, decided by another hook here: " + strings.Join(absent, " ")
+	if len(t.absent) > 0 {
+		d += "; not in this kernel, decided by another hook here: " + strings.Join(t.absent, " ")
 	}
-	faultFix := "re-run once the host has space, processes and descriptors to spare; nothing is cached, so " +
-		"the next run probes again"
-	if len(failed) > 0 {
-		out.Detail += "; failed: " + strings.Join(failed, " ")
-		out.Fix = fix
-		if faulted {
-			// A probe syscall failed with an errno that may pass on its own: the probe could not finish.
-			out.Faulted = true
-			out.Fix = faultFix
-			if len(fixtures) > 0 {
-				out.Fix = planeFixtureFix(fixtures)
-				if otherFault {
-					out.Fix += "; other rows failed with an errno that may pass on its own: " + faultFix
-				}
-			}
-		}
+	return d
+}
+
+// failedRows is the verdict when a hook's row did not hold, a fault when the probe could not finish.
+func (t planeRowTally) failedRows(out PlaneModeResult) PlaneModeResult {
+	out.Detail += "; failed: " + strings.Join(t.failed, " ")
+	out.Fix = planeBugFix
+	if !t.faulted {
 		return out
+	}
+	out.Faulted = true
+	out.Fix = planeFaultFix
+	if len(t.fixtures) > 0 {
+		out.Fix = planeFixtureFix(t.fixtures)
+		if t.otherFault {
+			out.Fix += "; other rows failed with an errno that may pass on its own: " + planeFaultFix
+		}
+	}
+	return out
+}
+
+// planeModeVerdict is one mode's result over its hook rows, the probe row's scope evidence and the known answers,
+// pure so the wording is held to what the rows and counters say.
+func planeModeVerdict(m bpfobj.PlaneMode, rows []HookResult, sc planeScope, known []PlaneKnownAnswer) PlaneModeResult {
+	t := tallyPlaneRows(rows)
+	out := PlaneModeResult{Mode: m, Tested: true, Detail: t.detail()}
+	if len(t.failed) > 0 {
+		return t.failedRows(out)
 	}
 	out.Scope = fmt.Sprintf("the probe row was met %d times in the scratch cgroup and %d times outside it",
 		sc.Inside, sc.Outside)
 	if sc.Inside == 0 || sc.Outside != 0 {
 		out.Detail += "; not scoped: " + out.Scope
-		out.Fix = fix
+		out.Fix = planeBugFix
 		return out
 	}
-	// The known answers (R21): every cell of the table, each an exact verdict and counter match.
+	return planeKnownVerdict(out, known, t.faulted)
+}
+
+// planeKnownVerdict holds the known answers (R21) to every cell of the table, each an exact verdict and counter
+// match. faulted is whether a row already faulted.
+func planeKnownVerdict(out PlaneModeResult, known []PlaneKnownAnswer, faulted bool) PlaneModeResult {
 	out.Known = known
 	want := planeKnownCells()
 	var wrong []string
@@ -615,13 +646,13 @@ func planeModeVerdict(m bpfobj.PlaneMode, rows []HookResult, sc planeScope, know
 		// A cell with no answer is a stage that could not run: a fault, never cached.
 		out.Detail += fmt.Sprintf("; known answers: %d of %d cells answered", matched, len(want))
 		out.Faulted = true
-		out.Fix = faultFix
+		out.Fix = planeFaultFix
 		return out
 	case len(wrong) > 0:
 		out.Detail += "; " + strings.Join(wrong, "; ")
 		if faulted {
 			out.Faulted = true
-			out.Fix = faultFix
+			out.Fix = planeFaultFix
 			return out
 		}
 	default:

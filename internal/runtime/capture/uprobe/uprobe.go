@@ -810,7 +810,7 @@ func (u *Uprobe) syncBlobs() {
 }
 
 // scope reads this run's slot from its own cgroup's run-set row, which names the run's capture ring. Another run
-// of the build no longer refuses it (ADR 0026 (5)): each run reads its own ring, the probes shared by the build's
+// of the build does not refuse it (ADR 0026 (5)): each run reads its own ring, the probes shared by the build's
 // runs emit each call once, into the ring of the run the calling process belongs to (ADR 0026 (7)), and the slot
 // table hands out no slot a run-set row still carries, so no dead launcher's processes write into this run's ring
 // (ADR 0026 (6)).
@@ -1659,8 +1659,8 @@ func (u *Uprobe) handle(raw []byte) {
 // unreadRead is a read the kernel numbered and emitted as a hole without reading it: one whose entry probe was
 // further from its return than bpf.SSLMaxCallNS allows (SSLHoleStale, edge case #3), whose buffer it did not
 // trust, one whose scratch row the LRU evicted before its return (SSLHoleEvicted, R5), whose buffer it no
-// longer knew, or an SSL_read_ex whose *readbytes it could not read (SSLHoleNoLength, edge case #13). Either way the call moved bytes on the connection. Before, the kernel dropped such a read with
-// no number and no record, and on a keep-alive connection the next response paired with this one's request.
+// longer knew, or an SSL_read_ex whose *readbytes it could not read (SSLHoleNoLength, edge case #13). Either way the call moved bytes on the connection, and a read dropped with
+// no number and no record would let, on a keep-alive connection, the next response pair with this one's request.
 //
 // It is the gap #3 and R5 promise, why=size-cap, and that gap is the exchange's whole account: what the key
 // held is given up (Abandon, so closing it adds no malformed count for the request left waiting), every request

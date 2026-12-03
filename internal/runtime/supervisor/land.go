@@ -104,8 +104,7 @@ func landUnix(task taskView, p string) (l agent.UnixLanding, walked bool, err er
 // beneath it or the name ends in "/", "/." or "/.." (in its spelling or its final link's body), and otherwise, at the
 // name's final part, the socket the agent binds there. A landing on a directory, made or already there, or on a file
 // that is not a socket is NoSocket: the run's write entry admits only a socket a process of the run bound (R11a), and
-// what the name reaches there is none (design, which replaces round 3's answer, naming nothing, for a missing name
-// ending in "/" or "/.", and its landing on the directory as a socket for every other one). A name whose missing
+// what the name reaches there is none. A name whose missing
 // part lies on procfs is refused as a landing there
 // (errUnixProcfs): what appears on procfs while the agent runs (/proc/<pid>/fd/N as it opens N, /proc/<pid> and
 // task/<tid> as it starts processes and threads) is a magic link or a procfs directory, which the run's walk refuses

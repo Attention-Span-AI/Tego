@@ -14,7 +14,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
-// A run's live blocks in its plane slot (ADR 0124, amendment 2026-11-21). The launcher's live-block poll
+// A run's live blocks in its plane slot (ADR 0124). The launcher's live-block poll
 // (internal/runtime liveblock_plane.go) decides which objects a block's path names and holds an O_PATH descriptor of
 // each; this file writes and deletes their rows through the plane's fill, in the kernel, so no key leaves it, and
 // writes the slot's block state the hooks read first.
@@ -152,7 +152,7 @@ func blockTemplate(r PlaneBlockFill, gen uint32) ebpfbindings.PlaneFillRow {
 // fillBlocks writes rows' templates under this launcher's tgid, runs one pass of the fill over its descriptor table,
 // and returns what the kernel reported for each, in order. A row's descriptor appears at most once. The templates are
 // keyed by the descriptors' numbers, which sys.LendAll lends for the pass: they are written, read and deleted inside
-// it, so no key outlives the lease that makes its number name the row's file (ADR 0023 amendment 2026-11-22).
+// it, so no key outlives the lease that makes its number name the row's file (ADR 0023).
 func (f *planeFiller) fillBlocks(runIdx, gen uint32, rows []PlaneBlockFill) (got []ebpfbindings.PlaneFillRow, err error) {
 	if f.blocks == nil {
 		return nil, fmt.Errorf("plane block: the %s fill has no %s", f.obj, ebpfbindings.MapPlaneBlocks)

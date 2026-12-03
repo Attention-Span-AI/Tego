@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package scan contains bounded process, program, project and settings observations and caller checks
-// for basic and initial-root advanced snapshots. The CLI owns record cross-checks and persistent writes.
-// Discovery group evidence requires verified root-owned account files and placement
-// without group/other writes, checked through retained descriptors in both passes,
-// equal bytes in two fresh read passes and
-// matching descriptor/path identity and metadata. Root edits that leave both
-// passes reading the same bytes, including fragmented reads within one timestamp
-// tick, are outside its account-evidence guarantee. Membership changed after the
-// scan remains a limit. See grouptrust for the rename-only proof assumption.
-// It retains fact codes and typed paths, never argv, environment or file values.
+// Package scan finds the agents and agent-like programs on a machine: processes, installed programs, settings and
+// project files, MCP servers, systemd units and cron entries. It is the collection side of `tego scan`; the CLI owns
+// record cross-checks and every write. Every read is bounded and goes through a pinned descriptor whose type, owner
+// and identity are checked before the data is opened and after it is read. A snapshot keeps fact codes and typed
+// paths, never argv, environment or file values. Discovery group evidence needs root-owned account files without
+// group or other write bits, read in two fresh passes whose bytes and descriptor identity agree; a root edit that
+// leaves both passes equal is outside that guarantee (see grouptrust).
+//
 // Imports: standard library, x/sys/unix, platform/sys, grouptrust, runscope, watch/sig, scan/catalog, scan/result, spec/identity.
 // Must not import: runtime, policy, BPF, doctor, ledger, guide, control or CLI.
 package scan

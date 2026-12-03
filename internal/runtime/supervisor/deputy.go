@@ -116,8 +116,8 @@ func deputyPin(q deputy.PinQuery, f *followFacts, deputyTgid int) (deputy.Pinned
 // trailingSlashCreate is the kernel's answer to an O_CREAT open whose final component is a name followed by "/": the
 // errno of the walk to its parent, ENOTDIR for a parent that is no directory, EACCES where the task may not search the
 // parent (link_path_walk's may_lookup runs before the final component too), and otherwise EISDIR, whatever the name
-// holds or lacks, since open_last_lookups refuses the slash before it looks the name up. The walk had answered the
-// name's own ENOENT or ENOTDIR, or pinned a directory the reopen then opened (review finding F4's family).
+// holds or lacks, since open_last_lookups refuses the slash before it looks the name up. A walk would answer the
+// name's own ENOENT or ENOTDIR, or pin a directory the reopen then opens.
 func trailingSlashCreate(q pathQuery, dir, base string, tgid int, f *followFacts, deputyTgid int) error {
 	parent := q
 	parent.path, parent.nofollow, parent.create = dir, false, false

@@ -134,7 +134,7 @@ func lockAndRepairTail(f *os.File) error {
 // malformed terminated line is ErrCorruptLedger. The file is opened as Append opens it, never through a
 // symlink. A run is anchored once, at Close, so two lines for it can only be a re-anchor, of a ledger cut
 // back and closed again for one: two that name different heads are ErrCorruptLedger, which Verify reports
-// as unverified. The last line used to win, so appending a line re-anchored a truncated ledger; a line
+// as unverified. The last line does not win, which would let appending a line re-anchor a truncated ledger; a line
 // repeated with the same head is the same anchor.
 func (a *fileChainAnchor) Head(run string) (string, bool, error) {
 	f, err := openAnchor(filepath.Dir(a.path), filepath.Base(a.path), unix.O_RDONLY)

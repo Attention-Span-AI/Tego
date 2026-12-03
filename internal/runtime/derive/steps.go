@@ -40,7 +40,7 @@ type StepState struct {
 //
 // The attribute stage runs on the pipeline's one goroutine for every event of the run, so what it costs
 // per event must not grow with the threads the run has seen: it keeps the in-flight threads apart and
-// counts the threads with a step, which is all R34's rule reads (byTime). It used to copy and scan every thread's state for every action, 0.2 ms an event at a
+// counts the threads with a step, which is all R34's rule reads (byTime). Copying and scanning every thread's state for every action would cost 0.2 ms an event at a
 // thousand threads and 3 ms at ten thousand, which is where a queue starts dropping events. A thread
 // whose process has exited is retired (Exit), so the state a run holds is its live threads and a bounded
 // memory of retired ones; retiring changes no attribution (see Exit).

@@ -84,8 +84,8 @@ var shellExemptFiles = map[string]bool{
 var shellAllowedLines = map[string][]string{
 	// The demo kit (examples/demo) is read by every rule like any other script, but for the exact lines below. Its
 	// demo.sh is a presenter's script: these lines start the presenter's own tego, or name the user manager's runtime
-	// directory for systemd, on purpose, with their own ~/.tego and XDG_RUNTIME_DIR (C233; the whole folder
-	// was exempt before). Its tests (examples/demo) run it under an isolated config and a tegotesthooks build. A new
+	// directory for systemd, on purpose, with their own ~/.tego and XDG_RUNTIME_DIR.
+	// Its tests (examples/demo) run it under an isolated config and a tegotesthooks build. A new
 	// line of that kind is a finding until someone reviews it and adds it here.
 	"examples/demo/demo.sh": {
 		"  command -v \"$CONTROL\" >/dev/null 2>&1 || die \"tego-control is not on PATH. Build it (go build -o bin/tego-control ./cmd/tego-control) and put bin/ on PATH\"",

@@ -293,7 +293,7 @@ func (s *Service) State(run string) (*State, error) {
 	held, _, _ := runlock.ProbeLock(dir)
 	// What the relay decides: a run whose run_start does not say it is Adjustable (a Locked run, one still starting, one
 	// whose first line cannot be read) holds every tool to its contract's decision or tighter, whatever the overlay holds
-	// (ADR 0126, Amendment 2026-11-21), so the page shows that, not a switch the relay does not put in force.
+	// (ADR 0126), so the page shows that, not a switch the relay does not put in force.
 	adjustable := runact.StartFacts(dir).Adjustable
 	st := &State{Run: run, Running: held, Broker: fc.broker}
 	if fc.err != nil {

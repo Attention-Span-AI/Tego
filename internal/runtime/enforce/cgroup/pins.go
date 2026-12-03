@@ -263,8 +263,8 @@ func (p pinLayout) removeAll(td *teardown) error {
 	}
 	// The links first, then the programs, then the maps, and a link that cannot be unpinned keeps the programs and
 	// maps it runs over: a removal killed or failing part way then leaves links over maps still pinned, which the
-	// next launcher adopts whole. Maps first left links over maps no launcher holds any more, which the next one,
-	// re-creating the maps, adopted (attachShared now refuses them).
+	// next launcher adopts whole. Maps first would leave links over maps no launcher holds any more, which the next one,
+	// re-creating the maps, would adopt (attachShared refuses them).
 	if err := p.unpinLinks(td); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -408,9 +408,9 @@ var buildLockOpened = func(string, *os.File) {}
 //
 // On true the lock stays exclusive until Close, deliberately: downgrading first would let a launcher starting
 // at that instant attach to pins this one is about to remove. On false the caller holds nothing: Linux
-// converts an flock by dropping the shared hold before it tries the exclusive one (flock(2)), and this used to
-// take the shared hold back, so two launchers of one build leaving together each found the other's hold and
-// both answered false, and nobody unpinned: the build's host-wide links and ring stayed attached until some
+// converts an flock by dropping the shared hold before it tries the exclusive one (flock(2)), so a launcher that took
+// the shared hold back on false would let two launchers of one build leaving together each find the other's hold and
+// both answer false, so nobody unpins: the build's host-wide links and ring stay attached until some
 // later launcher of the same hash left last, which after an upgrade is never (I10). Holding
 // nothing, the second to ask finds the lock free.
 func (l *buildLock) lastOut() (bool, error) {

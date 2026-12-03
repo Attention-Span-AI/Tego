@@ -669,7 +669,7 @@ var netRefusalOps = map[string]bool{"connect": true, "first_write": true, "send"
 
 // HostOf is the host a destination names, lower-cased: "chatgpt.com" for tcp://chatgpt.com:443 or chatgpt.com:443,
 // "93.184.216.34" for 93.184.216.34:443, "::1" for [::1]:443. An address is unmapped and keeps its zone: fe80::1%2 and
-// fe80::1%3 are two links, so they can be two machines, and the Host facet and a filter tell them apart (A37). What
+// fe80::1%3 are two links, so they can be two machines, and the Host facet and a filter tell them apart. What
 // compares an address against a live block does not: the kernel ignores the scope id on all but a link-local address and
 // a block holds none (liveblock.Normalize, decide.Unmapped), so a block on 2001:db8::1 refuses [2001:db8::1%1] as well, and
 // BlockHostOf is the form that comparison reads. A line's Target still says what the agent wrote. A unix socket, a netlink

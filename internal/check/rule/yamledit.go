@@ -291,58 +291,70 @@ func splice(text []byte, c Change) ([]byte, bool) {
 	sec, field, _ := strings.Cut(c.Key, ".")
 	m, _ := lookup(top, sec)
 	if c.Remove {
-		s, si := lookup(m, field)
-		if s != nil && s.Kind == yaml.SequenceNode && s.Style&yaml.FlowStyle != 0 {
-			if k, n := m.Content[si], copies(s, c.Entry); n > 0 && n == len(s.Content) && dropEmptied(c.Key, m) &&
-				k.Line == s.Line && k.Line >= 1 && k.Line <= len(lines) {
-				// The key's whole line goes, as the tree drops the key (sameData checks it).
-				return []byte(strings.Join(append(lines[:k.Line-1:k.Line-1], lines[k.Line:]...), "")), true
-			}
-			return spliceFlow(lines, m.Content[si], s, c.Entry, "")
+		return spliceRemove(lines, m, c, field)
+	}
+	return spliceAdd(lines, m, c, sec, field)
+}
+
+// spliceRemove drops the copies of c.Entry from the list at c.Key, line by line, keeping every other byte of the file.
+// A flow list is cut by spliceFlow; a list whose every item goes becomes `field: []`, or goes with its key.
+func spliceRemove(lines []string, m *yaml.Node, c Change, field string) ([]byte, bool) {
+	s, si := lookup(m, field)
+	if s != nil && s.Kind == yaml.SequenceNode && s.Style&yaml.FlowStyle != 0 {
+		if k, n := m.Content[si], copies(s, c.Entry); n > 0 && n == len(s.Content) && dropEmptied(c.Key, m) &&
+			k.Line == s.Line && k.Line >= 1 && k.Line <= len(lines) {
+			// The key's whole line goes, as the tree drops the key (sameData checks it).
+			return []byte(strings.Join(append(lines[:k.Line-1:k.Line-1], lines[k.Line:]...), "")), true
 		}
-		if s == nil || s.Kind != yaml.SequenceNode {
+		return spliceFlow(lines, m.Content[si], s, c.Entry, "")
+	}
+	if s == nil || s.Kind != yaml.SequenceNode {
+		return nil, false
+	}
+	var drop []int // each copy's line, 0-based, in file order
+	for i, n := range s.Content {
+		if !spells(n, c.Entry) {
+			continue
+		}
+		if n.Line < 1 || n.Line > len(lines) || i+1 < len(s.Content) && s.Content[i+1].Line == n.Line {
 			return nil, false
 		}
-		var drop []int // each copy's line, 0-based, in file order
-		for i, n := range s.Content {
-			if !spells(n, c.Entry) {
-				continue
-			}
-			if n.Line < 1 || n.Line > len(lines) || i+1 < len(s.Content) && s.Content[i+1].Line == n.Line {
-				return nil, false
-			}
-			if _, ok := itemDash(lines[n.Line-1], n.Column); !ok {
-				return nil, false
-			}
-			drop = append(drop, n.Line-1)
-		}
-		switch {
-		case len(drop) == 0:
+		if _, ok := itemDash(lines[n.Line-1], n.Column); !ok {
 			return nil, false
-		case len(drop) < len(s.Content):
-			out := make([]string, 0, len(lines)-len(drop))
-			for i, l := range lines {
-				if !slices.Contains(drop, i) {
-					out = append(out, l)
-				}
-			}
-			return []byte(strings.Join(out, "")), true
 		}
-		// Every item goes: the key's line and the items' lines, which follow it one to a line, become `field: []`,
-		// or go with the key.
-		k := m.Content[si]
-		for j, l := range drop {
-			if k.Line < 1 || l != k.Line+j {
-				return nil, false
+		drop = append(drop, n.Line-1)
+	}
+	switch {
+	case len(drop) == 0:
+		return nil, false
+	case len(drop) < len(s.Content):
+		out := make([]string, 0, len(lines)-len(drop))
+		for i, l := range lines {
+			if !slices.Contains(drop, i) {
+				out = append(out, l)
 			}
 		}
-		var repl []string
-		if !dropEmptied(c.Key, m) {
-			repl = []string{strings.Repeat(" ", k.Column-1) + field + ": []\n"}
-		}
-		out := append(append(append([]string{}, lines[:k.Line-1]...), repl...), lines[k.Line+len(drop):]...)
 		return []byte(strings.Join(out, "")), true
 	}
+	// Every item goes: the key's line and the items' lines, which follow it one to a line, become `field: []`,
+	// or go with the key.
+	k := m.Content[si]
+	for j, l := range drop {
+		if k.Line < 1 || l != k.Line+j {
+			return nil, false
+		}
+	}
+	var repl []string
+	if !dropEmptied(c.Key, m) {
+		repl = []string{strings.Repeat(" ", k.Column-1) + field + ": []\n"}
+	}
+	out := append(append(append([]string{}, lines[:k.Line-1]...), repl...), lines[k.Line+len(drop):]...)
+	return []byte(strings.Join(out, "")), true
+}
+
+// spliceAdd adds c.Entry to the list at c.Key: after the last item, under a new key of an existing section, or in a new
+// section at the end of the file, keeping every other byte.
+func spliceAdd(lines []string, m *yaml.Node, c Change, sec, field string) ([]byte, bool) {
 	item, ok := scalarText(c.Entry)
 	if !ok {
 		return nil, false

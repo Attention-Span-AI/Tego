@@ -84,38 +84,8 @@ func pauseChange(ctx context.Context, name string, on bool, fs *flag.FlagSet, st
 	if code != identity.ExitOK {
 		return code
 	}
-	// The launcher must be there: a lock nobody holds, or one held by a process that is not the run's launcher
-	// (runlock.LauncherGone, never a bare pid), has no one to apply the change. No command resumes a run lost
-	// while last recorded paused: nothing would decide or record what it does (ADR 0124).
-	// The recorded pause does not prove its current frozen state; tego stop attempts to end what remains.
-	launcher, cause, err := runlock.LauncherCheck(dir)
-	if err != nil {
-		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
-		return identity.ExitError
-	}
-	if launcher == runlock.Unknown {
-		// Not judged gone, so the request is written: a live launcher answers it. Said, since none may.
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s's launcher could not be confirmed (%v); the request is written and "+
-			"only a live launcher answers it. To fix: %s", name, run, cause, runlock.UnknownRecovery), codeLauncherUnknown)
-	}
-	if launcher == runlock.Gone {
-		if lostWhilePaused(ctx, filepath.Dir(dir), run) {
-			message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is lost: its launcher died, and the last state it recorded "+
-				"was paused. Tego never resumes a run with no launcher, since nothing would decide or record what it does; "+
-				"tego status %s says what its scope shows now, and tego session stop %s ends what is left and closes its record",
-				name, run, run, run), codeLostPaused)
-			return identity.ExitFinding
-		}
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is not running, so there is nothing to %s", name, run, name), codeNotRunning)
-		return identity.ExitFinding
-	}
-	// Only a launcher that marked that it reads a pause gets one (liveblock.TakesControl). One that predates the
-	// pause refuses the whole live-block file once it lists one: the pause would never take, and every later tego
-	// block of the run would stay waiting. Nothing is written for it.
-	if !liveblock.TakesControl(dir) {
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s cannot be paused: an older Tego started it, it was adopted, "+
-			"or it has no cgroup of its own; tego session stop %s ends it", name, run, run), codeNoPause)
-		return identity.ExitFinding
+	if code, refused := refusePause(ctx, name, dir, run, stderr); refused {
+		return code
 	}
 	by := liveblock.By("cli")
 	from := eventsSize(dir) // the launcher's line comes after this
@@ -146,6 +116,50 @@ func pauseChange(ctx context.Context, name string, on bool, fs *flag.FlagSet, st
 			return code
 		}
 	}
+	return sayControlAnswer(stdout, name, run, why, seq, readErr, code)
+}
+
+// refusePause refuses a pause or resume that nobody could carry out, and says why; it reports whether it refused. The
+// launcher must be there: a lock nobody holds, or one held by a process that is not the run's launcher
+// (runlock.LauncherGone, never a bare pid), has no one to apply the change. No command resumes a run lost while last
+// recorded paused: nothing would decide or record what it does (ADR 0124). The recorded pause does not prove its
+// current frozen state; tego stop attempts to end what remains.
+func refusePause(ctx context.Context, name, dir, run string, stderr io.Writer) (code int, refused bool) {
+	launcher, cause, err := runlock.LauncherCheck(dir)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
+		return identity.ExitError, true
+	}
+	if launcher == runlock.Unknown {
+		// Not judged gone, so the request is written: a live launcher answers it. Said, since none may.
+		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s's launcher could not be confirmed (%v); the request is written and "+
+			"only a live launcher answers it. To fix: %s", name, run, cause, runlock.UnknownRecovery), codeLauncherUnknown)
+	}
+	if launcher == runlock.Gone {
+		if lostWhilePaused(ctx, filepath.Dir(dir), run) {
+			message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is lost: its launcher died, and the last state it recorded "+
+				"was paused. Tego never resumes a run with no launcher, since nothing would decide or record what it does; "+
+				"tego status %s says what its scope shows now, and tego session stop %s ends what is left and closes its record",
+				name, run, run, run), codeLostPaused)
+			return identity.ExitFinding, true
+		}
+		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is not running, so there is nothing to %s", name, run, name), codeNotRunning)
+		return identity.ExitFinding, true
+	}
+	// Only a launcher that marked that it reads a pause gets one (liveblock.TakesControl). One that predates the pause
+	// refuses the whole live-block file once it lists one: the pause would never take, and every later tego block of
+	// the run would stay waiting. Nothing is written for it.
+	if !liveblock.TakesControl(dir) {
+		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s cannot be paused: an older Tego started it, it was adopted, "+
+			"or it has no cgroup of its own; tego session stop %s ends it", name, run, run), codeNoPause)
+		return identity.ExitFinding, true
+	}
+	return identity.ExitOK, false
+}
+
+// sayControlAnswer says what the launcher's line for the pause or resume was, and returns the exit code: code, unless
+// the launcher could not carry it out.
+func sayControlAnswer(stdout io.Writer, name, run, why string, seq uint64, readErr error, code int) int {
 	switch why {
 	case record.GapRunPaused:
 		fmt.Fprintf(stdout, "%s: paused (line #%d). Its processes are frozen where they stood; tego session resume %s lets it carry on.\n", run, seq, run)

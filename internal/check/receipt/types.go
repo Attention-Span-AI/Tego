@@ -6,7 +6,7 @@ import (
 	receiptspec "github.com/attention-span-ai/tego/pkg/spec/receipt"
 )
 
-// The receipt's JSON types are defined in pkg/spec/receipt (the specification layer, C162) and published as
+// The receipt's JSON types are defined in pkg/spec/receipt (the specification layer) and published as
 // spec/receipt/receipt-v1.schema.json; this package computes them from a ledger and renders them. The names below keep
 // the old spellings working for the readers (the command line, the dashboard, the CI receipt) while new code can name
 // the specification directly.

@@ -87,7 +87,7 @@ type signalFold struct {
 	reached   map[string]bool // hosts the run reached (allowed or observed)
 	// reachedNamed are the reached hosts that a line reached under a name (its target carried one): for these the
 	// record ties a name to the address. One reached only without (a CIDR entry's line names no host) has no name the
-	// record can match a block by name to (A34).
+	// record can match a block by name to.
 	reachedNamed map[string]bool
 	// liveHosts are the hosts a net live block or restored fence named at any time in the run, and the addresses one refused (HostOf's form).
 	liveHosts map[string]bool
@@ -382,7 +382,7 @@ func (f *signalFold) blocked() map[string]bool {
 			continue
 		}
 		// An address the run reached with no name is a live-blocked host when a name block's recorded addresses include
-		// it (that name resolved to it), and the record cannot clear it of a block by name that recorded none (A34).
+		// it (that name resolved to it), and the record cannot clear it of a block by name that recorded none.
 		if blind || f.addrName(HostOf(h)) != "" {
 			out[BlockHostOf(HostOf(h))] = true
 		}
@@ -394,7 +394,7 @@ func (f *signalFold) blocked() map[string]bool {
 // the record does not say, "" when there is none; the first in byte order, so the answer does not depend on the order of
 // the lines. A block by name is enforced on the addresses the name resolved to when the block was put. From record minor
 // 41 its line names them (nameAddrs); below it, for a lookup that answered none and for a list past its cap, the record
-// does not (A34): of an address reached with no name beside it, it cannot say whether the name was it.
+// does not: of an address reached with no name beside it, it cannot say whether the name was it.
 func (f *signalFold) nameBlock() string {
 	best := ""
 	for h := range f.liveHosts {
@@ -506,6 +506,34 @@ func (f *signalFold) refused(e *Event) {
 // decides, on the copies, what needs the whole run or its state. The fold is not changed, and the result shares
 // nothing the fold changes later.
 func (f *signalFold) finish(r *Run) *RunSignal {
+	out := f.result(r)
+	setApprovalStates(out, r)
+	touches := f.touches[:len(f.touches):len(f.touches)]
+	near := func(seq uint64, ts time.Time) bool { return nearOne(touches, seq, ts) }
+	f.classifyGroups(out, near)
+	for i := range out.Programs {
+		p := &out.Programs[i]
+		p.Background = groupBackground(out.Groups, p)
+	}
+	settleDestinations(out, near)
+	for i := range out.Secrets {
+		st := &out.Secrets[i]
+		st.NearSend, st.ReadNearSend = nearSend(st, out.Outbound)
+		st.Severity = secretSeverity(st, out.agent, out.rules)
+	}
+	// After Outbound, whose destinations name groups by index; before the counts, which count rows.
+	out.Groups = mergeBursts(out.Groups)
+	for i := range out.Groups {
+		out.count(&out.Groups[i])
+	}
+	sortSignal(out)
+	out.countApprovals()
+	return out
+}
+
+// result is a RunSignal holding copies of what the fold has gathered, so that lines the fold takes later cannot change
+// it.
+func (f *signalFold) result(r *Run) *RunSignal {
 	out := &RunSignal{
 		agent:     r.CommandAgent(),
 		rules:     f.sens.rules,
@@ -525,6 +553,12 @@ func (f *signalFold) finish(r *Run) *RunSignal {
 		d := &out.Outbound[i]
 		d.Addrs = slices.Clip(d.Addrs)
 	}
+	return out
+}
+
+// setApprovalStates says what became of each approval no answer settled: still pending, lost with its run, or
+// unanswered.
+func setApprovalStates(out *RunSignal, r *Run) {
 	// Only a live run's asks can still be answered: a lost run's open ask is never pending (Snapshot.Pending).
 	pending := map[string]bool{}
 	if r.Live {
@@ -546,8 +580,11 @@ func (f *signalFold) finish(r *Run) *RunSignal {
 			a.State = "unanswered"
 		}
 	}
-	touches := f.touches[:len(f.touches):len(f.touches)]
-	near := func(seq uint64, ts time.Time) bool { return nearOne(touches, seq, ts) }
+}
+
+// classifyGroups sets each group's classes, names and severity, and records the severities and background groups the
+// result answers by key. near says whether a line at a seq and time is next to a secret read.
+func (f *signalFold) classifyGroups(out *RunSignal, near func(uint64, time.Time) bool) {
 	probes, blocked, nameBlock := f.probes.targets(), f.blocked(), f.nameBlock()
 	for i := range out.Groups {
 		g := &out.Groups[i]
@@ -576,10 +613,10 @@ func (f *signalFold) finish(r *Run) *RunSignal {
 			g.Query, g.Subject = g.Subject, g.Subject+" → "+g.to
 		}
 	}
-	for i := range out.Programs {
-		p := &out.Programs[i]
-		p.Background = groupBackground(out.Groups, p)
-	}
+}
+
+// settleDestinations marks which destinations are routine background and which sit next to a secret read.
+func settleDestinations(out *RunSignal, near func(uint64, time.Time) bool) {
 	for i := range out.Outbound {
 		d := &out.Outbound[i]
 		if lookupDst(d) {
@@ -610,30 +647,22 @@ func (f *signalFold) finish(r *Run) *RunSignal {
 			out.BackgroundDestLines += d.Refused
 		}
 	}
-	for i := range out.Secrets {
-		st := &out.Secrets[i]
-		st.NearSend, st.ReadNearSend = nearSend(st, out.Outbound)
-		st.Severity = secretSeverity(st, out.agent, out.rules)
-	}
-	// After Outbound, whose destinations name groups by index; before the counts, which count rows.
-	out.Groups = mergeBursts(out.Groups)
-	for i := range out.Groups {
-		out.count(&out.Groups[i])
-	}
-	sortSignal(out)
-	for _, a := range out.Approvals {
+}
+
+// countApprovals counts the approvals by what became of them.
+func (s *RunSignal) countApprovals() {
+	for _, a := range s.Approvals {
 		switch a.State {
 		case "approved":
-			out.Approved++
+			s.Approved++
 		case "denied":
-			out.Denied++
+			s.Denied++
 		case "pending":
-			out.PendingN++
+			s.PendingN++
 		default:
-			out.Unanswered++
+			s.Unanswered++
 		}
 	}
-	return out
 }
 
 // nearOne is whether the line at seq and ts lies within the window of one of touches, which are in ledger order.

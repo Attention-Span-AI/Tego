@@ -71,9 +71,11 @@ func TestEventTripReportsKillFailureWithoutBlocking(t *testing.T) {
 	boom := errors.New("cgroup is gone")
 	killer := &fakeKiller{err: boom}
 	var breaches []Breach
+	var afterTrips int
 	w := NewWatcher(agent.ResolvedLimits{Tokens: 100}, testTable(), killer,
 		cgroup.Cgroup{Path: "/sys/fs/cgroup/test"}, clk, sink,
-		WithOnBreach(func(b Breach) { breaches = append(breaches, b) }))
+		WithOnBreach(func(b Breach) { breaches = append(breaches, b) }),
+		WithAfterTrip(func(Breach) { afterTrips++ }))
 	w.Observe(runStart(1_000))
 
 	// Must not panic or hang even though the killer always errors.
@@ -91,6 +93,9 @@ func TestEventTripReportsKillFailureWithoutBlocking(t *testing.T) {
 	}
 	if n := killer.kills.Load(); n != 1 {
 		t.Fatalf("%d kill attempts, want exactly 1", n)
+	}
+	if afterTrips != 1 {
+		t.Fatalf("%d after-trip callbacks, want 1 even though Kill failed", afterTrips)
 	}
 }
 

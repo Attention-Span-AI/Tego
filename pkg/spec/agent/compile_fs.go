@@ -76,8 +76,8 @@ var builtInDenyRead = []string{
 	".m2/settings-security.xml", ".config/doctl/config.yaml", ".config/hub", ".config/glab-cli/config.yml",
 	".fly/config.yml", ".supabase/access-token", ".oci",
 	// Tego's own copy of the sign-ins `tego start` saves (internal/cli agentEnvRel): one line per variable, so the
-	// file is the credential. ADR 0067's amendment of 2026-12-01: the vendors' stores above were denied and this
-	// copy of the same tokens was not.
+	// file is the credential. ADR 0067: the vendors' stores above are denied, and this
+	// copy of the same tokens is denied too.
 	".config/tego/agent.env",
 	".mozilla/firefox", ".config/google-chrome", ".config/chromium",
 	".config/BraveSoftware", ".config/microsoft-edge", ".config/vivaldi", ".config/opera",
@@ -1320,7 +1320,7 @@ func envScanRoots(contractPath, cwd string) []string {
 //
 // failed, when not nil, is told every directory that could not be listed, with the error: an offline root-tier
 // prediction passes compiler.namePredictionUnavailable, since root lists another user's directory too and finds the
-// .env files and links in it (ADR 0043, amendment 2026-11-18, review finding 2).
+// .env files and links in it (ADR 0043).
 func envFiles(roots []string, end time.Time, failed func(path string, err error)) (out []string, cut, late bool, unread []string) {
 	type dir struct {
 		path  string
@@ -1439,7 +1439,7 @@ func (k *compiler) denyReadUnderExecDirs() {
 	}
 	grants := fsplan.NewGrants(paths)
 	// An absent built-in row's name beneath a directory grant is not left out of the Landlock ruleset (fsplan.Build
-	// marks it unenforced, and the grant's READ_FILE reaches it), so it is no longer one the tier models refuse.
+	// marks it unenforced, and the grant's READ_FILE reaches it), so it is not one the tier models refuse.
 	k.rt.AbsentDenyRead = slices.DeleteFunc(k.rt.AbsentDenyRead, func(a AbsentRow) bool {
 		return grants.FirstCover(a.At) >= 0 || grants.FirstCover(a.Resolved) >= 0
 	})

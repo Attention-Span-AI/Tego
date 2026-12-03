@@ -4,7 +4,7 @@ package record
 
 // liveChangeWords says what each live change did: the one sentence for a person's live block, lift, pause, resume, MCP
 // tool switch or model route change. `tego status` (internal/check/gaps), the receipt and the dashboard's glossary
-// (internal/control/linewords) all say it in these words (C175).
+// (internal/control/linewords) all say it in these words.
 var liveChangeWords = map[string]string{
 	GapLiveBlockAdded:       "a live block was added",
 	GapLiveBlockRemoved:     "a live block was removed",

@@ -15,7 +15,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/hoststate"
 )
 
-// The build's LOADING lock (public issue 64, ADR 0022 note 2026-11-27). A launcher that loads a build's programs on
+// The build's LOADING lock (ADR 0022). A launcher that loads a build's programs on
 // several threads (bpf.load: parallel) verifies up to four programs at once, each holding the kernel's working memory for
 // checking a program of some hundred thousand instructions. The build lock does not bound that: every launcher holds it
 // shared through Prepare, so N cold launchers of one build would hold N times four of them. So a parallel launcher that

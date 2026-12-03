@@ -29,7 +29,7 @@ type Command struct {
 	Usage   string
 	// HoldsSecrets is a command whose process takes a secret into its memory (serve: the sign-in token, the CSRF and
 	// acknowledgement keys, a Vault page value). It is made undumpable before it does anything else, and does not run
-	// when that cannot be done (ADR 0100 (7), amended 2026-11-22).
+	// when that cannot be done (ADR 0100 (7)).
 	HoldsSecrets bool
 	Run          func(ctx context.Context, args []string, stdout, stderr io.Writer) int
 }

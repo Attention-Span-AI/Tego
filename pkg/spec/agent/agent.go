@@ -414,8 +414,8 @@ const envPassKey = "pass"
 
 // MCPServer is one mcp: entry: a stdio server the agent launches, whose command gets exec rights implicitly (R8),
 // or an HTTP server it connects to, whose URL's host and port get a net rule implicitly under a net: section (R16a).
-// Exactly one of Command and URL is set. BusinessRules reserves an out-of-run
-// trusted worker; its command receives no implicit agent exec grant (ADR 0152).
+// Exactly one of Command and URL is set. BusinessRules is the reserved business_rules key, which this build refuses to run;
+// its command receives no implicit agent exec grant.
 type MCPServer struct {
 	Name    string   `yaml:"name"`
 	Command []string `yaml:"command,omitempty"`
@@ -423,7 +423,7 @@ type MCPServer struct {
 	// Tools puts the server behind Tego's MCP relay with per-tool rules (ADR 0126); nil is
 	// today's behaviour, no relay.
 	Tools *MCPTools `yaml:"tools,omitempty"`
-	// BusinessRules pins the immutable submitted-call restriction (ADR 0152).
+	// BusinessRules is the reserved key: a contract that names it is refused.
 	BusinessRules *BusinessRules `yaml:"business_rules,omitempty"`
 }
 

@@ -473,7 +473,7 @@ type planeSkip struct {
 	names      map[string]bool // Notify entries by sysNR.Name
 	writeOpens bool            // the open family's write arm (writeFlagTest) and creat
 	truncate   bool            // truncate(2)'s notification from ABI 3
-	// recvmsg leaves recvmsg(2) out of the strict client filter's ENOSYS list (ADR 0128, amended): the plane's
+	// recvmsg leaves recvmsg(2) out of the strict client filter's ENOSYS list (ADR 0128): the plane's
 	// socket_recvmsg refuses a receive that carries a control buffer in the kernel. Only for a run with
 	// net.assurance: kernel, and only where the plane reports that hook attached.
 	recvmsg bool
@@ -494,7 +494,7 @@ const (
 	HookPathMkdir    = "path_mkdir"
 	HookPathSymlink  = "path_symlink"
 	HookPathTruncate = "path_truncate"
-	// HookSocketRecvmsg refuses a receive carrying a control buffer (ADR 0128, amended): with it attached a
+	// HookSocketRecvmsg refuses a receive carrying a control buffer (ADR 0128): with it attached a
 	// net.assurance: kernel run's recvmsg is no longer answered ENOSYS by the filter.
 	HookSocketRecvmsg = "socket_recvmsg"
 )
@@ -1227,8 +1227,8 @@ func memfdRefuseTest(nr uint32) []bpf.Instruction {
 // could otherwise truncate any DAC-writable file to zero — SEMANTICS §1 promises `fs: {}` refuses
 // truncate, and only this arm makes that true below 6.2.
 //
-// The arm used to answer EPERM itself, which left the refusal with no line in the record. The
-// decision is the same, the call number alone, so it stays race-free and takes no path from task memory: every
+// The arm does not answer EPERM itself, which would leave the refusal with no line in the record. The
+// decision is the call number alone, so it is race-free and takes no path from task memory: every
 // truncate(2) is refused, one inside a declared write dir too. The filter cannot safely resolve the path argument
 // (R11's TOCTOU reason for notifying rather than deciding) and over-restriction is the fail-closed direction, so
 // the supervisor does not decide by path either: it answers EPERM unconditionally and names the path in the line.

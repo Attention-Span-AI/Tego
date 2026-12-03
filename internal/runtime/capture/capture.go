@@ -92,7 +92,7 @@ type Deps struct {
 // A mechanism that cannot run is one gap naming it in binary, and the why says which of two things is
 // true. no-models: the contract declares no models[] endpoint, so the forwarder has nothing to listen for
 // and is never constructed. mechanism-unavailable: this binary does not carry the mechanism, or its
-// constructor failed. Both used to be filed under no-openssl, which is R4's finding about a process's
+// constructor failed. Neither is filed under no-openssl, which is R4's finding about a process's
 // libraries and is false of a forwarder and of a uprobe source that never started (R37).
 //
 // A table with no contract attached (a caller that compiled nothing it could name) is not judged on

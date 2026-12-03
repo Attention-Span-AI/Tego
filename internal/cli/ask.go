@@ -296,42 +296,60 @@ func askAcross(ctx context.Context, root string, asJSON bool, out, errs io.Write
 	failed := false
 	brokers := 0 // running runs whose broker answered: the ones that could hold an ask
 	for _, r := range runs {
-		d := filepath.Join(root, r)
-		target, err := askLauncher(d)
-		var pending []ask.Summary
-		reached := err == nil
-		if reached {
-			pending, err = ask.ListFor(ctx, d, target.PID())
-			_ = target.Close()
-		}
-		if noAskSocket(err) {
-			// It takes no approvals, or it is going or gone. A run that holds nothing for an answer by
-			// its contract is passed over as before; one that served approvals, whose socket is gone now, or whose
-			// start record cannot say, or that ended after the probe, is named, so a list that leaves it out is not
-			// read as the whole.
-			if !reached {
-				message(errs, "", 0, 0, fmt.Sprintf("note: tego ask: %s ended while the list was made; nothing waits for an answer in it (%s)", r, endedWords(r)), codeNotRunning)
-			} else if words, none := noApprovalsWords(r, d); !none {
-				message(errs, "", 0, 0, "note: tego ask: "+words+"; it is not in this list", codeNotFound)
-			}
-			continue
-		}
-		if err != nil {
-			if brokerWentAway(err) {
-				// The socket is there but nobody answers, or the broker closed the connection under the call: the run's
-				// broker is closing as the run ends. Its requests are not in this list; the exit code is the same.
-				message(errs, "", 0, 0, fmt.Sprintf("tego ask: %s's broker went away while the list was made, so the run is ending and its requests are not in this list: ask again in a moment, or %s", r, endedWords(r)), codeIO)
-			} else {
-				message(errs, "", 0, 0, fmt.Sprintf("tego ask: %s: %v", r, err), codeIO)
-			}
+		pending, answered, bad := pendingOfRun(ctx, root, r, errs)
+		switch {
+		case bad:
 			failed = true
-			continue
-		}
-		brokers++
-		if len(pending) > 0 {
-			all = append(all, askPending{Run: r, Pending: pending})
+		case answered:
+			brokers++
+			if len(pending) > 0 {
+				all = append(all, askPending{Run: r, Pending: pending})
+			}
 		}
 	}
+	if writePendingAcross(out, root, asJSON, all, brokers) != nil || failed {
+		return identity.ExitError
+	}
+	return identity.ExitOK
+}
+
+// pendingOfRun is what waits in run r under root. answered says its broker was reached and answered; bad says it
+// could not be, which is said on errs. A run that takes no approvals, or is going or gone, is neither: it is passed
+// over, and named only when a list that leaves it out could be read as the whole.
+func pendingOfRun(ctx context.Context, root, r string, errs io.Writer) (pending []ask.Summary, answered, bad bool) {
+	d := filepath.Join(root, r)
+	target, err := askLauncher(d)
+	reached := err == nil
+	if reached {
+		pending, err = ask.ListFor(ctx, d, target.PID())
+		_ = target.Close()
+	}
+	if noAskSocket(err) {
+		// A run that holds nothing for an answer by its contract is passed over; one that served approvals, whose socket
+		// is gone now, or whose start record cannot say, or that ended after the probe, is named.
+		if !reached {
+			message(errs, "", 0, 0, fmt.Sprintf("note: tego ask: %s ended while the list was made; nothing waits for an answer in it (%s)", r, endedWords(r)), codeNotRunning)
+		} else if words, none := noApprovalsWords(r, d); !none {
+			message(errs, "", 0, 0, "note: tego ask: "+words+"; it is not in this list", codeNotFound)
+		}
+		return nil, false, false
+	}
+	if err != nil {
+		if brokerWentAway(err) {
+			// The socket is there but nobody answers, or the broker closed the connection under the call: the run's
+			// broker is closing as the run ends. Its requests are not in this list; the exit code is the same.
+			message(errs, "", 0, 0, fmt.Sprintf("tego ask: %s's broker went away while the list was made, so the run is ending and its requests are not in this list: ask again in a moment, or %s", r, endedWords(r)), codeIO)
+		} else {
+			message(errs, "", 0, 0, fmt.Sprintf("tego ask: %s: %v", r, err), codeIO)
+		}
+		return nil, false, true
+	}
+	return pending, true, false
+}
+
+// writePendingAcross prints the pending asks of every run: as JSON, as one line per ask, or one line saying there are
+// none (brokers is how many runs took approvals at all).
+func writePendingAcross(out io.Writer, root string, asJSON bool, all []askPending, brokers int) error {
 	var werr error
 	switch {
 	case asJSON:
@@ -360,189 +378,234 @@ func askAcross(ctx context.Context, root string, asJSON bool, out, errs io.Write
 			_, werr = fmt.Fprintln(out, "answer one with: tego approve <ask_id>, or tego deny <ask_id>")
 		}
 	}
-	if werr != nil || failed {
-		return identity.ExitError
-	}
-	return identity.ExitOK
+	return werr
 }
 
 // askLauncher is the verified-launcher lookup askAt makes; a variable so a test can stand in a refusal the host cannot
 // produce (a root caller without CAP_SYS_PTRACE).
 var askLauncher = askclient.Launcher
 
+// askCall is one `tego ask`, `approve`, `deny` or `alternate` against a live run: what was asked, of which run, and
+// where to print the answer.
+type askCall struct {
+	name, runID, dir, id string
+	approve, always      bool
+	asJSON               bool
+	alternate            string // the file `tego alternate` gives in place of the held one
+	managed              bool   // only the run's owner may answer (a managed answer)
+	pid                  int    // the run's verified launcher
+	out, errs            io.Writer
+}
+
+// askAt asks the live launcher of the run in dir: `tego ask` lists or shows what waits, the others answer one request.
 func askAt(ctx context.Context, name, runID, dir, id string, approve, always, asJSON bool, alternate string, out, errs io.Writer, ownerOnly ...bool) int {
-	managed := len(ownerOnly) == 1 && ownerOnly[0] && name != "ask"
+	c := &askCall{name: name, runID: runID, dir: dir, id: id, approve: approve, always: always, asJSON: asJSON,
+		alternate: alternate, managed: len(ownerOnly) == 1 && ownerOnly[0] && name != "ask", out: out, errs: errs}
 	target, err := askLauncher(dir) // the verified launcher pidfd stays open through the exchange
-	err = askclient.OwnerOnlyError(err, managed)
+	err = askclient.OwnerOnlyError(err, c.managed)
 	if errors.Is(err, askclient.ErrNoBroker) {
-		// No live launcher holds the run's lock: the run has ended, and every request it held ended with it. Asked
-		// about one request, say what became of it from the ledger (QG-11).
-		if name == "ask" && id != "" {
-			if found, werr := writeRecordedAsk(runID, dir, id, true, asJSON, out); werr != nil {
-				return identity.ExitError
-			} else if found {
-				return identity.ExitOK
-			}
-		}
-		message(errs, "", 0, 0, fmt.Sprintf("tego %s: %s has ended; nothing waits for an answer", name, runID), codeNotRunning)
-		return identity.ExitFinding
+		return c.runEnded()
 	}
 	if err != nil {
 		message(errs, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
 		return identity.ExitError
 	}
 	defer func() { _ = target.Close() }()
-	if name == "ask" {
-		if id != "" {
-			request, e := ask.DetailFor(ctx, dir, target.PID(), id)
-			err = e
-			ended, recorded := false, false
-			if brokerWentAway(err) {
-				// The run's broker closed as the run ended: what the ledger holds says what became of the request.
-				l := lookAgain(dir, id)
-				ended, recorded = l.ended, l.ended || l.rec.AnswerSeq != 0
-			}
-			if recorded || errors.Is(err, ask.ErrNotPending) {
-				// Answered or timed out already: say how, from the ledger (QG-11).
-				found, werr := writeRecordedAsk(runID, dir, id, ended, asJSON, out)
-				if werr != nil {
-					return identity.ExitError
-				}
-				if found {
-					return identity.ExitOK
-				}
-			}
-			if err == nil {
-				if asJSON {
-					err = json.NewEncoder(out).Encode(struct {
-						Run     string      `json:"run"`
-						Request ask.Request `json:"request"`
-					}{runID, request})
-				} else {
-					_, err = fmt.Fprintf(out, "%s %s %s %s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request))
-				}
-			}
-		} else {
-			pending, e := ask.ListFor(ctx, dir, target.PID())
-			err = e
-			if errors.Is(err, os.ErrNotExist) {
-				// No ask socket: the run takes no approvals. Say why, rather than "no pending approvals", which reads
-				// as a run that could hold one (QG-11). The JSON form says the same of a run that is not shown to hold
-				// none, and keeps its empty list for one that is.
-				words, none := noApprovalsWords(runID, dir)
-				if !none {
-					// Its start record says it served approvals, or says nothing: it is not shown to hold none.
-					message(errs, "", 0, 0, "tego ask: "+words, codeNotFound)
-					return identity.ExitFinding
-				}
-				if !asJSON {
-					if _, werr := fmt.Fprintln(out, words); werr != nil {
-						return identity.ExitError
-					}
-					return identity.ExitOK
-				}
-			}
-			if errors.Is(err, os.ErrNotExist) {
-				err = nil // no ask socket: the run takes no approvals, so none is pending
-			}
-			if err == nil {
-				if pending == nil {
-					pending = []ask.Summary{}
-				}
-				switch {
-				case asJSON:
-					err = json.NewEncoder(out).Encode(struct {
-						Run     string        `json:"run"`
-						Pending []ask.Summary `json:"pending"`
-					}{runID, pending})
-				case len(pending) == 0:
-					_, err = fmt.Fprintf(out, "%s: no pending approvals\n", runID)
-				default:
-					for _, request := range pending {
-						suffix := ""
-						if request.TargetTruncated {
-							suffix = " (truncated; inspect ask_id for full target)"
-						}
-						if _, err = fmt.Fprintf(out, "%s %s %s %s%s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request.Request), suffix); err != nil {
-							break
-						}
-					}
-				}
-			}
+	c.pid = target.PID()
+	var (
+		code int
+		done bool
+	)
+	switch {
+	case name != "ask":
+		code, done, err = c.answer(ctx)
+	case id != "":
+		code, done, err = c.show(ctx)
+	default:
+		code, done, err = c.list(ctx)
+	}
+	if done {
+		return code
+	}
+	return c.finish(err)
+}
+
+// runEnded is the answer when no live launcher holds the run's lock: the run has ended, and every request it held
+// ended with it. Asked about one request, it says what became of it from the ledger (QG-11).
+func (c *askCall) runEnded() int {
+	if c.name == "ask" && c.id != "" {
+		found, werr := writeRecordedAsk(c.runID, c.dir, c.id, true, c.asJSON, c.out)
+		if werr != nil {
+			return identity.ExitError
 		}
+		if found {
+			return identity.ExitOK
+		}
+	}
+	message(c.errs, "", 0, 0, fmt.Sprintf("tego %s: %s has ended; nothing waits for an answer", c.name, c.runID), codeNotRunning)
+	return identity.ExitFinding
+}
+
+// show prints one request. done says the exit code is already decided.
+func (c *askCall) show(ctx context.Context) (code int, done bool, err error) {
+	request, err := ask.DetailFor(ctx, c.dir, c.pid, c.id)
+	ended, recorded := false, false
+	if brokerWentAway(err) {
+		// The run's broker closed as the run ended: what the ledger holds says what became of the request.
+		l := lookAgain(c.dir, c.id)
+		ended, recorded = l.ended, l.ended || l.rec.AnswerSeq != 0
+	}
+	if recorded || errors.Is(err, ask.ErrNotPending) {
+		// Answered or timed out already: say how, from the ledger (QG-11).
+		found, werr := writeRecordedAsk(c.runID, c.dir, c.id, ended, c.asJSON, c.out)
+		if werr != nil {
+			return identity.ExitError, true, nil
+		}
+		if found {
+			return identity.ExitOK, true, nil
+		}
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if c.asJSON {
+		err = json.NewEncoder(c.out).Encode(struct {
+			Run     string      `json:"run"`
+			Request ask.Request `json:"request"`
+		}{c.runID, request})
 	} else {
-		var decision ask.Decision
-		var e error
-		if alternate != "" {
-			// The file is opened only now, after every account and run check passed, so its identity is fixed at
-			// the last moment before the answer goes, and held by descriptor from here on.
-			alt, oe := ask.OpenAlternateFile(alternate)
-			if oe != nil {
-				code, exit := codeIO, identity.ExitError
-				if errors.Is(oe, ask.ErrAlternateSymlink) {
-					code, exit = codeUsage, identity.ExitUsage
-				}
-				message(errs, "", 0, 0, "tego "+name+": --file: "+record.Printable(oe.Error())+"; the request is still pending", code)
-				return exit
-			}
-			defer func() { _ = alt.Close() }()
-			decision, e = ask.AlternateFor(ctx, dir, target.PID(), id, alt, always)
-		} else {
-			decision, e = ask.AnswerFor(ctx, dir, target.PID(), id, approve, always)
+		_, err = fmt.Fprintf(c.out, "%s %s %s %s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request))
+	}
+	return 0, false, err
+}
+
+// list prints the requests that wait.
+func (c *askCall) list(ctx context.Context) (code int, done bool, err error) {
+	pending, err := ask.ListFor(ctx, c.dir, c.pid)
+	if errors.Is(err, os.ErrNotExist) {
+		// No ask socket: the run takes no approvals. Say why, rather than "no pending approvals", which reads as a run
+		// that could hold one (QG-11). The JSON form says the same of a run that is not shown to hold none, and keeps
+		// its empty list for one that is.
+		words, none := noApprovalsWords(c.runID, c.dir)
+		if !none {
+			// Its start record says it served approvals, or says nothing: it is not shown to hold none.
+			message(c.errs, "", 0, 0, "tego ask: "+words, codeNotFound)
+			return identity.ExitFinding, true, nil
 		}
-		err = askclient.OwnerOnlyError(e, managed)
-		if err == nil {
-			word := answerWord(decision, always)
-			if alternate != "" {
-				word = alternateWord(decision, always)
+		if !c.asJSON {
+			if _, werr := fmt.Fprintln(c.out, words); werr != nil {
+				return identity.ExitError, true, nil
 			}
-			if asJSON {
-				err = json.NewEncoder(out).Encode(struct {
-					Run      string       `json:"run"`
-					Decision ask.Decision `json:"decision"`
-				}{runID, decision})
-			} else {
-				_, err = fmt.Fprintf(out, "%s: %s\n", decision.AskID, word)
+			return identity.ExitOK, true, nil
+		}
+		err = nil // the run takes no approvals, so none is pending
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if pending == nil {
+		pending = []ask.Summary{}
+	}
+	switch {
+	case c.asJSON:
+		err = json.NewEncoder(c.out).Encode(struct {
+			Run     string        `json:"run"`
+			Pending []ask.Summary `json:"pending"`
+		}{c.runID, pending})
+	case len(pending) == 0:
+		_, err = fmt.Fprintf(c.out, "%s: no pending approvals\n", c.runID)
+	default:
+		for _, request := range pending {
+			suffix := ""
+			if request.TargetTruncated {
+				suffix = " (truncated; inspect ask_id for full target)"
+			}
+			if _, err = fmt.Fprintf(c.out, "%s %s %s %s%s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request.Request), suffix); err != nil {
+				break
 			}
 		}
 	}
-	if err != nil && brokerWentAway(err) {
+	return 0, false, err
+}
+
+// answer gives the run's answer to one request, and prints what became of it.
+func (c *askCall) answer(ctx context.Context) (code int, done bool, err error) {
+	var decision ask.Decision
+	var e error
+	if c.alternate != "" {
+		// The file is opened only now, after every account and run check passed, so its identity is fixed at the last
+		// moment before the answer goes, and held by descriptor from here on.
+		alt, oe := ask.OpenAlternateFile(c.alternate)
+		if oe != nil {
+			code, exit := codeIO, identity.ExitError
+			if errors.Is(oe, ask.ErrAlternateSymlink) {
+				code, exit = codeUsage, identity.ExitUsage
+			}
+			message(c.errs, "", 0, 0, "tego "+c.name+": --file: "+record.Printable(oe.Error())+"; the request is still pending", code)
+			return exit, true, nil
+		}
+		defer func() { _ = alt.Close() }()
+		decision, e = ask.AlternateFor(ctx, c.dir, c.pid, c.id, alt, c.always)
+	} else {
+		decision, e = ask.AnswerFor(ctx, c.dir, c.pid, c.id, c.approve, c.always)
+	}
+	if err = askclient.OwnerOnlyError(e, c.managed); err != nil {
+		return 0, false, err
+	}
+	word := answerWord(decision, c.always)
+	if c.alternate != "" {
+		word = alternateWord(decision, c.always)
+	}
+	if c.asJSON {
+		err = json.NewEncoder(c.out).Encode(struct {
+			Run      string       `json:"run"`
+			Decision ask.Decision `json:"decision"`
+		}{c.runID, decision})
+	} else {
+		_, err = fmt.Fprintf(c.out, "%s: %s\n", decision.AskID, word)
+	}
+	return 0, false, err
+}
+
+// finish is the exit code for the call's error, said in words that tell the person whether the request still waits.
+func (c *askCall) finish(err error) int {
+	if err == nil {
+		return identity.ExitOK
+	}
+	if brokerWentAway(err) {
 		// The run is live by its lock but its broker is not there: it never served approvals (no ask rule, a watched run),
 		// or the run is ending and took its socket, or closed the connection, before its lock was released. Which one is
 		// the run's record's to say, not the error's.
-		w := settleLost(name, runID, dir, id, err)
-		message(errs, "", 0, 0, w.text, w.code)
+		w := settleLost(c.name, c.runID, c.dir, c.id, err)
+		message(c.errs, "", 0, 0, w.text, w.code)
 		return w.exit
 	}
-	if err != nil {
-		code := codeIO
-		exit := identity.ExitError
-		if errors.Is(err, ask.ErrProtocol) {
-			code = codeUsage
-			exit = identity.ExitUsage
-		}
-		switch {
-		case errors.Is(err, ask.ErrNotRememberable) || errors.Is(err, ask.ErrStandingFull):
-			// The request is still held: the same command without --always answers it once.
-			err = fmt.Errorf("%w; it is still pending, so answer it without --always", err)
-		case errors.Is(err, ask.ErrStandingBusy):
-			err = fmt.Errorf("%w; it is still pending: look again in a moment, or answer it without --always", err)
-		case errors.Is(err, ask.ErrBadAlternate):
-			// The supervisor's reason follows the sentinel's text; the request is still held.
-			err = fmt.Errorf("%w; it is still pending: name another file, or approve or deny it", err)
-		case errors.Is(err, ask.ErrNoAlternate):
-			err = fmt.Errorf("%w (only a held file open takes one); it is still pending: approve or deny it", err)
-		case errors.Is(err, ask.ErrUnauthorized):
-			// Either end refused the other: the broker serves a person only (ADR 0008), and this
-			// client the run's own broker only (askclient.Call). Neither changes what the run holds.
-			err = fmt.Errorf("%w: the run's broker serves only its owner or root, from outside every run and adoption and in "+
-				"its own cgroup namespace (not from inside a run, a watched or adopted agent, or a container), and this "+
-				"client only the run's own broker; what the run holds is still pending", err)
-		}
-		message(errs, "", 0, 0, "tego "+name+": "+err.Error(), code)
-		return exit
+	code := codeIO
+	exit := identity.ExitError
+	if errors.Is(err, ask.ErrProtocol) {
+		code = codeUsage
+		exit = identity.ExitUsage
 	}
-	return identity.ExitOK
+	switch {
+	case errors.Is(err, ask.ErrNotRememberable) || errors.Is(err, ask.ErrStandingFull):
+		// The request is still held: the same command without --always answers it once.
+		err = fmt.Errorf("%w; it is still pending, so answer it without --always", err)
+	case errors.Is(err, ask.ErrStandingBusy):
+		err = fmt.Errorf("%w; it is still pending: look again in a moment, or answer it without --always", err)
+	case errors.Is(err, ask.ErrBadAlternate):
+		// The supervisor's reason follows the sentinel's text; the request is still held.
+		err = fmt.Errorf("%w; it is still pending: name another file, or approve or deny it", err)
+	case errors.Is(err, ask.ErrNoAlternate):
+		err = fmt.Errorf("%w (only a held file open takes one); it is still pending: approve or deny it", err)
+	case errors.Is(err, ask.ErrUnauthorized):
+		// Either end refused the other: the broker serves a person only (ADR 0008), and this client the run's own broker
+		// only (askclient.Call). Neither changes what the run holds.
+		err = fmt.Errorf("%w: the run's broker serves only its owner or root, from outside every run and adoption and in "+
+			"its own cgroup namespace (not from inside a run, a watched or adopted agent, or a container), and this "+
+			"client only the run's own broker; what the run holds is still pending", err)
+	}
+	message(c.errs, "", 0, 0, "tego "+c.name+": "+err.Error(), code)
+	return exit
 }
 
 // endedFirst ends the word for an --always that stands although the request it answered ended (was cancelled) after

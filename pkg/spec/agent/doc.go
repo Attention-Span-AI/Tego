@@ -18,7 +18,7 @@
 // touches the kernel, prints, or keeps a goroutine or fd past a call.
 //
 // Imports: standard library, gopkg.in/yaml.v3, pkg/spec/backend,
-// pkg/spec/config (parameter type only), pkg/spec/record, pkg/spec/bizrule.
+// pkg/spec/config (parameter type only), pkg/spec/record.
 // Must not import: anything under internal/, golang.org/x/sync/errgroup or
 // any other third-party module.
 package agent

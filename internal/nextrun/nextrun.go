@@ -36,7 +36,7 @@ type Context struct {
 	// folder.
 	Cwd string
 	// Tier is the tier the run ran at (run_start.tier): an auto contract resolves to it, not to the highest tier the
-	// compiling binary could build, which the run did not get (F3).
+	// compiling binary could build, which the run did not get.
 	Tier string
 	// Tiers is what an auto contract resolves among when Tier is empty or the text pins a tier other than Tier (a free
 	// edit that changes the tier): `tego rule` passes the tiers its build has; the dashboard, which links no backend,
@@ -47,7 +47,7 @@ type Context struct {
 	// PATH is the compiling process's PATH, which exec basenames are found on first.
 	PATH string
 	// ExecDirs are the directories, ":"-joined, of the programs the run exec'd: the PATH the run found them on, which
-	// a service-started dashboard's own PATH lacks (F17). They are added only when PATH alone does not compile. Empty,
+	// a service-started dashboard's own PATH lacks. They are added only when PATH alone does not compile. Empty,
 	// they are read from RunDir's ledger then, and only then.
 	ExecDirs string
 	// RunDir is the run directory ExecDirs is read from when empty; "" reads none.

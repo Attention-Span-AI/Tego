@@ -254,8 +254,8 @@ var afterPin func()
 // thread (sysmon) re-reads the CPU count and the process's cgroup CPU limit on its first pass and then at most once a
 // second, whenever it wakes (sysmonUpdateGOMAXPROCS): sched_getaffinity, and where the process's cgroup has a cpu.max
 // file (a hosted CI runner's, or a run's own under a CPU limit) an open and pread64 of it. The filter lists
-// sched_getaffinity and not pread64, so a pass that fell after the filter was installed killed the process (public
-// issue 104: the filter test's child died with SIGSYS on a hosted runner, once in many). The runtime stops the refresh
+// sched_getaffinity and not pread64, so a pass that fell after the filter was installed killed the process
+// (the filter test's child died with SIGSYS on a hosted runner, once in many). The runtime stops the refresh
 // once GOMAXPROCS has been set by the environment or by a call, and a call waits for a refresh in flight: calling it
 // with the current value changes nothing and stops no world. The launcher's GOMAXPROCS=2 in the deputy's environment
 // does the same for a deputy it starts, and is not what this relies on. Only installTSync calls it; a test

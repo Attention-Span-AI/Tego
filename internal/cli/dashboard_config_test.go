@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func TestDashboardConfigurationBoundToReuse(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if got := guideDashboard(context.Background(), f.Home); got == "" {
+	if got := guideDashboard(context.Background(), f.Home, io.Discard); got == "" {
 		t.Fatal("configured dashboard did not start")
 	}
 	argv, _ := os.ReadFile(args)

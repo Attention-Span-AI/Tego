@@ -60,7 +60,7 @@ func (p *Parser) Version() string { return ParserVersion }
 // a batch's status, the Files API) parses to the version stamp alone, with no decisions. Creating a message
 // batch spends later, where no exchange shows it: it is one unparsed decision and Facts.Unmetered. Any other
 // path is an unparsed body, spend unknown, rather than a silent one (R25): every path but
-// /v1/messages used to parse to the stamp alone, so a turn through another endpoint cost the budgets nothing. A response body that should have been a model turn and
+// /v1/messages must not parse to the stamp alone: a turn through another endpoint would cost the budgets nothing. A response body that should have been a model turn and
 // was not returns an error wrapping ErrSchema or ErrEncoding, which the Dispatcher turns into exactly one
 // decision: unparsed (R29). A response body a capture cap cut short fails the same way, from its own
 // truncation, which is edge case #8's "attempt the prefix, report unparsed" rather than a special case.

@@ -29,91 +29,97 @@ func init() { register(cmdEvents) }
 // every line against its id, the seq and prev links, and the head against chain.log. `--follow` prints the
 // same rows as the run's Writer appends them, checking the chain as each line arrives, and exits at run_end.
 func cmdEvents() Command {
-	var (
-		asJSON   bool
-		raw      bool
-		cells    bool
-		limit    int
-		last     bool
-		verify   bool
-		follow   bool
-		kinds    repeatable
-		sources  repeatable
-		verdicts repeatable
-		rules    repeatable
-		steps    repeatable
-	)
+	var f eventsFlags
 	return Command{
 		Name:    "events",
 		Summary: "the run's record",
 		Usage:   "<run> [--json] [--kind K] [--source S] [--verdict V] [--rule R] [--step N] [--limit N] [--last | --follow] | <run> --verify [--json] | <run> --raw",
-		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&asJSON, "json", false, "print the stored lines byte for byte, one per line (with --verify: one JSON object)")
-			fs.BoolVar(&raw, "raw", false, "print the record's stored bytes exactly (a split record's files joined in order), no line parsed, dropped or ended; refuses a record whose files' names break it")
-			fs.BoolVar(&cells, "cells", false, "print each event as one line of four tab-separated cells (seq, verdict, rule, detail) as the table writes them, for a script")
-			fs.IntVar(&limit, "limit", 0, "stop after this many events")
-			fs.BoolVar(&last, "last", false, "only the last refusal, gap or limit (what went wrong); read from the end, so damage before it is left to --verify")
-			fs.BoolVar(&verify, "verify", false, "check the hash chain and the chain.log anchor instead of printing events")
-			fs.BoolVar(&follow, "follow", false, "keep printing as the run appends, checking the chain line by line; exit 0 at run_end")
-			fs.Var(&kinds, "kind", "event kind to keep; repeatable")
-			fs.Var(&sources, "source", "producer to keep; repeatable")
-			fs.Var(&verdicts, "verdict", "allow, ask, refused or observed; repeatable")
-			fs.Var(&rules, "rule", "declared entry to keep, or \"unmatched\"; repeatable")
-			fs.Var(&steps, "step", "model step to keep (-1: lines tied to no step); repeatable")
-		},
-		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
-			if fs.NArg() != 1 {
-				message(stderr, "", 0, 0, "tego events: give one run id or run directory; tego status --all lists the ids, then tego events <run> shows its record", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if cells && (asJSON || verify || follow) {
-				message(stderr, "", 0, 0, "tego events: --cells cannot be combined with --json, --verify or --follow", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if raw {
-				if cells || asJSON || verify || follow || last || limit != 0 || len(kinds)+len(sources)+len(verdicts)+len(rules)+len(steps) > 0 {
-					message(stderr, "", 0, 0, "tego events: --raw takes no other flag", codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-				return runEventsRaw(ctx, fs.Arg(0), stdout, stderr)
-			}
-			if verify {
-				// --verify reads every line whatever a filter would keep: a filter could only hide
-				// the line that breaks the chain.
-				if last || follow || limit != 0 || len(kinds)+len(sources)+len(verdicts)+len(rules)+len(steps) > 0 {
-					message(stderr, "", 0, 0, "tego events: --verify takes no filter, --limit, --last or --follow", codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-				return runVerify(ctx, fs.Arg(0), asJSON, stdout, stderr)
-			}
-			if last && follow {
-				// --last reads back from the end for one answer; --follow reads forward and waits for more.
-				message(stderr, "", 0, 0, "tego events: --last and --follow cannot be combined", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if limit < 0 {
-				// A negative count was taken and meant nothing (R29); 0, or no --limit, is none.
-				message(stderr, "", 0, 0, fmt.Sprintf("tego events: --limit %d is not a count of events; omit it for every event", limit), codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			if last && len(kinds) == 0 {
-				// --last is "what went wrong": with no --kind of its own it looks at the three
-				// kinds that carry a failure. Given explicit kinds it only narrows them to the
-				// last one — appending here made `--last --kind exec` widen to the union of
-				// {exec, refused, gap, limit}, which is the opposite of what a filter flag means.
-				kinds = append(kinds, "refused", "gap", "limit")
-			}
-			f, err := events.ParseFilter(kinds, sources, verdicts, rules, steps, limit)
-			if err != nil {
-				message(stderr, "", 0, 0, "tego events: "+err.Error(), codeUsage)
-				return identity.ExitUsage // R25: usage error — a filter value that names no kind
-			}
-			if follow {
-				return runFollow(ctx, fs.Arg(0), f, asJSON, stdout, stderr)
-			}
-			return runEvents(ctx, fs.Arg(0), f, last, asJSON, cells, stdout, stderr)
-		},
+		Flags:   f.register,
+		Run:     f.run,
 	}
+}
+
+// eventsFlags is what `tego events`' flags resolved to.
+type eventsFlags struct {
+	asJSON, raw, cells, last, verify, follow bool
+	limit                                    int
+	kinds, sources, verdicts, rules, steps   repeatable
+}
+
+func (f *eventsFlags) register(fs *flag.FlagSet) {
+	fs.BoolVar(&f.asJSON, "json", false, "print the stored lines byte for byte, one per line (with --verify: one JSON object)")
+	fs.BoolVar(&f.raw, "raw", false, "print the record's stored bytes exactly (a split record's files joined in order), no line parsed, dropped or ended; refuses a record whose files' names break it")
+	fs.BoolVar(&f.cells, "cells", false, "print each event as one line of four tab-separated cells (seq, verdict, rule, detail) as the table writes them, for a script")
+	fs.IntVar(&f.limit, "limit", 0, "stop after this many events")
+	fs.BoolVar(&f.last, "last", false, "only the last refusal, gap or limit (what went wrong); read from the end, so damage before it is left to --verify")
+	fs.BoolVar(&f.verify, "verify", false, "check the hash chain and the chain.log anchor instead of printing events")
+	fs.BoolVar(&f.follow, "follow", false, "keep printing as the run appends, checking the chain line by line; exit 0 at run_end")
+	fs.Var(&f.kinds, "kind", "event kind to keep; repeatable")
+	fs.Var(&f.sources, "source", "producer to keep; repeatable")
+	fs.Var(&f.verdicts, "verdict", "allow, ask, refused or observed; repeatable")
+	fs.Var(&f.rules, "rule", "declared entry to keep, or \"unmatched\"; repeatable")
+	fs.Var(&f.steps, "step", "model step to keep (-1: lines tied to no step); repeatable")
+}
+
+// filtered says whether any filter flag was given.
+func (f *eventsFlags) filtered() bool {
+	return len(f.kinds)+len(f.sources)+len(f.verdicts)+len(f.rules)+len(f.steps) > 0
+}
+
+// usageProblem is the first thing wrong with the flags together, as the line to say, or "" for none.
+func (f *eventsFlags) usageProblem() string {
+	switch {
+	case f.cells && (f.asJSON || f.verify || f.follow):
+		return "tego events: --cells cannot be combined with --json, --verify or --follow"
+	case f.raw && (f.cells || f.asJSON || f.verify || f.follow || f.last || f.limit != 0 || f.filtered()):
+		return "tego events: --raw takes no other flag"
+	case f.raw:
+		return ""
+	// --verify reads every line whatever a filter would keep: a filter could only hide the line that breaks the chain.
+	case f.verify && (f.last || f.follow || f.limit != 0 || f.filtered()):
+		return "tego events: --verify takes no filter, --limit, --last or --follow"
+	case f.verify:
+		return ""
+	// --last reads back from the end for one answer; --follow reads forward and waits for more.
+	case f.last && f.follow:
+		return "tego events: --last and --follow cannot be combined"
+	// A negative count was taken and meant nothing (R29); 0, or no --limit, is none.
+	case f.limit < 0:
+		return fmt.Sprintf("tego events: --limit %d is not a count of events; omit it for every event", f.limit)
+	}
+	return ""
+}
+
+func (f *eventsFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	if fs.NArg() != 1 {
+		message(stderr, "", 0, 0, "tego events: give one run id or run directory; tego status --all lists the ids, then tego events <run> shows its record", codeUsage)
+		return identity.ExitUsage // R25: usage error
+	}
+	if problem := f.usageProblem(); problem != "" {
+		message(stderr, "", 0, 0, problem, codeUsage)
+		return identity.ExitUsage // R25: usage error
+	}
+	switch {
+	case f.raw:
+		return runEventsRaw(ctx, fs.Arg(0), stdout, stderr)
+	case f.verify:
+		return runVerify(ctx, fs.Arg(0), f.asJSON, stdout, stderr)
+	}
+	if f.last && len(f.kinds) == 0 {
+		// --last is "what went wrong": with no --kind of its own it looks at the three kinds that carry a failure.
+		// Given explicit kinds it only narrows them to the last one: adding these would make `--last --kind exec`
+		// widen to the union of {exec, refused, gap, limit}, the opposite of what a filter flag means.
+		f.kinds = append(f.kinds, "refused", "gap", "limit")
+	}
+	filter, err := events.ParseFilter(f.kinds, f.sources, f.verdicts, f.rules, f.steps, f.limit)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego events: "+err.Error(), codeUsage)
+		return identity.ExitUsage // R25: usage error: a filter value that names no kind
+	}
+	if f.follow {
+		return runFollow(ctx, fs.Arg(0), filter, f.asJSON, stdout, stderr)
+	}
+	return runEvents(ctx, fs.Arg(0), filter, f.last, f.asJSON, f.cells, stdout, stderr)
 }
 
 // repeatable collects a flag given more than once.
@@ -250,39 +256,25 @@ func lastMatch(ctx context.Context, r *ledger.Reader, f events.Filter) (ledger.E
 	return ledger.Entry{}, false, nil
 }
 
-// resolveRunDir accepts a run directory, or a run id, whole or abbreviated, under the machine's ledger
-// root. A directory is returned as ledger.RunDirPath names it: absolute and cleaned, ending in the run id
-// the path gives it, or, for a path that reaches no run id (a copy under another name), the directory's
-// resolved path.
-// Shell completion hands over "<root>/<run>/", and filepath.Dir of that is the run directory itself,
-// which made `drift --aggregate` aggregate the one run it was given and report it as the agent's total;
-// "." and a link such as ~/latest end in no run id, and `events --verify` binds the ledger to that id
-// (R29: the run directory's own, never the id the ledger claims while the path names one). A last component that is a run id is
-// kept as given, never resolved: <root>/<A> replaced by a link to <root>/<B> is A's record gone, and
-// resolving it verified B's anchored ledger as A's. Normalizing here serves every consumer of a
-// caller-supplied path alike.
+// resolveRunDir turns what the person typed into a run directory: a path to one, or a run id, whole or abbreviated,
+// under the machine's ledger root. A path is returned as ledger.RunDirPath names it: absolute, cleaned and ending in
+// the run id it gives. One that reaches no run id (a copy under another name, ".", a link such as ~/latest) is returned
+// resolved, so `events --verify` binds the ledger to the directory's own id (R29). A last component that is a run id is
+// kept as given, never resolved: <root>/<A> replaced by a link to <root>/<B> is A's record gone, and resolving it
+// would verify B's ledger as A's. Shell completion's "<root>/<run>/" is the run directory itself, not its parent.
 //
-// An argument that is neither a directory nor shaped like a run id is errBadRunID, and, when mustExist,
-// a run id naming no directory under the root is errRunNotFound: both are the caller's typo, a usage
-// error exiting 2, as status and stop already exit for them (runRefFailed). events, drift and measure
-// used to report them as tego's own error, 125 [io], so one mistyped id exited 2 or 125 depending on
-// the command (R25). `events --verify` passes mustExist false: a run whose directory is gone
-// while its anchor line stays is a ledger that does not verify, a finding it has to reach.
+// A bare run id, whole or abbreviated, always names the run under the ledger root, never a directory of that name in
+// the current directory: the agent knows its run id (TEGO_RUN_ID) and can write the project, so a planted ./<id>/
+// would answer for the real record (./<id> names the local directory). An abbreviation (runAbbrevShaped: "28t5cy"
+// or "t5cy" for r-00000000-0dmktimu5hrut-28t5cy) names the one run whose id starts or ends with it; one too short
+// (abbrevEnds), with no run or with two (errAmbiguousRun) is a usage error. When a local directory has the
+// abbreviation's name, the error says so, and so does a note on stderr when the abbreviation names a run; cmd names
+// the command in that note.
 //
-// A bare run id is always the run under the ledger root, never a directory of that name in the current
-// directory: the agent knows its run id (TEGO_RUN_ID) and can write the project, so a planted ./<id>/ won
-// over the real record in every command run from the project. ./<id> names the local directory.
-//
-// An argument shaped like the start or the end of a run id (runAbbrevShaped) abbreviates one (H08): "28t5cy" or
-// "t5cy" for r-00000000-0dmktimu5hrut-28t5cy, the id the end summary and the ask line print. It names the one run
-// under the ledger root whose id starts or ends with it and is then resolved as that whole id (expandRunAbbrev), so
-// no command needs the whole id typed. Too short to name a run by either end (abbrevEnds), no run, or two runs
-// (errAmbiguousRun, naming them) is a usage error. Matched or not, it never names a directory in the current
-// directory, for the reason a whole id does not: the agent knows every start and end of its id, and a ./28t5cy/ it
-// planted would answer for its run, or, once the run is collected, for a run that is gone. ./28t5cy names the local
-// directory, and when there is one, the error says so, and so does a note on stderr when the abbreviation names a
-// run: before abbreviations, a bare 28t5cy read that directory, and whoever keeps a copy of a run under such a name
-// is told which run they get instead. cmd is the command, which the note names.
+// An argument that is neither a directory nor shaped like a run id is errBadRunID, and, when mustExist, a run id
+// naming no directory is errRunNotFound: the caller's typo, a usage error exiting 2 in every command (R25). `events
+// --verify` passes mustExist false: a run whose directory is gone while its anchor line stays is a ledger that does
+// not verify, a finding it has to reach.
 func resolveRunDir(cmd, ref string, mustExist bool, mc *machineOnce) (string, error) {
 	dir, err := resolveRunRef(cmd, ref, mustExist, mc)
 	if err != nil && runRefUsage(err) {

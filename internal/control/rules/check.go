@@ -22,12 +22,12 @@ type CheckContext struct {
 	// Cwd is the run's working directory (run_start.cwd), which relative entries are read from.
 	Cwd string
 	// Tier is the tier the run ran at (run_start.tier): an auto contract resolves to it, not to this machine's
-	// highest tier, which the dashboard cannot know (it links no backend) and the run did not get (F3).
+	// highest tier, which the dashboard cannot know (it links no backend) and the run did not get.
 	Tier string
 	// RunCommandGrant is the exec rule tego run's command line added for the run (run_start.run_command_grant).
 	RunCommandGrant string
 	// ExecDirs are the directories, ":"-joined, of the programs the run exec'd: the PATH the run found them on,
-	// which a service-started dashboard's own PATH lacks (F17). They are added only when the dashboard's PATH
+	// which a service-started dashboard's own PATH lacks. They are added only when the dashboard's PATH
 	// alone does not compile. Empty, they are read from the run's ledger then, and only then.
 	ExecDirs string
 	// runDir is the run directory ExecDirs is read from when empty.

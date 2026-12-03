@@ -50,9 +50,11 @@ type Store struct {
 	internMu sync.Mutex
 	intern   map[string]string
 
-	// liveMu guards probes alone: each run the live index lists, with the last probe of its lock (livelock.go).
-	liveMu sync.Mutex
-	probes map[string]lockProbe
+	// liveMu guards probes and liveSeq alone: each run the live index lists, with the last probe of its lock, and the
+	// number of the last reading (livelock.go).
+	liveMu  sync.Mutex
+	probes  map[string]lockProbe
+	liveSeq uint64
 }
 
 var (
@@ -131,11 +133,11 @@ func (s *Store) hintFor(id string) ledgerID {
 }
 
 // want is one run a request needs up to date: its runState, its events file's Lstat (nil to open it regardless) and
-// whether the root lists it as live.
+// the request's reading of whether the run is live.
 type want struct {
 	st   *runState
 	seen os.FileInfo
-	live bool
+	live liveSample
 }
 
 // job is a claimed run being read: what the read found, and the resident estimate it had before.
@@ -206,8 +208,7 @@ func (s *Store) bring(ws []want, wait bool) (deferred bool) {
 				continue
 			}
 			if !stale(st, w.seen, again) {
-				if w.live != st.live {
-					st.live = w.live
+				if st.takeLive(w.live) {
 					s.rev++
 					st.used = s.tick
 					st.publish(s.rev)
@@ -306,8 +307,8 @@ func (s *Store) finish(j *job) {
 			changed = true
 		}
 	}
-	if j.live != st.live {
-		st.live, changed = j.live, true
+	if st.takeLive(j.live) {
+		changed = true
 	}
 	if j.wasResident {
 		s.resident -= j.before
@@ -445,12 +446,58 @@ func (s *Store) Snapshot() (*Snapshot, error) { return s.snapshot(true) }
 func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 	snap := &Snapshot{Root: s.root}
 	// Before any events file is looked at: a lock seen free then means the look finds run_end if the run ended.
-	live, liveErr := s.liveRuns()
+	reading, liveErr := s.liveRuns()
 	if liveErr != nil && !errors.Is(liveErr, fs.ErrNotExist) {
 		snap.LiveError = liveErr.Error()
 	}
-	var ents []os.DirEntry
+	ents, rootErr := s.readRoot()
+	if rootErr != nil {
+		s.mu.Lock()
+		known := s.rootSeen || len(s.recordEvidence) > 0
+		snap.Rev = s.rev
+		s.mu.Unlock()
+		if !known {
+			if errors.Is(rootErr, os.ErrNotExist) {
+				return snap, nil
+			}
+			return nil, fmt.Errorf("read ledger root: %w", rootErr)
+		}
+		// A failed root read can hide unobserved runs as well as remembered
+		// requests. Use the same immutable-prefix path for every failure shape.
+		snap.ReadError = fmt.Errorf("read ledger root: %w", rootErr).Error()
+		snap.ReadErrorListed = false
+	}
+	l := &rootListing{snap: snap, present: map[string]bool{}}
+	s.listRuns(l, ents)
+	s.addRunsOutOfSight(l, rootErr)
+	snap.TotalRuns = len(l.cands)
+	sortCandidates(l.cands)
+	if len(l.cands) > MaxRuns {
+		l.cands = l.cands[:MaxRuns]
+		snap.RunsCut = true
+	}
+	pubs := s.bringListed(l, reading, liveErr, wait)
+	boundLines(snap, pubs)
+	// A root request does not rehydrate every evicted run and pin every derived
+	// index in its snapshot. Individual run pages rehydrate one bounded window.
+	for i, p := range snap.Runs {
+		if p.Events == nil && p.Lines > 0 {
+			r := *p
+			r.st = nil
+			r.Cut = true
+			r.memo = &runMemo{}
+			snap.Runs[i] = &r
+			snap.LinesCut = true
+		}
+	}
+	sort.SliceStable(snap.Runs, func(i, j int) bool { return snap.Runs[i].Start.After(snap.Runs[j].Start) })
+	return snap, nil
+}
+
+// readRoot lists the root's directory, after checking that it is still the directory this process first read.
+func (s *Store) readRoot() ([]os.DirEntry, error) {
 	err := s.checkRootIdentity()
+	var ents []os.DirEntry
 	if err == nil {
 		ents, err = os.ReadDir(s.root)
 	}
@@ -459,114 +506,125 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 		s.rootSeen = true
 		s.mu.Unlock()
 	}
-	if err != nil {
-		s.mu.Lock()
-		known := s.rootSeen || len(s.recordEvidence) > 0
-		snap.Rev = s.rev
-		s.mu.Unlock()
-		if !known {
-			if errors.Is(err, os.ErrNotExist) {
-				return snap, nil
-			}
-			return nil, fmt.Errorf("read ledger root: %w", err)
-		}
-		// A failed root read can hide unobserved runs as well as remembered
-		// requests. Use the same immutable-prefix path for every failure shape.
-		snap.ReadError = fmt.Errorf("read ledger root: %w", err).Error()
-		snap.ReadErrorListed = false
+	return ents, err
+}
+
+// candidate is a run a snapshot may list: one whose record file was looked at (fi), or one whose record cannot be read
+// (failed), which is listed with its reason.
+type candidate struct {
+	id        string
+	fi        os.FileInfo
+	failed    bool
+	readError string
+}
+
+// rootListing is what one look at the root found: the candidate runs, the directories that hold no record file the
+// store has any evidence of (unknownMissing), and every run name seen (present).
+type rootListing struct {
+	snap           *Snapshot
+	cands          []candidate
+	unknownMissing []string
+	present        map[string]bool
+}
+
+// addFailure lists run id as one whose record cannot be read, and makes the snapshot's own read error the first reason.
+func (l *rootListing) addFailure(id, reason string) {
+	l.present[id] = true
+	l.cands = append(l.cands, candidate{id: id, failed: true, readError: reason})
+	if l.snap.ReadError == "" {
+		l.snap.ReadError = reason
+		l.snap.ReadErrorListed = true
 	}
-	type cand struct {
-		id        string
-		fi        os.FileInfo
-		failed    bool
-		readError string
-	}
-	var cands []cand
-	var unknownMissing []string
-	present := map[string]bool{}
-	addFailure := func(id, reason string) {
-		present[id] = true
-		cands = append(cands, cand{id: id, failed: true, readError: reason})
-		if snap.ReadError == "" {
-			snap.ReadError = reason
-			snap.ReadErrorListed = true
-		}
-	}
-	addMissing := func(id string) { addFailure(id, missingRecord(id)) }
+}
+
+func (l *rootListing) addMissing(id string) { l.addFailure(id, missingRecord(id)) }
+
+// listRuns looks at the record of every run directory in ents.
+func (s *Store) listRuns(l *rootListing, ents []os.DirEntry) {
 	for _, e := range ents {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), "r-") || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		present[e.Name()] = true
+		l.present[e.Name()] = true
 		fi, err := lookRecord(s.root, e.Name(), s.hintFor(e.Name()))
 		if errors.Is(err, fs.ErrNotExist) {
 			if s.hasRecordEvidence(e.Name()) {
-				addMissing(e.Name())
+				l.addMissing(e.Name())
 			} else {
-				unknownMissing = append(unknownMissing, e.Name())
+				l.unknownMissing = append(l.unknownMissing, e.Name())
 			}
 			continue
 		}
 		if err != nil || !fi.Mode().IsRegular() {
 			reason := recordReadFailure(s.root, e.Name(), err)
 			if s.hasRecordEvidence(e.Name()) {
-				addFailure(e.Name(), reason)
+				l.addFailure(e.Name(), reason)
 			} else {
-				if snap.ReadError == "" || snap.ReadErrorListed {
-					snap.ReadError = reason
+				if l.snap.ReadError == "" || l.snap.ReadErrorListed {
+					l.snap.ReadError = reason
 				}
-				snap.ReadErrorListed = false
+				l.snap.ReadErrorListed = false
 			}
 			continue
 		}
-		cands = append(cands, cand{id: e.Name(), fi: fi})
-		present[e.Name()] = true
+		l.cands = append(l.cands, candidate{id: e.Name(), fi: fi})
 	}
+}
+
+// addRunsOutOfSight lists the runs the store knows of whose directory the root no longer shows, or never showed: a
+// vanished directory cannot erase a record source seen before, and a positive chain head can establish the missing
+// record of a run the live index remembers. rootErr is why the root could not be read, nil when it could.
+func (s *Store) addRunsOutOfSight(l *rootListing, rootErr error) {
 	// The index also associates a run ID with this root after its directory is
 	// gone. A positive chain head can then establish the missing recorded source.
 	s.liveMu.Lock()
 	var indexedMissing []string
 	for id := range s.probes {
-		if validRunID(id) && !present[id] {
+		if validRunID(id) && !l.present[id] {
 			indexedMissing = append(indexedMissing, id)
 		}
 	}
 	s.liveMu.Unlock()
 	for _, id := range indexedMissing {
 		if _, err := os.Lstat(filepath.Join(s.root, id)); errors.Is(err, fs.ErrNotExist) && !s.hasRecordEvidence(id) {
-			unknownMissing = append(unknownMissing, id)
+			l.unknownMissing = append(l.unknownMissing, id)
 		}
 	}
 	// A directory disappearing cannot erase a previously observed record source.
 	s.mu.Lock()
 	var vanished []string
 	for id := range s.recordEvidence {
-		if !present[id] {
+		if !l.present[id] {
 			vanished = append(vanished, id)
 		}
 	}
 	s.mu.Unlock()
 	for _, id := range vanished {
-		present[id] = true
-		if err != nil {
-			addFailure(id, snap.ReadError)
+		l.present[id] = true
+		if rootErr != nil {
+			l.addFailure(id, l.snap.ReadError)
 		} else {
-			addMissing(id)
+			l.addMissing(id)
 		}
 	}
-	if len(unknownMissing) > 0 {
-		heads := anchorHeadsNow(s.anchorPath(unknownMissing[0]), unknownMissing...)
-		for i, h := range heads {
-			if h.OK {
-				s.rememberRecordEvidence(unknownMissing[i])
-				present[unknownMissing[i]] = true
-				addMissing(unknownMissing[i])
-			} else if h.Err != nil {
-				addFailure(unknownMissing[i], missingEvidenceError(unknownMissing[i], h.Err))
-			}
+	if len(l.unknownMissing) == 0 {
+		return
+	}
+	heads := anchorHeadsNow(s.anchorPath(l.unknownMissing[0]), l.unknownMissing...)
+	for i, h := range heads {
+		id := l.unknownMissing[i]
+		if h.OK {
+			s.rememberRecordEvidence(id)
+			l.present[id] = true
+			l.addMissing(id)
+		} else if h.Err != nil {
+			l.addFailure(id, missingEvidenceError(id, h.Err))
 		}
 	}
-	snap.TotalRuns = len(cands)
+}
+
+// sortCandidates puts the runs whose record cannot be read first, then the newest.
+func sortCandidates(cands []candidate) {
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].failed != cands[j].failed {
 			return cands[i].failed
@@ -581,18 +639,22 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 		// not by listing order, so the same ledger keeps the same runs on every machine and every look.
 		return cands[i].id > cands[j].id
 	})
-	if len(cands) > MaxRuns {
-		cands = cands[:MaxRuns]
-		snap.RunsCut = true
-	}
+}
+
+// bringListed drops the runs the store holds that the look left out, brings the listed runs up to date (without
+// waiting for another request's read when wait is false), and returns their published versions, with the snapshot's
+// flags and revision set from what it found. liveErr is why the live index could not be read.
+func (s *Store) bringListed(l *rootListing, reading liveReading, liveErr error, wait bool) []*Run {
+	snap, cands := l.snap, l.cands
 	selected := map[string]bool{}
 	for _, c := range cands {
 		selected[c.id] = true
 	}
 	pubs := make([]*Run, 0, len(cands))
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for id, st := range s.runs {
-		if (!present[id] || !selected[id]) && st.reading == nil { // a run being read leaves on a later look
+		if (!l.present[id] || !selected[id]) && st.reading == nil { // a run being read leaves on a later look
 			if st.resident {
 				s.resident -= st.bytes
 			}
@@ -605,9 +667,9 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 	for _, c := range cands {
 		if c.failed {
 			st := s.state(c.id)
-			pubs = append(pubs, s.publishReadFailure(st, live[c.id], wait, c.readError))
+			pubs = append(pubs, s.publishReadFailure(st, reading.of(c.id), wait, c.readError))
 		} else {
-			ws = append(ws, want{st: s.state(c.id), seen: c.fi, live: live[c.id]})
+			ws = append(ws, want{st: s.state(c.id), seen: c.fi, live: reading.of(c.id)})
 		}
 	}
 	deferred := s.bring(ws, wait)
@@ -646,8 +708,11 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 		s.bg = true
 		go s.background()
 	}
-	s.mu.Unlock()
+	return pubs
+}
 
+// boundLines sets snap's runs and line count from pubs, cutting each run's lines from the oldest once MaxLines is reached.
+func boundLines(snap *Snapshot, pubs []*Run) {
 	total := 0
 	for _, p := range pubs {
 		snap.LinesCut = snap.LinesCut || p.Cut
@@ -655,33 +720,19 @@ func (s *Store) snapshot(wait bool) (*Snapshot, error) {
 	}
 	if total <= MaxLines {
 		snap.Runs, snap.Lines = pubs, total
-	} else {
-		budget := MaxLines
-		for _, p := range pubs {
-			r, used := p, len(p.Events)
-			if limit := max(budget, 0); len(p.Events) > limit {
-				r, used = cutRun(p, limit), limit
-				snap.LinesCut = true
-			}
-			budget -= used
-			snap.Lines += used
-			snap.Runs = append(snap.Runs, r)
-		}
+		return
 	}
-	// A root request does not rehydrate every evicted run and pin every derived
-	// index in its snapshot. Individual run pages rehydrate one bounded window.
-	for i, p := range snap.Runs {
-		if p.Events == nil && p.Lines > 0 {
-			r := *p
-			r.st = nil
-			r.Cut = true
-			r.memo = &runMemo{}
-			snap.Runs[i] = &r
+	budget := MaxLines
+	for _, p := range pubs {
+		r, used := p, len(p.Events)
+		if limit := max(budget, 0); len(p.Events) > limit {
+			r, used = cutRun(p, limit), limit
 			snap.LinesCut = true
 		}
+		budget -= used
+		snap.Lines += used
+		snap.Runs = append(snap.Runs, r)
 	}
-	sort.SliceStable(snap.Runs, func(i, j int) bool { return snap.Runs[i].Start.After(snap.Runs[j].Start) })
-	return snap, nil
 }
 
 // background is the Snapshot a LoadNow left a big read to. It ends when that read is published, which moves the
@@ -728,12 +779,12 @@ func (s *Store) Run(id string) (*Run, error) {
 			s.mu.Unlock()
 			return nil, err
 		}
-		p := s.publishReadFailure(st, st.pub.Live, true, fmt.Errorf("read ledger root: %w", err).Error())
+		p := s.publishReadFailure(st, liveSample{live: st.pub.Live, seq: st.liveSeq}, true, fmt.Errorf("read ledger root: %w", err).Error())
 		s.mu.Unlock()
 		return s.withLiveFailure(p, err), nil
 	}
-	lives, liveErr := s.liveRuns() // before the events file, as in snapshot
-	live := lives[id]
+	reading, liveErr := s.liveRuns() // before the events file, as in snapshot
+	live := reading.of(id)
 	fi, err := lookRecord(s.root, id, s.hintFor(id))
 	if errors.Is(err, fs.ErrNotExist) {
 		if reason := s.missingFailure(id); reason != "" {
@@ -909,14 +960,14 @@ func (s *Store) missingFailure(id string) string {
 
 // publishReadFailure retains known requests and counters, with an explicit read
 // failure. Waiting for an in-flight decoder prevents a second writer to its state.
-func (s *Store) publishReadFailure(st *runState, live, wait bool, reason string) *Run {
+func (s *Store) publishReadFailure(st *runState, live liveSample, wait bool, reason string) *Run {
 	if st.reading != nil && !wait {
 		p := Run{ID: st.id}
 		if st.pub != nil {
 			p = *st.pub
 		}
 		p.ReadError = reason
-		p.Live = live && !p.Ended
+		p.Live = st.liveAfter(live).live && !p.Ended
 		p.Rev = s.rev
 		return &p
 	}
@@ -926,9 +977,9 @@ func (s *Store) publishReadFailure(st *runState, live, wait bool, reason string)
 		<-ch
 		s.mu.Lock()
 	}
-	if st.pub == nil || st.b.ReadError != reason || st.live != live {
+	liveChanged := st.takeLive(live)
+	if st.pub == nil || st.b.ReadError != reason || liveChanged {
 		st.b.ReadError = reason
-		st.live = live
 		s.rev++
 		st.publish(s.rev)
 	}

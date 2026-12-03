@@ -198,8 +198,8 @@ func (k *compiler) containerSocketWarning() {
 // builtinRefusedAllows is ADR 0113 seen at compile: a net.allow unix: entry that builtin.host_ipc or
 // builtin.tego_surface refuses, at its declared path or at the place it resolves to (NetRule.UnixResolved, the run's
 // own resolution), admits nothing in any enforcing run. A net.ask entry is as dead: the built-in is decided before the
-// ask list too, so the person is never asked and the socket is refused outright (the review of that change; ADR 0113
-// amendment of 2026-11-11). Every layer decides the built-ins before net.allow
+// ask list too, so the person is never asked and the socket is refused outright (ADR 0113).
+// Every layer decides the built-ins before net.allow
 // (decide.evalNet, the supervisor's builtinNet and builtinFile, the root tiers' rows, which overwrite such an entry's
 // row with the refusal), and the ADR gives them no contract opt-out besides the exact container-daemon sockets
 // (BuiltinUnixRule already counts those). Such an entry contradicts the boundary, as an fs.ask_read inside a deny_read

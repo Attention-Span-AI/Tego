@@ -121,7 +121,7 @@ func runStopAgent(ctx context.Context, name string, requested time.Duration, std
 	return identity.ExitOK
 }
 
-// runStop is the in-process body of stop. ref is the run's id, whole or abbreviated (runIDUnder, H08); every line
+// runStop is the in-process body of stop. ref is the run's id, whole or abbreviated (runIDUnder); every line
 // it prints names the whole id. requested is --grace, 0 when it was not given.
 func runStop(ctx context.Context, ref string, requested time.Duration, stdout, stderr io.Writer) (code int) {
 	m, cds, err := loadMachine(config.TrustWarn)
@@ -143,25 +143,9 @@ func runStop(ctx context.Context, ref string, requested time.Duration, stdout, s
 			message(stderr, "", 0, 0, "tego stop: builds: "+err.Error(), codeIO)
 		}
 	}()
-	root, err := ledgerRootOf(m)
-	if err != nil {
-		message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
-		return identity.ExitError
-	}
-	runID, err := runIDUnder(ref, root)
-	if err != nil {
-		return runRefFailed(stderr, "stop", err) // R25: a usage error, or the root's errno, 125 [io]
-	}
-	dir := filepath.Join(root, runID)
-	if _, err := os.Stat(dir); err != nil {
-		// Only a directory that is not there is the caller's typo (R25). A run the caller cannot stat
-		// may still be running, so it is reported as the errno, 125 [io], never as "no such run" (E26).
-		if errors.Is(err, fs.ErrNotExist) {
-			message(stderr, "", 0, 0, fmt.Sprintf("tego stop: %s: %v under %s; %s", runID, errRunNotFound, root, listRunsHint), codeUsage)
-			return identity.ExitUsage
-		}
-		message(stderr, "", 0, 0, "tego stop: "+readText(err), readCode(err))
-		return identity.ExitError
+	root, runID, dir, code := resolveStopRun(ref, m, stderr)
+	if root == "" {
+		return code
 	}
 	// An adoption (ADR 0055) is released, never stopped: its lock is its adopter's, which can be a
 	// guard holding other adoptions that a SIGTERM would end too, and its agent is the operator's own process, which
@@ -177,51 +161,13 @@ func runStop(ctx context.Context, ref string, requested time.Duration, stdout, s
 	if lostPaused {
 		before = readScope(dir, runID)
 	}
-	// The standing orphan pass, not a fallback for this run — it runs before the lock probe so
-	// a launcher that died is ended here rather than reported as "still running". Like run's, it
-	// sweeps the runs the live index names (sweepLive), not every run under the root. It kills an orphan's tree
-	// with cgroup.kill and never thaws it, so a run lost while paused ends without running again.
-	if res, err := sweepLive(ctx, root, sweepOptions(m)...); err != nil {
-		logOwn("stop: sweep: " + err.Error())
-	} else {
-		for _, e := range res.Errs {
-			logOwn("stop: sweep: " + e.Error())
-		}
-	}
+	sweepOrphans(ctx, root, m)
 	if lostPaused {
 		return stopLostPaused(ctx, root, runID, before, stdout, stderr)
 	}
-	held, info, err := runlock.ProbeLock(dir)
-	if err != nil {
-		message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
-		return identity.ExitError
-	}
-	if !held {
-		// Case 11: the launcher is already gone. No signal is sent and nothing else is touched.
-		fmt.Fprintf(stdout, "%s: not running\n", runID)
-		return identity.ExitOK
-	}
-	if info.PID <= 0 {
-		// Held, but the holder has not written its pid/start line yet (ledger.Open flocks before
-		// writeLockInfo runs). Signalling pid 0 would fail EINVAL, so wait for the line or the lock.
-		held, info, err = awaitLockInfo(ctx, dir)
-		if err != nil && ctx.Err() != nil {
-			// Cancelled while the run was still starting: not an I/O failure (R29).
-			message(stderr, "", 0, 0, "tego stop: interrupted", codeIO)
-			return identity.ExitError
-		}
-		if err != nil {
-			message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
-			return identity.ExitError
-		}
-		if !held {
-			fmt.Fprintf(stdout, "%s: not running\n", runID)
-			return identity.ExitOK
-		}
-		if info.PID <= 0 {
-			message(stderr, "", 0, 0, "tego stop: the run's lock is held but names no launcher process", codeIO)
-			return identity.ExitError
-		}
+	info, code, done := stopHolder(ctx, dir, runID, stdout, stderr)
+	if done {
+		return code
 	}
 	machine := m.StopGrace.Value
 	if machine <= 0 {
@@ -232,6 +178,84 @@ func runStop(ctx context.Context, ref string, requested time.Duration, stdout, s
 		grace = machine
 	}
 	return stopRun(ctx, dir, runID, info, requested, grace, machine, stdout, stderr)
+}
+
+// resolveStopRun names the ledger root, the whole run id and the run's directory for what the person typed. An empty
+// root is a refusal already printed, with its exit code.
+func resolveStopRun(ref string, m *config.Machine, stderr io.Writer) (root, runID, dir string, code int) {
+	root, err := ledgerRootOf(m)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
+		return "", "", "", identity.ExitError
+	}
+	runID, err = runIDUnder(ref, root)
+	if err != nil {
+		return "", "", "", runRefFailed(stderr, "stop", err) // R25: a usage error, or the root's errno, 125 [io]
+	}
+	dir = filepath.Join(root, runID)
+	if _, err := os.Stat(dir); err != nil {
+		// Only a directory that is not there is the caller's typo (R25). A run the caller cannot stat may still be
+		// running, so it is reported as the errno, 125 [io], never as "no such run" (E26).
+		if errors.Is(err, fs.ErrNotExist) {
+			message(stderr, "", 0, 0, fmt.Sprintf("tego stop: %s: %v under %s; %s", runID, errRunNotFound, root, listRunsHint), codeUsage)
+			return "", "", "", identity.ExitUsage
+		}
+		message(stderr, "", 0, 0, "tego stop: "+readText(err), readCode(err))
+		return "", "", "", identity.ExitError
+	}
+	return root, runID, dir, identity.ExitOK
+}
+
+// sweepOrphans is the standing orphan pass, not a fallback for this run: it runs before the lock probe so a launcher
+// that died is ended here rather than reported as "still running". Like run's, it sweeps the runs the live index names
+// (sweepLive), not every run under the root. It kills an orphan's tree with cgroup.kill and never thaws it, so a run
+// lost while paused ends without running again.
+func sweepOrphans(ctx context.Context, root string, m *config.Machine) {
+	res, err := sweepLive(ctx, root, sweepOptions(m)...)
+	if err != nil {
+		logOwn("stop: sweep: " + err.Error())
+		return
+	}
+	for _, e := range res.Errs {
+		logOwn("stop: sweep: " + e.Error())
+	}
+}
+
+// stopHolder is the lock holder of the run in dir: its launcher's pid and start line. done says the stop is decided
+// without one, with code: the run is not running (nothing is signalled or touched), or the lock cannot be read.
+func stopHolder(ctx context.Context, dir, runID string, stdout, stderr io.Writer) (info runlock.LockInfo, code int, done bool) {
+	held, info, err := runlock.ProbeLock(dir)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
+		return info, identity.ExitError, true
+	}
+	if !held {
+		// Case 11: the launcher is already gone.
+		fmt.Fprintf(stdout, "%s: not running\n", runID)
+		return info, identity.ExitOK, true
+	}
+	if info.PID > 0 {
+		return info, identity.ExitOK, false
+	}
+	// Held, but the holder has not written its pid/start line yet (ledger.Open flocks before writeLockInfo runs).
+	// Signalling pid 0 would fail EINVAL, so wait for the line or the lock.
+	held, info, err = awaitLockInfo(ctx, dir)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// Cancelled while the run was still starting: not an I/O failure (R29).
+		message(stderr, "", 0, 0, "tego stop: interrupted", codeIO)
+		return info, identity.ExitError, true
+	case err != nil:
+		message(stderr, "", 0, 0, "tego stop: "+err.Error(), codeIO)
+		return info, identity.ExitError, true
+	case !held:
+		fmt.Fprintf(stdout, "%s: not running\n", runID)
+		return info, identity.ExitOK, true
+	case info.PID <= 0:
+		message(stderr, "", 0, 0, "tego stop: the run's lock is held but names no launcher process", codeIO)
+		return info, identity.ExitError, true
+	}
+	return info, identity.ExitOK, false
 }
 
 // stopAdopted reports whether run is an adoption this process can release: root of the initial user namespace and
@@ -326,9 +350,9 @@ func stopRun(ctx context.Context, dir, runID string, info runlock.LockInfo,
 		return identity.ExitOK
 	}
 	if ctx.Err() != nil {
-		// A signal to this command (R29: it cancels the context) gives up the wait; it does not end the
-		// grace. Writing cgroup.kill here killed the run at once, however long a grace it had been given;
-		// the launcher's own stop_grace timer, armed by the SIGTERM above, still ends it.
+		// A signal to this command (R29: it cancels the context) gives up the wait; it does not end the grace. Writing
+		// cgroup.kill here would kill the run at once, however long a grace it was given: the launcher's own stop_grace
+		// timer, armed by the SIGTERM above, still ends it.
 		fmt.Fprintf(stdout, "%s: stop requested; stopped waiting (the launcher's stop_grace still applies)\n", runID)
 		return identity.ExitOK
 	}
@@ -400,19 +424,17 @@ func waitForEnd(ctx context.Context, dir string, d time.Duration) bool {
 	}
 }
 
-// escalate writes cgroup.kill for the run, which SIGKILLs its whole subtree (R9's escalate). The
-// write is one syscall with no wait of its own: delivery is asynchronous and the caller confirms it
-// by watching the run's lock (R10).
+// escalate writes cgroup.kill for the run, which SIGKILLs its whole subtree (R9's escalate). The write is one syscall
+// with no wait of its own: delivery is asynchronous and the caller confirms it by watching the run's lock (R10).
 //
-// The scope is found as a sweep finds an orphan's (tegoruntime.RunScope): under every root it can be
-// under, and only the one whose cgroup id run_start recorded. The path was built under the stopper's
-// own cgroup root with no id check, so a user stopping a root launcher's run killed nothing, and a scope
-// of the same name made since would have been killed in its place (R29).
+// The scope is found as a sweep finds an orphan's (tegoruntime.RunScope): under every root it can be under, and only
+// the one whose cgroup id run_start recorded. A path built under the stopper's own cgroup root with no id check would
+// kill nothing for a root launcher's run, and the wrong scope when one of the same name was made since (R29).
 //
 // It reports starting when the run has written no agent id yet (errNoAgentYet): the launcher holds the lock from the
-// moment it opens the ledger, and writes run_start only after it has prepared the run's enforcement, so in that window
-// no scope is on record to find and the stop's signal waits in the launcher's queue. That is a state, not a failure:
-// nothing is said on stderr and the caller says what the run is doing.
+// moment it opens the ledger and writes run_start only after it has prepared the run's enforcement, so in that window
+// no scope is on record and the stop's signal waits in the launcher's queue. That is a state, not a failure: nothing
+// is said on stderr and the caller says what the run is doing.
 func escalate(dir, runID string, stderr io.Writer) (starting bool) {
 	agentID, err := runAgent(dir)
 	if errors.Is(err, errNoAgentYet) {

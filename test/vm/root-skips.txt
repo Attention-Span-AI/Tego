@@ -531,6 +531,11 @@ internal/cli TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff/foun
 internal/cli TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff/found_on:_Tego's_to_leave # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallEverythingNamesLingerItCouldNotTurnOff # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallEverythingRemovesAProjectsTegoFolderOnlyWhenItHoldsNothingOfTheirs # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingNeverRemovesTheHomesTegoThroughASwappedProjectFolder # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsAnotherProjectsTegoWhenTheProjectIsSwapped # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsATegoFolderReplacedByALinkAfterThePlan # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingStillRemovesAnUnchangedProjectTegoFolder # the removal refuses to run as root; the unprivileged steps run it
+internal/cli TestUninstallEverythingKeepsTheFolderBehindASwappedSample # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallEverythingWithNoListRemovesOnlyWhatCanBeShownAndAsksAboutTheRest # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallAsksTheLastQuestionOnlyWhenTheListHoldsSomething # the removal refuses to run as root; the unprivileged steps run it
 internal/cli TestUninstallKeepsTheListWhileOtherThingsAreDeletedAndTheDefaultRunHasNoListQuestionWithYes # the removal refuses to run as root; the unprivileged steps run it

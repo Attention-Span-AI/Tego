@@ -23,36 +23,18 @@ import (
 
 func init() { register(cmdGC) }
 
-// cmdGC is `tego gc [--keep <d>] [--dry-run] [--json]` (R29). It is the operator's handle on the orphan
-// sweep `run` and `stop` perform on every invocation, with two differences: those sweep only the runs the
-// ledger root's live index names and only end orphans, while gc walks every run directory under the root,
-// ending any orphan whatever the index says, and also applies retention and removes what has aged out.
+// cmdGC is `tego gc [--keep <d>] [--dry-run] [--builds] [--json]` (R29): the operator's handle on the orphan sweep that
+// run and stop make on every invocation. Those sweep only the runs the ledger root's live index names; gc walks every
+// run directory under the root, ends any orphan, applies retention and removes what has aged out. Each run's flock is
+// the whole serialization: gc takes the run's lock itself before it removes anything, so a launcher that locked first
+// keeps its directory, and a run whose scope cleanup is not confirmed is kept (ADR 0124). --keep 0s removes every
+// eligible run: an explicit 0 is never read as "no --keep", which would silently be the machine's retention (R29).
 //
-// The pass needs no coordination with a running Tego: each run's flock is the whole serialization. A run
-// whose lock its live launcher holds is kept whatever its age; a lock held with its launcher gone is
-// reclaimed (the run's tree killed) and the run swept. A run that starts during the pass may not hold its
-// lock yet when the pass reads it, and reads as empty, so the pass takes the run's lock itself before it
-// removes anything: a launcher that locked first keeps its directory, and one that comes after fails its
-// flock or finds the directory gone, before run_start. gc reads no live index, so an ended run whose
-// launcher died before its anchor line is repaired by run's and stop's sweep alone. Before collection,
-// gc also checks an ended run's scope cleanup under the removal lock; unknown or failed cleanup retains the run
-// (ADR 0124).
-//
-// As root it also sweeps the tier-2 builds lingering on the bpf filesystem (ADR 0022): one no launcher holds,
-// whose run set names no live cgroup and that has been idle for the machine's bpf.linger is removed, and
+// The same retention prunes the ledger root's rule-change journal once the runs are swept (pruneRuleChanges): the
+// lines older than it that no reader needs, the blobs no line names and the lock files of contracts with no line left.
+// When gc applies the machine's retention and a config layer was skipped, the journal is left as it is, since that
+// layer may set another retention. As root gc also sweeps the idle tier-2 builds on the bpf filesystem (ADR 0022);
 // --builds removes such a build whatever its idle time.
-//
-// --keep 0s removes every eligible run once its scope cleanup is confirmed: an explicit 0 is never read as
-// "no --keep", which would silently be the machine's 30-day retention (R29).
-//
-// The same retention prunes the ledger root's rule-change journal (.rule-changes, pruneRuleChanges) once the runs
-// are swept: its lines older than it that no reader needs (rulefile.Prune: a run still in the root keeps the lines
-// since it started and those that name it, and each contract its newest rulefile.KeepChanges changes that stand while
-// its file is there), then the blobs no line left names and the lock files of contracts with no line left. --dry-run
-// counts what would go, the runs it would remove counted as gone. When gc applies the machine's retention (no --keep),
-// a machine config layer the load skipped leaves the journal as it is, since the retention that layer may set is not
-// known. A rules file the prune could not look at (a stale mount) keeps its lines and is reported, as a journal not
-// pruned is. As root, gc prunes the invoking user's journal as that user (journalOwner).
 func cmdGC() Command {
 	var (
 		keepText string
@@ -133,43 +115,12 @@ type gcJSON struct {
 //
 // gc loads in observation mode so changed layer modes cannot disable the command. An UNKNOWN
 // baseline produces a report without deleting anything: a missing layer could keep runs longer
-// or name another ledger (C52). Before reading config, non-dry gc restores missing owner mode bits
+// or name another ledger. Before reading config, non-dry gc restores missing owner mode bits
 // on the user's Tego state. It never removes group/other write bits; those need an owner repair.
 func runGC(ctx context.Context, keep time.Duration, dryRun, builds, asJSON bool, stdout, stderr io.Writer) int {
-	if !dryRun {
-		restoreUserState("tego gc", stderr)
-	}
-	m, cds, err := loadMachine(config.TrustWarn)
-	writeConfigDiagnostics(stderr, cds)
-	if err != nil {
-		configRefused(stderr, "tego gc", err)
-		why := "tego gc: nothing was swept or deleted: gc deletes by the retention and the ledger root the machine " +
-			"config sets, so it reads every layer of it or does nothing"
-		if dryRun && errors.Is(err, fs.ErrPermission) {
-			why += "; --dry-run gives no mode back to its owner, which tego gc without it, or tego run, does"
-		}
-		message(stderr, "", 0, 0, why, identity.CodeConfigUntrusted)
-		return identity.ExitError
-	}
-	if !m.BaselineKnown() {
-		// A missing layer might retain runs longer or select a different root (C52).
-		message(stderr, "", 0, 0, "tego gc: nothing was swept or deleted: baseline UNKNOWN because the config could not be read completely; tego run or gc without --dry-run restores missing owner mode bits", config.CodeBaselineUnknown)
-		if asJSON {
-			if err := writeJSON(stdout, gcJSON{DryRun: dryRun, Errors: []string{"baseline UNKNOWN: config incomplete; nothing was swept or deleted"}}); err != nil {
-				return identity.ExitError
-			}
-		}
-		return identity.ExitError
-	}
-	root, err := ledgerRootOf(m)
-	if err != nil {
-		message(stderr, "", 0, 0, "tego gc: "+err.Error(), codeIO)
-		return identity.ExitError
-	}
-	if !dryRun {
-		// The run directories an agent took from their owner (A48) would make gc fail on each of them: give the
-		// owner's rights back first, as tego run does at its start. --dry-run changes no mode.
-		restoreState("tego gc", tegoruntime.OwnState{Root: root}, stderr)
+	m, cds, root, code := loadGCMachine(dryRun, asJSON, stdout, stderr)
+	if m == nil {
+		return code
 	}
 	explicit := keep >= 0
 	if keep < 0 {
@@ -194,23 +145,81 @@ func runGC(ctx context.Context, keep time.Duration, dryRun, builds, asJSON bool,
 	for _, e := range res.Errs {
 		message(stderr, "", 0, 0, "tego gc: "+e.Error(), codeIO)
 	}
+	out := gcOutcome{root: root, keep: keep, dryRun: dryRun, res: res}
 	// The rule-change journal ages with the runs, after them: a run the pass removed (or, dry, would remove) no
 	// longer keeps the lines it reads. A prune failure is reported and the exit stays 0, as a run
 	// the pass could not finish is. E9 silently keeps a missing-home user's journal unless --keep is explicit.
-	pruned, perr := pruneRuleChanges(ctx, m, root, keep, explicit, dryRun, res.Removed, cds)
-	if perr != nil {
+	out.pruned, out.pruneErr = pruneRuleChanges(ctx, m, root, keep, explicit, dryRun, res.Removed, cds)
+	if perr := out.pruneErr; perr != nil {
 		code := codeIO
 		if errors.Is(perr, errRetentionUnknown) {
 			code = config.CodeIgnored
 		}
 		message(stderr, "", 0, 0, "tego gc: rule-change journal: "+perr.Error(), code)
 	}
-	removed, reclaimed := 0, 0
-	var bpfErrs []error
+	out.removed, out.reclaimed, out.bpfErrs = sweepBuilds(m, dryRun, builds, stderr)
+	for _, e := range out.bpfErrs {
+		message(stderr, "", 0, 0, "tego gc: "+e.Error(), codeIO)
+	}
+	if asJSON {
+		b, err := json.Marshal(out.json())
+		if err != nil {
+			message(stderr, "", 0, 0, "tego gc: "+err.Error(), codeIO)
+			return identity.ExitError
+		}
+		fmt.Fprintf(stdout, "%s\n", b)
+		return identity.ExitOK
+	}
+	out.writeText(stdout)
+	return identity.ExitOK
+}
+
+// loadGCMachine loads the machine config the sweep follows, after giving back the owner's mode bits on Tego's own
+// state, and names the ledger root. A nil machine is a refusal already reported, with its exit code: gc deletes by
+// the retention and root the config sets, so it reads every layer of it or does nothing.
+func loadGCMachine(dryRun, asJSON bool, stdout, stderr io.Writer) (*config.Machine, []config.Diagnostic, string, int) {
+	if !dryRun {
+		restoreUserState("tego gc", stderr)
+	}
+	m, cds, err := loadMachine(config.TrustWarn)
+	writeConfigDiagnostics(stderr, cds)
+	if err != nil {
+		configRefused(stderr, "tego gc", err)
+		why := "tego gc: nothing was swept or deleted: gc deletes by the retention and the ledger root the machine " +
+			"config sets, so it reads every layer of it or does nothing"
+		if dryRun && errors.Is(err, fs.ErrPermission) {
+			why += "; --dry-run gives no mode back to its owner, which tego gc without it, or tego run, does"
+		}
+		message(stderr, "", 0, 0, why, identity.CodeConfigUntrusted)
+		return nil, nil, "", identity.ExitError
+	}
+	if !m.BaselineKnown() {
+		// A missing layer might retain runs longer or select a different root.
+		message(stderr, "", 0, 0, "tego gc: nothing was swept or deleted: baseline UNKNOWN because the config could not be read completely; tego run or gc without --dry-run restores missing owner mode bits", config.CodeBaselineUnknown)
+		if asJSON {
+			_ = writeJSON(stdout, gcJSON{DryRun: dryRun, Errors: []string{"baseline UNKNOWN: config incomplete; nothing was swept or deleted"}})
+		}
+		return nil, nil, "", identity.ExitError
+	}
+	root, err := ledgerRootOf(m)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego gc: "+err.Error(), codeIO)
+		return nil, nil, "", identity.ExitError
+	}
+	if !dryRun {
+		// The run directories an agent took from their owner would make gc fail on each of them: give the
+		// owner's rights back first, as tego run does at its start. --dry-run changes no mode.
+		restoreState("tego gc", tegoruntime.OwnState{Root: root}, stderr)
+	}
+	return m, cds, root, identity.ExitOK
+}
+
+// sweepBuilds is the bpf sweep of a root gc: the idle tier-2 builds and the run rings no run held. Neither --builds
+// nor the linger sweep is dry-run aware, so under --dry-run nothing on the bpf filesystem is touched.
+func sweepBuilds(m *config.Machine, dryRun, builds bool, stderr io.Writer) (removed, reclaimed int, errs []error) {
 	switch {
 	case dryRun && builds:
-		// Neither --builds nor the linger sweep is dry-run aware: under --dry-run nothing on the bpf
-		// filesystem is touched, and the summary alone read as "no idle build".
+		// The summary alone read as "no idle build".
 		message(stderr, "", 0, 0, "tego gc: --builds removes nothing under --dry-run; no build was touched", codeUsage)
 	case dryRun:
 	case !gcPrivileged():
@@ -219,56 +228,66 @@ func runGC(ctx context.Context, keep time.Duration, dryRun, builds, asJSON bool,
 		}
 	default:
 		// After the orphans are ended, so a build whose only run was an orphan is idle by now.
-		removed, reclaimed, bpfErrs = gcSweepBPF(m, builds)
+		removed, reclaimed, errs = gcSweepBPF(m, builds)
 	}
-	for _, e := range bpfErrs {
-		message(stderr, "", 0, 0, "tego gc: "+e.Error(), codeIO)
+	return removed, reclaimed, errs
+}
+
+// gcOutcome is what a gc pass did: the runs it scanned and removed, the journal it pruned, the builds it removed.
+type gcOutcome struct {
+	root      string
+	keep      time.Duration
+	dryRun    bool
+	res       tegoruntime.SweepResult
+	pruned    rulefile.Pruned
+	pruneErr  error
+	removed   int // idle tier-2 builds
+	reclaimed int // run rings no run held
+	bpfErrs   []error
+}
+
+// json is the --json shape. Every failure is a string: a run that could not be finished, the journal not pruned, and
+// each failed bpf sweep prefixed with what failed, so none reads as a run id (on stderr alone they left builds_removed
+// 0 reading as "nothing to remove").
+func (o gcOutcome) json() gcJSON {
+	out := gcJSON{Root: o.root, KeepS: o.keep.Seconds(), DryRun: o.dryRun,
+		Scanned: o.res.Scanned, Orphaned: o.res.Orphaned, Deleted: o.res.Deleted, BuildsRemoved: o.removed,
+		RingsReclaimed: o.reclaimed, JournalLines: o.pruned.Lines, JournalBlobs: o.pruned.Blobs,
+		JournalLocks: o.pruned.Locks}
+	for _, e := range o.res.Errs {
+		out.Errors = append(out.Errors, e.Error())
 	}
-	if asJSON {
-		out := gcJSON{Root: root, KeepS: keep.Seconds(), DryRun: dryRun,
-			Scanned: res.Scanned, Orphaned: res.Orphaned, Deleted: res.Deleted, BuildsRemoved: removed,
-			RingsReclaimed: reclaimed, JournalLines: pruned.Lines, JournalBlobs: pruned.Blobs,
-			JournalLocks: pruned.Locks}
-		for _, e := range res.Errs {
-			out.Errors = append(out.Errors, e.Error())
-		}
-		if perr != nil {
-			out.Errors = append(out.Errors, "rule-change journal: "+perr.Error())
-		}
-		// The bpf sweeps' failures too, each prefixed with what failed so none reads as a run id: on
-		// stderr alone they left builds_removed 0 reading as "nothing to remove".
-		for _, e := range bpfErrs {
-			out.Errors = append(out.Errors, e.Error())
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			message(stderr, "", 0, 0, "tego gc: "+err.Error(), codeIO)
-			return identity.ExitError
-		}
-		fmt.Fprintf(stdout, "%s\n", b)
-		return identity.ExitOK
+	if o.pruneErr != nil {
+		out.Errors = append(out.Errors, "rule-change journal: "+o.pruneErr.Error())
 	}
+	for _, e := range o.bpfErrs {
+		out.Errors = append(out.Errors, e.Error())
+	}
+	return out
+}
+
+// writeText prints the counts, one line each for what the pass did.
+func (o gcOutcome) writeText(stdout io.Writer) {
 	verb := "deleted"
-	if dryRun {
+	if o.dryRun {
 		verb = "would delete"
 	}
 	fmt.Fprintf(stdout, "scanned %d, ended %d orphaned, %s %d older than %s\n",
-		res.Scanned, res.Orphaned, verb, res.Deleted, config.FormatDuration(keep))
-	if pruned != (rulefile.Pruned{}) {
+		o.res.Scanned, o.res.Orphaned, verb, o.res.Deleted, config.FormatDuration(o.keep))
+	if o.pruned != (rulefile.Pruned{}) {
 		verb = "pruned"
-		if dryRun {
+		if o.dryRun {
 			verb = "would prune"
 		}
-		fmt.Fprintf(stdout, "rule-change journal: %s %d line(s), %d blob(s), %d lock file(s)\n", verb, pruned.Lines,
-			pruned.Blobs, pruned.Locks)
+		fmt.Fprintf(stdout, "rule-change journal: %s %d line(s), %d blob(s), %d lock file(s)\n", verb, o.pruned.Lines,
+			o.pruned.Blobs, o.pruned.Locks)
 	}
-	if removed > 0 {
-		fmt.Fprintf(stdout, "removed %d idle tier-2 build(s)\n", removed)
+	if o.removed > 0 {
+		fmt.Fprintf(stdout, "removed %d idle tier-2 build(s)\n", o.removed)
 	}
-	if reclaimed > 0 {
-		fmt.Fprintf(stdout, "reclaimed %d run ring(s) no run held\n", reclaimed)
+	if o.reclaimed > 0 {
+		fmt.Fprintf(stdout, "reclaimed %d run ring(s) no run held\n", o.reclaimed)
 	}
-	return identity.ExitOK
 }
 
 // gcPrivileged reports whether gc may sweep the bpf filesystem: root of the initial user namespace (ADR 0042

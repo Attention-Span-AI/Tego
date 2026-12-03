@@ -44,7 +44,7 @@ var objectsAvailable = ebpfbindings.Available
 //
 // Tier cgroup needs the objects an untagged build does not embed: without this, a root machine reported
 // the tier and every run of it failed at Prepare with ErrNotGenerated after its ledger and cgroup existed.
-// How the binary is linked no longer matters: the tier's marks are placed after the child stage's execve
+// How the binary is linked does not matter: the tier's marks are placed after the child stage's execve
 // (ADR 0021 (2), (4)), so neither the stage's binary nor its loader is ever asked about, and a dynamically
 // linked or PIE tegobpf build runs tier cgroup like a static one. Tier bpflsm is the decision plane in LSM mode over
 // the tier-2 backend (internal/runtime/enforce/bpflsm), whose objects are embedded with tier 2's, so

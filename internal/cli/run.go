@@ -29,6 +29,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce/cgroup"
 	"github.com/attention-span-ai/tego/internal/runtime/limits"
+	"github.com/attention-span-ai/tego/internal/runtime/source"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -171,59 +172,297 @@ func (o runOptions) cmdName() string {
 	return o.cmd
 }
 
-// runRun is the in-process body of run. Every failure before runtime.Run is exit 125 with a
-// diagnostic code.
+// runRun is the in-process body of run. Every failure before runtime.Run is exit 125 with a diagnostic code.
 func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
-	// The capture probes this run was the last to hold are removed once the run is over, off its path and with
-	// no fanotify mark of this process left (uprobe.StartDetaches, ADR 0026 (7)).
+	// The capture probes this run was the last to hold are removed once the run is over, off its path and with no
+	// fanotify mark of this process left (uprobe.StartDetaches, ADR 0026 (7)).
 	defer uprobe.StartDetaches()
 	if code := checkRunFlags(o, stderr); code != identity.ExitOK {
 		return code
 	}
-	var finishReserve func()
-	if !o.observe && (o.tier == string(backend.TierCgroup) || o.tier == string(backend.TierBPFLSM)) {
-		finishReserve = cgroup.StartDescriptorReservation(os.Stderr)
+	var reserve descriptorReserve
+	if !o.observe {
+		reserve.holdFor(backend.Tier(o.tier)) // a pinned tier is known now; an auto one after selection
 	}
-	defer func() {
-		if finishReserve != nil {
-			finishReserve()
+	defer reserve.release()
+	warnFlagsInEffect(o, stderr)
+	p, code := planRun(ctx, &o, stderr)
+	if p == nil {
+		return code
+	}
+	finishWait := func() {}
+	if !o.observe {
+		finishWait = startupWait(ctx, stderr, o.cmdName())
+	}
+	defer finishWait()
+	// From here on rt is the table selectBackend returns, which names the tier the run got: the capture sources, the
+	// kernel recorder and runtime.Run are all handed this one table.
+	b, rt, rep, code := selectBackend(ctx, o, p.m, p.rt, stderr)
+	if b == nil {
+		return code
+	}
+	reserve.holdFor(b.Tier())
+	return launchRun(ctx, o, p, selectedRun{b: b, rt: rt, rep: rep}, finishWait, stderr)
+}
+
+// selectedRun is the tier a run was given: the backend, the table it enforces and the report the choice came from.
+type selectedRun struct {
+	b   enforce.Backend
+	rt  *agent.RuleTable
+	rep *doctor.Report
+}
+
+// launchRun starts the agent on the selected tier and says how its run ended: it sweeps what an earlier run left,
+// binds the capture sources, hands the runtime everything it needs and reports the end. finishWait ends the startup
+// wait line once the agent has started.
+func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun, finishWait func(), stderr io.Writer) int {
+	m, b, rt := p.m, sel.b, sel.rt
+	_ = agent.WriteDiagnostics(stderr, runNotices(agent.ForTier(p.held, b.Tier()), o.verbose))
+	// R20: a crashed launcher's orphan is ended before this run competes with it; once per gc_interval gc's retention
+	// pass runs too.
+	sweepBeforeRun(ctx, m, o.cmdName(), stderr)
+	retainBeforeRun(ctx, m, o.cmdName(), p.cds, stderr)
+	status, code := openRunStatus(o, rt, stderr)
+	if code != identity.ExitOK {
+		return code
+	}
+	var writeStatus func(runstatus.Status) error
+	if status != nil {
+		defer func() { _ = status.Close() }() // the held output directory is released after the run
+		writeStatus = status.Write
+	}
+	prices, priceGap := runPrices(m, rt, o.cmdName(), stderr)
+	// p.rt is the table as compiled (selection builds a new one): its capture is what Compile resolved, before the run's
+	// tier can lower it, and warnForwarderEnv speaks only where Compile kept a variable the forwarder then overrides.
+	capture, code := bindCapture(o, m, rt, b, p.rt.Capture, stderr)
+	if code != identity.ExitOK {
+		return code
+	}
+	warnStdio(stderr, o.cmdName(), rt, p.stdio)
+	started, askPending, stopNotice := askNoticesFor(rt, m, b.Tier(), o.cmdName(), stderr)
+	defer stopNotice()
+	quiet := quietRun(o, m, p.src, stderr)
+	if o.cmd == "" { // tego run names its session; watch and adopt keep their lines
+		started = sessionStarted(rt, stderr, quiet, started)
+	}
+	sigCh, quit, release := subscribeRunSignals(ctx)
+	defer release()
+	if interruptedBeforeStart(quit.context(ctx), o, stderr) {
+		capture.stop()
+		return identity.ExitLauncher
+	}
+	res, err := startRun(context.WithoutCancel(ctx), rt, o.command, tegoruntime.Deps{
+		Config:       m,
+		Enforce:      b,
+		Build:        runBuild(),
+		Stdio:        p.stdio,
+		Signals:      sigCh,
+		ContractYAML: p.yaml,
+		AnchorPath:   p.anchor,
+		ParentRun:    p.parent,
+		Prices:       prices,
+		PriceGap:     priceGap,
+		Capture:      capture.sources,
+		CaptureGaps:  capture.gaps,
+		Extra:        capture.extra,
+		// How the person learns an ask waits (ADR 0122): the answer line before the agent's first screen, and a
+		// desktop notice per held request; both nil for a run that cannot ask or whose ask.notify turns them off.
+		Started:    startedHook(finishWait, started),
+		RunStatus:  writeStatus,
+		AskPending: askPending,
+		// The tier's own recorder cannot be built yet: its ring buffer is named by a hash the enforcement handle
+		// computes during the run. The runtime calls this once it has one, and only for a tier that writes one.
+		ObserveFactory: recorderFor(rt, ownLogger(m)),
+		// Tego's own log, never the agent's stderr, which the child owns (OPERATIONS.md).
+		Logger:           ownLogger(m),
+		ContractSource:   p.src,              // the file the user named, which run_start records
+		Harness:          harnessProvisioner, // ADR 0062
+		OwnStateRestored: p.restored,         // recorded after run_start
+		// ~/.tego, the config layer and tego.log: the run gives them back at its end, so a mode its agent took is not
+		// left for the commands after it, which pass over a layer they cannot read.
+		UserState:  userState(),
+		StopNotice: stopKeyNotice(o, stderr),
+		Warn:       startWarner(o, m, quiet, stderr),
+	})
+	if err != nil {
+		return refuseStart(err, sel.rep, o, stderr)
+	}
+	// The end summary: after the agent's process tree is gone, from the run's own ledger and the record mode it ran
+	// under. The same read of the record binds the receipt, which is kept in the run directory whether or not the
+	// summary is printed (--no-summary silences the summary and nothing else; ADR 0159).
+	kept := summarizeRunKeeping(ctx, m, p.anchor, res, rt.Record, true)
+	keepReceipt(ctx, stderr, o.cmdName(), res, kept)
+	var sum *endSummary
+	if !o.noSummary {
+		sum = kept
+	}
+	printRunEnd(o, rt, res, sum, quiet, stderr)
+	if o.report != nil {
+		o.report(res, sum)
+	}
+	return serviceExitCode(stderr, o.cmdName(), res, o.service)
+}
+
+// plannedRun is a run decided before the machine is asked for anything: the configuration, the compiled contract and
+// what the caller put around it.
+type plannedRun struct {
+	m        *config.Machine
+	cds      []config.Diagnostic // the configuration's own diagnostics, which the retention pass repeats
+	restored []tegoruntime.ModeRestored
+	rt       *agent.RuleTable
+	held     []agent.Diagnostic // the compile findings that wait for the tier the run gets
+	src      *record.ContractSource
+	yaml     []byte // the contract as compiled, which the run directory keeps
+	anchor   string
+	parent   string // the run this one was started inside of, if any
+	stdio    tegoruntime.Stdio
+}
+
+// planRun loads the machine, compiles the contract and makes every refusal that needs no tier: the contract's and
+// the caller's own (preflight), and the chain anchor. It sets o.command to the command the run execs, and keeps the
+// command as given in o.given. A nil plan is a refusal already printed, with its exit code.
+func planRun(ctx context.Context, o *runOptions, stderr io.Writer) (*plannedRun, int) {
+	m, cds, restored, code := loadRunMachine(*o, stderr)
+	if m == nil {
+		return nil, code
+	}
+	rt, held, src, code := compileForRun(ctx, *o, m, stderr)
+	if rt == nil {
+		return nil, code
+	}
+	if code := refuseUnlaunchable(*o, rt, stderr); code != identity.ExitOK {
+		return nil, code
+	}
+	o.given, o.command = o.command, commandFor(*o, rt)
+	p := &plannedRun{m: m, cds: cds, restored: restored, rt: rt, held: held, src: src,
+		parent: parentRunFrom(os.Getenv), stdio: tegoruntime.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}}
+	if code := preflightRun(*o, rt, tegoruntime.Deps{Config: m, Stdio: p.stdio, ParentRun: p.parent}, stderr); code != identity.ExitOK {
+		return nil, code
+	}
+	// The run directory keeps the contract as compiled, not as written: its sha256 is contract_hash and it needs no
+	// profile to reload (contractCopy).
+	var err error
+	if p.yaml, err = contractCopy(rt); err != nil {
+		message(stderr, o.contract, 0, 0, o.cmdName()+": contract copy: "+err.Error(), codeIO)
+		return nil, identity.ExitLauncher
+	}
+	if p.anchor, code = probeChainAnchor(*o, m, stderr); code != identity.ExitOK {
+		return nil, code
+	}
+	return p, identity.ExitOK
+}
+
+// startedHook is the runtime's Started hook: it ends the startup wait line, then calls next, the session and ask
+// notices, when there are any.
+func startedHook(finishWait func(), next func(tegoruntime.StartedRun) error) func(tegoruntime.StartedRun) error {
+	return func(s tegoruntime.StartedRun) error {
+		finishWait()
+		if next != nil {
+			return next(s)
 		}
-	}()
-	// R29's warning is for an --observe or --record off passed by mistake. tego watch says what it records in its
-	// own notice, and its flags end at "--", so the line only repeated it. A bounded watch's notice names only
-	// the contract, so its --record off is still said here. A contract's own record: off is no start notice: it is
-	// what the contract wrote and weakens no rule (the quiet start, runNotices), and the run's end says it
-	// (endSummary.recordOff).
+		return nil
+	}
+}
+
+// subscribeRunSignals subscribes the run's signals (and SIGQUIT) before the check for an interrupt that landed after
+// compileForRun's: during the probe, the sweep or the capture sources' construction a SIGINT or SIGTERM cancelled a
+// context nothing reads again, and the agent started regardless (R29). The signals are handed to the runtime, which
+// reads them once it prepares: notifyContext releases its own handler on the first signal, so one landing between the
+// check and the runtime's own subscription would reach neither. A Ctrl-\ in that window is the same interrupt: the
+// context main hands every command is cancelled by INT and TERM only, so the run reads QUIT itself.
+func subscribeRunSignals(ctx context.Context) (sigs <-chan os.Signal, quit *quitWatch, release func()) {
+	quit = watchQuit()
+	sigs, unnotify, _ := scopeNotify(ctx)
+	afterRunSubscribed(quit)
+	return sigs, quit, func() { unnotify(); quit.stop() }
+}
+
+// descriptorReserve holds back the descriptors a run at tier cgroup or bpflsm needs to tear down.
+type descriptorReserve struct{ finish func() }
+
+// holdFor starts the reservation when tier is cgroup or bpflsm, once.
+func (r *descriptorReserve) holdFor(tier backend.Tier) {
+	if r.finish == nil && (tier == backend.TierCgroup || tier == backend.TierBPFLSM) {
+		r.finish = cgroup.StartDescriptorReservation(os.Stderr)
+	}
+}
+
+func (r *descriptorReserve) release() {
+	if r.finish != nil {
+		r.finish()
+	}
+}
+
+// runCapture is what is bound before the agent starts: the capture sources, and the MCP relay's servers.
+type runCapture struct {
+	sources []source.Source
+	gaps    []source.Gap
+	extra   []source.Source
+}
+
+// stop closes everything bound, for a run that will not start.
+func (c runCapture) stop() {
+	for _, s := range append(c.sources, c.extra...) {
+		_ = s.Stop()
+	}
+}
+
+// bindCapture builds the capture sources and the MCP relay (ADR 0126 §4) before the run, so their ports are admitted
+// by the tier and the child's environment names their base URLs. A relay that cannot start is exit code, with the
+// sources already built stopped.
+func bindCapture(o runOptions, m *config.Machine, rt *agent.RuleTable, b enforce.Backend, compiled agent.CaptureMode, stderr io.Writer) (runCapture, int) {
+	var c runCapture
+	c.sources, c.gaps = captureFor(rt, m, b)
+	warnForwarderEnv(stderr, rt, compiled, b.Tier(), c.sources)
+	var code int
+	if c.extra, code = mcpRelayFor(rt, ownLogger(m), o.cmdName(), stderr); code != identity.ExitOK {
+		c.stop()
+		return runCapture{}, code
+	}
+	return c, identity.ExitOK
+}
+
+// warnFlagsInEffect says an --observe or --record off that was probably passed by mistake (R29). tego watch says what
+// it records in its own notice and its flags end at "--", so only a bounded watch's --record off is still said here. A
+// contract's own record: off is no start notice: it weakens no rule (the quiet start, runNotices), and the run's end
+// says it (endSummary.recordOff).
+func warnFlagsInEffect(o runOptions, stderr io.Writer) {
 	switch {
 	case !o.watched:
 		warnUnenforced(o, stderr)
 	case !o.observe:
 		warnRecordOff(o, stderr)
 	}
+}
+
+// loadRunMachine restores Tego's own state, then loads the machine configuration twice: the first-use initialization
+// between the loads can create the absent user layer's parent, and the snapshot the contract is compiled against must
+// be current. A nil machine is a refusal already printed, with its exit code.
+func loadRunMachine(o runOptions, stderr io.Writer) (m *config.Machine, cds []config.Diagnostic, restored []tegoruntime.ModeRestored, code int) {
 	// ~/.tego and the config layer in it first: with either taken from its owner the config cannot be read.
-	restored := restoreUserState("tego run", stderr)
+	restored = restoreUserState("tego run", stderr)
 	m, cds, err := loadMachine(config.TrustAbort)
 	if err != nil {
 		writeConfigDiagnostics(stderr, cds)
 		configRefused(stderr, o.cmdName(), err)
-		return identity.ExitConfig // = 125 [config-untrusted]
+		return nil, nil, nil, identity.ExitConfig // = 125 [config-untrusted]
 	}
 	restored = append(restored, restoreOwnState(m, stderr)...)
 	makeOwnDirs(m)
-	// Keep the snapshot compiled below current after first-use initialization
-	// creates the absent user layer's parent.
 	m, cds, err = loadMachine(config.TrustAbort)
 	writeConfigDiagnostics(stderr, cds)
 	if err != nil {
 		configRefused(stderr, o.cmdName(), err)
-		return identity.ExitConfig
+		return nil, nil, nil, identity.ExitConfig
 	}
 	warnUsersIgnored(stderr, o.cmdName(), m)
 	noteOldLoginLine(m.Home, stderr)
-	rt, held, src, code := compileForRun(ctx, o, m, stderr)
-	if rt == nil {
-		return code
-	}
+	return m, cds, restored, identity.ExitOK
+}
+
+// refuseUnlaunchable is the exit code for a compiled contract this build cannot launch: one with business rules, or
+// one whose baseline launch record cannot be made. ExitOK means launchable.
+func refuseUnlaunchable(o runOptions, rt *agent.RuleTable, stderr io.Writer) int {
 	if rt.BusinessRulesConfigured() {
 		message(stderr, "", 0, 0, o.cmdName()+": "+agent.BusinessRulesUnavailable, codeRun)
 		return identity.ExitLauncher
@@ -232,240 +471,113 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
 		return identity.ExitLauncher
 	}
-	o.given, o.command = o.command, commandFor(o, rt)
-	// Preserve the caller facts validated here through the probe and into Run.
-	// Contract/caller-only refusals precede machine capability refusals; the runtime
-	// repeats these shared checks and then validates the actual selected backend.
-	parent := parentRunFrom(os.Getenv)
-	stdio := tegoruntime.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	if err := tegoruntime.Preflight(rt, o.command, tegoruntime.Deps{Config: m, Stdio: stdio, ParentRun: parent}); err != nil {
+	return identity.ExitOK
+}
+
+// preflightRun makes the refusals that depend on the contract and the caller alone, before any machine capability is
+// tried: the runtime's shared checks (which it repeats, then validates the backend it selects), and that the
+// --status-file can be opened.
+func preflightRun(o runOptions, rt *agent.RuleTable, deps tegoruntime.Deps, stderr io.Writer) int {
+	if err := tegoruntime.Preflight(rt, o.command, deps); err != nil {
 		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
 		return identity.ExitLauncher
 	}
-	if o.statusFile != "" {
-		status, err := openRunStatusWriter(o.statusFile, rt)
-		if err != nil {
-			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
-			return identity.ExitLauncher
-		}
-		// This is eligibility only. Keep the probe's descriptor requirement
-		// unchanged; the real writer is opened and revalidated after selection.
+	status, code := openRunStatus(o, rt, stderr)
+	if status != nil {
+		// Eligibility only: the real writer is opened again, and revalidated, after selection.
 		_ = status.Close()
 	}
+	return code
+}
 
-	// The run directory keeps the contract as compiled, not as written: its sha256 is contract_hash
-	// and it needs no profile to reload (contractCopy).
-	yaml, err := contractCopy(rt)
-	if err != nil {
-		message(stderr, o.contract, 0, 0, o.cmdName()+": contract copy: "+err.Error(), codeIO)
-		return identity.ExitLauncher
+// openRunStatus opens the --status-file writer; nil with ExitOK when the flag is not set.
+func openRunStatus(o runOptions, rt *agent.RuleTable, stderr io.Writer) (*runStatusWriter, int) {
+	if o.statusFile == "" {
+		return nil, identity.ExitOK
 	}
-	// The chain anchor is resolved and opened for append — ~/.tego and an empty chain.log created if
-	// missing, nothing written — before the run directory exists, so an anchor the run could not
-	// extend at Close (no home and no absolute ledger_root, an unwritable home, a planted link) refuses
-	// the run here, rather than surfacing as ErrAnchorWrite, exit 125, after the agent already ran.
-	// The file can still fail later (a full disk at Close); that is E29's case, not this one.
+	status, err := openRunStatusWriter(o.statusFile, rt)
+	if err != nil {
+		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
+		return nil, identity.ExitLauncher
+	}
+	return status, identity.ExitOK
+}
+
+// probeChainAnchor resolves the chain anchor and opens it for append (~/.tego and an empty chain.log are created if
+// missing, nothing is written) before the run directory exists. An anchor the run could not extend at Close (no home
+// and no absolute ledger_root, an unwritable home, a planted link) refuses the run here, not as ErrAnchorWrite, exit
+// 125, after the agent already ran. The file can still fail later (a full disk at Close); that is E29's case.
+func probeChainAnchor(o runOptions, m *config.Machine, stderr io.Writer) (string, int) {
 	anchor, err := anchorPath(m)
 	if err == nil {
 		err = ledger.ProbeAnchor(anchor)
 	}
 	if err != nil {
 		message(stderr, "", 0, 0, o.cmdName()+": chain anchor: "+err.Error(), codeRun)
-		return identity.ExitLauncher
+		return "", identity.ExitLauncher
 	}
-	// What Compile resolved capture to, before the run's tier can lower it: warnForwarderEnv speaks only where
-	// Compile kept a variable the forwarder then overrides.
-	compiledCapture := rt.Capture
-	finishWait := func() {}
-	if !o.observe {
-		finishWait = startupWait(ctx, stderr, o.cmdName())
+	return anchor, identity.ExitOK
+}
+
+// startWarner is the runtime's Warn hook: it prints a condition the run records (a gap, run_start's best_effort) under
+// its own code before the agent runs. The held-label disclosure and the list of directories a deny_read freezes are
+// notes, not warnings: they say how the ruleset is decided, not that a rule was weakened.
+func startWarner(o runOptions, m *config.Machine, quiet *runTerminal, stderr io.Writer) func(code, what string) {
+	return func(code, what string) {
+		lead := "warning: "
+		if code == tegoruntime.WarnHeldLabel {
+			// Shown once for a machine state, not on every run: a kernel that lists a module with no policy behind it
+			// (WSL's SELinux) printed it each time (heldnote.go).
+			if root, err := ledgerRootOf(m); err == nil && heldNoteShown(root, kernelRelease(), what) {
+				return
+			}
+		}
+		if code == tegoruntime.WarnHeldLabel || code == tegoruntime.WarnDenyReadFrozen {
+			if quiet != nil && code == tegoruntime.WarnDenyReadFrozen {
+				return // only the ordinary frozen-directory note may stay quiet
+			}
+			lead = "note: "
+		}
+		message(stderr, "", 0, 0, lead+o.cmdName()+": "+what, code)
 	}
-	defer finishWait()
-	// From here on rt is the table selectBackend returns, which names the tier the run got: the capture
-	// sources, the kernel recorder and runtime.Run below are all handed this one table.
-	b, rt, rep, code := selectBackend(ctx, o, m, rt, stderr)
-	if b == nil {
-		return code
-	}
-	if finishReserve == nil && (b.Tier() == backend.TierCgroup || b.Tier() == backend.TierBPFLSM) {
-		finishReserve = cgroup.StartDescriptorReservation(os.Stderr)
-	}
-	_ = agent.WriteDiagnostics(stderr, runNotices(agent.ForTier(held, b.Tier()), o.verbose))
-	// R20: `run` sweeps before it starts, so a crashed launcher's orphan is ended and its process
-	// tree killed before this run competes with it for the machine.
-	sweepBeforeRun(ctx, m, o.cmdName(), stderr)
-	// And, once per gc_interval, gc's retention pass, within its budget.
-	retainBeforeRun(ctx, m, o.cmdName(), cds, stderr)
-	var writeStatus func(runstatus.Status) error
-	if o.statusFile != "" {
-		status, err := openRunStatusWriter(o.statusFile, rt)
-		if err != nil {
-			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
+}
+
+// refuseStart says why runtime.Run did not start the agent and returns the exit code: 125 for every failure before
+// run_start (R2).
+func refuseStart(err error, rep *doctor.Report, o runOptions, stderr io.Writer) int {
+	// These three are the contract's or the machine's capture ceiling's doing, not the machine's probe answer, which is
+	// kept: a capture that was to meter and could not, a declared budget nothing counts, a limits.window the ledgers
+	// cannot establish.
+	for _, known := range []struct {
+		err  error
+		code string
+	}{
+		{tegoruntime.ErrCaptureUnavailable, identity.CodeCaptureUnavailable},
+		{tegoruntime.ErrBudgetUnmetered, identity.CodeBudgetUnmetered},
+		{tegoruntime.ErrBudgetWindow, identity.CodeBudgetWindow},
+	} {
+		if errors.Is(err, known.err) {
+			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), known.code)
 			return identity.ExitLauncher
 		}
-		defer func() { _ = status.Close() }() // the held output directory is released after the run
-		writeStatus = status.Write
 	}
+	// A run selected from a cached probe answer that then could not start may be a machine that no longer does what the
+	// answer vouched for (a Prepare that cannot load a program, or make its fanotify group): the answer is dropped so
+	// the next run probes afresh rather than failing the same way (R27 "What a run probes").
+	startFailed(rep, err)
+	message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
+	if errors.Is(err, rtcgroup.ErrBesideSubtree) {
+		// tego watch places its run where tego run does, and is refused from the same shell.
+		outsideHint(stderr, "run this again there")
+	} else if errors.Is(err, rtcgroup.ErrNoUserManager) {
+		noManagerHint(stderr)
+	}
+	return identity.ExitLauncher // R2
+}
 
-	prices, priceGap := runPrices(m, rt, o.cmdName(), stderr)
-	// The capture sources are built before the run so the forwarder's sockets are already bound: the
-	// run admits their ports through the enforcement tier it prepares and names their base URLs in the
-	// environment the child execs into, both of which happen before the agent runs.
-	sources, captureGaps := captureFor(rt, m, b)
-	// What the forwarder that did start overrides of the contract's own environment, when Compile could not
-	// know it would start.
-	warnForwarderEnv(stderr, rt, compiledCapture, b.Tier(), sources)
-	// The MCP relay (ADR 0126 §4), bound now for the same reason: only for a contract with a relayed server.
-	extra, code := mcpRelayFor(rt, ownLogger(m), o.cmdName(), stderr)
-	if code != identity.ExitOK {
-		for _, s := range sources {
-			_ = s.Stop()
-		}
-		return code
-	}
-	warnStdio(stderr, o.cmdName(), rt, stdio)
-	started, askPending, stopNotice := askNoticesFor(rt, m, b.Tier(), o.cmdName(), stderr)
-	defer stopNotice()
-	quiet := quietRun(o, m, src, stderr)
-	if o.cmd == "" { // tego run names its session; watch and adopt keep their lines
-		started = sessionStarted(rt, stderr, quiet, started)
-	}
-	nextStarted := started
-	started = func(s tegoruntime.StartedRun) error {
-		finishWait()
-		if nextStarted != nil {
-			return nextStarted(s)
-		}
-		return nil
-	}
-	// A SIGINT or SIGTERM that landed after compileForRun's check (during the probe, the sweep, the capture
-	// sources' construction) cancelled a context nothing before this point reads again, and the runtime
-	// subscribes to signals of its own only once it prepares the run: without this check the user's
-	// interrupt was swallowed and the agent started regardless (R29).
-	//
-	// The signals are subscribed before that check and handed to the runtime, which reads them once it
-	// prepares: notifyContext releases its own handler on the first signal, so one landing between the check and
-	// the runtime's own subscription (mintRun's file I/O) would reach neither and the agent would start.
-	//
-	// A Ctrl-\ (SIGQUIT) in that window is the same interrupt: the run's own subscription, taken with the run's
-	// signals, reads it, because the context main hands every command is cancelled by INT and TERM only (QUIT keeps
-	// Go's goroutine dump for the commands and phases before this point, as it always had).
-	quit := watchQuit()
-	defer quit.stop()
-	sigCh, unnotify, _ := scopeNotify(ctx)
-	defer unnotify()
-	afterRunSubscribed(quit)
-	if interruptedBeforeStart(quit.context(ctx), o, stderr) {
-		for _, s := range append(sources, extra...) {
-			_ = s.Stop()
-		}
-		return identity.ExitLauncher
-	}
-	res, err := startRun(context.WithoutCancel(ctx), rt, o.command, tegoruntime.Deps{
-		Config:       m,
-		Enforce:      b,
-		Build:        runBuild(),
-		Stdio:        stdio,
-		Signals:      sigCh,
-		ContractYAML: yaml,
-		AnchorPath:   anchor,
-		ParentRun:    parent,
-		Prices:       prices,
-		PriceGap:     priceGap,
-		Capture:      sources,
-		CaptureGaps:  captureGaps,
-		Extra:        extra,
-		// How the person learns an ask waits (ADR 0122): the answer line before the agent's first screen, and a
-		// desktop notice per held request; both nil for a run that cannot ask or whose ask.notify turns them off.
-		Started:    started,
-		RunStatus:  writeStatus,
-		AskPending: askPending,
-		// The tier's own recorder cannot be built yet: its ring buffer is named by a hash the
-		// enforcement handle computes during the run. The runtime calls this once it has one, and
-		// only for a tier that writes a ring buffer at all.
-		ObserveFactory: recorderFor(rt, ownLogger(m)),
-		// tego's own log, never the agent's stderr, which the child owns (OPERATIONS.md): the
-		// runtime tags every line with the run id and hands the logger to the supervisor, the
-		// ledger writer and the budget watcher.
-		Logger: ownLogger(m),
-		// The file the user named, by path or by name, which run_start records.
-		ContractSource: src,
-		// The provisioner of the run's harness (ADR 0062), from Layer 3's registry.
-		Harness: harnessProvisioner,
-		// The modes restoreUserState and restoreOwnState restored before the config's load and the compile, which the
-		// run records after run_start.
-		OwnStateRestored: restored,
-		// ~/.tego, the config layer and tego.log, which the run gives back again at its end, so a mode its agent took
-		// is not left for the commands after it, which pass over a layer they cannot read.
-		UserState: userState(),
-		// A condition the run records (a gap, or run_start's best_effort) and the user should hear of before the
-		// agent runs, under its own code: a memory cap the swap can bypass (swap-uncapped), a
-		// held completion whose deputy did not start (held-unavailable), a boundary not held (unenforced).
-		StopNotice: stopKeyNotice(o, stderr),
-		Warn: func(code, what string) {
-			// The held-label disclosure is a note, not a warning: it says how held opens are decided on this host, and the
-			// presenter's first line read like a failure as "warning: ... [unenforced]". So is the list of directories a
-			// deny_read freezes (GAPS A12): it says what the ruleset is, not that a rule was weakened.
-			lead := "warning: "
-			if code == tegoruntime.WarnHeldLabel {
-				// Shown once for a machine state, not on every run: a kernel that lists a module with no policy behind
-				// it (WSL's SELinux) printed it each time (heldnote.go).
-				if root, err := ledgerRootOf(m); err == nil && heldNoteShown(root, kernelRelease(), what) {
-					return
-				}
-			}
-			if code == tegoruntime.WarnHeldLabel || code == tegoruntime.WarnDenyReadFrozen {
-				if quiet != nil && code == tegoruntime.WarnDenyReadFrozen {
-					return // Only the ordinary frozen-directory note may stay quiet.
-				}
-				lead = "note: "
-			}
-			message(stderr, "", 0, 0, lead+o.cmdName()+": "+what, code)
-		},
-	})
-	if errors.Is(err, tegoruntime.ErrCaptureUnavailable) {
-		// A budget capture was to meter and could not: the machine still does what the cached answer vouched
-		// for, so the answer is kept.
-		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), identity.CodeCaptureUnavailable)
-		return identity.ExitLauncher
-	}
-	if errors.Is(err, tegoruntime.ErrBudgetUnmetered) {
-		// A declared budget nothing counts: the contract (or the machine's capture ceiling or price table) is the
-		// cause, not the machine's probe answer, which is kept.
-		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), identity.CodeBudgetUnmetered)
-		return identity.ExitLauncher
-	}
-	if errors.Is(err, tegoruntime.ErrBudgetWindow) {
-		// limits.window could not be established from the ledgers: the contract or the record is the cause, not the
-		// machine's probe answer, which is kept.
-		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), identity.CodeBudgetWindow)
-		return identity.ExitLauncher
-	}
-	if err != nil {
-		// A run selected from a cached probe answer that then could not start may be a machine that no longer
-		// does what the answer vouched for (a Prepare that cannot load a program, or make its fanotify group):
-		// the answer is dropped so the next run probes afresh rather than failing the same way (R27 "What a run
-		// probes").
-		startFailed(rep, err)
-		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
-		if errors.Is(err, rtcgroup.ErrBesideSubtree) {
-			// tego watch places its run where tego run does, and is refused from the same shell.
-			outsideHint(stderr, "run this again there")
-		} else if errors.Is(err, rtcgroup.ErrNoUserManager) {
-			noManagerHint(stderr)
-		}
-		return identity.ExitLauncher // R2: every pre-run_start failure is 125
-	}
-	// The end summary: after the agent's process tree is gone, from the run's own ledger and the record mode it ran
-	// under.
-	// The same one read of the record binds the receipt, which is kept in the run directory whether or not the summary
-	// is printed (--no-summary silences the summary and nothing else; ADR 0159).
-	kept := summarizeRunKeeping(ctx, m, anchor, res, rt.Record, true)
-	keepReceipt(ctx, stderr, o.cmdName(), res, kept)
-	var sum *endSummary
-	if !o.noSummary {
-		sum = kept
-	}
+// printRunEnd says how a run that started ended: the summary, or the one line a run with no summary gets, then the
+// next step. A run whose record could not be completed gets no next step: that is Tego's own error, exit 125 [ledger].
+func printRunEnd(o runOptions, rt *agent.RuleTable, res tegoruntime.Result, sum *endSummary, quiet *runTerminal, stderr io.Writer) {
 	switch {
 	case sum == nil:
 		writeRunSummary(stderr, res)
@@ -479,22 +591,17 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 			writeHint(stderr, text, command)
 		}
 	case !o.watched:
-		// The summary's two lines, then the reads line (a fact, whatever TEGO_HINTS says), then the next step, except
-		// for a run whose record could not be completed: that is tego's own error, exit 125 [ledger], with no next step.
+		// The summary's two lines, then the reads line (a fact, whatever TEGO_HINTS says), then the next step.
 		show := "tego session show"
 		if o.cmd == "" {
-			show = "tego receipt" // Pipes and -v retain the base command's bytes.
+			show = "tego receipt" // pipes and -v retain the base command's bytes
 		}
-		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.textWithMore(show)+sum.readsLineShown())) // Output failure never changes the run's exit.
+		_, _ = io.WriteString(stderr, fitTerminal(stderr, sum.textWithMore(show)+sum.readsLineShown())) // an output failure never changes the run's exit
 		if res.RecordErr == nil {
 			text, command := sum.runHintWithShow(o, show)
 			writeHint(stderr, text, command)
 		}
 	}
-	if o.report != nil {
-		o.report(res, sum)
-	}
-	return serviceExitCode(stderr, o.cmdName(), res, o.service)
 }
 
 // runNotices is the compile findings a run prints before its agent starts. A run prints a notice only when it needs
@@ -722,23 +829,17 @@ var (
 	recorderFor = observeFactory
 )
 
-// runPrices loads the machine's price table once, here, before the run starts (§7 "open/version
-// check at cli startup"): the run's cost ceiling (R2) needs it, and the one warning a missing,
-// unreadable or wrong-version table produces has to be printed where the user is, which a launcher
-// writing to tego.log cannot do.
+// runPrices loads the machine's price table once, before the run starts (§7): the run's cost ceiling (R2) needs it,
+// and the one warning a missing, unreadable or wrong-version table produces has to be printed where the user is, which
+// a launcher writing to tego.log cannot do.
 //
-// It does not fail the run itself. A table this binary declined is a nil table and the gap reason the
-// runtime records after run_start, so the ledger says plainly that no cost could be estimated
-// (E15, R32) — every other ceiling still holds. A cost_usd budget the contract declares is the exception: the
-// runtime refuses that run, 125 [budget-unmetered] (runtime.ErrBudgetUnmetered), since the budget never trips.
-//
-// With a cost_usd budget a machine ceiling alone imposes the line names it: that budget never trips without
-// prices, and the line said only that cost was not estimated.
-//
-// A table nobody installed (warn.Missing) is a fresh machine's normal state, and with no cost_usd budget in force
-// nothing depends on it: the run says nothing at the terminal (the gap is still recorded, and tego measure names
-// the missing table where a cost is asked for). A table that is there and refused, or any missing one under a
-// cost_usd budget, is always said, on a line naming cmd.
+// It does not fail the run. A table this binary declined is a nil table and the gap reason the runtime records after
+// run_start, so the ledger says that no cost could be estimated (E15, R32). A cost_usd budget the contract declares is
+// the exception: the runtime refuses that run, 125 [budget-unmetered], since the budget never trips. A table nobody
+// installed (warn.Missing) is a fresh machine's normal state: with no cost_usd budget in force the run says nothing at
+// the terminal (tego measure names the missing table where a cost is asked for). A table that is there and refused, or
+// a missing one under a cost_usd budget (a machine ceiling alone can impose it, and the line then names it), is always
+// said, on a line naming cmd.
 func runPrices(m *config.Machine, rt *agent.RuleTable, cmd string, stderr io.Writer) (*limits.PriceTable, string) {
 	table, warn := limits.FromMachine(m)
 	if warn == nil {
@@ -853,57 +954,12 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 	if interruptedBeforeStart(ctx, o, stderr) {
 		return nil, nil, nil, identity.ExitLauncher
 	}
-	// The tiers this binary builds, as compile passes them: auto resolves to the highest, never to a tier the
-	// run cannot get, so the capture and the findings Compile derives from the tier are the run's (ADR 0019).
+	// The tiers this binary builds, as compile passes them: auto resolves to the highest, never to a tier the run cannot
+	// get, so the capture and the findings Compile derives from the tier are the run's (ADR 0019).
 	available := autoSet()
-	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithClock(time.Now), agent.WithTiers(available.Tiers...)}
-	// A generated contract (watch's, adopt's with no --boundary) passes the whole environment because tego chose to
-	// observe everything, and its author cannot add the env.pass secret-env's fix names: compile checks no names
-	// for it, as it prints none of an adoption's generated warnings (ADR 0067; r6 B1-SECRETS-DEFAULTS).
-	if !o.adopted && !o.generated {
-		opts = append(opts, agent.WithEnviron(launchEnviron()))
-	}
-	if o.resolver != nil {
-		opts = append(opts, agent.WithResolver(o.resolver))
-	}
-	home := m.Home
-	if o.home != "" {
-		home = o.home
-	}
-	if home != "" {
-		opts = append(opts, agent.WithHome(home))
-	}
-	if o.ownerSet {
-		opts = append(opts, agent.WithOwnerUID(o.ownerUID))
-	}
-	opts = append(opts, anchorCompileOptions(m)...)
-	if o.offline {
-		opts = append(opts, agent.Offline())
-	}
-	// The command given on the command line is the launching user's, granted as the run's own command.
-	if len(o.command) > 0 {
-		opts = append(opts, agent.WithRunArgv(o.command))
-	}
-	// --record is the CLI's own override, handed to Compile so that the table's record mode is final before any
-	// finding is derived from it (stall-reads-unseen, the record-off budgets): the run is warned about the record it
-	// makes. The seccomp filter the backend builds from the table is derived after this, so the
-	// run's filter and its record mode can never disagree (I4).
-	if o.record != "" {
-		mode, err := parseRecordMode(o.record)
-		if err != nil {
-			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeUsage)
-			return nil, nil, nil, identity.ExitUsage
-		}
-		opts = append(opts, agent.WithRecord(mode))
-	}
-	// An --observe run installs tier landlock's filter, so what that filter does not see is said of it too.
-	if o.observe {
-		opts = append(opts, agent.WithObserve())
-	}
-	// --tier pins the run in the selection, after Compile; a fix that offers to pin another tier in the contract
-	// says to drop the flag, since the selection refuses the two as a conflict.
-	if t, what := tierPin(o.tier); what == "" && t != "" {
-		opts = append(opts, agent.WithTierFlag(t))
+	opts, code := compileOptions(ctx, o, m, available, stderr)
+	if opts == nil {
+		return nil, nil, nil, code
 	}
 	endCompile := startphase.Begin(nil, "compile")
 	rt, ds, err := compileRunContract(c, m, opts...)
@@ -937,6 +993,61 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 		src = ref.source(rt)
 	}
 	return rt, held, src, identity.ExitOK
+}
+
+// compileOptions is what a run hands Compile besides the contract: the caller's facts (environment, home, command,
+// resolver), the CLI's own overrides (--record, --observe, --tier) and the machine's anchor. A nil result is a usage
+// error already printed, with its exit code.
+func compileOptions(ctx context.Context, o runOptions, m *config.Machine, available doctor.AutoSet, stderr io.Writer) ([]agent.CompileOption, int) {
+	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithClock(time.Now), agent.WithTiers(available.Tiers...)}
+	// A generated contract (watch's, adopt's with no --boundary) passes the whole environment because Tego chose to
+	// observe everything, and its author cannot add the env.pass secret-env's fix names: compile checks no names for
+	// it, as it prints none of an adoption's generated warnings (ADR 0067).
+	if !o.adopted && !o.generated {
+		opts = append(opts, agent.WithEnviron(launchEnviron()))
+	}
+	if o.resolver != nil {
+		opts = append(opts, agent.WithResolver(o.resolver))
+	}
+	home := m.Home
+	if o.home != "" {
+		home = o.home
+	}
+	if home != "" {
+		opts = append(opts, agent.WithHome(home))
+	}
+	if o.ownerSet {
+		opts = append(opts, agent.WithOwnerUID(o.ownerUID))
+	}
+	opts = append(opts, anchorCompileOptions(m)...)
+	if o.offline {
+		opts = append(opts, agent.Offline())
+	}
+	// The command given on the command line is the launching user's, granted as the run's own command.
+	if len(o.command) > 0 {
+		opts = append(opts, agent.WithRunArgv(o.command))
+	}
+	// --record is handed to Compile so the table's record mode is final before any finding is derived from it
+	// (stall-reads-unseen, the record-off budgets), and the seccomp filter built from the table never disagrees with
+	// it (I4).
+	if o.record != "" {
+		mode, err := parseRecordMode(o.record)
+		if err != nil {
+			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeUsage)
+			return nil, identity.ExitUsage
+		}
+		opts = append(opts, agent.WithRecord(mode))
+	}
+	// An --observe run installs tier landlock's filter, so what that filter does not see is said of it too.
+	if o.observe {
+		opts = append(opts, agent.WithObserve())
+	}
+	// --tier pins the run in the selection, after Compile; a fix that offers to pin another tier in the contract says
+	// to drop the flag, since the selection refuses the two as a conflict.
+	if t, what := tierPin(o.tier); what == "" && t != "" {
+		opts = append(opts, agent.WithTierFlag(t))
+	}
+	return opts, identity.ExitOK
 }
 
 // onCommandLine is ds for a contract tego generated from what the person typed (tego watch -- <command>): they wrote a
@@ -981,7 +1092,7 @@ func loadRunContract(o runOptions, m *config.Machine, stderr io.Writer) (*loaded
 }
 
 // rulesBeforeScope is every check of the rules file a run names that needs no run state, made before the command
-// opens a user scope (ADR 0142, amended 2026-11-19, round 5): the name resolved in the registries, the file read through
+// opens a user scope (ADR 0142): the name resolved in the registries, the file read through
 // config.ReadRulesFile (a file system whose owner tego cannot rely on is refused there), parsed and loaded with what it
 // extends, exactly as the run does (loadRunContract). A refused rules file is said and refused here, with the run's
 // own words and exit code, so it never opens a scope and never prints "opened a user scope" for a run that does not
@@ -1085,7 +1196,7 @@ func selectBackend(ctx context.Context, o runOptions, m *config.Machine, rt *age
 			// The refusal names the cgroup; the shell that is inside it is what this one lacks.
 			outsideHint(stderr, "run this again there")
 		} else if rep.NoUserManager && landlockWillDo(rt, only) {
-			// No user manager runs for this user: what starts one is what this one lacks (acceptance 4, 2026-11-11).
+			// No user manager runs for this user: what starts one is what this one lacks.
 			noManagerHint(stderr)
 		}
 		return nil, nil, nil, identity.ExitLauncher // 125 [tier-unavailable]
@@ -1119,17 +1230,16 @@ func notePlaneProbes(stderr io.Writer, cmd string, rep *doctor.Report) {
 	}
 }
 
-// probeMachine is the tier derivation `tego doctor` reports (derive.go), over the checks of the tiers this
-// run's selection can reach (doctor.Reach: the tier --tier, the contract or the machine config names, else the
-// highest one root and this build allow under the ceiling): D1, D3, D4 and both halves of D5 for tier
-// landlock, root, D2, D7's tier-2 rows and D8 for tier cgroup, and D6's LSM list and the plane's LSM mode for tier
-// bpflsm (doctor.ForRun), with whether this binary can construct each tier at all (enforce.Buildable). The whole of doctor.Run, tier 3's and
-// capture's program loads included, would cost a root run about 3 s on Ubuntu 24.04's 6.8 in a KVM guest whatever
-// tier it asked for, enough for a run of `true` at tier landlock to fail its kill test. The machine config is passed so the report is the one `tego doctor` prints under the same
-// config; Report.Probe is taken before any ceiling, which enforce.Select applies together with the
-// contract's pin. The whole report is kept, not only its probe, so a refused tier is explained in doctor's
-// words (Report.Select): at and below reach, the report's Probe and WhyNot are doctor.Run's. A variable so
-// tests can describe another machine.
+// probeMachine is the tier derivation `tego doctor` reports (derive.go), over the checks of the tiers this run's
+// selection can reach (doctor.Reach: the tier --tier, the contract or the machine config names, else the highest one
+// root and this build allow under the ceiling): D1, D3, D4 and D5 for tier landlock; root, D2, D7's tier-2 rows and D8
+// for tier cgroup; D6's LSM list and the plane's LSM mode for tier bpflsm (doctor.ForRun), and whether this binary can
+// build each tier (enforce.Buildable). All of doctor.Run, tier 3's and capture's program loads included, would cost a
+// root run about 3 s (measured in a KVM guest on a 6.8 kernel), enough for a run of `true` at tier landlock to fail its
+// kill test. The machine config is passed so the report is the one `tego doctor` prints under the same config;
+// Report.Probe is taken before any ceiling, which enforce.Select applies together with the contract's pin. The whole
+// report is kept so a refused tier is explained in doctor's words (Report.Select). A variable so tests can describe
+// another machine.
 var probeMachine = doctor.ForRun
 
 // sweepBeforeRun ends any run whose launcher died, killing what it left behind first (R20). It never

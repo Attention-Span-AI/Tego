@@ -314,3 +314,47 @@ func fixtureAccountReader(root string) func(string) ([]byte, error) {
 func fixtureCallerReader(path string) ([]byte, error) {
 	return readLocalMetadata(context.Background(), path, maxProcText, uint32(os.Getuid()))
 }
+
+func TestRefusalKeepsEachDistinctAccountRepairOnce(t *testing.T) {
+	o := commandOptions(t)
+	s := newSnapshot(o)
+	identity := callerIdentity{Sources: []processSource{
+		{Path: "/fixture/passwd", AccountRepair: "repair one"},
+		{Path: "/fixture/no-hint"},
+		{Path: "/fixture/group", AccountRepair: "repair two"},
+		{Path: "/fixture/copy", AccountRepair: "repair one"},
+	}}
+	snap := refuseWithRepairs(&s, o, identity, "owner").Snapshot
+
+	type row struct{ locator, repair string }
+	var got []row
+	for _, src := range snap.Sources {
+		if src.Kind != "meta" || src.Reason != "owner" {
+			t.Fatalf("unexpected source %+v", src)
+		}
+		if src.Locator == nil {
+			t.Fatalf("a refusal row without its file: %+v", src)
+		}
+		got = append(got, row{*src.Locator, src.AccountRepair})
+	}
+	want := []row{{"/fixture/passwd", "repair one"}, {"/fixture/group", "repair two"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows %v, want %v", got, want)
+	}
+	b, err := result.Encode(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := result.Decode(b); err != nil {
+		t.Fatalf("two repairs are not a valid saved result: %v", err)
+	}
+	for _, asJSON := range []bool{false, true} {
+		var out, errs bytes.Buffer
+		if err := result.Render(&out, &errs, snap, asJSON, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		if text := out.String(); strings.Count(text, "repair one") != 1 || strings.Count(text, "repair two") != 1 {
+			t.Fatalf("json=%v: each repair should be shown once:\n%s", asJSON, text)
+		}
+	}
+}

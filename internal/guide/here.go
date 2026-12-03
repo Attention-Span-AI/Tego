@@ -184,7 +184,7 @@ var SelfPath = sync.OnceValues(func() (word, why string) { return selfbin.Named(
 // started from another user's shell through sudo or su (As.ScopeAs, the account's word), a tego command is written
 // with sudo -u, the account and this tego's absolute path (SelfPath) in front of its arguments, since typed bare in the
 // reader's own shell it reads the reader's record and fails, or worse, answers for the wrong user, and typed as
-// `sudo -u svc tego` it is found only where sudo's secure_path has tego (acceptance 4, 2026-11-11). A command after
+// `sudo -u svc tego` it is found only where sudo's secure_path has tego. A command after
 // "cd <folder> && " does the cd as the account too: `sudo -u svc sh -c 'cd <folder> && exec <tego> <arguments>'`, since
 // the cd typed in the reader's shell fails when the account's home is closed to the reader (mode 0700) and the
 // command after it then never runs as the account. sudo -u svc -D <folder> would not need the shell, but it wants sudo

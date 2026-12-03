@@ -10,7 +10,7 @@
 //
 // Everything comes from the ledger: the report is identical for a finished run, a still-growing one
 // and one whose writer died mid-line, and it never consults a live limits.Watcher. The token and
-// cost formulas are deliberately reimplemented here rather than shared with the engine (C1); only
+// cost formulas are deliberately reimplemented here rather than shared with the engine; only
 // the price lookup crosses, through the Prices interface this package defines and internal/cli
 // fills with the engine's table.
 //

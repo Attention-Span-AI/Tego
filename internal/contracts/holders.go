@@ -17,7 +17,7 @@ import (
 )
 
 // A full pool of helpers older than any check can live (ADR 0144, "A full pool of helpers older than any check can
-// live is stuck", fix29). A helper slot is held by the helper that took it until that helper exits. No healthy helper
+// live is stuck"). A helper slot is held by the helper that took it until that helper exits. No healthy helper
 // lives longer than helperMaxLifetime: its caller abandons it at its own bounds (the start-up budget, the location
 // cap, a compile's pause), which closes its pipes and ends it, unless it is stuck in the kernel on a location that
 // does not answer. So a holder that is still alive past that age is stuck by definition, and when every slot a request

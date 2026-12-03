@@ -358,7 +358,7 @@ func (r *runner) superviseKernelRecord(fn func(tid int, op, name, name2 string, 
 			p.SetDecisionPlane(mode)
 		}
 	}
-	// The plane's refusals under a live block carry its id, which the launcher names (ADR 0124, amendment 2026-11-21).
+	// The plane's refusals under a live block carry its id, which the launcher names (ADR 0124).
 	if n, ok := r.kernelRecord.(LiveBlockRuleNamer); ok {
 		n.SetLiveBlockRule(r.liveRules.rule)
 	}

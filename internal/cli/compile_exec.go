@@ -34,53 +34,12 @@ func runCompileExec(rt *agent.RuleTable, m *config.Machine, line string, tiers [
 	a := agent.Action{Kind: agent.ActionExec, Argv: argv}
 	w := &lineWriter{w: stdout}
 	w.printf("exec %s", record.Printable(strings.Join(argv, " ")))
-	if strings.ContainsRune(argv[0], '/') {
-		cwd := rowCwd()
-		a.Path = absPath(cwd, argv[0])
-		// A script's #! line is a fact of the exec, as the supervisor reads it (ADR 0048 (3)): its interpreter, and
-		// the line's argument before the script, are the interpretation the kernel runs. Its first stage only.
-		interp, arg, ok, err := agent.ReadShebangLine(a.Path)
-		unread := false
-		switch {
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			w.printf("  #! line not read: %v", err)
-			unread = errors.Is(err, fs.ErrPermission) // root reads the line and decides on its interpreter
-		case ok:
-			a.Script, a.ScriptArg = absPath(cwd, interp), arg
-			line := "#!" + interp
-			if arg != "" {
-				line += " " + arg
-			}
-			w.printf("  script: %s", record.Printable(line))
-		}
-		a, _ = agent.ResolveAction(a, pred.landers(landers(stderr, "")))
-		if unread {
-			pred.cutWalk(a.Path) // under the path the action now carries, which the walk may have landed elsewhere
-		}
-	} else {
-		w.printf("  a bare name is not looked up, so a script's #! line is not read: give its path to read it")
-	}
+	a = execPathFacts(w, a, argv[0], pred, stderr)
 	from := "--tier"
 	if len(tiers) == 0 {
 		tiers, from = rt.Reach, reachOrigin(rt, m)
 	}
-	if rt.ExecCommands != nil {
-		f := decide.CommandFacts(rt, a, agent.EvalResult{})
-		for _, inv := range rt.ExecCommands.Index.Interpretations(&f) {
-			if inv.Via == execmatch.ViaOverflow {
-				w.printf("  a dispatcher's dispatch is not resolved within the bounds, so the exec is refused command-unresolved (fail closed)")
-				continue
-			}
-			w.printf("  interpretation %s via %s: %s", record.Printable(inv.Tool), inv.Via, record.Printable(strings.Join(inv.Tokens, " ")))
-			for _, r := range inv.Readings {
-				w.printf("    reading: %s", record.Printable(describeReading(r)))
-			}
-		}
-		res := decide.ExecCommand(rt, &f)
-		w.printf("  k %d of %d argv elements read", res.K, len(argv))
-	} else {
-		w.printf("  no command rules: the image floor and the gate decide")
-	}
+	writeInterpretations(w, rt, a, len(argv))
 	w.printf("tiers %s (%s)", tierList(tiers), from)
 	env := testEnv(rt, m)
 	var plane *decide.PlaneEvaluator
@@ -100,20 +59,7 @@ func runCompileExec(rt *agent.RuleTable, m *config.Machine, line string, tiers [
 			floor = model.EvaluateIn(a, tier, env)
 		}
 		got := agent.EvaluateGateRow(rt, a, floor)
-		detail := ""
-		if got.CommandRule != "" {
-			parts := []string{got.CommandList}
-			if got.CommandMatch != "" {
-				parts = append(parts, got.CommandMatch) // an unlisted refusal matched no entry
-			}
-			detail = fmt.Sprintf(" (%s, via %s)", strings.Join(parts, ", "), got.CommandVia)
-		} else if got.CommandVia != "" {
-			// A fail-closed refusal (command-unresolved) names no entry but carries its via (overflow).
-			detail = fmt.Sprintf(" (via %s)", got.CommandVia)
-		}
-		if got.CompletionUnsupported {
-			detail += " completion_unsupported"
-		}
+		detail := gateDetail(got)
 		w.printf("  %s: %s %s%s", tier, got.Verdict, record.Printable(got.Rule), detail)
 	}
 	if w.err != nil {
@@ -125,6 +71,79 @@ func runCompileExec(rt *agent.RuleTable, m *config.Machine, line string, tiers [
 		return identity.ExitError // R25: an incomplete prediction is unknown, not an allow or a finding
 	}
 	return identity.ExitOK
+}
+
+// execPathFacts adds what the exec's program path gives the action: its absolute path, and a script's #! line, which is
+// a fact of the exec as the supervisor reads it (ADR 0048 (3)): its interpreter, and the line's argument before the
+// script, are the interpretation the kernel runs. A bare name is not looked up.
+func execPathFacts(w *lineWriter, a agent.Action, program string, pred *rootPrediction, stderr io.Writer) agent.Action {
+	if !strings.ContainsRune(program, '/') {
+		w.printf("  a bare name is not looked up, so a script's #! line is not read: give its path to read it")
+		return a
+	}
+	cwd := rowCwd()
+	a.Path = absPath(cwd, program)
+	// Its first stage only.
+	interp, arg, ok, err := agent.ReadShebangLine(a.Path)
+	unread := false
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		w.printf("  #! line not read: %v", err)
+		unread = errors.Is(err, fs.ErrPermission) // root reads the line and decides on its interpreter
+	case ok:
+		a.Script, a.ScriptArg = absPath(cwd, interp), arg
+		line := "#!" + interp
+		if arg != "" {
+			line += " " + arg
+		}
+		w.printf("  script: %s", record.Printable(line))
+	}
+	a, _ = agent.ResolveAction(a, pred.landers(landers(stderr, "")))
+	if unread {
+		pred.cutWalk(a.Path) // under the path the action now carries, which the walk may have landed elsewhere
+	}
+	return a
+}
+
+// writeInterpretations prints each interpretation of the command the rules read, with its readings, and how many of
+// the argv elements the decision read; with no command rules it says the image floor and the gate decide.
+func writeInterpretations(w *lineWriter, rt *agent.RuleTable, a agent.Action, argc int) {
+	if rt.ExecCommands == nil {
+		w.printf("  no command rules: the image floor and the gate decide")
+		return
+	}
+	f := decide.CommandFacts(rt, a, agent.EvalResult{})
+	for _, inv := range rt.ExecCommands.Index.Interpretations(&f) {
+		if inv.Via == execmatch.ViaOverflow {
+			w.printf("  a dispatcher's dispatch is not resolved within the bounds, so the exec is refused command-unresolved (fail closed)")
+			continue
+		}
+		w.printf("  interpretation %s via %s: %s", record.Printable(inv.Tool), inv.Via, record.Printable(strings.Join(inv.Tokens, " ")))
+		for _, r := range inv.Readings {
+			w.printf("    reading: %s", record.Printable(describeReading(r)))
+		}
+	}
+	res := decide.ExecCommand(rt, &f)
+	w.printf("  k %d of %d argv elements read", res.K, argc)
+}
+
+// gateDetail is the parenthesis after a tier's verdict: the command list and entry that decided, and how.
+func gateDetail(got agent.EvalResult) string {
+	detail := ""
+	if got.CommandRule != "" {
+		parts := []string{got.CommandList}
+		if got.CommandMatch != "" {
+			parts = append(parts, got.CommandMatch) // an unlisted refusal matched no entry
+		}
+		detail = fmt.Sprintf(" (%s, via %s)", strings.Join(parts, ", "), got.CommandVia)
+	} else if got.CommandVia != "" {
+		// A fail-closed refusal (command-unresolved) names no entry but carries its via (overflow).
+		detail = fmt.Sprintf(" (via %s)", got.CommandVia)
+	}
+	if got.CompletionUnsupported {
+		detail += " completion_unsupported"
+	}
+	return detail
 }
 
 // describeReading is one reading as --exec prints it: the subcommand path, the options with their values, the

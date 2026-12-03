@@ -191,52 +191,90 @@ func (f *facts) builtInDenyWrite() (present bool, keys []string, c claim) {
 
 // build turns what a contract declares into the view, with the table's facts when there are some.
 func build(d Declaration, f *facts) View {
-	v := New()
-	v.Agent = d.Name
-	v.ContractPath = d.File
-	home := f.home()
+	b := &viewBuilder{v: New(), d: d, f: f, home: f.home()}
+	b.v.Agent = d.Name
+	b.v.ContractPath = d.File
+	b.fileGroups()
+	buildPrograms(&b.v, d, f, b.add, b.src, b.entry)
+	buildNetwork(&b.v, d, f, b.add, b.src, b.entry)
+	buildGate(&b.v, d, f, b.add, b.src)
+	buildEnv(&b.v, d, f, b.entry)
+	b.askWait()
+	buildLimits(d, f, b.add, b.src)
+	if len(d.Limits) == 0 {
+		b.v.Group(GroupLimits).Default = "No limits of its own: this computer's defaults apply."
+	}
+	buildAlwaysOn(&b.v, d, f, b.add, b.src)
+	b.profileNotes()
+	return b.v
+}
 
-	src := func(p agent.Pos) Source {
-		if p.File == "" || p.File == d.File {
-			return Source{File: d.File, Line: p.Line, Origin: OriginContract}
-		}
-		return Source{File: p.File, Line: p.Line, Origin: OriginProfile}
-	}
-	add := func(group string, r Rule) {
-		r.Group = group
-		if r.Source.Origin == "" {
-			r.Source.Origin = OriginBuiltIn
-		}
-		r.Editable = r.Source.Origin == OriginContract && Editable(r.Key)
-		r.State = StateOf(r.Enforced, r.EnforcedText)
-		r.ByKernel = r.State == StateEnforced && r.EnforcedText == TextKernel
-		g := v.Group(group)
-		g.Rules = append(g.Rules, r)
-	}
-	entry := func(group, key string, it Item, sentence, target string, eff Effect, c claim) {
-		ok, text := f.at(c)
-		rk, covers := f.keys(key, it)
-		r := Rule{
-			Key: key, Entry: it.Entry, RuleKey: rk, Covers: covers, Sentence: sentence,
-			Target: target, Effect: eff, Enforced: ok, EnforcedText: text, Source: src(it.Pos),
-		}
-		if key == kExecAllow && withWords(it.Entry) {
-			r.Invocation = it.Entry // its lines name it in command_rule; the program's rule is every exec's
-		}
-		add(group, r)
-	}
+// viewBuilder is the view being built, with the declaration and the table's facts it is built from.
+type viewBuilder struct {
+	v    View
+	d    Declaration
+	f    *facts
+	home string
+}
 
-	// Can read: every file but the never-read ones; watched files are read and recorded one by one.
-	for _, it := range d.Lists[kFSWatch] {
-		s, t := PathSentence("Can read", it.Entry, home)
-		entry(GroupRead, kFSWatch, it, s+"; every read is recorded", t, EffectAllow, claim{true, ""})
+// src is where a rule was written: the contract itself, or a profile it builds on.
+func (b *viewBuilder) src(p agent.Pos) Source {
+	if p.File == "" || p.File == b.d.File {
+		return Source{File: b.d.File, Line: p.Line, Origin: OriginContract}
 	}
-	v.Group(GroupRead).Default = "Can read any other file on this computer, except the ones under Never reads and Always on."
+	return Source{File: p.File, Line: p.Line, Origin: OriginProfile}
+}
 
-	// Can change.
+// add puts a rule in its group, with the fields every rule derives from its source and its claim.
+func (b *viewBuilder) add(group string, r Rule) {
+	r.Group = group
+	if r.Source.Origin == "" {
+		r.Source.Origin = OriginBuiltIn
+	}
+	r.Editable = r.Source.Origin == OriginContract && Editable(r.Key)
+	r.State = StateOf(r.Enforced, r.EnforcedText)
+	r.ByKernel = r.State == StateEnforced && r.EnforcedText == TextKernel
+	g := b.v.Group(group)
+	g.Rules = append(g.Rules, r)
+}
+
+// entry adds the rule one declared list item makes.
+func (b *viewBuilder) entry(group, key string, it Item, sentence, target string, eff Effect, c claim) {
+	ok, text := b.f.at(c)
+	rk, covers := b.f.keys(key, it)
+	r := Rule{
+		Key: key, Entry: it.Entry, RuleKey: rk, Covers: covers, Sentence: sentence,
+		Target: target, Effect: eff, Enforced: ok, EnforcedText: text, Source: b.src(it.Pos),
+	}
+	if key == kExecAllow && withWords(it.Entry) {
+		r.Invocation = it.Entry // its lines name it in command_rule; the program's rule is every exec's
+	}
+	b.add(group, r)
+}
+
+// fileGroups fills the file groups: can read, can change, asks you first, never reads and never changes.
+func (b *viewBuilder) fileGroups() {
+	b.canRead()
+	b.canChange()
+	b.askBeforeFiles()
+	b.neverRead()
+	b.neverChange()
+}
+
+// canRead is every file but the never-read ones; watched files are read and recorded one by one.
+func (b *viewBuilder) canRead() {
+	for _, it := range b.d.Lists[kFSWatch] {
+		s, t := PathSentence("Can read", it.Entry, b.home)
+		b.entry(GroupRead, kFSWatch, it, s+"; every read is recorded", t, EffectAllow, claim{true, ""})
+	}
+	b.v.Group(GroupRead).Default = "Can read any other file on this computer, except the ones under Never reads and Always on."
+}
+
+func (b *viewBuilder) canChange() {
+	d, f := b.d, b.f
 	for _, it := range d.Lists[kFSWrite] {
-		s, t := PathSentence("Can change", it.Entry, home)
-		entry(GroupChange, kFSWrite, it, s, t, EffectAllow, kernel)
+		s, t := PathSentence("Can change", it.Entry, b.home)
+		b.entry(GroupChange, kFSWrite, it, s, t, EffectAllow, kernel)
 	}
 	if f != nil {
 		for i := range f.rt.FS {
@@ -245,82 +283,84 @@ func build(d Declaration, f *facts) View {
 				continue
 			}
 			ok, text := f.at(kernel)
-			add(GroupChange, Rule{
+			b.add(GroupChange, Rule{
 				Key: "runtime." + r.Runtime, RuleKey: r.RuleName(), Sentence: runtimeSentence(r.Runtime),
-				Target: Short(r.Path, home), Effect: EffectAllow, Enforced: ok, EnforcedText: text,
+				Target: Short(r.Path, b.home), Effect: EffectAllow, Enforced: ok, EnforcedText: text,
 				Source: Source{Origin: OriginTego},
 			})
 		}
 	}
 	if len(d.Lists[kFSWrite]) == 0 {
-		v.Group(GroupChange).Default = "Cannot change any file."
+		b.v.Group(GroupChange).Default = "Cannot change any file."
 	} else {
-		v.Group(GroupChange).Default = "Cannot change anything else."
+		b.v.Group(GroupChange).Default = "Cannot change anything else."
 	}
+}
 
-	// Asks you first, and the never-read entries an ask_read becomes above tier landlock.
+// askBeforeFiles is the asks-you-first group, and the never-read entries an ask_read becomes above tier landlock.
+func (b *viewBuilder) askBeforeFiles() {
+	d, f := b.d, b.f
 	askReadAsks := f == nil || f.Tier == backend.TierLandlock || f.observe
 	for _, it := range d.Lists[kFSAskRead] {
 		if askReadAsks {
-			s, t := PathSentence("Asks you before it reads", it.Entry, home)
-			entry(GroupAsk, kFSAskRead, it, s, t, EffectAsk, claim{true, TextHeld})
+			s, t := PathSentence("Asks you before it reads", it.Entry, b.home)
+			b.entry(GroupAsk, kFSAskRead, it, s, t, EffectAsk, claim{true, TextHeld})
 			continue
 		}
-		s, t := PathSentence("Can never read", it.Entry, home)
-		entry(GroupNeverRead, kFSAskRead, it, s, t, EffectDeny, claim{true, TextAskReadTier})
+		s, t := PathSentence("Can never read", it.Entry, b.home)
+		b.entry(GroupNeverRead, kFSAskRead, it, s, t, EffectDeny, claim{true, TextAskReadTier})
 	}
 	for _, it := range d.Lists[kFSAsk] {
-		s, t := PathSentence("Asks you before it changes", it.Entry, home)
-		entry(GroupAsk, kFSAsk, it, s, t, EffectAsk, claim{true, TextHeld})
+		s, t := PathSentence("Asks you before it changes", it.Entry, b.home)
+		b.entry(GroupAsk, kFSAsk, it, s, t, EffectAsk, claim{true, TextHeld})
 	}
 	for _, it := range d.Lists[kNetAsk] {
-		entry(GroupAsk, kNetAsk, it, "Asks you before it connects to "+NetTarget(it.Entry), it.Entry, EffectAsk, claim{true, TextHeld})
+		b.entry(GroupAsk, kNetAsk, it, "Asks you before it connects to "+NetTarget(it.Entry), it.Entry, EffectAsk, claim{true, TextHeld})
 	}
+}
 
-	// Never reads.
-	for _, it := range d.Lists[kFSDenyRead] {
-		s, t := PathSentence("Can never read", it.Entry, home)
-		entry(GroupNeverRead, kFSDenyRead, it, s, t, EffectDeny, f.denyRead(it.Entry))
+func (b *viewBuilder) neverRead() {
+	for _, it := range b.d.Lists[kFSDenyRead] {
+		s, t := PathSentence("Can never read", it.Entry, b.home)
+		b.entry(GroupNeverRead, kFSDenyRead, it, s, t, EffectDeny, b.f.denyRead(it.Entry))
 	}
+}
 
-	// Never changes.
+func (b *viewBuilder) neverChange() {
 	userDW := claim{true, TextKernel}
-	if f != nil && f.best[agent.BestEffortUserDenyWrite] {
+	if b.f != nil && b.f.best[agent.BestEffortUserDenyWrite] {
 		userDW = claim{false, TextBestEffort}
 	}
-	for _, it := range d.Lists[kFSDenyWrite] {
-		s, t := PathSentence("Can never change", it.Entry, home)
-		entry(GroupNeverChange, kFSDenyWrite, it, s, t, EffectDeny, userDW)
+	for _, it := range b.d.Lists[kFSDenyWrite] {
+		s, t := PathSentence("Can never change", it.Entry, b.home)
+		b.entry(GroupNeverChange, kFSDenyWrite, it, s, t, EffectDeny, userDW)
 	}
+}
 
-	buildPrograms(&v, d, f, add, src, entry)
-	buildNetwork(&v, d, f, add, src, entry)
-	buildGate(&v, d, f, add, src)
-	buildEnv(&v, d, f, entry)
-
-	// The questions' last line, once the gate's are listed too: they wait as long.
-	if g := v.Group(GroupAsk); len(g.Rules) > 0 {
-		wait := "a few minutes"
-		if d.AskTimeout != "" {
-			wait = human(d.AskTimeout)
-		} else if f != nil && f.rt.AskConfig != nil && f.rt.AskConfig.Timeout > 0 {
-			wait = human(f.rt.AskConfig.Timeout.String())
-		}
-		g.Default = "If you do not answer within " + wait + ", the answer is no."
-		if d.AskAlways {
-			g.Default = "If you do not answer within " + wait + ", the answer is no for the rest of the run."
-		}
+// askWait is the questions' last line, said once the gate's are listed too: they wait as long.
+func (b *viewBuilder) askWait() {
+	d, f := b.d, b.f
+	g := b.v.Group(GroupAsk)
+	if len(g.Rules) == 0 {
+		return
 	}
-
-	buildLimits(d, f, add, src)
-	if len(d.Limits) == 0 {
-		v.Group(GroupLimits).Default = "No limits of its own: this computer's defaults apply."
+	wait := "a few minutes"
+	if d.AskTimeout != "" {
+		wait = human(d.AskTimeout)
+	} else if f != nil && f.rt.AskConfig != nil && f.rt.AskConfig.Timeout > 0 {
+		wait = human(f.rt.AskConfig.Timeout.String())
 	}
+	g.Default = "If you do not answer within " + wait + ", the answer is no."
+	if d.AskAlways {
+		g.Default = "If you do not answer within " + wait + ", the answer is no for the rest of the run."
+	}
+}
 
-	buildAlwaysOn(&v, d, f, add, src)
-
+// profileNotes says what the view leaves out: the profiles the contract builds on, and the MCP servers behind the relay.
+func (b *viewBuilder) profileNotes() {
+	d, v := b.d, &b.v
 	if len(d.Extends) > 0 {
-		if f != nil {
+		if b.f != nil {
 			v.Notes = append(v.Notes, "Includes the rules of "+strings.Join(d.Extends, ", ")+"; their entries are marked as from a profile.")
 		} else {
 			// Read as text, the top file alone: what the profiles add (a folder it may change, a program it may run, a
@@ -338,53 +378,14 @@ func build(d Declaration, f *facts) View {
 			break
 		}
 	}
-	return v
 }
 
 // buildPrograms fills the programs group.
 func buildPrograms(v *View, d Declaration, f *facts, add func(string, Rule), src func(agent.Pos) Source, entry func(string, string, Item, string, string, Effect, claim)) {
 	home := f.home()
 	g := v.Group(GroupPrograms)
-	if len(d.Command) > 0 {
-		name := path.Base(d.Command[0])
-		ok, text := f.at(kernel)
-		// A run names the command's rule as the command is written (agent.ExecRule.RuleName of its Raw): /bin/sh is
-		// exec[/bin/sh], ./agent.sh exec[./agent.sh]. A compiled table's file names replace it below.
-		r := Rule{
-			Key: "command", Entry: d.Command[0], RuleKey: "exec[" + d.Command[0] + "]", Sentence: "Can run " + name + ", the command it starts with",
-			Target: name, Effect: EffectAllow, Enforced: ok, EnforcedText: text,
-			Source: Source{File: d.File, Line: d.CmdPos.Line, Origin: OriginContract},
-		}
-		cmd := -1
-		if f != nil {
-			if cmd = commandRule(f.rt); cmd >= 0 {
-				if k, c, ok := f.exec.keys(cmd); ok {
-					r.RuleKey, r.Covers = k, c
-				}
-			}
-		}
-		if !f.repeats(d.Lists[kExecAllow], cmd, r.RuleKey) {
-			add(GroupPrograms, r)
-		}
-	}
-	if f != nil && f.rt.RunCommandGrant != "" {
-		name := path.Base(f.rt.RunCommandGrant)
-		ok, text := f.at(kernel)
-		r := Rule{
-			Key: "run-command", Entry: f.rt.RunCommandGrant, RuleKey: "exec[" + name + "]",
-			Sentence: "Can run " + name + ", the command this run was started with", Target: name,
-			Effect: EffectAllow, Enforced: ok, EnforcedText: text, Source: Source{Origin: OriginCommandLine},
-		}
-		for i := range f.rt.Exec {
-			if f.rt.Exec[i].Path != f.rt.RunCommandGrant {
-				continue
-			}
-			if k, c, ok := f.exec.keys(i); ok {
-				r.RuleKey, r.Covers = k, c
-			}
-		}
-		add(GroupPrograms, r)
-	}
+	startCommandRule(d, f, add)
+	runCommandGrantRule(f, add)
 	words := claim{true, TextKernel}
 	if f != nil && f.best[agent.BestEffortExecRules] {
 		words = claim{false, TextTegoCommands}
@@ -397,26 +398,7 @@ func buildPrograms(v *View, d Declaration, f *facts, add func(string, Rule), src
 		}
 		entry(GroupPrograms, kExecAllow, it, s, t, EffectAllow, c)
 	}
-	// A tool with command words in exec.allow is constrained: every invocation of it no entry names is refused under
-	// exec.args[<tool>] (execmatch Decision.Rule), a rule in force that no entry spells, so it is listed after the
-	// entries that constrain it, where the lines it refuses are counted.
-	if f != nil && f.rt.ExecCommands != nil {
-		for _, tool := range f.rt.ExecCommands.Index.ConstrainedTools() {
-			r := Rule{
-				Key: kExecArgs, Entry: tool, RuleKey: RuleKey(kExecArgs, tool), Target: tool, Effect: EffectDeny,
-				Sentence: "Cannot run " + tool + " with any other words than the commands allowed above",
-				Source:   Source{Origin: OriginBuiltIn},
-			}
-			for _, it := range d.Lists[kExecAllow] {
-				if withWords(it.Entry) && entryTool(it.Entry) == tool {
-					r.Source = src(it.Pos)
-					break
-				}
-			}
-			r.Enforced, r.EnforcedText = f.at(words)
-			add(GroupPrograms, r)
-		}
-	}
+	constrainedToolRules(d, f, words, add, src)
 	buildMCPPrograms(v, d, f, add)
 	// exec.privileged is accepted by the schema and refused by this build (schema-only, P2): an entry is a
 	// declaration that grants and refuses nothing, said so, so a file that names one is not read as holding fewer rules.
@@ -449,6 +431,80 @@ func buildPrograms(v *View, d Declaration, f *facts, add func(string, Rule), src
 		g.Default = "Cannot run any other program."
 	default:
 		g.Default, g.Open = "Can run any other program.", true
+	}
+}
+
+// startCommandRule is the rule for the command the contract starts the agent with.
+func startCommandRule(d Declaration, f *facts, add func(string, Rule)) {
+	if len(d.Command) == 0 {
+		return
+	}
+	name := path.Base(d.Command[0])
+	ok, text := f.at(kernel)
+	// A run names the command's rule as the command is written (agent.ExecRule.RuleName of its Raw): /bin/sh is
+	// exec[/bin/sh], ./agent.sh exec[./agent.sh]. A compiled table's file names replace it below.
+	r := Rule{
+		Key: "command", Entry: d.Command[0], RuleKey: "exec[" + d.Command[0] + "]", Sentence: "Can run " + name + ", the command it starts with",
+		Target: name, Effect: EffectAllow, Enforced: ok, EnforcedText: text,
+		Source: Source{File: d.File, Line: d.CmdPos.Line, Origin: OriginContract},
+	}
+	cmd := -1
+	if f != nil {
+		if cmd = commandRule(f.rt); cmd >= 0 {
+			if k, c, ok := f.exec.keys(cmd); ok {
+				r.RuleKey, r.Covers = k, c
+			}
+		}
+	}
+	if !f.repeats(d.Lists[kExecAllow], cmd, r.RuleKey) {
+		add(GroupPrograms, r)
+	}
+}
+
+// runCommandGrantRule is the rule for the command the run was started with on the command line.
+func runCommandGrantRule(f *facts, add func(string, Rule)) {
+	if f == nil || f.rt.RunCommandGrant == "" {
+		return
+	}
+	name := path.Base(f.rt.RunCommandGrant)
+	ok, text := f.at(kernel)
+	r := Rule{
+		Key: "run-command", Entry: f.rt.RunCommandGrant, RuleKey: "exec[" + name + "]",
+		Sentence: "Can run " + name + ", the command this run was started with", Target: name,
+		Effect: EffectAllow, Enforced: ok, EnforcedText: text, Source: Source{Origin: OriginCommandLine},
+	}
+	for i := range f.rt.Exec {
+		if f.rt.Exec[i].Path != f.rt.RunCommandGrant {
+			continue
+		}
+		if k, c, ok := f.exec.keys(i); ok {
+			r.RuleKey, r.Covers = k, c
+		}
+	}
+	add(GroupPrograms, r)
+}
+
+// constrainedToolRules lists the tools whose exec.allow entries carry command words. Every invocation of such a tool
+// that no entry names is refused under exec.args[<tool>] (execmatch Decision.Rule), a rule in force that no entry
+// spells, so it is listed after the entries that constrain it, where the lines it refuses are counted.
+func constrainedToolRules(d Declaration, f *facts, words claim, add func(string, Rule), src func(agent.Pos) Source) {
+	if f == nil || f.rt.ExecCommands == nil {
+		return
+	}
+	for _, tool := range f.rt.ExecCommands.Index.ConstrainedTools() {
+		r := Rule{
+			Key: kExecArgs, Entry: tool, RuleKey: RuleKey(kExecArgs, tool), Target: tool, Effect: EffectDeny,
+			Sentence: "Cannot run " + tool + " with any other words than the commands allowed above",
+			Source:   Source{Origin: OriginBuiltIn},
+		}
+		for _, it := range d.Lists[kExecAllow] {
+			if withWords(it.Entry) && entryTool(it.Entry) == tool {
+				r.Source = src(it.Pos)
+				break
+			}
+		}
+		r.Enforced, r.EnforcedText = f.at(words)
+		add(GroupPrograms, r)
 	}
 }
 
@@ -847,9 +903,9 @@ func keyAndCovers(keys []string) (string, []string) {
 	return keys[0], keys[1:]
 }
 
-// buildAlwaysOn fills the always-on group: the protections no contract line writes.
-func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src func(agent.Pos) Source) {
-	at := func(c claim) (bool, string) { return f.at(c) }
+// protectedFileRules are the always-on file protections: the usual secret files, the files that would run code outside
+// the agent, and the standard data devices.
+func protectedFileRules(d Declaration, f *facts, add func(string, Rule), src func(agent.Pos) Source) {
 	if d.DenyReadOff {
 		add(GroupAlwaysOn, Rule{
 			Key: kFSDenyRead, Sentence: "The usual secret files are NOT protected: this file turns that list off (deny_read: [])",
@@ -857,7 +913,7 @@ func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src
 		})
 	} else {
 		keys, c := f.builtInDenyRead()
-		ok, text := at(c)
+		ok, text := f.at(c)
 		r := Rule{
 			Key: "built-in.deny_read", Sentence: "Can never read the usual secret files: SSH and cloud keys, browser profiles, .env files and similar",
 			Effect: EffectDeny, Enforced: ok, EnforcedText: text,
@@ -868,7 +924,7 @@ func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src
 	// The built-in deny_write set holds only the files of its kinds a compile finds beneath the write entries (R20): a
 	// compiled view lists it when compile found some, and a view read as text, which cannot look, says that condition.
 	if present, keys, c := f.builtInDenyWrite(); present || (f == nil && len(d.Lists[kFSWrite]) > 0) {
-		ok, text := at(c)
+		ok, text := f.at(c)
 		r := Rule{
 			Key: "built-in.deny_write", Sentence: "Can never change files that would run code outside the agent: git hooks, shell startup files and agent settings",
 			Effect: EffectDeny, Enforced: ok, EnforcedText: text,
@@ -889,6 +945,11 @@ func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src
 			Effect:   EffectAllow,
 		})
 	}
+}
+
+// builtInRefusalRules are the refusals every run has: the host's session services, tego's own surfaces and terminals,
+// its records, and its own rules file.
+func builtInRefusalRules(f *facts, add func(string, Rule)) {
 	if f == nil || f.rt.Builtins != nil {
 		for _, entry := range []struct{ id, sentence string }{
 			{agent.BuiltinHostIPC, "Cannot reach session services, non-SSH credential agents, system D-Bus, X11 or the listed multiplexer and editor sockets; protects their folders from changes"},
@@ -899,13 +960,20 @@ func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src
 			if entry.id != agent.BuiltinOtherTTY && f != nil && !f.plane {
 				c = claim{false, TextBestEffort}
 			}
-			enforced, words := at(c)
+			enforced, words := f.at(c)
 			add(GroupAlwaysOn, Rule{Key: entry.id, RuleKey: entry.id, Sentence: entry.sentence, Effect: EffectDeny, Enforced: enforced, EnforcedText: words})
 		}
 	}
-	ok, text := at(kernel)
+	ok, text := f.at(kernel)
 	add(GroupAlwaysOn, Rule{Key: "built-in.own-records", Sentence: "Can never read or change tego's records of its runs", Effect: EffectDeny, Enforced: ok, EnforcedText: text})
 	add(GroupAlwaysOn, Rule{Key: "built-in.contract", Sentence: "Cannot change its own rules file", Effect: EffectDeny, Enforced: ok, EnforcedText: text})
+}
+
+// buildAlwaysOn fills the always-on group: the protections no contract line writes.
+func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src func(agent.Pos) Source) {
+	protectedFileRules(d, f, add, src)
+	builtInRefusalRules(f, add)
+	ok, text := f.at(kernel)
 	if !d.HasNet {
 		if d.HostSockets {
 			add(GroupAlwaysOn, Rule{Key: "host_sockets", Sentence: "Can reach other local sockets except the fixed host IPC and tego control surfaces (host_sockets: true)", Effect: EffectAllow})
@@ -914,7 +982,7 @@ func buildAlwaysOn(v *View, d Declaration, f *facts, add func(string, Rule), src
 			if f != nil && (f.best[agent.BestEffortHostSocketsDatagram] || f.best[agent.BestEffortHostSocketsRoot]) {
 				c = claim{false, TextBestEffort}
 			}
-			ok, text := at(c)
+			ok, text := f.at(c)
 			add(GroupAlwaysOn, Rule{
 				Key: "built-in.host-sockets", RuleKey: "host-sockets",
 				Sentence: "Cannot reach other programs on this computer through their local sockets (Docker, ssh-agent, the desktop bus)",

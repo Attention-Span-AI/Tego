@@ -30,7 +30,7 @@ type TokenUsage struct {
 // when e is an ssl_response whose payload decodes and carries a usage object. It is the one decode the
 // live budget (limits.Watcher.Observe, R1/R2) and the after-the-fact view (measure.ComputeAt, R20) share,
 // so the two can never read a response differently (I5); each still runs its own totals, since the
-// engine and the read side never import each other (C1).
+// engine and the read side never import each other.
 //
 // A negative count is 0 rather than an error: usage comes from the upstream's response body, and a
 // budget must neither wrap an unsigned total nor be credited tokens back by a malformed or hostile

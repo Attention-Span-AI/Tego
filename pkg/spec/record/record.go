@@ -91,7 +91,7 @@ const Version = 1
 //	30 run_start's deny_read_frozen names the directories a deny_read's enumeration listed once at launch, in whose
 //	   listing a name made later is no sibling the Landlock ruleset grants
 //	31 run_start.contract_source.learn carries the compiled contract's account of destinations learn withheld
-//	   after a secret read near a send (ADR 0016, 2026-11-11)
+//	   after a secret read near a send (ADR 0016)
 //	32 reserved deployment payload (writer remains absent)
 //	33 reserved secrets/vault/redactions payloads (writers remain absent)
 //	34 reserved shares payload (writer remains absent)
@@ -99,16 +99,16 @@ const Version = 1
 //	36 reserved answer.principal (unsupported revision here)
 //	37 local approval roles: run_start.local_approval_authority and the typed actor or system_cause on an answer (ADR 0154);
 //	   a minimum, not an exclusive revision: those fields validate at every supported revision from 37 on, 41 included
-//	38 reserved business-rule lines (unsupported revision here)
+//	38 reserved (unsupported revision here)
 //	39 machine baseline evidence, dual hashes and effective contract (ADR 0144)
-//	40 run_start.applied_limits: the cgroup limits an adoption actually wrote (A52)
+//	40 run_start.applied_limits: the cgroup limits an adoption actually wrote
 //	41 every launch and adoption writes it from run_start on (ADR 0157): it includes everything 39 and 40 allow; run_start.home
 //	   is the home directory the run resolved; a live or restored net block by name carries on its gap line the addresses
 //	   it was enforced on (live_block.addrs, addrs_more); a lift's gap line may carry the person's note (live_block.note)
 //
 //	42 an exec line's decision_lost names only a loss that could have held the attempt's own decision (it named the run's
 //	   losses at 41), a start whose decision may have been a sample the recorder could not decode carries decision_unread,
-//	   and the gap line of a loss says when, in lost_windows (public issue 65)
+//	   and the gap line of a loss says when, in lost_windows
 //
 // A revision is the next free number in the build that merges it, whatever number a plan expected. Readers support
 // revisions 1 through 35, MinorLocalRoles, MinorBaseline, MinorAppliedLimits, MinorEveryLaunch and MinorAttemptMarks. Revisions 36 and 38 belong to
@@ -121,7 +121,7 @@ const Version = 1
 // revisions 31, 39 and 40 that earlier builds chose per payload stay readable and keep their meaning.
 const Minor = MinorAttemptMarks
 
-// MinorAttemptMarks is the revision this build writes (public issue 65). It re-means exec.decision_lost: at MinorEveryLaunch
+// MinorAttemptMarks is the revision this build writes. It re-means exec.decision_lost: at MinorEveryLaunch
 // (v0.2.0-rc.1 and rc.2) the list named the gaps the run had lost when the line was written, so one early loss marked every
 // later start that failed with EACCES; from this revision it names only the losses whose time could have held the attempt's
 // own decision, so the absence of the mark says something. It adds exec.decision_unread and gap.lost_windows, both refused

@@ -2,7 +2,11 @@
 
 package web
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/attention-span-ai/tego/internal/control/ledgerview"
+)
 
 // waitingState derives every representation of the actionable waiting count.
 // A read failure can hide more requests, but cannot erase requests already known.
@@ -108,4 +112,24 @@ func (p page) PhoneWaitingInContent() bool {
 		return true
 	}
 	return false
+}
+
+// WaitingShownAbove reports whether the one request this page is about is already the banner at the top of it, so the
+// page says "1 request needs you" and nothing more: a request is shown once per page, in full at the top, and
+// elsewhere by a short reference. A page whose list may be incomplete, or that has several requests waiting, keeps its
+// own line.
+func (p page) WaitingShownAbove() bool {
+	var pending []ledgerview.Ask
+	var source attentionSource
+	switch d := p.Data.(type) {
+	case overviewData:
+		pending, source = d.Pending, d.AttentionSource
+	case runData:
+		if d.Run != nil && d.Run.Live {
+			pending = d.Run.Pending
+		}
+		source = d.AttentionSource
+	}
+	return p.Nav != "approvals" && len(p.Asks) > 0 && len(pending) == 1 && source.PendingReason == "" &&
+		p.Asks[0].Run == pending[0].Run && p.Asks[0].AskID == pending[0].AskID
 }

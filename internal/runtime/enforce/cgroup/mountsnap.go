@@ -23,7 +23,7 @@ import (
 // Each alias or detached-part placement question is checked against the live system (live): the mount the table says the
 // path's nearest existing directory reaches must be the one statx(2) reports for it. A table that disagrees with the
 // system, one that could not be read, or one that holds no mount of the path answers an error, and the caller refuses
-// the run rather than decide on a table that is not the system's (fix round 1, finding 2).
+// the run rather than decide on a table that is not the system's.
 type MountSnapshot struct {
 	mt  *agent.MountTable
 	raw []byte

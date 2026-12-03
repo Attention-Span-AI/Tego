@@ -109,7 +109,9 @@ func TestLearnGivesNoCommandForAFolderItCannotShow(t *testing.T) {
 	if !strings.HasSuffix(errs, "\nnext: "+unsafeFolderText+"\n") {
 		t.Errorf("the last block does not say why:\n%s", errs)
 	}
-	if strings.Contains(errs, `a\nb`) || strings.Contains(errs, "cd ") {
+	// A command line starts a line with "  cd '": looking for "cd " anywhere also matched a run id that happened to end in
+	// "cd" before a space.
+	if strings.Contains(errs, `a\nb`) || strings.Contains(errs, "\n  cd ") || strings.HasPrefix(errs, "  cd ") {
 		t.Errorf("the output names an altered folder:\n%s", errs)
 	}
 	// The same record, a folder that prints: unchanged.

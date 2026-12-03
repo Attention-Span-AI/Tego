@@ -893,30 +893,35 @@ function Move-TegoLauncherAway([string]$Root) {
     }
     return $null
 }
-# Remove-TegoFolder deletes the folder, tries again for a moment (a scanner can hold a file briefly), then looks. It returns the
-# paths still there: none when the folder is gone.
+# Remove-TegoFolder empties the folder item by item and removes it, tries again for a moment (a scanner can hold a file
+# briefly), then looks. It returns the paths still there: none when the folder is gone. It never calls Remove-Item -Recurse:
+# Windows PowerShell 5.1 goes through a junction or symbolic link inside the folder and deletes what the link points to.
 function Remove-TegoFolder([string]$Root) {
     $script:TegoRemoveError = ''
     for ($i = 0; $i -lt 5; $i++) {
-        try { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop } catch { $script:TegoRemoveError = $_.Exception.Message; Write-TegoDetail "Windows said: $($_.Exception.Message)" }
+        $said = $false
+        foreach ($item in @(Get-TegoFolderItems $Root)) {
+            # A folder or a link to one: [IO.Directory]::Delete takes a link away and leaves its target.
+            if ($item.PSIsContainer) { try { [IO.Directory]::Delete($item.FullName, $false) } catch { } ; continue }
+            # Only a file's own refusal is the reason worth showing: a folder that will not go is just not empty yet.
+            try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch {
+                $script:TegoRemoveError = $_.Exception.Message
+                if (!$said) { $said = $true; Write-TegoDetail "Windows said: $($_.Exception.Message)" }
+            }
+        }
+        try { [IO.Directory]::Delete($Root, $false) } catch { }
         if (!(Test-Path -LiteralPath $Root)) { return @() }
         if ($i -lt 4) { Start-Sleep -Milliseconds 400 }
     }
-    # The folder as a whole would not go. Delete what can be deleted, deepest first, so that only what is truly held stays.
-    foreach ($item in @(Get-TegoFolderItems $Root)) {
-        if ($item.PSIsContainer) { try { [IO.Directory]::Delete($item.FullName, $false) } catch { } ; continue }
-        # Only a file's own refusal is the reason worth showing: a folder that will not go is just not empty yet.
-        try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch { $script:TegoRemoveError = $_.Exception.Message }
-    }
-    try { [IO.Directory]::Delete($Root, $false) } catch { }
-    if (!(Test-Path -LiteralPath $Root)) { return @() }
     $left = @(Get-TegoFolderItems $Root | Where-Object { !$_.PSIsContainer } | ForEach-Object { $_.FullName })
     if ($left.Count -eq 0) { $left = @($Root) }
     return $left
 }
 # Get-TegoFolderItems lists what is in a folder, deepest first. It never looks inside a link to another folder: the link
-# itself is listed, and deleting it leaves what it points to.
+# itself is listed, and deleting it leaves what it points to. A folder that is itself a link lists nothing.
 function Get-TegoFolderItems([string]$Dir) {
+    $self = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
+    if ($self -and ($self.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return @() }
     $out = @()
     foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
         if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $out += @(Get-TegoFolderItems $item.FullName) }

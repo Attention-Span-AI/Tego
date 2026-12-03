@@ -30,7 +30,7 @@ const time36Width = 13
 
 // HostID hashes the bytes of a machine id (the content of /etc/machine-id, read by the caller)
 // into the 32-byte host identity NewRunID consumes. Surrounding whitespace is ignored so a trailing
-// newline does not change the digest. Pure; the caller decides where the bytes come from (Q7).
+// newline does not change the digest. Pure; the caller decides where the bytes come from.
 func HostID(machineID []byte) [32]byte {
 	return sha256.Sum256([]byte(strings.TrimSpace(string(machineID))))
 }

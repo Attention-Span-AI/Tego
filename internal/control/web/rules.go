@@ -233,7 +233,7 @@ type pendingChange struct {
 	Now *pendingLive
 }
 
-// rules serves GET /rules.
+// rules serves GET /rules: the list of contracts that ran, or one contract's rules as its chosen run ran them.
 func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	snap, ok := s.load(w)
 	if !ok {
@@ -244,50 +244,21 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	q := r.URL.Query()
 	d := rulesData{CanChange: changeBuilt, CanSetUp: s.cfg.Setup != nil}
-	if q.Get("run") == "" && q.Get("c") == "" {
-		uid, _ := config.InvokingUID()
-		general := s.readGeneral(r.Context(), s.cfg.Machine, uid)
-		d.General = &general
-		d.BaselineState = s.baselineNotice()
-		if d.BaselineState == "" {
-			d.BaselineState = "No machine baseline entries are configured in this snapshot."
-		}
-	}
-	refs := refMemo{}
 	// list is the landing page: every contract that ran, not one contract's rules.
 	list := q.Get("c") == "" && q.Get("run") == ""
+	if list {
+		s.fillMachineBaseline(r.Context(), &d)
+	}
 	// Obtain the selected run before location or catalogue reads can consume the request
 	// budget on a source location. The source view retains a recorded-text fallback.
-	var run *ledgerview.Run
-	if want := q.Get("run"); want != "" {
-		run = snap.Find(want)
-		if run == nil {
-			if rr, err := ledgerview.LoadRun(s.cfg.Ledger, want); err == nil && rr.ID == want {
-				run = rr
-			}
-		}
-		if run == nil {
-			s.fail(w, http.StatusNotFound, "No such run", "This ledger holds no run "+want+". Pick one on the Rules page or on Runs.")
-			return
-		}
+	run, ok := s.requestedRun(w, snap, q.Get("run"))
+	if !ok {
+		return
 	}
-	selected := run
-	if ref := q.Get("c"); ref != "" {
-		if selected == nil || rules.RefLexical(selected.Contract) != ref {
-			selected = nil
-			for _, rr := range snap.Runs {
-				if rules.RefLexical(rr.Contract) == ref {
-					selected = rr
-					break
-				}
-			}
-		}
-	} else if !list && selected == nil && len(snap.Runs) > 0 {
-		selected = snap.Runs[0]
+	if selected := selectedRun(snap, q, run, list); selected != nil {
+		d.V = s.inForce(r.Context(), selected)
 	}
-	if selected != nil {
-		d.V = rulesview.InForce(r.Context(), s.cfg.Ledger, selected.ID, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor, Profiles: s.cfg.Profiles, Run: selected})
-	}
+	refs := refMemo{}
 	ran := rulesview.ContractsFromRunsContext(r.Context(), snap)
 	for _, entry := range ran {
 		resolved := entry.Resolved
@@ -296,89 +267,18 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 		}
 		refs[entry.Path] = rules.RefLexical(resolved)
 	}
-	if old := q.Get("c"); isLegacyRef(old) {
-		for _, c := range ran {
-			if legacyRef(c.Path) == old {
-				q.Set("c", refs.of(c.Path))
-				http.Redirect(w, r, "/rules?"+q.Encode(), http.StatusSeeOther)
-				return
-			}
-		}
+	if redirectLegacyRef(w, r, q, ran, refs) {
+		return
 	}
 	d.Contracts = s.chooserContracts(ran, refs, r.Context())
 	if list {
-		d.List, d.Now = true, s.cfg.Now()
-		d.Query, d.State, d.FilterPage = strings.TrimSpace(q.Get("q")), q.Get("state"), q.Get("filters") == "1"
-		if d.Query != "" || d.State != "" {
-			filtered := make([]contractOpt, 0, len(d.Contracts))
-			for _, c := range d.Contracts {
-				match := d.State == "" || d.State == "running" && c.Live > 0 || d.State == "gone" && c.Gone || d.State == "not-run" && c.Runs == 0
-				if match && strings.Contains(strings.ToLower(c.Agent+" "+c.Path), strings.ToLower(d.Query)) {
-					filtered = append(filtered, c)
-				}
-			}
-			d.Contracts = filtered
-		}
-		s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), d)
+		s.rulesList(w, snap, q, d)
 		return
 	}
 	if ref := q.Get("c"); ref != "" {
-		var found *contractOpt
-		for i := range d.Contracts {
-			if d.Contracts[i].Ref == ref {
-				found = &d.Contracts[i]
-			}
-		}
-		if found == nil {
-			if (len(ref) == 16 && strings.Trim(ref, "0123456789abcdef") == "") || isLegacyRef(ref) {
-				for _, entry := range d.Contracts {
-					if pathcheck.UnansweredText(entry.Why) {
-						d.SelectionErr = "The requested contract cannot be identified: " + entry.Why
-						break
-					}
-				}
-			}
-			if d.SelectionErr != "" {
-				d.CanChange = false
-				s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), d)
-				return
-			}
-			s.fail(w, http.StatusNotFound, "No such contract file", "No run used that contract file · pick one on the Contracts page")
+		var done bool
+		if run, done = s.chosenContract(w, r, snap, &d, ref, run, refs); done {
 			return
-		}
-		if found.Runs == 0 { // set up here, not run yet: its rules as written and the line that starts it
-			d.Ref, d.Agent = ref, found.Agent
-			var err error
-			if found.Why != "" {
-				d.SelectionErr = found.Why
-			} else {
-				d.NotRun, err = s.notRun(r, ref)
-				if err != nil {
-					d.SelectionErr = err.Error()
-				}
-			}
-			if d.SelectionErr != "" {
-				d.CanChange = false
-				s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), d)
-				return
-			}
-			if d.NotRun != nil {
-				d.Ref, d.Agent = ref, found.Agent
-				c := s.chromeOf(snap, "Contract · "+found.Agent, "rules")
-				s.render(w, http.StatusOK, "rules", c, d)
-				return
-			}
-		}
-		// The run chosen belongs to another rules file when the person changed the contract and kept the run: the
-		// contract wins, and its newest run is shown.
-		if run == nil || refs.of(run.Contract) != ref {
-			run = nil
-			for _, rr := range snap.Runs {
-				if refs.of(rr.Contract) == ref {
-					run = rr
-					break
-				}
-			}
 		}
 	}
 	if run == nil && len(snap.Runs) > 0 {
@@ -389,6 +289,167 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusOK, "rules", c, d)
 		return
 	}
+	s.fillRun(r.Context(), &d, snap, q, run, refs)
+	if key := q.Get("rule"); key != "" && !selectRule(&d, key) {
+		s.fail(w, http.StatusNotFound, "No such rule", "This run has no rule with that key. Open its contract to choose a rule.")
+		return
+	}
+	if d.Agent != "" {
+		c.Title = "Contract · " + d.Agent
+	}
+	s.render(w, http.StatusOK, "rules", c, d)
+}
+
+// fillMachineBaseline adds the machine's general rules and the baseline notice to the contracts list.
+func (s *Server) fillMachineBaseline(ctx context.Context, d *rulesData) {
+	uid, _ := config.InvokingUID()
+	general := s.readGeneral(ctx, s.cfg.Machine, uid)
+	d.General = &general
+	d.BaselineState = s.baselineNotice()
+	if d.BaselineState == "" {
+		d.BaselineState = "No machine baseline entries are configured in this snapshot."
+	}
+}
+
+// requestedRun is the run the address names with ?run=, nil when it names none. ok is false once the page has said no
+// such run is in the ledger.
+func (s *Server) requestedRun(w http.ResponseWriter, snap *ledgerview.Snapshot, want string) (run *ledgerview.Run, ok bool) {
+	if want == "" {
+		return nil, true
+	}
+	if run = snap.Find(want); run == nil {
+		if rr, err := ledgerview.LoadRun(s.cfg.Ledger, want); err == nil && rr.ID == want {
+			run = rr
+		}
+	}
+	if run == nil {
+		s.fail(w, http.StatusNotFound, "No such run", "This ledger holds no run "+want+". Pick one on the Rules page or on Runs.")
+		return nil, false
+	}
+	return run, true
+}
+
+// selectedRun is the run whose rules the page is about: the one the address names, else the newest run of the contract
+// ?c= names, else (on a contract's page with neither) the newest run. nil on the list.
+func selectedRun(snap *ledgerview.Snapshot, q url.Values, run *ledgerview.Run, list bool) *ledgerview.Run {
+	if ref := q.Get("c"); ref != "" {
+		if run != nil && rules.RefLexical(run.Contract) == ref {
+			return run
+		}
+		for _, rr := range snap.Runs {
+			if rules.RefLexical(rr.Contract) == ref {
+				return rr
+			}
+		}
+		return nil
+	}
+	if !list && run == nil && len(snap.Runs) > 0 {
+		return snap.Runs[0]
+	}
+	return run
+}
+
+// inForce is the rules in force for run, as the Rules page shows them.
+func (s *Server) inForce(ctx context.Context, run *ledgerview.Run) *rulesview.InForceView {
+	return rulesview.InForce(ctx, s.cfg.Ledger, run.ID, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor, Profiles: s.cfg.Profiles, Run: run})
+}
+
+// redirectLegacyRef sends a request that names a contract by its older ref to the current one, and reports whether it did.
+func redirectLegacyRef(w http.ResponseWriter, r *http.Request, q url.Values, ran []rulesview.ContractRun, refs refMemo) bool {
+	old := q.Get("c")
+	if !isLegacyRef(old) {
+		return false
+	}
+	for _, c := range ran {
+		if legacyRef(c.Path) == old {
+			q.Set("c", refs.of(c.Path))
+			http.Redirect(w, r, "/rules?"+q.Encode(), http.StatusSeeOther)
+			return true
+		}
+	}
+	return false
+}
+
+// rulesList serves the landing page, with the contracts narrowed by ?q= and ?state= when the address asks.
+func (s *Server) rulesList(w http.ResponseWriter, snap *ledgerview.Snapshot, q url.Values, d rulesData) {
+	d.List, d.Now = true, s.cfg.Now()
+	d.Query, d.State, d.FilterPage = strings.TrimSpace(q.Get("q")), q.Get("state"), q.Get("filters") == "1"
+	if d.Query != "" || d.State != "" {
+		filtered := make([]contractOpt, 0, len(d.Contracts))
+		for _, c := range d.Contracts {
+			match := d.State == "" || d.State == "running" && c.Live > 0 || d.State == "gone" && c.Gone || d.State == "not-run" && c.Runs == 0
+			if match && strings.Contains(strings.ToLower(c.Agent+" "+c.Path), strings.ToLower(d.Query)) {
+				filtered = append(filtered, c)
+			}
+		}
+		d.Contracts = filtered
+	}
+	s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), d)
+}
+
+// chosenContract handles ?c=ref: the contract's entry in the chooser, then the run to show. done is true once the page
+// has answered: a contract that cannot be identified, one that was set up here and has not run, or no such contract.
+func (s *Server) chosenContract(w http.ResponseWriter, r *http.Request, snap *ledgerview.Snapshot, d *rulesData, ref string, run *ledgerview.Run, refs refMemo) (*ledgerview.Run, bool) {
+	var found *contractOpt
+	for i := range d.Contracts {
+		if d.Contracts[i].Ref == ref {
+			found = &d.Contracts[i]
+		}
+	}
+	if found == nil {
+		if (len(ref) == 16 && strings.Trim(ref, "0123456789abcdef") == "") || isLegacyRef(ref) {
+			for _, entry := range d.Contracts {
+				if pathcheck.UnansweredText(entry.Why) {
+					d.SelectionErr = "The requested contract cannot be identified: " + entry.Why
+					break
+				}
+			}
+		}
+		if d.SelectionErr != "" {
+			d.CanChange = false
+			s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), *d)
+			return run, true
+		}
+		s.fail(w, http.StatusNotFound, "No such contract file", "No run used that contract file · pick one on the Contracts page")
+		return run, true
+	}
+	if found.Runs == 0 { // set up here, not run yet: its rules as written and the line that starts it
+		d.Ref, d.Agent = ref, found.Agent
+		if found.Why != "" {
+			d.SelectionErr = found.Why
+		} else {
+			var err error
+			if d.NotRun, err = s.notRun(r, ref); err != nil {
+				d.SelectionErr = err.Error()
+			}
+		}
+		if d.SelectionErr != "" {
+			d.CanChange = false
+			s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contracts", "rules"), *d)
+			return run, true
+		}
+		if d.NotRun != nil {
+			s.render(w, http.StatusOK, "rules", s.chromeOf(snap, "Contract · "+found.Agent, "rules"), *d)
+			return run, true
+		}
+	}
+	// The run chosen belongs to another rules file when the person changed the contract and kept the run: the
+	// contract wins, and its newest run is shown.
+	if run == nil || refs.of(run.Contract) != ref {
+		run = nil
+		for _, rr := range snap.Runs {
+			if refs.of(rr.Contract) == ref {
+				run = rr
+				break
+			}
+		}
+	}
+	return run, false
+}
+
+// fillRun fills the page with run's rules: the chooser's page of runs, whether the rules file can be changed, the rules
+// in force, and what changed in the file since the run started.
+func (s *Server) fillRun(ctx context.Context, d *rulesData, snap *ledgerview.Snapshot, q url.Values, run *ledgerview.Run, refs refMemo) {
 	d.Run, d.Ref = run, refs.of(run.Contract)
 	page, _ := strconv.Atoi(q.Get("rp"))
 	pg := chooserRuns(snap, run, d.Ref, refs, page)
@@ -412,7 +473,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Running = run.State() == "running"
 	if d.V == nil || d.V.Run != run.ID {
-		d.V = rulesview.InForce(r.Context(), s.cfg.Ledger, run.ID, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor, Profiles: s.cfg.Profiles, Run: run})
+		d.V = s.inForce(ctx, run)
 	}
 	why := d.V.SourceUnavailable
 	if pathcheck.UnansweredText(d.V.Err) {
@@ -427,45 +488,37 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.fillRules(&d)
+	s.fillRules(d)
 	if note := rulesview.LaunchNoteOf(snap, d.Ref, refs.of, run); note != "" {
 		d.V.View.Notes = append(d.V.View.Notes, note)
 	}
-	s.fillPendingLive(r.Context(), &d)
-	s.fillSourceCompare(r.Context(), &d)
-	s.fillLiveMode(&d)
-	if key := q.Get("rule"); key != "" {
-		if d.Live != nil {
-			for _, row := range d.Live.Rows {
-				if row.Key == key {
-					r := row
-					d.Selected = &r
+	s.fillPendingLive(ctx, d)
+	s.fillSourceCompare(ctx, d)
+	s.fillLiveMode(d)
+}
+
+// selectRule marks the rule of the page whose key is key as the selected one, and reports whether the run has one.
+func selectRule(d *rulesData, key string) bool {
+	if d.Live != nil {
+		for _, row := range d.Live.Rows {
+			if row.Key == key {
+				d.Selected = &row
+			}
+		}
+	}
+	for _, g := range d.Groups {
+		for _, row := range g.Rows {
+			if row.Key == key {
+				d.Selected = &row
+			}
+			for _, device := range row.Devices {
+				if device.Key == key {
+					d.Selected = &device
 				}
 			}
 		}
-		for _, g := range d.Groups {
-			for _, row := range g.Rows {
-				if row.Key == key {
-					r := row
-					d.Selected = &r
-				}
-				for _, device := range row.Devices {
-					if device.Key == key {
-						r := device
-						d.Selected = &r
-					}
-				}
-			}
-		}
-		if d.Selected == nil {
-			s.fail(w, http.StatusNotFound, "No such rule", "This run has no rule with that key. Open its contract to choose a rule.")
-			return
-		}
 	}
-	if d.Agent != "" {
-		c.Title = "Contract · " + d.Agent
-	}
-	s.render(w, http.StatusOK, "rules", c, d)
+	return d.Selected != nil
 }
 
 // fillLiveMode sets the page's mode and, on an Adjustable run, its fence panel (ADR 0125), and the end of each timed
@@ -632,12 +685,6 @@ func (s *Server) fillRules(d *rulesData) {
 	if v.Positions == rulesview.PositionsCopy && v.Source != "" {
 		d.CopyNote = "Line numbers are the run's own copy of its rules: " + v.PositionsWhy + "."
 	}
-	logs := func(key string) string {
-		if key == "" {
-			return ""
-		}
-		return logsURL(run.ID, key)
-	}
 	for _, g := range v.View.Groups {
 		rg := ruleGroup{ID: g.ID, Title: g.Title, Lede: g.Lede, Default: g.Default, Icon: groupIcon(g.ID)}
 		if rg.Open = g.Open; rg.Open {
@@ -646,47 +693,8 @@ func (s *Server) fillRules(d *rulesData) {
 		if g.DefaultHits > 0 && g.DefaultKind != "" {
 			rg.DefaultHits, rg.DefaultURL = g.DefaultHits, logsURL(run.ID, "rule:unmatched kind:"+g.DefaultKind)
 		}
-		toRow := func(rl rulesview.Rule) ruleRow {
-			key := rl.RuleKey
-			if key == "" {
-				key = rl.Key + "[" + rl.Entry + "]"
-			}
-			row := ruleRow{Key: key, URL: "/rules?run=" + run.ID + "&rule=" + url.QueryEscape(key), Sentence: rl.Sentence, Target: rl.Target, Effect: string(rl.Effect), Enforced: rl.EnforcedText,
-				State: string(rl.State), Hits: rl.Hits, HitsURL: logs(rl.RuleKey)}
-			if rl.Invocation != "" {
-				// Its hits are the lines that name this entry, a part of its program's lines, which Logs cannot
-				// filter by (no command_rule key): a link on the program's rule would list more lines than the count.
-				row.HitsURL = ""
-			}
-			if rl.Key == "record" {
-				row.Sentence = strings.ReplaceAll(row.Sentence, "a record that cannot be changed unnoticed", "a saved record")
-			}
-			if g.ID != "live" && rl.ByKernel {
-				row.ByOS = true
-			}
-			row.Summary = row.Sentence
-			if len(row.Target) > 40 {
-				noun := "this location"
-				if strings.HasPrefix(row.Key, "net") {
-					noun = "this host"
-				}
-				row.Summary = strings.ReplaceAll(row.Sentence, row.Target, noun)
-			}
-			row.Source, row.SourceTitle = sourceWords(rl.Source.File, rl.Source.Line, rl.Source.Origin, v)
-			if g.ID == "live" {
-				row.Kind, row.Value, _ = strings.Cut(rl.Entry, ":")
-			}
-			return row
-		}
-		folds := []rulesview.Fold{}
-		if g.ID == "live" {
-			for _, rl := range g.Rules {
-				folds = append(folds, rulesview.Fold{Rule: rl})
-			}
-		} else {
-			folds = rulesview.FoldDevices(g.Rules)
-		}
-		for _, f := range folds {
+		toRow := func(rl rulesview.Rule) ruleRow { return ruleRowOf(rl, g.ID, run, v) }
+		for _, f := range foldRules(g.ID, g.Rules) {
 			row := toRow(f.Rule)
 			if len(f.Devices) > 0 {
 				row = foldRow(f.Devices, toRow)
@@ -710,15 +718,7 @@ func (s *Server) fillRules(d *rulesData) {
 		}
 		d.Groups = append(d.Groups, rg)
 	}
-	for _, rl := range v.EndedLive {
-		row := ruleRow{Sentence: rl.Sentence, Hits: rl.Hits, HitsURL: logs(rl.RuleKey)}
-		row.Summary = row.Sentence
-		if row.Target != "" {
-			row.Summary = strings.ReplaceAll(row.Sentence, row.Target, "this location")
-		}
-		row.Source, row.SourceTitle = sourceWords(rl.Source.File, rl.Source.Line, rl.Source.Origin, v)
-		d.EndedLive = append(d.EndedLive, row)
-	}
+	d.EndedLive = endedLiveRows(v, run)
 	d.Text, d.Table = v.Contract.Shown()
 	if v.Source != "" {
 		d.Hint = "tego rules check " + shellWord(v.Source)
@@ -733,6 +733,76 @@ func (s *Server) fillRules(d *rulesData) {
 		}
 		d.Pending = pv
 	}
+}
+
+// foldRules is a group's rules as the page's rows: each live block alone, and in every other group the rules of one
+// device folded into one row.
+func foldRules(groupID string, rules []rulesview.Rule) []rulesview.Fold {
+	if groupID != "live" {
+		return rulesview.FoldDevices(rules)
+	}
+	folds := make([]rulesview.Fold, 0, len(rules))
+	for _, rl := range rules {
+		folds = append(folds, rulesview.Fold{Rule: rl})
+	}
+	return folds
+}
+
+// ruleRowOf is the page's row for one rule of the group groupID.
+func ruleRowOf(rl rulesview.Rule, groupID string, run *ledgerview.Run, v *rulesview.InForceView) ruleRow {
+	key := rl.RuleKey
+	if key == "" {
+		key = rl.Key + "[" + rl.Entry + "]"
+	}
+	row := ruleRow{Key: key, URL: "/rules?run=" + run.ID + "&rule=" + url.QueryEscape(key), Sentence: rl.Sentence, Target: rl.Target, Effect: string(rl.Effect), Enforced: rl.EnforcedText,
+		State: string(rl.State), Hits: rl.Hits, HitsURL: ruleLogsURL(run.ID, rl.RuleKey)}
+	if rl.Invocation != "" {
+		// Its hits are the lines that name this entry, a part of its program's lines, which Logs cannot
+		// filter by (no command_rule key): a link on the program's rule would list more lines than the count.
+		row.HitsURL = ""
+	}
+	if rl.Key == "record" {
+		row.Sentence = strings.ReplaceAll(row.Sentence, "a record that cannot be changed unnoticed", "a saved record")
+	}
+	if groupID != "live" && rl.ByKernel {
+		row.ByOS = true
+	}
+	row.Summary = row.Sentence
+	if len(row.Target) > 40 {
+		noun := "this location"
+		if strings.HasPrefix(row.Key, "net") {
+			noun = "this host"
+		}
+		row.Summary = strings.ReplaceAll(row.Sentence, row.Target, noun)
+	}
+	row.Source, row.SourceTitle = sourceWords(rl.Source.File, rl.Source.Line, rl.Source.Origin, v)
+	if groupID == "live" {
+		row.Kind, row.Value, _ = strings.Cut(rl.Entry, ":")
+	}
+	return row
+}
+
+// ruleLogsURL is the Logs address of a rule's hits, "" for a rule with no key.
+func ruleLogsURL(run, key string) string {
+	if key == "" {
+		return ""
+	}
+	return logsURL(run, key)
+}
+
+// endedLiveRows is an ended run's live blocks, each said by what it did while the run ran.
+func endedLiveRows(v *rulesview.InForceView, run *ledgerview.Run) []ruleRow {
+	var rows []ruleRow
+	for _, rl := range v.EndedLive {
+		row := ruleRow{Sentence: rl.Sentence, Hits: rl.Hits, HitsURL: ruleLogsURL(run.ID, rl.RuleKey)}
+		row.Summary = row.Sentence
+		if row.Target != "" {
+			row.Summary = strings.ReplaceAll(row.Sentence, row.Target, "this location")
+		}
+		row.Source, row.SourceTitle = sourceWords(rl.Source.File, rl.Source.Line, rl.Source.Origin, v)
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // foldRow is the one row the terminal device rules fold into: "Can change terminal devices (4)", its effect and

@@ -132,7 +132,7 @@ func marked(dir, name string) bool {
 }
 
 // MarkPlane makes dir's PlaneName, the launcher's mark that it puts path, read and write blocks in force in the run's
-// kernel decision plane too (ADR 0124, amendment 2026-11-21), so a writer may say such a block is in force on a run
+// kernel decision plane too (ADR 0124), so a writer may say such a block is in force on a run
 // whose plane decides file changes.
 func MarkPlane(dir string) error { return mark(dir, PlaneName) }
 
@@ -270,7 +270,7 @@ func Update(ctx context.Context, dir, run string, fn func(*Overlay) (bool, error
 const endedKeep = 24 * time.Hour
 
 // dropEnded removes the blocks whose limit ended more than endedKeep before now, recording no change. Ended is the
-// launcher's own rule (Ended, ADR 0125 decision 4, amendment 2026-11-18), asked endedKeep later on the same clocks:
+// launcher's own rule (Ended, ADR 0125 decision 4), asked endedKeep later on the same clocks:
 //
 //   - an entry pinned in this boot (Entry.UntilPin) is gone only when BOTH clocks are endedKeep past its limit, the
 //     pin the launcher holds it by. The wall clock alone decided before, so a wall clock stepped forward more than a

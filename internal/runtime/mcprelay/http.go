@@ -381,7 +381,7 @@ type httpDecision struct {
 	answers []json.RawMessage
 }
 
-// decide decides a POST body's messages, each on its own (ADR 0126 §4, amended 2026-11-21).
+// decide decides a POST body's messages, each on its own (ADR 0126 §4).
 func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire []byte) httpDecision {
 	server := h.sv.Name
 	relayRule := "mcp[" + server + "].relay"

@@ -156,6 +156,47 @@ type entry struct{ value, why string }
 // Compose builds the contract for o. It reads Dir for project markers and the existence of each --write folder,
 // and writes nothing.
 func Compose(o Options) (*Result, error) {
+	c, err := newComposition(o)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.fsWrites(); err != nil {
+		return nil, err
+	}
+	if err := c.netHosts(); err != nil {
+		return nil, err
+	}
+	c.chooseCommand()
+	c.envLists()
+	c.agentNeeds()
+	c.renderContract()
+	c.addNotes()
+	c.res.Ignore = tidyIgnore(c.res.Ignore)
+	return c.res, nil
+}
+
+// composition is a contract being composed: the options, the entries each section has collected so far, and the
+// result they add to.
+type composition struct {
+	o     Options
+	desc  *Harness // the agent's shipped descriptor; nil for another command
+	ps    []presets.Preset
+	res   *Result
+	state string // the agent's state folder when the project is read-only
+
+	writes, hosts, envSet, pass, askRead []entry
+	firstWrite                           string
+	command                              string
+	demo                                 bool // no --command: the demonstration command stands in
+}
+
+func (c *composition) has(preset string) bool {
+	return slices.ContainsFunc(c.ps, func(p presets.Preset) bool { return p.Name == preset })
+}
+
+// newComposition checks the options against each other (an agent, a prompt, an interactive program, a command), picks
+// the agent's state folder for a read-only project and reads the presets.
+func newComposition(o Options) (*composition, error) {
 	desc, err := harnessFor(o.Agent)
 	if err != nil {
 		return nil, err
@@ -175,173 +216,202 @@ func Compose(o Options) (*Result, error) {
 		}
 		o.Command, o.AgentNeeds = desc.Command, true
 	}
-	state := "./.tego/review/"
+	c := &composition{o: o, desc: desc, res: &Result{}, state: "./.tego/review/"}
 	if o.ReadOnlyProject {
 		switch argv := commandArgv(o.Command); {
 		case len(argv) > 0 && filepath.Base(argv[0]) == "claude":
-			state = "./.tego/claude/"
+			c.state = "./.tego/claude/"
 		case len(argv) > 0 && filepath.Base(argv[0]) == "codex":
-			state = "./.tego/codex/"
+			c.state = "./.tego/codex/"
 		}
-		o.Writes = []string{state}
-		if err := checkReviewFolders(o.Dir, state); err != nil {
+		c.o.Writes = []string{c.state}
+		if err := checkReviewFolders(o.Dir, c.state); err != nil {
 			return nil, err
 		}
 	}
-	ps, err := ParsePresets(o.Presets)
-	if err != nil {
+	if c.ps, err = ParsePresets(o.Presets); err != nil {
 		return nil, err
 	}
-	has := func(name string) bool {
-		return slices.ContainsFunc(ps, func(p presets.Preset) bool { return p.Name == name })
-	}
-	res := &Result{}
 	if o.ReadOnlyProject {
 		// Create must walk these names even when they already exist, checking them again before compile.
-		res.makeDir(filepath.Join(o.Dir, state), state)
-		res.makeDir(filepath.Join(o.Dir, state, "tmp"), state+"tmp/")
+		c.res.makeDir(filepath.Join(o.Dir, c.state), c.state)
+		c.res.makeDir(filepath.Join(o.Dir, c.state, "tmp"), c.state+"tmp/")
 		// The agent's own state folder is generated, as its temporary folder inside it is: both want the line.
-		res.Ignore = append(res.Ignore, strings.TrimPrefix(state, "./"))
+		c.res.Ignore = append(c.res.Ignore, strings.TrimPrefix(c.state, "./"))
 	}
+	return c, nil
+}
 
-	// fs.write: the --write folders, then (when writes are restricted at all) the folders the markers imply and TMPDIR.
-	var writes []entry
-	var firstWrite string
-	for _, w := range o.Writes {
-		e, mk, err := writeEntry(o, w)
+// fsWrites collects fs.write: the --write folders, then (when writes are restricted at all) the folders the project's
+// markers imply and TMPDIR.
+func (c *composition) fsWrites() error {
+	for _, w := range c.o.Writes {
+		e, mk, err := writeEntry(c.o, w)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if firstWrite == "" {
-			firstWrite = e
+		if c.firstWrite == "" {
+			c.firstWrite = e
 		}
-		writes = appendEntry(writes, entry{e, "--write"})
+		c.writes = appendEntry(c.writes, entry{e, "--write"})
 		if mk != "" {
-			res.makeDir(mk, e)
+			c.res.makeDir(mk, e)
 		}
-		if s := secretFolderIn(o.Home, o.Dir, e); s != "" {
-			res.Notes = append(res.Notes, fmt.Sprintf("  --write %s reaches ~/%s, a folder the built-in deny_read list keeps from the agent's reads; check that the agent needs to write there", w, s))
+		if s := secretFolderIn(c.o.Home, c.o.Dir, e); s != "" {
+			c.res.Notes = append(c.res.Notes, fmt.Sprintf("  --write %s reaches ~/%s, a folder the built-in deny_read list keeps from the agent's reads; check that the agent needs to write there", w, s))
 		}
 	}
-	envSet := []entry{}
-	if has("repo-only-writes") || len(writes) > 0 {
-		eco := eco{}
-		if !o.ReadOnlyProject {
-			eco = ecosystem(o.Dir)
-		}
-		if has("repo-only-writes") && len(writes) == 0 && len(eco.writes) == 0 {
-			return nil, usagef("repo-only-writes needs the folders the agent may write: add --write <dir> (for example --write src/ --write tests/)")
-		}
-		for _, e := range eco.writes {
-			writes = appendEntry(writes, e)
-			mk := filepath.Join(o.Dir, filepath.FromSlash(strings.TrimPrefix(e.value, "./")))
-			if !exists(mk) {
-				res.makeDir(mk, e.value)
-			}
-		}
-		envSet = append(envSet, eco.env...)
-		res.Ignore = append(res.Ignore, eco.ignore...)
-		tempEntry := "./.tego/tmp/"
-		if o.ReadOnlyProject {
-			tempEntry = state + "tmp/"
-		}
-		tmp := filepath.Join(o.Dir, strings.TrimPrefix(tempEntry, "./"))
-		writes = appendEntry(writes, entry{tempEntry, "TMPDIR: the agent's temporary files stay in the project"})
-		tempWhy := "TMPDIR inside the writable ./.tego/tmp/"
-		if o.ReadOnlyProject {
-			tempWhy = "temporary files inside the writable agent state"
-		}
-		envSet = append(envSet, entry{"TMPDIR=" + agent.ProjectDirToken + "/" + strings.TrimSuffix(strings.TrimPrefix(tempEntry, "./"), "/"), tempWhy})
-		if !exists(tmp) {
-			res.makeDir(tmp, tempEntry)
-		}
-		res.Ignore = append(res.Ignore, strings.TrimPrefix(tempEntry, "./"))
+	if c.has("repo-only-writes") || len(c.writes) > 0 {
+		return c.projectWrites()
 	}
+	return nil
+}
 
-	// net.allow: each --allow-host, a group expanded.
-	var hosts []entry
-	for _, h := range o.Hosts {
+// projectWrites adds the folders the project's own tooling writes (its package caches) and a temporary folder inside
+// the project, with TMPDIR pointing at it.
+func (c *composition) projectWrites() error {
+	o := c.o
+	found := eco{}
+	if !o.ReadOnlyProject {
+		found = ecosystem(o.Dir)
+	}
+	if c.has("repo-only-writes") && len(c.writes) == 0 && len(found.writes) == 0 {
+		return usagef("repo-only-writes needs the folders the agent may write: add --write <dir> (for example --write src/ --write tests/)")
+	}
+	for _, e := range found.writes {
+		c.writes = appendEntry(c.writes, e)
+		mk := filepath.Join(o.Dir, filepath.FromSlash(strings.TrimPrefix(e.value, "./")))
+		if !exists(mk) {
+			c.res.makeDir(mk, e.value)
+		}
+	}
+	c.envSet = append(c.envSet, found.env...)
+	c.res.Ignore = append(c.res.Ignore, found.ignore...)
+	tempEntry, tempWhy := "./.tego/tmp/", "TMPDIR inside the writable ./.tego/tmp/"
+	if o.ReadOnlyProject {
+		tempEntry, tempWhy = c.state+"tmp/", "temporary files inside the writable agent state"
+	}
+	c.writes = appendEntry(c.writes, entry{tempEntry, "TMPDIR: the agent's temporary files stay in the project"})
+	c.envSet = append(c.envSet, entry{"TMPDIR=" + agent.ProjectDirToken + "/" + strings.TrimSuffix(strings.TrimPrefix(tempEntry, "./"), "/"), tempWhy})
+	if tmp := filepath.Join(o.Dir, strings.TrimPrefix(tempEntry, "./")); !exists(tmp) {
+		c.res.makeDir(tmp, tempEntry)
+	}
+	c.res.Ignore = append(c.res.Ignore, strings.TrimPrefix(tempEntry, "./"))
+	return nil
+}
+
+// netHosts collects net.allow: each --allow-host, a group expanded.
+func (c *composition) netHosts() error {
+	for _, h := range c.o.Hosts {
 		es, err := hostEntries(h)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, e := range es {
-			hosts = appendEntry(hosts, e)
+			c.hosts = appendEntry(c.hosts, e)
 		}
 	}
+	return nil
+}
 
-	command := o.Command
-	demo := false
-	if strings.TrimSpace(command) == "" {
-		command, demo = demoCommand(has, firstWrite), true
-		if len(writes) > 0 {
-			// bash, the shell of /bin/sh on the Fedora family, opens /dev/tty when it starts, with or without a
-			// terminal on its streams (check_dev_tty). Left to the default deny, every demonstration there counted a
-			// refusal the person never caused ("refused 3" where the guide says one). The device holds no file
-			// (ADR 0158 grants no terminal by default; a contract that names one is the author's word).
-			writes = appendEntry(writes, entry{"/dev/tty", "the demo's shell opens the terminal when it starts"})
-		}
+// chooseCommand is the command the contract runs: --command, the agent's, or a demonstration of the presets.
+func (c *composition) chooseCommand() {
+	c.command = c.o.Command
+	if strings.TrimSpace(c.command) != "" {
+		return
 	}
-	var pass, askRead []entry
-	for _, v := range o.Pass {
+	c.command, c.demo = demoCommand(c.has, c.firstWrite), true
+	if len(c.writes) > 0 {
+		// bash, the shell of /bin/sh on the Fedora family, opens /dev/tty when it starts, with or without a terminal
+		// on its streams (check_dev_tty). Left to the default deny, every demonstration there counted a refusal the
+		// person never caused ("refused 3" where the guide says one). The device holds no file (ADR 0158 grants no
+		// terminal by default; a contract that names one is the author's word).
+		c.writes = appendEntry(c.writes, entry{"/dev/tty", "the demo's shell opens the terminal when it starts"})
+	}
+}
+
+// envLists collects env.pass and fs.ask_read as the options typed them.
+func (c *composition) envLists() {
+	for _, v := range c.o.Pass {
 		if v = strings.TrimSpace(v); v != "" {
-			pass = appendEntry(pass, entry{v, "a variable the agent needs"})
+			c.pass = appendEntry(c.pass, entry{v, "a variable the agent needs"})
 		}
 	}
-	for _, a := range o.AskRead {
+	for _, a := range c.o.AskRead {
 		if a = strings.TrimSpace(a); a != "" {
-			askRead = appendEntry(askRead, entry{askPath(o, a), "a person decides each read"})
+			c.askRead = appendEntry(c.askRead, entry{askPath(c.o, a), "a person decides each read"})
 		}
 	}
-	if o.AgentNeeds && !demo { // the tego rules create note about ~/.claude below is then already handled
-		need := agentNeedsOf(o, commandArgv(command))
-		// grant adds es to list, naming under preset those the list did not hold when the preset is chosen.
-		grant := func(preset string, list, es []entry) []entry {
-			for _, e := range es {
-				before := len(list)
-				if list = appendEntry(list, e); len(list) > before && has(preset) {
-					res.grant(preset, e.value)
-				}
-			}
-			return list
-		}
-		if has("repo-only-writes") || len(o.Writes) > 0 {
-			writes = grant("repo-only-writes", writes, need.writes)
-			for _, w := range need.writes {
-				if mk := need.made[w.value]; mk != "" && !exists(mk) {
-					res.makeDir(mk, w.value)
-				}
-			}
-			envSet = append(envSet, need.env...)
-			res.Ignore = append(res.Ignore, need.ignore...)
-		}
-		if (has("no-prod") || len(hosts) > 0) && desc == nil {
-			hosts = grant("no-prod", hosts, need.hosts)
-		}
-		if has("no-secrets") || len(pass) > 0 {
-			pass = grant("no-secrets", pass, need.pass)
+}
+
+// grant adds es to list, and names under preset those the list did not hold when the preset is chosen.
+func (c *composition) grant(preset string, list, es []entry) []entry {
+	for _, e := range es {
+		before := len(list)
+		if list = appendEntry(list, e); len(list) > before && c.has(preset) {
+			c.res.grant(preset, e.value)
 		}
 	}
-	argv := commandArgv(command)
-	if desc != nil && o.Interactive {
+	return list
+}
+
+// agentNeeds adds what the agent needs to run under the presets where they restrict it: its own folder, its model
+// host, its login variables.
+func (c *composition) agentNeeds() {
+	if !c.o.AgentNeeds || c.demo { // the tego rules create note about ~/.claude is then already handled
+		return
+	}
+	need := agentNeedsOf(c.o, commandArgv(c.command))
+	if c.has("repo-only-writes") || len(c.o.Writes) > 0 {
+		c.writes = c.grant("repo-only-writes", c.writes, need.writes)
+		for _, w := range need.writes {
+			if mk := need.made[w.value]; mk != "" && !exists(mk) {
+				c.res.makeDir(mk, w.value)
+			}
+		}
+		c.envSet = append(c.envSet, need.env...)
+		c.res.Ignore = append(c.res.Ignore, need.ignore...)
+	}
+	if (c.has("no-prod") || len(c.hosts) > 0) && c.desc == nil {
+		c.hosts = c.grant("no-prod", c.hosts, need.hosts)
+	}
+	if c.has("no-secrets") || len(c.pass) > 0 {
+		c.pass = c.grant("no-secrets", c.pass, need.pass)
+	}
+}
+
+// renderContract writes the contract text: the sections, then the agent descriptor's own tail. An agent runs its own
+// program, with the prompt it was given or a description of the project, or interactively against its model's host.
+func (c *composition) renderContract() {
+	o, desc := c.o, c.desc
+	argv := commandArgv(c.command)
+	switch {
+	case desc != nil && o.Interactive:
 		argv = append([]string(nil), desc.InteractiveArgv...)
-		hosts = appendEntry(hosts, entry{desc.InteractiveHost, "the model's API, reached directly by the interactive program"})
-	} else if desc != nil {
+		c.hosts = appendEntry(c.hosts, entry{desc.InteractiveHost, "the model's API, reached directly by the interactive program"})
+	case desc != nil:
 		argv = append([]string(nil), desc.Argv...)
 		if o.Prompt != "" {
 			argv = append(argv, "--", o.Prompt)
 		} else {
 			argv = append(argv, "--", "Describe this project without changing files.")
 		}
+	}
+	c.res.Contract = contractText{name: o.Name, ps: c.ps, argv: argv, demo: c.demo, reads: o.Reads,
+		writes: c.writes, hosts: c.hosts, envSet: c.envSet, pass: c.pass, askRead: c.askRead,
+		hasModels: desc != nil && !o.Interactive}.render()
+	switch {
+	case desc != nil && o.Interactive:
+		c.res.Contract = append(c.res.Contract, []byte(desc.InteractiveContract)...)
+	case desc != nil:
+		c.res.Contract = append(c.res.Contract, []byte(desc.Contract)...)
+	}
+}
 
-	}
-	res.Contract = render(o.Name, ps, argv, demo, o.Reads, writes, hosts, envSet, pass, askRead, desc != nil && !o.Interactive)
-	if desc != nil && o.Interactive {
-		res.Contract = append(res.Contract, []byte(desc.InteractiveContract)...)
-	} else if desc != nil {
-		res.Contract = append(res.Contract, []byte(desc.Contract)...)
-	}
-	for _, p := range ps {
+// addNotes adds the lines the caller prints after writing: what each preset promises and what the person still adds.
+func (c *composition) addNotes() {
+	res, desc, o := c.res, c.desc, c.o
+	for _, p := range c.ps {
 		res.Presets = append(res.Presets, p.Name)
 		res.Notes = append(res.Notes, fmt.Sprintf("  %s@%d: %s", p.Ref(), p.Revision, p.Promise))
 	}
@@ -351,17 +421,15 @@ func Compose(o Options) (*Result, error) {
 			res.Notes = append(res.Notes, "  no-secrets also passes these login variables for this agent: "+strings.Join(keys, ", ")+"; their values reach the agent")
 		}
 	}
-	if has("no-secrets") && desc == nil {
+	if c.has("no-secrets") && desc == nil {
 		res.Notes = append(res.Notes, "  no-secrets passes only an allow-list of variables: an agent that needs its API key adds it to env.pass (the file says where)")
 	}
-	if has("no-prod") && len(hosts) == 0 && desc == nil {
+	if c.has("no-prod") && len(c.hosts) == 0 && desc == nil {
 		res.Notes = append(res.Notes, "  no-prod with no --allow-host refuses every host, the agent's model included: add --allow-host <host> or a models: entry")
 	}
-	if has("repo-only-writes") && !(o.AgentNeeds && len(agentNeedsOf(o, commandArgv(command)).writes) > 0) {
+	if c.has("repo-only-writes") && !(o.AgentNeeds && len(agentNeedsOf(o, commandArgv(c.command)).writes) > 0) {
 		res.Notes = append(res.Notes, "  repo-only-writes: an agent that keeps state in your home (Claude Code's ~/.claude) needs --write for that folder too")
 	}
-	res.Ignore = tidyIgnore(res.Ignore)
-	return res, nil
 }
 
 // tidyIgnore is the .gitignore lines once each, in the order they were first wanted, without a line a listed folder
@@ -382,139 +450,6 @@ func tidyIgnore(lines []string) []string {
 		}
 	}
 	return out
-}
-
-// render writes the contract: a header saying what each preset promises and what is always on, then each section
-// opened by a comment saying why it is there and each generated entry closed by a comment naming the flag or the
-// project marker it came from. Lists are aligned so the reasons read as a column. The bytes are deterministic for
-// the same inputs (golden tests in testdata/compose/).
-func render(name string, ps []presets.Preset, argv []string, demo, reads bool, writes, hosts, envSet, pass, askRead []entry, hasModels bool) []byte {
-	var b strings.Builder
-	var names, refs []string
-	has := map[string]bool{}
-	for _, p := range ps {
-		names = append(names, p.Name)
-		refs = append(refs, p.Ref())
-		has[p.Name] = true
-	}
-	fmt.Fprintf(&b, "%s --preset %s.\n", Marker, strings.Join(names, ","))
-	b.WriteString("# Edit freely: `tego rules check agent.yaml` shows what will be enforced, and `tego rules check --merged agent.yaml`\n")
-	b.WriteString("# prints the one rule file with every preset laid in (docs/user/presets.md).\n#\n")
-	b.WriteString("# What the presets promise:\n")
-	for _, p := range ps {
-		fmt.Fprintf(&b, "#   %s@%d: %s.\n", p.Ref(), p.Revision, p.Promise)
-	}
-	b.WriteString("#\n# Always on, preset or not: the host's local daemon sockets (docker, the D-Bus bus, ssh-agent) are refused,\n")
-	b.WriteString("# since host_sockets is not set (ADR 0070), and the agent cannot gain privilege: no_new_privs is set on every\n")
-	b.WriteString("# run and setuid binaries do not raise it.\n\n")
-	b.WriteString("version: 0\n")
-	fmt.Fprintf(&b, "name: %s\n\n", strconv.Quote(name))
-
-	b.WriteString("# The presets this contract builds on, in a fixed order. Their lists and this file's add up; pin one to the\n")
-	b.WriteString("# revision you reviewed with tego/<preset>@<n> to keep later releases from changing it.\n")
-	fmt.Fprintf(&b, "extends: [%s]\n\n", strings.Join(refs, ", "))
-
-	if demo {
-		b.WriteString("# The program tego starts. This is a short demo of the presets in sh; replace it with your agent, for\n")
-		b.WriteString("# example [\"claude\"] or [\"codex\"].\n")
-	} else {
-		b.WriteString("# The program tego starts (--command).\n")
-	}
-	if demo && len(argv) == 3 && argv[0] == "/bin/sh" && strings.Contains(argv[2], "\n") {
-		// The demo script reads best as a literal block, one shell line per line; its lines are init's own, none
-		// empty or indented, so the block's indentation is unambiguous. A --command line stays one quoted string.
-		b.WriteString("command:\n  - /bin/sh\n  - -c\n  - |\n")
-		for line := range strings.SplitSeq(argv[2], "\n") {
-			fmt.Fprintf(&b, "    %s\n", line)
-		}
-	} else {
-		quoted := make([]string, len(argv))
-		for i, a := range argv {
-			quoted[i] = strconv.Quote(a)
-		}
-		fmt.Fprintf(&b, "command: [%s]\n", strings.Join(quoted, ", "))
-	}
-	if reads {
-		b.WriteString("\nreason:\n")
-		fmt.Fprintf(&b, "  # A read this contract refuses is recorded at tier landlock too, under every record level (%s).\n", agent.ReasonReadCost)
-		b.WriteString("  reads: on\n")
-	}
-
-	if len(writes) > 0 {
-		b.WriteString("\n# Where the agent may write; a folder covers everything beneath it.")
-		if has["repo-only-writes"] {
-			b.WriteString(" repo-only-writes refuses every\n# write outside these entries.\n")
-		} else {
-			b.WriteString(" Every write outside these entries is\n# refused.\n")
-		}
-		b.WriteString("fs:\n  write:\n")
-		writeList(&b, "    ", writes)
-	}
-	if len(askRead) > 0 {
-		if len(writes) == 0 {
-			b.WriteString("\nfs:\n")
-		}
-		b.WriteString("  # A person is asked before each read of these (the dashboard's Approvals, or tego ask).\n")
-		b.WriteString("  ask_read:\n")
-		writeList(&b, "    ", askRead)
-	}
-
-	switch {
-	case len(hosts) > 0:
-		b.WriteString("\n# The hosts the agent may reach.")
-		if has["no-prod"] {
-			b.WriteString(" no-prod refuses every other host.")
-		}
-		b.WriteString("\nnet:\n  allow:\n")
-		writeList(&b, "    ", hosts)
-	case has["no-prod"] && hasModels:
-		b.WriteString("\n# No direct hosts were granted. The model below is reached through the capture forwarder.\n")
-	case has["no-prod"]:
-		b.WriteString("\n# No --allow-host was given, so no-prod refuses every host, the agent's model included. Name the ones it\n")
-		b.WriteString("# needs, for example:\n# net:\n#   allow:\n#     - \"api.example.com:443\"\n")
-	}
-
-	// env: is written only with an entry under it: a key with only comments beneath it is a YAML null.
-	if len(pass) > 0 {
-		b.WriteString("\nenv:\n  # Variables the agent gets from the shell that starts it, on top of the presets' list.\n  pass:\n")
-		writeList(&b, "    ", pass)
-		if len(envSet) > 0 {
-			b.WriteString("  # Variables tego sets for the agent, so its temporary files and caches land in folders it may write.\n")
-			b.WriteString("  set:\n")
-			for _, e := range envSet {
-				k, v, _ := strings.Cut(e.value, "=")
-				fmt.Fprintf(&b, "    # %s\n    %s: %s\n", e.why, k, strconv.Quote(v))
-			}
-		}
-	}
-	if len(askRead) > 0 {
-		b.WriteString("\n# How long an ask waits for a person before it is refused.\nask:\n  timeout: 5m\n")
-		b.WriteString("\n# A read held for a person is a Landlock feature: pin the tier so the asks are enforced, not refused.\ntier: landlock\n")
-	}
-	if len(pass) > 0 {
-		return []byte(b.String())
-	}
-	if has["no-secrets"] && len(envSet) == 0 {
-		b.WriteString("\n# no-secrets passes only its allow-list of variables (PATH, HOME, LANG and the like). Add each name your\n")
-		b.WriteString("# agent needs, its API key for example (the lists add up):\n")
-		b.WriteString("# env:\n#   pass:\n#     - ANTHROPIC_API_KEY\n")
-	}
-	if len(envSet) > 0 {
-		b.WriteString("\nenv:\n")
-		if has["no-secrets"] {
-			b.WriteString("  # no-secrets passes only its allow-list of variables (PATH, HOME, LANG and the like). Add each name your\n")
-			b.WriteString("  # agent needs, its API key for example (the lists add up):\n")
-			b.WriteString("  # pass:\n  #   - ANTHROPIC_API_KEY\n")
-		}
-		b.WriteString("  # Variables tego sets for the agent, so its temporary files and caches land in folders it may write.\n")
-		b.WriteString("  set:\n")
-		for _, e := range envSet {
-			// Keep the reason above the path so the value stays easy to edit.
-			k, v, _ := strings.Cut(e.value, "=")
-			fmt.Fprintf(&b, "    # %s\n    %s: %s\n", e.why, k, strconv.Quote(v))
-		}
-	}
-	return []byte(b.String())
 }
 
 // makeDir records that folder dir, named by the fs.write entry value, is to be created before the contract runs.

@@ -12,7 +12,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
-// The Refusals by hour page (/refusals, C111): when actions were refused, one bar for each local hour of the last day
+// The Refusals by hour page (/refusals): when actions were refused, one bar for each local hour of the last day
 // or the last week. It reads the snapshot through ledgerview.Snapshot.RefusalBuckets, the reader the Overview's
 // "refused today" count is, so the two counts of one day are the same number by construction (hours_test.go holds it),
 // and a bar's refusal is one as Event.Refusal counts it (an action and its mirror once). Nothing is read from the

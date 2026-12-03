@@ -19,7 +19,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 )
 
-// A run's live path, read and write blocks in its kernel decision plane (ADR 0124, amendment 2026-11-21). On a run
+// A run's live path, read and write blocks in its kernel decision plane (ADR 0124). On a run
 // whose plane decides file changes in the kernel the seccomp filter no longer notifies them, so the supervisor's Set
 // alone refused only what still reached it. planeBlocks puts the same entries the Set is compiled from in force in the
 // plane too: it walks each block's path as the kernel's lookup does, holds an O_PATH descriptor of every object the walk
@@ -200,7 +200,7 @@ type planeBlocks struct {
 	// held, their blocks' classes refused whole, and each pass tries their rows again.
 	pending map[blockKey]*blockObj
 	// held is, per block (Entry.Key), every object any of its walks keyed and the row it asked there. An object stays
-	// keyed until its block is removed, wherever it has moved since (ADR 0124, amendment 2026-11-21: a block follows
+	// keyed until its block is removed, wherever it has moved since (ADR 0124: a block follows
 	// the file): a pass's walk only adds to it.
 	held map[string]map[blockKey]blockRow
 	// pass is what the last pass walked and put, which the held reports are worked out from once its state is written

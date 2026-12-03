@@ -365,7 +365,7 @@ func guideStateHelper(t *testing.T, state string) {
 	t.Cleanup(func() {
 		guideDashboard, guideDemoRun, guideLookPath, guideInstall = prevDashboard, prevDemo, prevLook, prevInstall
 	})
-	guideDashboard = func(context.Context, string) string { return "" }
+	guideDashboard = func(context.Context, string, io.Writer) string { return "" }
 	guideInstall = func(context.Context, string, io.Writer) error {
 		t.Error("the guide ran an installer")
 		return errStopped

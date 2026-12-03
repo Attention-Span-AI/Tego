@@ -13,8 +13,8 @@ import (
 // The relay decides on the method and the tool name as Go's decoder reads them (the last of equal keys, matched
 // case-insensitively), while the server is another program with its own parser: a CPython server reads
 // {"name":"delete_file","Name":"read_file"} as delete_file, the call the relay decided as read_file. Such a message
-// is one the relay cannot read the way the server will, so it is refused as unreadable, never passed (review of the
-// relay's parser differential). A message that is not an object reads as not ambiguous: the
+// is one the relay cannot read the way the server will, so it is refused as unreadable, never passed.
+// A message that is not an object reads as not ambiguous: the
 // envelope decode has refused it already.
 func ambiguousKeys(msg []byte) bool {
 	dup, params := objectKeys(msg, "params")

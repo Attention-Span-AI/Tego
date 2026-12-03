@@ -18,7 +18,7 @@ var lineBreaks = strings.NewReplacer("\u0085", `\u0085`, "\u2028", `\u2028`, "\u
 // The shim and the relay end a line at LF; a server ends one where its own reader does. The official Python SDK's
 // reader (universal newlines) and Node's readline also end one at a lone CR, which JSON allows between tokens. So
 // {"method":"ping","x":<CR>{...a tools/call...}<CR>} was one ping to the relay and, forwarded as it came, a tools/call
-// to the server: a denied tool ran with no ledger line, at any tier (review of the relay's line framing). The relay
+// to the server: a denied tool ran with no ledger line, at any tier. The relay
 // therefore never forwards the agent's bytes, and reads this form itself, so what it decides is what the server gets.
 //
 // Compact drops the space between tokens and JSON has no raw control character inside a string, so no CR, LF or other

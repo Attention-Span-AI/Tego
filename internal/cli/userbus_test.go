@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -125,7 +126,10 @@ func TestDashboardNamesTheMissingUserBusAndStartsNothing(t *testing.T) {
 	fakeUserBus(t, stockDebian())
 	prev := guideDashboard
 	t.Cleanup(func() { guideDashboard = prev })
-	guideDashboard = func(context.Context, string) string { t.Error("a dashboard was started with no bus"); return "" }
+	guideDashboard = func(context.Context, string, io.Writer) string {
+		t.Error("a dashboard was started with no bus")
+		return ""
+	}
 	code, out, errs := run(t, "dashboard")
 	if code != identity.ExitError {
 		t.Errorf("exit %d", code)
@@ -149,7 +153,7 @@ func TestDashboardStartsWhenTheUserBusIsThere(t *testing.T) {
 	starts := 0
 	prev := guideDashboard
 	t.Cleanup(func() { guideDashboard = prev })
-	guideDashboard = func(context.Context, string) string { starts++; return "http://127.0.0.1:1/?t=started" }
+	guideDashboard = func(context.Context, string, io.Writer) string { starts++; return "http://127.0.0.1:1/?t=started" }
 	if code, out, errs := run(t, "dashboard"); code != identity.ExitOK || starts != 1 {
 		t.Fatalf("exit %d, %d starts\n%s%s", code, starts, out, errs)
 	}
@@ -182,7 +186,7 @@ func TestStartDoesNotTryTheDashboardWithoutAUserBus(t *testing.T) {
 	prev := guideDashboard
 	t.Cleanup(func() { guideDashboard = prev })
 	started := 0
-	guideDashboard = func(context.Context, string) string { started++; return "http://127.0.0.1:1/?t=x" }
+	guideDashboard = func(context.Context, string, io.Writer) string { started++; return "http://127.0.0.1:1/?t=x" }
 
 	fakeUserBus(t, stockDebian())
 	g := &walk{tty: true}

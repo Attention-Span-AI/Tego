@@ -51,21 +51,97 @@ var shimEnvRefused = []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"}
 
 // run is the shim's whole life; it returns the exit code.
 func (s *relayShim) run(ctx context.Context) int {
+	if code, refused := s.refuseStart(); refused {
+		return code
+	}
+	link, code := s.dial(ctx)
+	if link == nil {
+		return code
+	}
+	defer func() { _ = link.conn.Close() }()
+	if code := s.hello(link); code != identity.ExitOK {
+		return code
+	}
+	srv, code := s.startServer(link)
+	if srv == nil {
+		return code
+	}
+	defer srv.closeChannels()
+	fwd := &shimForward{shim: s, link: link, srv: srv, done: make(chan int, 3), closed: make(chan struct{})}
+	go fwd.clientLines()
+	go fwd.serverLines()
+	go fwd.serviceFrames()
+	select {
+	case code := <-fwd.done:
+		return code
+	case <-ctx.Done():
+		killServer(srv.cmd, srv.exited)
+		return identity.ExitError
+	}
+}
+
+// refuseStart is the exit code for a start the shim refuses (a preloading variable, a missing server name or
+// command), and whether it refused.
+func (s *relayShim) refuseStart() (code int, refused bool) {
 	for _, name := range shimEnvRefused {
 		if s.env(name) != "" {
 			fmt.Fprintf(s.stderr, "tego mcp relay: refusing to run with %s set: a preloaded library could pass MCP messages around Tego's relay\n", name)
-			return identity.ExitUsage
+			return identity.ExitUsage, true
 		}
 	}
 	if s.server == "" || len(s.argv) == 0 {
 		fmt.Fprintln(s.stderr, "tego mcp relay: usage: tego mcp relay --server <name> [--run <id>] -- <command...>")
-		return identity.ExitUsage
+		return identity.ExitUsage, true
 	}
+	return identity.ExitOK, false
+}
+
+// relayLink is the shim's connection to the run's relay service: frames out, and answers read back under a deadline.
+type relayLink struct {
+	conn net.Conn
+	out  *mcprelay.FrameWriter
+	in   *mcprelay.FrameReader
+}
+
+// answer reads the service's next frame, which must arrive within shimHelloWait.
+func (l *relayLink) answer() (mcprelay.Frame, error) {
+	_ = l.conn.SetReadDeadline(time.Now().Add(shimHelloWait))
+	f, err := l.in.Read()
+	_ = l.conn.SetReadDeadline(time.Time{})
+	return f, err
+}
+
+// admit sends frame, which names the server's stage or its child, and returns nil only when the service says yes.
+// Any other end closes the connection first: a delayed registration must not pin a reused PID.
+func (l *relayLink) admit(frame mcprelay.Frame) error {
+	acknowledged := false
+	defer func() {
+		if !acknowledged {
+			_ = l.conn.Close()
+		}
+	}()
+	if err := l.out.Write(frame); err != nil {
+		return err
+	}
+	ans, err := l.answer()
+	if err != nil {
+		return err
+	}
+	if !ans.OK {
+		return fmt.Errorf("relay refused server child: %s", ans.Error)
+	}
+	acknowledged = true
+	return nil
+}
+
+// dial connects to the run's relay service, whose loopback address the run put in the environment. A nil link is
+// the exit code to return.
+func (s *relayShim) dial(ctx context.Context) (*relayLink, int) {
 	addr, err := netip.ParseAddrPort(s.env(mcprelay.EnvRelay))
 	if err != nil || !addr.Addr().IsLoopback() {
 		fmt.Fprintf(s.stderr, "tego mcp relay: %s is not a loopback address (%q): this command runs inside a tego run whose contract puts server %s behind the relay\n",
 			mcprelay.EnvRelay, s.env(mcprelay.EnvRelay), s.server)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
 	var d net.Dialer
 	dctx, cancel := context.WithTimeout(ctx, shimHelloWait)
@@ -73,18 +149,18 @@ func (s *relayShim) run(ctx context.Context) int {
 	cancel()
 	if err != nil {
 		fmt.Fprintf(s.stderr, "tego mcp relay: cannot reach the run's MCP relay at %s: %v\n", addr, err)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
-	defer func() { _ = conn.Close() }()
-	fw := mcprelay.NewFrameWriter(conn)
-	fr := mcprelay.NewFrameReader(conn, 0)
-	if err := fw.Write(mcprelay.Frame{V: mcprelay.ProtocolVersion, Server: s.server, Argv: s.argv, PID: os.Getpid()}); err != nil {
+	return &relayLink{conn: conn, out: mcprelay.NewFrameWriter(conn), in: mcprelay.NewFrameReader(conn, 0)}, identity.ExitOK
+}
+
+// hello names the server to the service and waits for it to admit the shim.
+func (s *relayShim) hello(l *relayLink) int {
+	if err := l.out.Write(mcprelay.Frame{V: mcprelay.ProtocolVersion, Server: s.server, Argv: s.argv, PID: os.Getpid()}); err != nil {
 		fmt.Fprintf(s.stderr, "tego mcp relay: hello: %v\n", err)
 		return identity.ExitError
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(shimHelloWait))
-	ans, err := fr.Read()
-	_ = conn.SetReadDeadline(time.Time{})
+	ans, err := l.answer()
 	switch {
 	case err != nil:
 		fmt.Fprintf(s.stderr, "tego mcp relay: the relay did not answer: %v\n", err)
@@ -93,158 +169,154 @@ func (s *relayShim) run(ctx context.Context) int {
 		fmt.Fprintf(s.stderr, "tego mcp relay: the relay refused server %s: %s\n", s.server, ans.Error)
 		return identity.ExitFinding
 	}
+	return identity.ExitOK
+}
 
+// shimServer is the declared server's process and the shim's ends of its two stdio channels.
+type shimServer struct {
+	cmd        *proc.Cmd
+	toServer   *os.File
+	fromServer *os.File
+	exited     chan struct{} // closed once the server has been reaped
+}
+
+func (v *shimServer) closeChannels() {
+	_ = v.fromServer.Close()
+	_ = v.toServer.Close()
+}
+
+// startServer starts the declared server through the service's admission and tells the service its pid. A nil server
+// is the exit code to return.
+func (s *relayShim) startServer(l *relayLink) (*shimServer, int) {
 	cmd := proc.Command(s.argv[0], s.argv[1:]...)
 	toServer, serverIn, err := serverChannel()
 	if err != nil {
 		fmt.Fprintf(s.stderr, "tego mcp relay: %v\n", err)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
-	defer func() { _ = toServer.Close() }()
 	fromServer, serverOut, err := serverChannel()
 	if err != nil {
 		_ = serverIn.Close()
+		_ = toServer.Close()
 		fmt.Fprintf(s.stderr, "tego mcp relay: %v\n", err)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
-	defer func() { _ = fromServer.Close() }()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = serverIn, serverOut, os.Stderr
-	pid, err := s.start(cmd, func(frame mcprelay.Frame) error {
-		acknowledged := false
-		defer func() {
-			if !acknowledged {
-				// Invalidate admission before start reaps the child: a delayed registration must not pin a reused PID.
-				_ = conn.Close()
-			}
-		}()
-		if err := fw.Write(frame); err != nil {
-			return err
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(shimHelloWait))
-		ans, err := fr.Read()
-		_ = conn.SetReadDeadline(time.Time{})
-		if err != nil {
-			return err
-		}
-		if !ans.OK {
-			return fmt.Errorf("relay refused server child: %s", ans.Error)
-		}
-		acknowledged = true
-		return nil
-	})
+	pid, err := s.start(cmd, l.admit)
 	// The server's ends are the server's now: a copy kept here would keep its input and output from ever ending.
 	_, _ = serverIn.Close(), serverOut.Close()
+	srv := &shimServer{cmd: cmd, toServer: toServer, fromServer: fromServer, exited: make(chan struct{})}
 	if err != nil {
+		srv.closeChannels()
 		fmt.Fprintf(s.stderr, "tego mcp relay: start server %s: %v\n", s.server, err)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
-	exited := make(chan struct{})
-	if err := fw.Write(mcprelay.Frame{Started: pid}); err != nil {
+	if err := l.out.Write(mcprelay.Frame{Started: pid}); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		srv.closeChannels()
 		fmt.Fprintf(s.stderr, "tego mcp relay: the relay went away: %v\n", err)
-		return identity.ExitError
+		return nil, identity.ExitError
 	}
+	return srv, identity.ExitOK
+}
 
-	var (
-		outMu  sync.Mutex
-		srvMu  sync.Mutex
-		done   = make(chan int, 3)
-		closed = make(chan struct{})
-		once   sync.Once
-	)
-	finish := func(code int) {
-		once.Do(func() { close(closed) })
-		done <- code
-	}
-	// Client lines go to the service only.
-	go func() {
-		br := bufio.NewReaderSize(s.in, 64<<10)
-		for {
-			line, size, err := mcprelay.ReadLineSize(br, mcprelay.MaxLine)
-			if err != nil {
-				// The client closed its end: the server's input ends too.
-				srvMu.Lock()
-				_ = toServer.Close()
-				srvMu.Unlock()
-				return
-			}
-			f := mcprelay.Frame{C: line}
-			if size > 0 {
-				f = mcprelay.Frame{Oversize: "c", Size: size}
-			}
-			if err := fw.Write(f); err != nil {
-				return // the control reader sees the loss
-			}
-		}
-	}()
-	// Server lines go to the service only.
-	go func() {
-		br := bufio.NewReaderSize(fromServer, 64<<10)
-		for {
-			line, size, err := mcprelay.ReadLineSize(br, mcprelay.MaxLine)
-			if err != nil {
-				break
-			}
-			f := mcprelay.Frame{S: line}
-			if size > 0 {
-				f = mcprelay.Frame{Oversize: "s", Size: size}
-			}
-			if err := fw.Write(f); err != nil {
-				break
-			}
-		}
-		code := 0
-		err := cmd.Wait()
-		close(exited)
+// shimForward carries lines between the client, the server and the service. The service decides every line: client
+// and server lines go to the service only, and its frames are the only thing written to either side.
+type shimForward struct {
+	shim   *relayShim
+	link   *relayLink
+	srv    *shimServer
+	outMu  sync.Mutex // the client's output
+	srvMu  sync.Mutex // the server's input
+	done   chan int   // the exit code, once any side ends
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (f *shimForward) finish(code int) {
+	f.once.Do(func() { close(f.closed) })
+	f.done <- code
+}
+
+// clientLines sends each line the client writes to the service. The client closing its end closes the server's input.
+func (f *shimForward) clientLines() {
+	br := bufio.NewReaderSize(f.shim.in, 64<<10)
+	for {
+		line, size, err := mcprelay.ReadLineSize(br, mcprelay.MaxLine)
 		if err != nil {
-			var ee interface{ ExitCode() int }
-			if errors.As(err, &ee) {
-				code = ee.ExitCode()
-			} else {
-				code = identity.ExitError
-			}
+			f.srvMu.Lock()
+			_ = f.srv.toServer.Close()
+			f.srvMu.Unlock()
+			return
 		}
-		_ = fw.Write(mcprelay.Frame{Exit: &code})
-		finish(code)
-	}()
-	// The service's frames are the only thing written to either side.
-	go func() {
-		for {
-			f, err := fr.Read()
-			if err != nil {
-				select {
-				case <-closed:
-					return
-				default:
-				}
-				fmt.Fprintf(s.stderr, "tego mcp relay: the run's MCP relay went away (%v); stopping server %s\n", err, s.server)
-				killServer(cmd, exited)
-				finish(identity.ExitError)
+		frame := mcprelay.Frame{C: line}
+		if size > 0 {
+			frame = mcprelay.Frame{Oversize: "c", Size: size}
+		}
+		if err := f.link.out.Write(frame); err != nil {
+			return // the service reader sees the loss
+		}
+	}
+}
+
+// serverLines sends each line the server writes to the service, and reports the server's exit when its output ends.
+func (f *shimForward) serverLines() {
+	br := bufio.NewReaderSize(f.srv.fromServer, 64<<10)
+	for {
+		line, size, err := mcprelay.ReadLineSize(br, mcprelay.MaxLine)
+		if err != nil {
+			break
+		}
+		frame := mcprelay.Frame{S: line}
+		if size > 0 {
+			frame = mcprelay.Frame{Oversize: "s", Size: size}
+		}
+		if err := f.link.out.Write(frame); err != nil {
+			break
+		}
+	}
+	code := 0
+	err := f.srv.cmd.Wait()
+	close(f.srv.exited)
+	if err != nil {
+		var ee interface{ ExitCode() int }
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		} else {
+			code = identity.ExitError
+		}
+	}
+	_ = f.link.out.Write(mcprelay.Frame{Exit: &code})
+	f.finish(code)
+}
+
+// serviceFrames writes what the service decided to the server or the client. When the service goes away it stops the
+// server and ends the shim.
+func (f *shimForward) serviceFrames() {
+	for {
+		frame, err := f.link.in.Read()
+		if err != nil {
+			select {
+			case <-f.closed:
 				return
+			default:
 			}
-			switch {
-			case f.ToServer != nil:
-				srvMu.Lock()
-				_, err = toServer.Write(append(f.ToServer, '\n'))
-				srvMu.Unlock()
-			case f.ToClient != nil:
-				outMu.Lock()
-				_, err = s.out.Write(append(f.ToClient, '\n'))
-				outMu.Unlock()
-			}
-			if err != nil && f.ToClient != nil {
-				// The client is gone; the server's input is closed by the client reader.
-				continue
-			}
+			fmt.Fprintf(f.shim.stderr, "tego mcp relay: the run's MCP relay went away (%v); stopping server %s\n", err, f.shim.server)
+			killServer(f.srv.cmd, f.srv.exited)
+			f.finish(identity.ExitError)
+			return
 		}
-	}()
-	select {
-	case code := <-done:
-		return code
-	case <-ctx.Done():
-		killServer(cmd, exited)
-		return identity.ExitError
+		switch {
+		case frame.ToServer != nil:
+			f.srvMu.Lock()
+			_, _ = f.srv.toServer.Write(append(frame.ToServer, '\n'))
+			f.srvMu.Unlock()
+		case frame.ToClient != nil:
+			f.outMu.Lock()
+			_, _ = f.shim.out.Write(append(frame.ToClient, '\n'))
+			f.outMu.Unlock()
+		}
 	}
 }
 

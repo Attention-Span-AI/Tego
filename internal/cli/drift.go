@@ -377,14 +377,14 @@ type driftJSON struct {
 	ContractHash string `json:"contract_hash,omitempty"`
 	CurrentHash  string `json:"current_hash,omitempty"`
 	HashChanged  bool   `json:"hash_changed"`
-	// DeclaredUnknown was added after the rest: --json gains keys and never renames one.
+	// DeclaredUnknown follows the rest: --json only gains keys and never renames one.
 	DeclaredUnknown bool            `json:"declared_unknown,omitempty"`
 	Hashes          []driftHashJSON `json:"hashes,omitempty"`
 	Actions         int             `json:"actions"`
 	Rules           []driftRuleJSON `json:"rules"`
 	Undone          []string        `json:"undone"`
 	UnusedMCP       []string        `json:"unused_mcp"`
-	// UnobservableMCP and Gaps were added after the rest: --json gains keys and never renames one.
+	// UnobservableMCP and Gaps are later keys: --json gains keys and never renames one.
 	UnobservableMCP []string  `json:"unobservable_mcp"`
 	Gaps            []gapJSON `json:"gaps"`
 	// GapWords is what those gaps mean in a person's words (gaps.Words, the table's "in words:" line), as in status.
@@ -448,6 +448,15 @@ func writeDrift(w io.Writer, rep *drift.Report, skipped []string, asJSON bool) e
 		o.Skipped = append(o.Skipped, skipped...)
 		return writeJSON(w, o)
 	}
+	if err := writeDriftTable(w, rep); err != nil {
+		return err
+	}
+	writeDriftNotes(w, rep, skipped)
+	return writeDriftGaps(w, rep)
+}
+
+// writeDriftTable writes the report's header lines and its table of rules, one row per rule with its counts.
+func writeDriftTable(w io.Writer, rep *drift.Report) error {
 	head := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	if rep.Run != "" {
 		fmt.Fprintf(head, "RUN\t%s\n", record.Printable(rep.Run))
@@ -466,8 +475,8 @@ func writeDrift(w io.Writer, rep *drift.Report, skipped []string, asJSON bool) e
 	for _, s := range rep.Sections() {
 		for _, c := range s.Counts {
 			rows++
-			// The ledger and the contract copy are readable text anyone with the user's uid can edit, so
-			// every name printed here is escaped for the terminal (record.Printable).
+			// The ledger and the contract copy are readable text anyone with the user's uid can edit, so every name
+			// printed here is escaped for the terminal (record.Printable).
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\n", record.Printable(string(s.Section)), record.Printable(c.Rule), yesNo(c.Declared),
 				c.Allow, c.Ask, c.Refused, c.Observed, c.Alternate)
 		}
@@ -478,43 +487,45 @@ func writeDrift(w io.Writer, rep *drift.Report, skipped []string, asJSON bool) e
 	if rows == 0 {
 		fmt.Fprintln(w, "(no rules declared and none recorded)")
 	}
+	return nil
+}
+
+// writeDriftNotes writes the lines after the table: what was declared and never used, what the run could not show,
+// and the images the record flags (R17a), whatever their verdict: each says by its counts whether it ran.
+func writeDriftNotes(w io.Writer, rep *drift.Report, skipped []string) {
 	if len(rep.Undone) > 0 {
 		fmt.Fprintf(w, "\ndeclared, never used: %s\n", printableJoin(rep.Undone))
 	}
 	if len(rep.UnusedMCP) > 0 {
 		fmt.Fprintf(w, "unused mcp servers: %s\n", printableJoin(rep.UnusedMCP))
 	}
-	// The images the record flags (R17a), whatever the verdict: each says by its counts whether it ran.
 	if len(rep.Fileless) > 0 || rep.FilelessMore > 0 {
 		fmt.Fprintf(w, "execs of an image with no file (fileless): %s\n", flaggedText(rep.Fileless, rep.FilelessMore))
 	}
 	if len(rep.Dropped) > 0 || rep.DroppedMore > 0 {
 		fmt.Fprintf(w, "execs that ran a file the run wrote (dropped; the program named, its #! interpreter or a loaded binary): %s\n", flaggedText(rep.Dropped, rep.DroppedMore))
 	}
-	if len(rep.UnobservableMCP) > 0 {
-		fmt.Fprintf(w, "mcp servers not observable (no MCP producer recorded): %s\n",
-			printableJoin(rep.UnobservableMCP))
+	for _, note := range []struct {
+		names []string
+		what  string
+	}{
+		{rep.UnobservableMCP, "mcp servers not observable (no MCP producer recorded)"},
+		{rep.UnobservableFS, "fs entries not observable (the run recorded no reads)"},
+		{rep.UnobservableRecord, "entries not observable (the run recorded no allowed events)"},
+		{rep.GuardsNotExercised, "exec guards not exercised (deny and ask entries nothing tried)"},
+		{rep.BestEffort, "best effort (decisions on copied syscall facts, not enforced)"},
+		{skipped, "runs left out of the sum (unreadable)"},
+	} {
+		if len(note.names) > 0 {
+			fmt.Fprintf(w, "%s: %s\n", note.what, printableJoin(note.names))
+		}
 	}
-	if len(rep.UnobservableFS) > 0 {
-		fmt.Fprintf(w, "fs entries not observable (the run recorded no reads): %s\n",
-			printableJoin(rep.UnobservableFS))
-	}
-	if len(rep.UnobservableRecord) > 0 {
-		fmt.Fprintf(w, "entries not observable (the run recorded no allowed events): %s\n",
-			printableJoin(rep.UnobservableRecord))
-	}
-	if len(rep.GuardsNotExercised) > 0 {
-		fmt.Fprintf(w, "exec guards not exercised (deny and ask entries nothing tried): %s\n",
-			printableJoin(rep.GuardsNotExercised))
-	}
-	if len(rep.BestEffort) > 0 {
-		fmt.Fprintf(w, "best effort (decisions on copied syscall facts, not enforced): %s\n",
-			printableJoin(rep.BestEffort))
-	}
-	if len(skipped) > 0 {
-		fmt.Fprintf(w, "runs left out of the sum (unreadable): %s\n", printableJoin(skipped))
-	}
-	// A person's live changes (a block, a lift, a pause) are recorded as gap lines but are not gaps (gaps.Split).
+}
+
+// writeDriftGaps writes the gaps the record holds. A person's live changes (a block, a lift, a pause) are recorded as
+// gap lines but are not gaps (gaps.Split). The first two lines give the kinds as the record spells them; the last
+// says what they mean, as status does.
+func writeDriftGaps(w io.Writer, rep *drift.Report) error {
 	missed, live := gaps.Split(rep.Gaps)
 	if _, err := fmt.Fprintf(w, "gaps: %s\n", gaps.Line(missed)); err != nil {
 		return err
@@ -524,7 +535,6 @@ func writeDrift(w io.Writer, rep *drift.Report, skipped []string, asJSON bool) e
 			return err
 		}
 	}
-	// Those two lines give the kinds as the record spells them; this one says what they mean, as status does.
 	if words := gaps.Words(rep.Gaps, rep.CutOff); words != "" {
 		_, err := fmt.Fprintf(w, "in words: %s\n", words)
 		return err

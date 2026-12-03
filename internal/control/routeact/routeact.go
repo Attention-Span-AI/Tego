@@ -112,7 +112,7 @@ type Service struct {
 	// Indexed, when set, answers a run's route facts from a read model that already folded the run's lines: how many
 	// ssl_request lines took each modelroute.RouteKey, and the route-change records in file order. ok false (the run
 	// is not one it holds exactly) sends State to the ledger, which it walks as it always did. The dashboard sets it
-	// from its read model, so a page refresh no longer walks the whole ledger; `tego route list` (a one-shot process)
+	// from its read model, so a page refresh does not walk the whole ledger; `tego route list` (a one-shot process)
 	// leaves it nil and walks once.
 	Indexed func(run string) (tally map[modelroute.RouteKey]int, changes []record.ModelRouteChange, ok bool)
 	// beforeLock runs in Set between the preview's read and the writers' lock; nil in production. Tests use it to move
@@ -262,7 +262,7 @@ func (s *Service) State(run string) (*State, error) {
 	held, _, _ := runlock.ProbeLock(dir)
 	st := &State{Run: run, Running: held}
 	// A run whose run_start does not say it is Adjustable (a Locked run, one still starting, one whose first line cannot
-	// be read) keeps every endpoint on its own backend whatever the overlay holds (ADR 0127, Amendment 2026-11-21), so the
+	// be read) keeps every endpoint on its own backend whatever the overlay holds (ADR 0127), so the
 	// page shows that, not a route the forwarder does not put in force.
 	adjustable := runact.StartFacts(dir).Adjustable
 	for _, m := range ms {

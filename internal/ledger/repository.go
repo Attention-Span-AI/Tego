@@ -225,7 +225,7 @@ func (r *fsRunRepository) agentOf(id string) (string, error) {
 	rd, err := r.reader(id)
 	if errors.Is(err, ErrMixedLayout) {
 		// events.jsonl beside segment files: the run's own record is the file its Writer wrote, and gc must still know
-		// the agent to kill its tree (F1).
+		// the agent to kill its tree.
 		return agentOfEventsFile(r.openFile(id, EventsFile))
 	}
 	return firstAgent(rd, err)

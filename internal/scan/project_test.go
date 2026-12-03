@@ -161,7 +161,7 @@ func TestProjectScopeAndRefusals(t *testing.T) {
 			}
 			writeProcFile(t, parent, "package.json", []byte(`{"dependencies":{"@google/gemini-cli":"SECRET"}}`))
 			tc.make(t, filepath.Join(cwd, "package.json"))
-			got := collectProject(t.Context(), cwd, uint32(os.Getuid()), uint32(os.Getgid()))
+			got := collectProject(t.Context(), cwd, uint32(os.Getuid()))
 			if len(got.Sources) != 5 {
 				t.Fatalf("sources %+v", got.Sources)
 			}
@@ -191,13 +191,13 @@ func TestProjectNoParentChildOrMarkerContent(t *testing.T) {
 	if e := os.Symlink(root, filepath.Join(cwd, "config")); e != nil {
 		t.Fatal(e)
 	}
-	got := collectProject(t.Context(), cwd, uint32(os.Getuid()), uint32(os.Getgid()))
+	got := collectProject(t.Context(), cwd, uint32(os.Getuid()))
 	if len(got.Items) != 0 || got.Sources[4].Reason != "symlink" {
 		t.Fatalf("walk escaped %+v", got)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	got = collectProject(ctx, cwd, uint32(os.Getuid()), uint32(os.Getgid()))
+	got = collectProject(ctx, cwd, uint32(os.Getuid()))
 	if len(got.Items) != 0 || len(got.Sources) != 1 || got.Sources[0].Reason != "deadline" {
 		t.Fatalf("cancellation %+v", got)
 	}
@@ -290,7 +290,7 @@ func TestProjectDiscardsChangedOrReplacedFile(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer func() { _ = pin.Close() }()
-			got, e := readProjectPathWith(t.Context(), root, pin, "package.json", path, uint32(os.Getuid()), uint32(os.Getgid()), func(ctx context.Context, r io.Reader) ([]catalog.Dependency, error) {
+			got, e := readProjectPathWith(t.Context(), root, pin, "package.json", path, uint32(os.Getuid()), func(ctx context.Context, r io.Reader) ([]catalog.Dependency, error) {
 				deps, e := parseJSONDependencies(ctx, r)
 				if e != nil {
 					return deps, e

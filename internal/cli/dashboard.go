@@ -52,74 +52,79 @@ func cmdDashboard() Command {
 			if stop {
 				return stopDashboardUnit(ctx, stdout, stderr)
 			}
-			host := setupHost()
-			m, cds, err := loadMachine(config.TrustWarn)
-			writeConfigDiagnostics(stderr, cds)
-			if err != nil {
-				message(stderr, "", 0, 0, "tego dashboard: machine config: "+err.Error(), config.CodeUntrusted)
-				return identity.ExitError
-			}
-			g := newWalk(os.Stdin, stdout, guideInteractive(stdout))
-			g.col = colTop
-			// shown is how a link is printed here: on Windows not at all (see above).
-			shown := func(u string) string {
-				if host == hostWindows {
-					return ""
-				}
-				return ": " + u
-			}
-			u, current := dashboardAt(m.Home)
-			// A dashboard that answers needs no start; one that has to be started needs the user's manager and its bus.
-			if !(u != "" && current) {
-				if p := classifyUserBus(userBusProbe()); p.found() {
-					writeUserBusProblem(g, p, true)
-					return identity.ExitError
-				}
-			}
-			switch {
-			case u != "" && current:
-				g.ok("The dashboard is already running" + shown(u))
-				if !g.tty {
-					break
-				}
-				pick, err := g.chooseOne("Open it, or start a new one?", []choice{
-					{name: "Open it", desc: "Tabs already open stay signed in", recommended: true},
-					{name: "Start a new one", desc: "Stops this one; its open tabs are signed out"},
-				})
-				if err != nil {
-					return identity.ExitFinding // left the question: nothing changed
-				}
-				if pick == 1 {
-					if u = restartDashboard(ctx, m.Home); u == "" {
-						return dashboardFailed(g, m.Home)
-					}
-					g.ok("Started a new dashboard" + shown(u))
-				}
-			case u != "":
-				if u = restartDashboard(ctx, m.Home); u == "" {
-					return dashboardFailed(g, m.Home)
-				}
-				if why := unreadableProgram(); why != "" {
-					g.ok("Started the dashboard again: " + why + shown(u))
-				} else {
-					g.ok("Started the dashboard again, on the updated tego" + shown(u))
-				}
-			default:
-				if u = guideDashboard(ctx, m.Home); u == "" {
-					return dashboardFailed(g, m.Home)
-				}
-				g.ok("Started the dashboard" + shown(u))
-			}
-			switch {
-			case host == hostLinux:
-				g.line("%s  %sOpen the link above in your browser.%s", colTop, g.dim, g.offEsc)
-			case host == hostWindows && !windowsNative():
-				// A shell inside Tego's Linux cannot start a Windows browser.
-				g.line("%s  %sTo open it in your browser, type exit, then run tego dashboard in Windows%s", colTop, g.dim, g.offEsc)
-			}
-			return identity.ExitOK
+			return runDashboard(ctx, stdout, stderr)
 		},
 	}
+}
+
+// runDashboard starts the dashboard, or opens the one that runs, and says where it is.
+func runDashboard(ctx context.Context, stdout, stderr io.Writer) int {
+	host := setupHost()
+	m, cds, err := loadMachine(config.TrustWarn)
+	writeConfigDiagnostics(stderr, cds)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego dashboard: machine config: "+err.Error(), config.CodeUntrusted)
+		return identity.ExitError
+	}
+	g := newWalk(os.Stdin, stdout, guideInteractive(stdout))
+	g.col = colTop
+	// shown is how a link is printed here: on Windows not at all (see cmdDashboard).
+	shown := func(u string) string {
+		if host == hostWindows {
+			return ""
+		}
+		return ": " + u
+	}
+	u, current := dashboardAt(m.Home)
+	// A dashboard that answers needs no start; one that has to be started needs the user's manager and its bus.
+	if !(u != "" && current) {
+		if p := classifyUserBus(userBusProbe()); p.found() {
+			writeUserBusProblem(g, p, true)
+			return identity.ExitError
+		}
+	}
+	switch {
+	case u != "" && current:
+		g.ok("The dashboard is already running" + shown(u))
+		if !g.tty {
+			break
+		}
+		pick, err := g.chooseOne("Open it, or start a new one?", []choice{
+			{name: "Open it", desc: "Tabs already open stay signed in", recommended: true},
+			{name: "Start a new one", desc: "Stops this one; its open tabs are signed out"},
+		})
+		if err != nil {
+			return identity.ExitFinding // left the question: nothing changed
+		}
+		if pick == 1 {
+			if u = restartDashboard(ctx, m.Home, g.out); u == "" {
+				return dashboardFailed(g, m.Home)
+			}
+			g.ok("Started a new dashboard" + shown(u))
+		}
+	case u != "":
+		if u = restartDashboard(ctx, m.Home, g.out); u == "" {
+			return dashboardFailed(g, m.Home)
+		}
+		if why := unreadableProgram(); why != "" {
+			g.ok("Started the dashboard again: " + why + shown(u))
+		} else {
+			g.ok("Started the dashboard again, on the updated tego" + shown(u))
+		}
+	default:
+		if u = guideDashboard(ctx, m.Home, g.out); u == "" {
+			return dashboardFailed(g, m.Home)
+		}
+		g.ok("Started the dashboard" + shown(u))
+	}
+	switch {
+	case host == hostLinux:
+		g.line("%s  %sOpen the link above in your browser.%s", colTop, g.dim, g.offEsc)
+	case host == hostWindows && !windowsNative():
+		// A shell inside Tego's Linux cannot start a Windows browser.
+		g.line("%s  %sTo open it in your browser, type exit, then run tego dashboard in Windows%s", colTop, g.dim, g.offEsc)
+	}
+	return identity.ExitOK
 }
 
 // dashboardSystemctl asks the user's service manager; a variable so a test has a manager of its own.
@@ -157,11 +162,11 @@ func windowsNative() bool { return os.Getenv("TEGO_WINDOWS_NATIVE") == "1" }
 
 // restartDashboard stops the running dashboard and starts a new one: with its log emptied, guideDashboard finds no
 // dashboard to reuse.
-func restartDashboard(ctx context.Context, home string) string {
+func restartDashboard(ctx context.Context, home string, out io.Writer) string {
 	if err := replaceGuideFile(home, ".tego/dashboard.log", nil, 0o600); err != nil {
 		return ""
 	}
-	return guideDashboard(ctx, home)
+	return guideDashboard(ctx, home, out)
 }
 
 func dashboardFailed(g *walk, home string) int {

@@ -13,8 +13,7 @@ import (
 // as is q looked up as how says (agent.Lookup, R15b): the one place a query's lookup is set. Every fs handler builds
 // the walk of each end it decides through it, and so does compile --test's Land, from the row's agent.ActionKind.Lookups,
 // so the run and compile ask one walk of one end, and a lookup the kernel makes cannot be stated twice and drift apart
-// (ADR 0019's design note: round 3 taught the run's handlers that a link's old
-// name is looked up whole, unfollowed, not as a name-making end, while compile kept asking it as one).
+// (ADR 0019's design note: a link's old name is looked up whole, unfollowed, not as a name-making end).
 func (q pathQuery) as(how agent.Lookup) pathQuery {
 	q.nofollow = how == agent.LookupNoFollow || how == agent.LookupParent
 	q.create = how == agent.LookupCreate

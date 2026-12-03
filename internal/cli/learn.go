@@ -44,79 +44,20 @@ func init() { register(cmdLearn) }
 // Like events and measure it reads the record alone and never takes the run's lock, so a run still going can be
 // learned from, and its proposal is the run so far.
 func cmdLearn() Command {
-	var (
-		out       string
-		save      string
-		reads     string
-		workspace string
-		hosts     hostFlags
-	)
+	var f learnFlags
 	return Command{
 		Name:    "learn",
 		Summary: "propose a contract from what a finished run did",
 		Usage:   "<run> [--save <name> | --out <file>] [--allow-host <host>[:<port>]]... [--reads on|off] [--workspace <dir>]",
-		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&out, "out", "", "write the proposal to this new file (mode 0600, never replacing one) instead of printing it")
-			fs.StringVar(&save, "save", "", "save the proposal as this agent's contract in the user registry (~/.config/tego/agents/<name>.yaml, mode 0600, never replacing one), for tego run <name>")
-			fs.StringVar(&reads, "reads", "", "on: the proposal records a read its contract refuses at tier landlock too (reason.reads: on; each read open is slower); "+
-				"--save does unless off")
-			fs.Var(&hosts, "allow-host", "a host name the run reached, or host:port: each address of the run that the name resolves to here now is "+
-				"allowed by the name instead (repeatable, at most 8)")
-			fs.StringVar(&workspace, "workspace", "", "the directory writes may be allowed under (default: the run's working directory)")
-		},
+		Flags:   f.register,
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			if fs.NArg() != 1 {
 				message(stderr, "", 0, 0, "tego learn: exactly one run id or run directory", codeUsage)
 				return identity.ExitUsage // R25: usage error
 			}
-			// --save records refused reads by default (docs/OPERATIONS.md, `tego learn`): a newcomer then sees the read the contract refused on every run. The printed proposal and --out keep the
-			// contract's default unless --reads on.
-			o := learnOptions{out: out, save: save, reads: reads, reasonReads: reads == "on" || (save != "" && reads == "")}
-			switch {
-			case reads != "" && reads != "on" && reads != "off":
-				message(stderr, "", 0, 0, fmt.Sprintf("tego learn: --reads %q: on or off (left out, --save records refused reads and the "+
-					"printed proposal keeps the contract's default)", reads), codeUsage)
+			o, ok := f.options(fs, stderr)
+			if !ok {
 				return identity.ExitUsage // R25: usage error
-			case len(hosts) > agent.DefaultDNSParallel:
-				message(stderr, "", 0, 0, fmt.Sprintf("tego learn: --allow-host: %d names; at most %d", len(hosts), agent.DefaultDNSParallel), codeUsage)
-				return identity.ExitUsage // R25: usage error
-			case save != "" && out != "":
-				message(stderr, "", 0, 0, "tego learn: --save and --out: give one; --save writes to the user registry, --out to a file you name", codeUsage)
-				return identity.ExitUsage // R25: usage error
-			case flagGiven(fs, "save") && !registry.IsName(save):
-				message(stderr, "", 0, 0, fmt.Sprintf("tego learn: --save %q is not an agent name: lower-case letters, digits and -, at most 40", save), codeUsage)
-				return identity.ExitUsage // R25: usage error
-			case flagGiven(fs, "save") && !saveableName(save):
-				message(stderr, "", 0, 0, fmt.Sprintf("tego learn: --save %q starts with -, which tego run reads as a flag: give a name that "+
-					"starts with a letter or a digit", save), codeUsage)
-				return identity.ExitUsage // R25: usage error
-			}
-			ws := workspace
-			if ws != "" {
-				abs, err := filepath.Abs(ws)
-				if err != nil {
-					message(stderr, "", 0, 0, "tego learn: --workspace: "+err.Error(), codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-				// The ledger names paths the kernel's way, every link resolved, so the workspace is compared in that
-				// form. One that does not resolve here (a run read on another machine) is kept as given.
-				if real, err := filepath.EvalSymlinks(abs); err == nil {
-					abs = real
-				}
-				if ws = abs; ws == "/" {
-					message(stderr, "", 0, 0, "tego learn: --workspace / is every directory: name the directory the agent works in", codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-			}
-			o.workspace = ws
-			for _, v := range hosts {
-				h, err := allowHostArg(v)
-				if err != nil {
-					message(stderr, "", 0, 0, "tego learn: --allow-host "+strconv.Quote(v)+": "+err.Error(), codeUsage)
-					return identity.ExitUsage // R25: usage error
-				}
-				o.hosts = append(o.hosts, h)
-				o.hostArgs = append(o.hostArgs, v)
 			}
 			// An agent held by Tego must not save its own contract: the registry is where tego run finds it by name.
 			if o.save != "" && (refuseSaveGoverned(stderr) || refuseSaveForAnother(stderr)) {
@@ -125,6 +66,83 @@ func cmdLearn() Command {
 			return runLearn(ctx, fs.Arg(0), o, stdout, stderr)
 		},
 	}
+}
+
+// learnFlags is what `tego learn`'s flags said, before they are checked.
+type learnFlags struct {
+	out, save, reads, workspace string
+	hosts                       hostFlags
+}
+
+func (f *learnFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.out, "out", "", "write the proposal to this new file (mode 0600, never replacing one) instead of printing it")
+	fs.StringVar(&f.save, "save", "", "save the proposal as this agent's contract in the user registry (~/.config/tego/agents/<name>.yaml, mode 0600, never replacing one), for tego run <name>")
+	fs.StringVar(&f.reads, "reads", "", "on: the proposal records a read its contract refuses at tier landlock too (reason.reads: on; each read open is slower); "+
+		"--save does unless off")
+	fs.Var(&f.hosts, "allow-host", "a host name the run reached, or host:port: each address of the run that the name resolves to here now is "+
+		"allowed by the name instead (repeatable, at most 8)")
+	fs.StringVar(&f.workspace, "workspace", "", "the directory writes may be allowed under (default: the run's working directory)")
+}
+
+// options checks the flags against each other and against what they name, and resolves them. A usage error is said
+// and options reports false.
+func (f *learnFlags) options(fs *flag.FlagSet, stderr io.Writer) (learnOptions, bool) {
+	usage := func(msg string) (learnOptions, bool) {
+		message(stderr, "", 0, 0, "tego learn: "+msg, codeUsage)
+		return learnOptions{}, false
+	}
+	// --save records refused reads by default (docs/OPERATIONS.md, `tego learn`): a newcomer then sees the read the
+	// contract refused on every run. The printed proposal and --out keep the contract's default unless --reads on.
+	o := learnOptions{out: f.out, save: f.save, reads: f.reads, reasonReads: f.reads == "on" || (f.save != "" && f.reads == "")}
+	switch {
+	case f.reads != "" && f.reads != "on" && f.reads != "off":
+		return usage(fmt.Sprintf("--reads %q: on or off (left out, --save records refused reads and the "+
+			"printed proposal keeps the contract's default)", f.reads))
+	case len(f.hosts) > agent.DefaultDNSParallel:
+		return usage(fmt.Sprintf("--allow-host: %d names; at most %d", len(f.hosts), agent.DefaultDNSParallel))
+	case f.save != "" && f.out != "":
+		return usage("--save and --out: give one; --save writes to the user registry, --out to a file you name")
+	case flagGiven(fs, "save") && !registry.IsName(f.save):
+		return usage(fmt.Sprintf("--save %q is not an agent name: lower-case letters, digits and -, at most 40", f.save))
+	case flagGiven(fs, "save") && !saveableName(f.save):
+		return usage(fmt.Sprintf("--save %q starts with -, which tego run reads as a flag: give a name that "+
+			"starts with a letter or a digit", f.save))
+	}
+	ws, problem := learnWorkspace(f.workspace)
+	if problem != "" {
+		return usage(problem)
+	}
+	o.workspace = ws
+	for _, v := range f.hosts {
+		h, err := allowHostArg(v)
+		if err != nil {
+			return usage("--allow-host " + strconv.Quote(v) + ": " + err.Error())
+		}
+		o.hosts = append(o.hosts, h)
+		o.hostArgs = append(o.hostArgs, v)
+	}
+	return o, true
+}
+
+// learnWorkspace is --workspace as an absolute path in the form the ledger names paths, or the line that says why
+// it cannot be used. No flag is no workspace: the run's working directory.
+func learnWorkspace(ws string) (string, string) {
+	if ws == "" {
+		return "", ""
+	}
+	abs, err := filepath.Abs(ws)
+	if err != nil {
+		return "", "--workspace: " + err.Error()
+	}
+	// The ledger names paths the kernel's way, every link resolved, so the workspace is compared in that form. One
+	// that does not resolve here (a run read on another machine) is kept as given.
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	if abs == "/" {
+		return "", "--workspace / is every directory: name the directory the agent works in"
+	}
+	return abs, ""
 }
 
 // learnEUID is the effective uid learn --save runs with; a variable so a test can stand in root.
@@ -327,14 +345,9 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 	if err != nil {
 		return runRefFailed(stderr, "learn", err)
 	}
-	r, err := ledger.OpenReader(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			message(stderr, "", 0, 0, fmt.Sprintf("tego learn: no run record at %s", dir), codeIO)
-			return identity.ExitError
-		}
-		message(stderr, "", 0, 0, "tego learn: "+readText(err), readCode(err))
-		return identity.ExitError
+	r, code := openLearnRecord(dir, stderr)
+	if r == nil {
+		return code
 	}
 	defer func() { _ = r.Close() }()
 	r.SkipNewerVersions()
@@ -350,30 +363,9 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		message(stderr, "", 0, 0, "tego learn: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
-
-	var hosts []learn.HostAnswer
-	var deniedResolved []netip.Prefix
-	if len(o.hosts) > 0 {
-		// The machine config's denied_resolved_addresses decide, with the built-in classes, which addresses a name may
-		// stand for (compile drops the rest from its answer): without them learn could say a name allows what the next
-		// run refuses.
-		m, err := mc.load()
-		if err != nil {
-			message(stderr, "", 0, 0, "tego learn: --allow-host: machine config: "+err.Error()+"; its denied_resolved_addresses decide "+
-				"which addresses a name may stand for; nothing was written", config.CodeUntrusted)
-			return identity.ExitError
-		}
-		if m != nil {
-			deniedResolved = m.DeniedResolved.Value
-		}
-		var code int
-		var unresolved []int
-		if hosts, unresolved, code = lookupAllowHosts(ctx, o.hosts, stderr); code != identity.ExitOK {
-			if code == identity.ExitFinding {
-				hostsRefusedHint(stderr, dir, m, o, unresolved)
-			}
-			return code
-		}
+	hosts, deniedResolved, code := learnHosts(ctx, o, mc, dir, stderr)
+	if code != identity.ExitOK {
+		return code
 	}
 	l := learn.New(learn.Options{Workspace: o.workspace, StateDirs: learnStateDirs(r.Dir(), mc), Hosts: hosts,
 		DeniedResolved: deniedResolved, Now: time.Now()})
@@ -389,6 +381,68 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		}
 	}
 	p, err := l.Proposal()
+	if err != nil {
+		return proposalRefused(err, dir, o, mc, stderr)
+	}
+	p.ReasonReads = o.reasonReads
+	if o.save != "" {
+		p.Name = o.save // the registry resolves a name only to a file whose name: is that name
+	}
+	hint, command, file, code := deliverProposal(ctx, o, p, dir, mc, stdout, stderr)
+	if code != identity.ExitOK {
+		return code
+	}
+	sayProposalNotes(stderr, o, p, file)
+	warnNewer(stderr, "learn", dir, r.SkippedNewer())
+	warned = true
+	runHint(stderr, hint, command)
+	return identity.ExitOK
+}
+
+// openLearnRecord opens the run's record for reading; nil is the exit code to return.
+func openLearnRecord(dir string, stderr io.Writer) (*ledger.Reader, int) {
+	r, err := ledger.OpenReader(dir)
+	if err == nil {
+		return r, identity.ExitOK
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		message(stderr, "", 0, 0, fmt.Sprintf("tego learn: no run record at %s", dir), codeIO)
+	} else {
+		message(stderr, "", 0, 0, "tego learn: "+readText(err), readCode(err))
+	}
+	return nil, identity.ExitError
+}
+
+// learnHosts resolves the --allow-host names to the addresses each stands for here now, with the machine config's
+// denied_resolved_addresses, which decide (with the built-in classes) which addresses a name may stand for: compile
+// drops the rest from its answer, so without them learn could say a name allows what the next run refuses. With no
+// --allow-host it answers nothing and no code.
+func learnHosts(ctx context.Context, o learnOptions, mc *machineOnce, dir string, stderr io.Writer) ([]learn.HostAnswer, []netip.Prefix, int) {
+	if len(o.hosts) == 0 {
+		return nil, nil, identity.ExitOK
+	}
+	m, err := mc.load()
+	if err != nil {
+		message(stderr, "", 0, 0, "tego learn: --allow-host: machine config: "+err.Error()+"; its denied_resolved_addresses decide "+
+			"which addresses a name may stand for; nothing was written", config.CodeUntrusted)
+		return nil, nil, identity.ExitError
+	}
+	var denied []netip.Prefix
+	if m != nil {
+		denied = m.DeniedResolved.Value
+	}
+	hosts, unresolved, code := lookupAllowHosts(ctx, o.hosts, stderr)
+	if code != identity.ExitOK {
+		if code == identity.ExitFinding {
+			hostsRefusedHint(stderr, dir, m, o, unresolved)
+		}
+		return nil, nil, code
+	}
+	return hosts, denied, identity.ExitOK
+}
+
+// proposalRefused says why the proposal could not be made and returns the exit code.
+func proposalRefused(err error, dir string, o learnOptions, mc *machineOnce, stderr io.Writer) int {
 	var he *learn.HostError
 	if errors.As(err, &he) {
 		for _, why := range he.Problems {
@@ -398,16 +452,14 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		hostsRefusedHint(stderr, dir, m, o, he.Refused)
 		return identity.ExitFinding // a finding about the names given, as --out's existing file is
 	}
-	if err != nil {
-		message(stderr, "", 0, 0, "tego learn: "+err.Error(), codeUsage)
-		return identity.ExitUsage // R25: usage error: the workspace the run or the flag names cannot be used
-	}
-	p.ReasonReads = o.reasonReads
-	if o.save != "" {
-		p.Name = o.save // the registry resolves a name only to a file whose name: is that name
-	}
+	message(stderr, "", 0, 0, "tego learn: "+err.Error(), codeUsage)
+	return identity.ExitUsage // R25: usage error: the workspace the run or the flag names cannot be used
+}
+
+// deliverProposal saves, writes or prints the proposal as asked, and returns the line that says what to do next, with
+// the command, and the file it wrote ("" for a printed proposal). A nonzero code is the exit code to return.
+func deliverProposal(ctx context.Context, o learnOptions, p *learn.Proposal, dir string, mc *machineOnce, stdout, stderr io.Writer) (hint, command, file string, code int) {
 	text := p.Contract()
-	var hint, command, file string
 	m, merr := mc.load()
 	if merr != nil {
 		m = nil // the hint then proposes <name>; --save reports the config itself
@@ -416,18 +468,9 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 	case o.save != "":
 		code, path := saveProposal(ctx, o.save, text, p, mc, stderr)
 		if code != identity.ExitOK {
-			return code
+			return "", "", "", code
 		}
-		file = path
-		fmt.Fprintf(stderr, "tego learn: saved %s (mode 0600), made only from what run %s was recorded doing.\n", path, record.Printable(p.Run))
-		if n := len(p.AddressEntries()); n > 0 {
-			fmt.Fprintf(stderr, "  addresses: it allows %d %s the run reached, not host names; a site can move to another address.\n",
-				n, pluralWord(n, "address", "addresses"))
-		}
-		if p.ReasonReads {
-			fmt.Fprintf(stderr, "  reads: it records each read it refuses, at tier landlock too (reason.reads: on): %s, %s; --reads off leaves it out.\n",
-				agent.ReasonReadCost, agent.ReasonReadWorkload)
-		}
+		sayProposalSaved(stderr, p, path)
 		hint, command = "run your agent under it:", "tego run "+o.save
 		switch {
 		case !folderHere(p.Cwd):
@@ -439,25 +482,43 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		default:
 			command = "cd " + shellword.Quote(p.Cwd) + " && " + command
 		}
+		return hint, command, path, identity.ExitOK
 	case o.out != "":
 		if code := writeProposal(o.out, text, p, stderr); code != identity.ExitOK {
-			return code
+			return "", "", "", code
 		}
-		file = o.out
-		hint, command = "run your agent under it:", "tego run "+shellword.Quote(pathArg(o.out))
-	default:
-		if _, err := io.WriteString(stdout, text); err != nil {
-			message(stderr, "", 0, 0, "tego learn: "+err.Error(), codeIO)
-			return identity.ExitError
-		}
-		hint, command = learnSaveHint, "tego rules learn "+learnRunRef(dir, m)+" --save "+proposedName(m, p.Cwd)+o.shapingFlags()
-		switch {
-		case p.SuggestHosts():
-			hint, command = learnNameHint, command+" --allow-host "+hostPlaceholder
-		case o.reads == "off":
-			hint = "save it as a contract:"
-		}
+		return "run your agent under it:", "tego run " + shellword.Quote(pathArg(o.out)), o.out, identity.ExitOK
 	}
+	if _, err := io.WriteString(stdout, text); err != nil {
+		message(stderr, "", 0, 0, "tego learn: "+err.Error(), codeIO)
+		return "", "", "", identity.ExitError
+	}
+	hint, command = learnSaveHint, "tego rules learn "+learnRunRef(dir, m)+" --save "+proposedName(m, p.Cwd)+o.shapingFlags()
+	switch {
+	case p.SuggestHosts():
+		hint, command = learnNameHint, command+" --allow-host "+hostPlaceholder
+	case o.reads == "off":
+		hint = "save it as a contract:"
+	}
+	return hint, command, "", identity.ExitOK
+}
+
+// sayProposalSaved says where the proposal was saved, and what the saved contract allows by address and records.
+func sayProposalSaved(stderr io.Writer, p *learn.Proposal, path string) {
+	fmt.Fprintf(stderr, "tego learn: saved %s (mode 0600), made only from what run %s was recorded doing.\n", path, record.Printable(p.Run))
+	if n := len(p.AddressEntries()); n > 0 {
+		fmt.Fprintf(stderr, "  addresses: it allows %d %s the run reached, not host names; a site can move to another address.\n",
+			n, pluralWord(n, "address", "addresses"))
+	}
+	if p.ReasonReads {
+		fmt.Fprintf(stderr, "  reads: it records each read it refuses, at tier landlock too (reason.reads: on): %s, %s; --reads off leaves it out.\n",
+			agent.ReasonReadCost, agent.ReasonReadWorkload)
+	}
+}
+
+// sayProposalNotes says what the proposal leaves the person to decide: names that now resolve to other addresses, the
+// proposal's own warnings, addresses allowed by address and not by name, destinations withheld, and what is left out.
+func sayProposalNotes(stderr io.Writer, o learnOptions, p *learn.Proposal, file string) {
 	for _, n := range p.Named {
 		reached := n.Reached[:min(len(n.Reached), maxNamedListed)]
 		more := ""
@@ -471,29 +532,7 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		fmt.Fprintf(stderr, "tego learn: warning: %s\n", w)
 	}
 	if left := p.AddressEntries(); len(left) > 0 {
-		still := ""
-		if len(o.hosts) > 0 {
-			still = "still "
-		}
-		shown := make([]string, 0, min(len(left), maxNamedListed))
-		for _, e := range left[:min(len(left), maxNamedListed)] {
-			shown = append(shown, strings.Replace(e, "://", " ", 1))
-		}
-		more := ""
-		if k := len(left) - len(shown); k > 0 {
-			more = fmt.Sprintf(" and %d more", k)
-		}
-		// --allow-host is named only where learn takes a name the person gives (learn.Proposal.SuggestHosts): with a
-		// withheld destination it refuses a name that also stands for one, so the warning never names a flag learn may
-		// then refuse.
-		fix := "Name each with --allow-host " + hostPlaceholder + ", or a later run can be refused."
-		if len(p.Leaks) > 0 {
-			fix = "A later run can be refused another address of the same service: write the host's name in their place " +
-				"under net.allow yourself (--allow-host refuses a name that also stands for an address learn withheld)."
-		}
-		fmt.Fprintf(stderr, "tego learn: warning: %d %s the run reached %s %sallowed by address, not by name: %s%s. %s\n",
-			len(left), pluralWord(len(left), "address", "addresses"), pluralWord(len(left), "is", "are"), still,
-			strings.Join(shown, ", "), more, fix)
+		warnAddressEntries(stderr, o, p, left)
 	}
 	if w := withheldWords(p.Withheld(), file); w != "" {
 		fmt.Fprintf(stderr, "tego learn: warning: %s\n", w)
@@ -501,10 +540,33 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 	if n := len(p.Left); n > 0 {
 		fmt.Fprintf(stderr, "tego learn: %d kinds of action the run took are left out of the proposal; its header and its \"observed, not allowed\" comments say which and why\n", n)
 	}
-	warnNewer(stderr, "learn", dir, r.SkippedNewer())
-	warned = true
-	runHint(stderr, hint, command)
-	return identity.ExitOK
+}
+
+// warnAddressEntries warns that the addresses left are allowed by address, not by name, so a later run can be refused.
+func warnAddressEntries(stderr io.Writer, o learnOptions, p *learn.Proposal, left []string) {
+	still := ""
+	if len(o.hosts) > 0 {
+		still = "still "
+	}
+	shown := make([]string, 0, min(len(left), maxNamedListed))
+	for _, e := range left[:min(len(left), maxNamedListed)] {
+		shown = append(shown, strings.Replace(e, "://", " ", 1))
+	}
+	more := ""
+	if k := len(left) - len(shown); k > 0 {
+		more = fmt.Sprintf(" and %d more", k)
+	}
+	// --allow-host is named only where learn takes a name the person gives (learn.Proposal.SuggestHosts): with a
+	// withheld destination it refuses a name that also stands for one, so the warning never names a flag learn may
+	// then refuse.
+	fix := "Name each with --allow-host " + hostPlaceholder + ", or a later run can be refused."
+	if len(p.Leaks) > 0 {
+		fix = "A later run can be refused another address of the same service: write the host's name in their place " +
+			"under net.allow yourself (--allow-host refuses a name that also stands for an address learn withheld)."
+	}
+	fmt.Fprintf(stderr, "tego learn: warning: %d %s the run reached %s %sallowed by address, not by name: %s%s. %s\n",
+		len(left), pluralWord(len(left), "address", "addresses"), pluralWord(len(left), "is", "are"), still,
+		strings.Join(shown, ", "), more, fix)
 }
 
 // withheldWords is what learn says of the destinations its leak rule withheld (learn.Proposal.Withheld), "" for none:
@@ -635,42 +697,54 @@ func saveProposal(ctx context.Context, name, text string, p *learn.Proposal, mc 
 		message(stderr, path, 0, 0, "tego learn: --save: "+err.Error()+": nothing was written", codeIO)
 		return identity.ExitError, ""
 	}
+	return saveAttempt{name: name, cwd: p.Cwd, registry: m.Registry.Value, path: path}.failed(se, err, stderr), ""
+}
+
+// saveAttempt is what a refused `tego learn --save` names: the agent name, the run's folder, the registry directory the
+// machine config gave and the file the save would have made.
+type saveAttempt struct{ name, cwd, registry, path string }
+
+// failed says why the registry refused the proposal, as the step it stopped at, and returns the exit code: a usage
+// error for a bad name, a finding for a name or file that is taken or cannot hold the contract, and Tego's own error
+// for what could not be written. In every case nothing was written.
+func (a saveAttempt) failed(se *registry.SaveError, err error, stderr io.Writer) int {
+	name, cwd, path := a.name, a.cwd, a.path
 	switch se.Step {
 	case registry.SaveName:
 		message(stderr, "", 0, 0, "tego learn: --save "+se.Err.Error(), codeUsage)
-		return identity.ExitUsage, ""
+		return identity.ExitUsage
 	case registry.SaveNoRegistry:
 		message(stderr, "", 0, 0, fmt.Sprintf("tego learn: --save: the machine config names no user registry directory (registry: %q); "+
-			"nothing was written; use --out <file>", m.Registry.Value), codeIO)
-		return identity.ExitError, ""
+			"nothing was written; use --out <file>", a.registry), codeIO)
+		return identity.ExitError
 	case registry.SaveTaken:
-		refuseTakenName(stderr, se, name, p.Cwd)
-		return identity.ExitFinding, ""
+		refuseTakenName(stderr, se, name, cwd)
+		return identity.ExitFinding
 	case registry.SaveInsideWrite:
 		message(stderr, path, 0, 0, fmt.Sprintf("tego learn: --save: the file would lie inside its own fs.write entry %q, which "+
 			"tego refuses to run; nothing was written; use --out <a file outside it>, or --workspace", se.Write), agent.CodeContradiction)
-		return identity.ExitFinding, ""
+		return identity.ExitFinding
 	case registry.SaveNoCompile:
 		message(stderr, path, 0, 0, "tego learn: --save: the proposal does not compile here ("+se.Err.Error()+"); nothing was written; "+
 			"write it with --out, fix it and run tego rules check on it", agent.CodeSchema)
-		return identity.ExitFinding, ""
+		return identity.ExitFinding
 	case registry.SaveExists:
 		message(stderr, path, 0, 0, "tego learn: --save: "+se.Err.Error()+": nothing was written; give another name", codeExists)
-		return identity.ExitFinding, ""
+		return identity.ExitFinding
 	case registry.SaveUnusable:
 		message(stderr, path, 0, 0, "tego learn: --save: tego run "+name+" in "+se.Dir+" would refuse the file: "+se.Err.Error()+
 			"; nothing was written", codeExists)
-		return identity.ExitFinding, ""
+		return identity.ExitFinding
 	case registry.SaveIO:
 		if se.Op == "write" {
 			message(stderr, path, 0, 0, "tego learn: --save: write: "+se.Err.Error(), codeIO)
-			return identity.ExitError, ""
+			return identity.ExitError
 		}
 		message(stderr, se.Path, 0, 0, "tego learn: --save: "+se.Err.Error()+": nothing was written", codeIO)
-		return identity.ExitError, ""
+		return identity.ExitError
 	}
 	message(stderr, path, 0, 0, "tego learn: --save: "+err.Error()+": nothing was written", codeIO)
-	return identity.ExitError, ""
+	return identity.ExitError
 }
 
 // learnCompileOptions are the options --save compiles a proposal with, as tego run <name> will: this PATH, the launch

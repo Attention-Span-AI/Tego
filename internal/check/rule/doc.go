@@ -13,7 +13,7 @@
 //     each change in words (Asks you before it reads X → Can never read X) with Narrows, Widens or Mixed, from a
 //     lexical model of the file (direction.go) that a page confirms a widening by. The dashboard's rule service
 //     (internal/control/rules) does not use that word as the direction: it compiles both texts and takes the compiled
-//     comparison's (ADR 0156, 2026-11-21); this model words the sentences and chooses the lists' live blocks, and
+//     comparison's (ADR 0156); this model words the sentences and chooses the lists' live blocks, and
 //     is the direction only where a test replaces the compiler. The event page's picked change (internal/control/rules
 //     ActOn) takes the compiled comparison's direction as well.
 //

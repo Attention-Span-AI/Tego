@@ -12,7 +12,7 @@ import (
 )
 
 // ttyGrants admits the multiplexor and the inherited terminal, including its
-// device ioctl right (G6). The child's independent layer withholds every other
+// device ioctl right. The child's independent layer withholds every other
 // terminal even if the main domain grants /dev recursively.
 func (bd *builder) ttyGrants() error {
 	if bd.rt.Builtins == nil {

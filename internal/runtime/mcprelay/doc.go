@@ -21,12 +21,11 @@
 // pkg/policy/mcptool's.
 //
 // A JSON-RPC batch is decided member by member (planBatch, MaxBatch), and a Locked run (Options.Adjustable false, the
-// zero value) applies only the live switches that are no looser than the contract (mcptool.WithinContract): ADR 0126,
-// Amendment 2026-11-21.
+// zero value) applies only the live switches that are no looser than the contract (mcptool.WithinContract): ADR 0126.
 //
 // Business-bearing servers are refused before listener/client configuration or
 // legacy protocol admission. This service cannot establish the trusted worker
-// and durable admission owner required by ADR 0152. Defense at clientLine,
+// and durable admission owner that such a server needs. Defense at clientLine,
 // decideCall, serverLine and HTTP entry prevents a synthetic/miswired service
 // from falling through to ordinary forwarding.
 //

@@ -8,7 +8,7 @@ import (
 )
 
 // The draft compiler's deadlines are their written values in an ordinary build and ten times them in a race build
-// only (racescale.go): under -race a builder request's draft compiles outran the 3 s budget and internal/cli and
+// only (contracts.RaceScale): under -race a builder request's draft compiles outran the 3 s budget and internal/cli and
 // internal/control/web failed with "draft compilation stopped: context deadline exceeded".
 func TestDeadlinesScaleOnlyUnderRace(t *testing.T) {
 	want := map[string][2]time.Duration{

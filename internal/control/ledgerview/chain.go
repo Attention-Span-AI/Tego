@@ -67,19 +67,15 @@ func (c Chain) Unchecked() bool { return c.State == ChainUnchecked }
 
 func unchecked(run, why string) Chain { return Chain{Run: run, State: ChainUnchecked, Reason: why} }
 
-// VerifyRun checks run id's hash chain under root against the chain anchor at anchor, with the code `tego events
-// <run> --verify` runs: ledger.VerifyRunDir, over the anchor's answers as ledger.NewFileChainAnchor gives them, read
-// through the dashboard's view of chain.log (viewAnchor, anchorview.go: read again after any change to the file, and
-// at least once every chainTTL). Its result is read as internal/cli's runVerify reads it, through ledger.VerdictOf
-// (this package may not import internal/cli, TestControlLinksNoEngine):
-// ErrUnverified is a ledger that does not verify (broken); any other error (the ledger or the anchor not readable, a
-// run still closing) and a ledger with no run_start is no verdict (unchecked), as the CLI exits 125 there; nil is
-// verified. The dashboard is stricter than the CLI only in refusing to judge: it skips a live run (still being
-// written), a run over its line bound, and an anchor path it was not given or that does not exist, each said as
-// unchecked, never as verified.
-// anchor is the path the CLI would use (internal/control/cli resolves it by ledger.AnchorPath, as tego does); "" is
-// unknown.
-// When the same run is already being verified (PrewarmChain, another request), it waits for that verdict.
+// VerifyRun checks run id's hash chain under root against the chain anchor at anchor, with the code `tego events <run>
+// --verify` runs (ledger.VerifyRunDir), reading chain.log through the dashboard's view (viewAnchor, anchorview.go). The
+// result is read as internal/cli's runVerify reads it, through ledger.VerdictOf (this package may not import
+// internal/cli, TestControlLinksNoEngine): ErrUnverified is a ledger that does not verify (broken); any other error, and
+// a ledger with no run_start, is no verdict (unchecked), as the CLI exits 125 there; nil is verified. The dashboard is
+// stricter only in refusing to judge: a live run, a run over its line bound, and an anchor path it was not given or that
+// does not exist are said as unchecked, never as verified. anchor is the path the CLI would use
+// (internal/control/cli resolves it by ledger.AnchorPath); "" is unknown. When the same run is already being verified
+// (PrewarmChain, another request), it waits for that verdict.
 func VerifyRun(ctx context.Context, root, id, anchor string, run *Run) Chain {
 	c, _ := verifyRun(ctx, root, id, anchor, run, true)
 	return c
@@ -184,24 +180,19 @@ func verifyNow(ctx context.Context, dir, id, anchor string) (Chain, *ledger.Anch
 	return c, a.last
 }
 
-// An ended run's chain verdict is kept, so the overview does not hash its newest 20 runs again on every load. A
-// verdict is what VerifyRunDir makes of two things, the run's events file and the anchor's answer for the run (its
-// Head), so it is kept by both. The key is the events file as it was verified (device, inode, size, mtime, ctime and
-// its last line's id: fileID, whose ctime no utimes can put back, so an in-place rewrite that keeps the size and mtime
-// is a new key, r10 BR-2) and the anchor's path; the entry holds the anchor's answer the verdict rests on, and a look
-// asks the anchor again (anchorHeadsNow: one lstat of chain.log while it is unchanged, one read of it after any change,
-// shared by every run, and one at least every chainTTL). The verdict stands while the answer is the same, so another
-// run's end appending its line costs no check, while any edit the file's stamps show that changes what `tego events
-// <run> --verify` would read for this run (its line rewritten in place, a second head for it, a malformed line
-// anywhere, its line gone) is checked before the page answers, as is a changed events file. Some writes keep the
-// stamps (one within a tick of a coarse clock, one through a shared mapping whose page is already dirty). In chain.log
-// such an edit is seen within chainTTL: the first look once the view is chainTTL old reads the file again, for every
-// run and check at once, and a changed answer is checked before the page answers. In the events file it is seen once
-// the verdict is chainTTL old: the run is then checked again, its events file read from disk and chain.log through the
-// view, in the background, while the kept verdict is still shown. A check that finds another verdict than the one
-// kept, at a look or in the background, moves the store's revision, so open pages redraw with it. One check per key
-// runs at a time (chainFlights): a second asker waits for it, or, on the overview, counts the run as being verified.
-// `tego events <run> --verify` stays the authority.
+// An ended run's chain verdict is kept, so the overview does not hash its newest 20 runs again on every load. A verdict
+// is what VerifyRunDir makes of the run's events file and the anchor's answer for the run, so it is kept by both. The
+// key is the events file as it was verified (fileID: device, inode, size, mtime, ctime and its last line's id; no utimes
+// can put ctime back, so an in-place rewrite that keeps size and mtime is a new key) and the anchor's path; the entry
+// holds the anchor's answer. A look asks the anchor again (anchorHeadsNow: one lstat of chain.log while it is unchanged,
+// one read after any change, shared by every run, and at least one every chainTTL). The verdict stands while the answer
+// is the same, so another run's end appending its line costs no check; any edit the stamps show that changes what `tego
+// events <run> --verify` would read for this run is checked before the page answers. A write that keeps the stamps (one
+// within a tick of a coarse clock, one through a dirty shared mapping) is seen within chainTTL: the first look once the
+// view is that old reads chain.log again, and once a verdict is that old the run is checked again in the background,
+// while the kept verdict is still shown. A check that finds another verdict moves the store's revision, so open pages
+// redraw. One check per key runs at a time (chainFlights): a second asker waits for it, or, on the overview, counts the
+// run as being verified. `tego events <run> --verify` stays the authority.
 type chainKey struct {
 	dir    string
 	id     string
@@ -252,7 +243,7 @@ func chainFor(ctx context.Context, root string, k chainKey, wait bool) (Chain, b
 	if kept && (e.head == nil || sameHead(*e.head, now)) {
 		if time.Since(e.at) > chainTTL && chainFlights[k] == nil {
 			// Only the time ran out: the events file and the anchor's answer are the ones this verdict is for, as far
-			// as their stamps tell. Show it, and check again without making the page wait (an overview load used to
+			// as their stamps tell. Show it, and check again without making the page wait (an overview load would
 			// hash 20 runs here every 10 min), for an edit of the events file its stamps did not show. The check asks
 			// chain.log through the view, as `now` did, not from disk: the view is never more than chainTTL old, and
 			// the overview's 20 verdicts run out together, so 20 checks each reading the file read it 20 times.

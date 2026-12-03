@@ -149,6 +149,9 @@ var snapshots = struct {
 	entries map[snapshotKey]snapshotValue
 }{entries: make(map[snapshotKey]snapshotValue)}
 
+// checkSnapshot verifies the record of run r from one read of its bytes and says what it found. The verdict, the
+// run's state and its start are all derived from that one immutable byte slice: no path is reopened to get displayed
+// fields after these bytes have passed their check. Anything that stops the check is an unknown verdict that says why.
 func (f *facts) checkSnapshot(r *run) verdict {
 	unknown := func(why string) verdict { return verdict{err: errors.New(why)} }
 	if err := f.ctx.Err(); err != nil {
@@ -161,44 +164,11 @@ func (f *facts) checkSnapshot(r *run) verdict {
 		return unknown("not checked yet: page verification budget reached")
 	}
 	f.agentChecks++
-	path := r.dir
-	file, err := ledger.OpenStream(path)
-	if err != nil {
-		return unknown("record could not be opened for checking")
+	snap, why := f.readSnapshot(r)
+	if snap == nil {
+		return unknown(why)
 	}
-	defer func() { _ = file.Close() }()
-	before, err := stampOfOpen(file, path)
-	if err != nil {
-		return unknown("record identity could not be checked")
-	}
-	if before != r.stamp {
-		return unknown("record changed between discovery and verification; refresh and check it again")
-	}
-	size, err := file.Size()
-	if err != nil {
-		return unknown("record identity could not be checked")
-	}
-	if size > maxAgentRecordBytes || size > int64(maxAgentCheckBytes-f.agentBytes) {
-		return unknown("not checked yet: record exceeds page verification byte budget; use tego events " + r.id + " --verify")
-	}
-	facts, err := file.NameFacts() // nil for a record that is one file
-	if err != nil {
-		return unknown("record could not be read within the verification byte budget")
-	}
-	data, err := io.ReadAll(io.NewSectionReader(file, 0, size))
-	f.agentBytes += len(data)
-	if err != nil || int64(len(data)) != size {
-		return unknown("record could not be read within the verification byte budget")
-	}
-	// Metadata and verdict are derived from this immutable byte slice. No path is
-	// reopened to get displayed fields after these bytes have passed their check.
-	end := bytes.IndexByte(data, '\n')
-	if end < 0 {
-		end = len(data)
-	}
-	if sha256.Sum256(data[:end]) != r.first {
-		return unknown("record changed between discovery and verification; refresh and check it again")
-	}
+	defer func() { _ = snap.file.Close() }()
 	f.readAgentAnchor()
 	if f.anchorErr != nil {
 		return unknown("the chain anchor could not be read: " + errText(f.anchorErr))
@@ -207,80 +177,23 @@ func (f *facts) checkSnapshot(r *run) verdict {
 	if ah.Err != nil {
 		return unknown("the chain anchor could not be read: " + errText(ah.Err))
 	}
-	head, present := ah.Head, ah.OK
-	key := snapshotKey{path, f.in.Anchor, head, before, sha256.Sum256(data)}
-	snapshots.Lock()
-	cached, hit := snapshots.entries[key]
-	snapshots.Unlock()
-	v := cached.verdict
-	ended := cached.ended
-	if !hit || time.Since(cached.at) > 15*time.Second {
-		w := chaincheck.NewWalk(r.id, true)
-		var verr error
-		if facts != nil {
-			// A split record is its joined bytes plus the naming rules (CHAIN.md §1a), which the walk reports where the
-			// bytes reach them.
-			naming, nerr := chaincheck.CheckNames(facts)
-			if nerr != nil {
-				verr = nerr
-			} else {
-				w.UseNaming(naming)
-			}
-		}
-		for line, scanErr := range chaincheck.ScanLines(bytes.NewReader(data)) {
-			if verr != nil {
-				break
-			}
-			if err := f.ctx.Err(); err != nil {
-				return unknown("not checked yet: verification time budget ended")
-			}
-			stop, e := w.Step(line, scanErr)
-			if e != nil {
-				verr = e
-				break
-			}
-			if stop {
-				break
-			}
-		}
-		if verr == nil {
-			verr = w.Finish()
-		}
-		if verr == nil {
-			next, e := w.Anchor(chaincheck.AnchorHead{Head: head, OK: present}, true)
-			verr = e
-			if next == chaincheck.AnchorAwait {
-				return unknown("the ended run has no chain anchor; refresh if it just ended, otherwise inspect tego events " + r.id + " --verify")
-			}
-		}
-		v = verdict{v: ledger.VerdictOf(w.Report(), verr), err: verr}
-		ended = w.Report().Ended
-		// An unanchored live chain is not checked evidence for inventory ticks.
-		if v.v == ledger.Verified && !w.Report().Anchored {
-			return unknown("the run has no chain anchor yet; check it again after it ends")
-		}
-		if v.v == ledger.Verified {
-			snapshots.Lock()
-			if len(snapshots.entries) >= maxSnapshotCache {
-				clear(snapshots.entries)
-			}
-			snapshots.entries[key] = snapshotValue{ended: ended, verdict: v, at: time.Now()}
-			snapshots.Unlock()
-		}
+	v, ended, why := f.chainVerdict(r, snap, ah)
+	if why != "" {
+		return unknown(why)
 	}
-	after, err := stampOfOpen(file, path)
-	if err != nil || after != before {
+	after, err := stampOfOpen(snap.file, r.dir)
+	if err != nil || after != snap.before {
 		return unknown("record changed during verification; refresh and check it again")
 	}
-	named, err := recordStampOf(path)
-	if err != nil || named != before {
+	named, err := recordStampOf(r.dir)
+	if err != nil || named != snap.before {
 		return unknown("record changed during verification; refresh and check it again")
 	}
 	if err := f.ctx.Err(); err != nil {
 		return unknown("not checked yet: verification time budget ended")
 	}
 	if v.v == ledger.Verified {
-		event, e := record.Decode(data[:end])
+		event, e := record.Decode(snap.data[:snap.end])
 		if e != nil {
 			return unknown("checked run start could not be read")
 		}
@@ -297,6 +210,130 @@ func (f *facts) checkSnapshot(r *run) verdict {
 		}
 	}
 	return v
+}
+
+// snapshotRead is one read of a record: the open stream, its stamp before the read, the bytes and where the first
+// line ends.
+type snapshotRead struct {
+	file   *ledger.Stream
+	before recordStamp
+	names  []chaincheck.NameFact // nil for a record that is one file
+	data   []byte
+	end    int
+}
+
+// readSnapshot opens the record of r and reads it whole, within the page's byte budget, when it is still the record
+// discovery saw. A nil read says why not.
+func (f *facts) readSnapshot(r *run) (snap *snapshotRead, why string) {
+	file, err := ledger.OpenStream(r.dir)
+	if err != nil {
+		return nil, "record could not be opened for checking"
+	}
+	defer func() {
+		if snap == nil {
+			_ = file.Close()
+		}
+	}()
+	before, err := stampOfOpen(file, r.dir)
+	if err != nil {
+		return nil, "record identity could not be checked"
+	}
+	if before != r.stamp {
+		return nil, "record changed between discovery and verification; refresh and check it again"
+	}
+	size, err := file.Size()
+	if err != nil {
+		return nil, "record identity could not be checked"
+	}
+	if size > maxAgentRecordBytes || size > int64(maxAgentCheckBytes-f.agentBytes) {
+		return nil, "not checked yet: record exceeds page verification byte budget; use tego events " + r.id + " --verify"
+	}
+	names, err := file.NameFacts()
+	if err != nil {
+		return nil, "record could not be read within the verification byte budget"
+	}
+	data, err := io.ReadAll(io.NewSectionReader(file, 0, size))
+	f.agentBytes += len(data)
+	if err != nil || int64(len(data)) != size {
+		return nil, "record could not be read within the verification byte budget"
+	}
+	end := bytes.IndexByte(data, '\n')
+	if end < 0 {
+		end = len(data)
+	}
+	if sha256.Sum256(data[:end]) != r.first {
+		return nil, "record changed between discovery and verification; refresh and check it again"
+	}
+	return &snapshotRead{file: file, before: before, names: names, data: data, end: end}, ""
+}
+
+// chainVerdict is the verdict on the chain in snap, and whether the run ended: a verified one from the cache when the
+// same bytes were checked in the last 15 seconds against the same anchor head, otherwise by walking the chain. A
+// non-empty why is a run the page cannot call checked.
+func (f *facts) chainVerdict(r *run, snap *snapshotRead, ah chaincheck.AnchorHead) (v verdict, ended bool, why string) {
+	key := snapshotKey{r.dir, f.in.Anchor, ah.Head, snap.before, sha256.Sum256(snap.data)}
+	snapshots.Lock()
+	cached, hit := snapshots.entries[key]
+	snapshots.Unlock()
+	if hit && time.Since(cached.at) <= 15*time.Second {
+		return cached.verdict, cached.ended, ""
+	}
+	w := chaincheck.NewWalk(r.id, true)
+	why, verr := f.walkChain(w, snap)
+	if why != "" {
+		return verdict{}, false, why
+	}
+	if verr == nil {
+		verr = w.Finish()
+	}
+	if verr == nil {
+		next, e := w.Anchor(chaincheck.AnchorHead{Head: ah.Head, OK: ah.OK}, true)
+		verr = e
+		if next == chaincheck.AnchorAwait {
+			return verdict{}, false, "the ended run has no chain anchor; refresh if it just ended, otherwise inspect tego events " + r.id + " --verify"
+		}
+	}
+	v = verdict{v: ledger.VerdictOf(w.Report(), verr), err: verr}
+	ended = w.Report().Ended
+	// An unanchored live chain is not checked evidence for inventory ticks.
+	if v.v == ledger.Verified && !w.Report().Anchored {
+		return verdict{}, false, "the run has no chain anchor yet; check it again after it ends"
+	}
+	if v.v == ledger.Verified {
+		snapshots.Lock()
+		if len(snapshots.entries) >= maxSnapshotCache {
+			clear(snapshots.entries)
+		}
+		snapshots.entries[key] = snapshotValue{ended: ended, verdict: v, at: time.Now()}
+		snapshots.Unlock()
+	}
+	return v, ended, ""
+}
+
+// walkChain feeds the record's lines to w and returns the first error the walk found. A split record is its joined
+// bytes plus the naming rules (CHAIN.md §1a), which the walk reports where the bytes reach them. A non-empty why is
+// the time budget ending.
+func (f *facts) walkChain(w *chaincheck.Walk, snap *snapshotRead) (why string, verr error) {
+	if snap.names != nil {
+		naming, nerr := chaincheck.CheckNames(snap.names)
+		if nerr != nil {
+			return "", nerr
+		}
+		w.UseNaming(naming)
+	}
+	for line, scanErr := range chaincheck.ScanLines(bytes.NewReader(snap.data)) {
+		if err := f.ctx.Err(); err != nil {
+			return "not checked yet: verification time budget ended", nil
+		}
+		stop, e := w.Step(line, scanErr)
+		if e != nil {
+			return "", e
+		}
+		if stop {
+			break
+		}
+	}
+	return "", nil
 }
 
 // checkAgents spends at most the remaining page budget; every skipped record

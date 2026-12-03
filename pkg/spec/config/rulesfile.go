@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// This file is how every rules file is read (ADR 0059, amended 2026-11-19, rounds 4 and 5): a contract, a profile it
+// This file is how every rules file is read (ADR 0059): a contract, a profile it
 // extends, a file it includes, a registry entry and `tego run <name>`'s lookup of one, a .tego/agents entry, a general
 // policy layer, a run's recorded copy, a test table. ReadRulesFile is the one function that reads them, and it checks
 // the file system of the descriptor it reads (fstatfs on that open file, never a second lookup of the name), so no

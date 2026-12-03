@@ -451,7 +451,7 @@ func (r *runner) startLiveBlocks(ctx context.Context) (*liveBlocks, error) {
 	return blocks, nil
 }
 
-// startPlaneBlocks is the run's live blocks in its kernel decision plane (ADR 0124, amendment 2026-11-21), nil on a run
+// startPlaneBlocks is the run's live blocks in its kernel decision plane (ADR 0124), nil on a run
 // whose handle has no plane that decides its file changes. It marks the run directory (liveblock.MarkPlane), so the
 // writers say such a block is in force, not partly; a mark that cannot be made leaves them saying partly, which is less
 // than true, never more. A state that cannot be written later ends the run.
@@ -628,7 +628,7 @@ func (r *runner) resolverEndpoints() []netip.AddrPort {
 // WithPriceGap passes on the gap emitPriceGap writes after run_start, so the watcher does not
 // record the same missing table again on the first response (E15: one gap).
 func (r *runner) newBudget() {
-	opts := []limits.Option{limits.WithLogger(r.log), limits.WithOnBreach(r.onBreach),
+	opts := []limits.Option{limits.WithLogger(r.log), limits.WithOnBreach(r.onBreach), limits.WithAfterTrip(r.logBreach),
 		limits.WithOnUnmetered(r.captureUnmetered), limits.WithPriceGap(r.deps.PriceGap), limits.WithHeld(r.held)}
 	if publish := r.openActivity(); publish != nil {
 		opts = append(opts, limits.WithActivityPublisher(publish))
@@ -706,7 +706,7 @@ func (r *runner) wireStreamActivity() {
 
 // wireLimitGate gives each capture source that admits model requests the budget watcher's gate, before any source
 // starts: once a budget is crossed, a request the agent makes from then on, the time before the limit line is recorded
-// included and the time before the kill lands too, is refused at the door instead of answered (ADR 0037, amendment). A run whose contract bounds none of tokens,
+// included and the time before the kill lands too, is refused at the door instead of answered (ADR 0037). A run whose contract bounds none of tokens,
 // cost_usd, repeats, wall or stall_after has no budget that can cross and wires nothing, so the request path of such a run
 // is the one it always was. The limit is still counted, recorded and ended exactly as before: the gate only refuses.
 func (r *runner) wireLimitGate() {
@@ -759,11 +759,17 @@ func (r *runner) askWaiting() bool { return r.askBroker.Waiting() }
 // `limit`, which r.ending turns into run_end reason=limit and, by R11 of the exit table, exit 124.
 // It is the first thing trip does, before the admission gate closes (a request refused from then on may end the agent) and
 // before the limit event naming the ceiling is appended and the cgroup killed, so nothing is done here but the decision:
-// it writes nothing to the record, takes termMu (a few field reads and writes, never held by a request handler) and writes
-// one line to Tego's own log (r.log), which is the only step that can take any time. The agent's own wait status, whatever SIGKILL makes of it, must not stand in for a
-// run the budget ended.
-func (r *runner) onBreach(b limits.Breach) {
-	if r.setTerminal(identity.ReasonLimit) {
+// it writes nothing to the record and takes termMu (a few field reads and writes, never held by a request handler). It
+// writes no log line either: the first write to Tego's own log opens the file, and every request arriving meanwhile would
+// still be sent to the model. logBreach writes the line once the run is stopped. The agent's own wait status, whatever
+// SIGKILL makes of it, must not stand in for a run the budget ended.
+func (r *runner) onBreach(limits.Breach) {
+	r.budgetEndedRun.Store(r.setTerminal(identity.ReasonLimit))
+}
+
+// logBreach is trip's last step: the log line about the breach, written only when the budget is what decided the run's end.
+func (r *runner) logBreach(b limits.Breach) {
+	if r.budgetEndedRun.Load() {
 		r.log.Info("run: budget crossed", "breach", b.String())
 	}
 }

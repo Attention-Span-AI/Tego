@@ -18,7 +18,7 @@ import (
 	"sync"
 )
 
-// The peer-uid check (F21). The URL token can sit in a browser's argv for its lifetime (a link pasted
+// The peer-uid check. The URL token can sit in a browser's argv for its lifetime (a link pasted
 // into `google-chrome <link>`; --open passes a one-time code instead, opencode.go), and /proc/<pid>/cmdline is
 // world-readable on a box without hidepid, so the token alone does not keep another local
 // user out: anyone who reads it could approve, stop, live-block and rewrite the serving user's contracts. Every

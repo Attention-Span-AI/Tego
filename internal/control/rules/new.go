@@ -110,7 +110,14 @@ type NewReq struct {
 	// (destinations) and FenceExec (programs), each entry refused until a person lifts or grants it.
 	LiveMode                       string
 	FenceRead, FenceNet, FenceExec []string
+	// Waited is how long the page has been asking again for a check that did not finish (the page says so with each
+	// ask). Past CheckCeiling the unfinished check is a failure and no longer "still checking".
+	Waited time.Duration
 }
+
+// CheckCeiling is how long a draft that has not been checked yet stays "still checking" before the check counts as
+// failed. It is measured by the page that asks again, so a person who leaves is not held by it.
+const CheckCeiling = time.Minute
 
 // The values of NewReq.LiveMode (agent.LiveLocked, agent.LiveAdjustable).
 const (
@@ -180,6 +187,9 @@ type NewPlan struct {
 	OK          bool
 	// Problems are the form's mistakes, each a sentence with its fix.
 	Problems []string
+	// Checking is set while the draft has not been checked yet (a busy machine, not a compile error): Save is not
+	// offered, and the page asks again until the check answers or CheckCeiling passes.
+	Checking bool
 	// MakeDirs are the folders Create makes first (relative to Dir when inside it); Ignore the .gitignore lines the
 	// generated folders want; Notes what each preset promises and what is left to add.
 	MakeDirs, Ignore, Notes []string
@@ -194,6 +204,16 @@ type NewPlan struct {
 	Registry, Reads bool
 	// writeDirs are a FromRun draft's fs.write directories, which a registry entry may not lie inside.
 	writeDirs []string
+}
+
+// stillChecking marks p as not checked yet when err is a check that did not finish and the page has not waited past
+// CheckCeiling, and says so. A compile error, or a check still unfinished at the ceiling, is the caller's to report.
+func (p *NewPlan) stillChecking(req NewReq, err error) bool {
+	if !pathcheck.IsNotFinished(err) || req.Waited >= CheckCeiling {
+		return false
+	}
+	p.Checking = true
+	return true
 }
 
 // Created is a new contract written.
@@ -357,46 +377,8 @@ func (s *Service) planNew(ctx context.Context, req NewReq) (*NewPlan, *setup.Res
 		s.proposalBuilt("new")
 	}
 	p := &NewPlan{FromRun: strings.TrimSpace(req.FromRun), Command: strings.TrimSpace(req.Command)}
-	dir, problem, unfinished := s.projectDir(ctx, req.Dir)
-	if unfinished != nil {
-		problem = unfinished.Error()
-	}
-	if problem != "" {
-		p.Problems = append(p.Problems, problem)
+	if !s.planWhere(ctx, p, req) {
 		return p, nil, nil
-	}
-	p.Dir, p.File = dir, filepath.Join(dir, NewFile)
-	name, problem := newName(req.Name, dir)
-	if problem != "" {
-		p.Problems = append(p.Problems, problem)
-	}
-	p.Name = name
-	p.Registry, p.Reads = req.Registry, req.Reads
-	var st unix.Stat_t
-	if p.Registry {
-		if s.Machine != nil {
-			if err := registryNoLinks(s.Machine.Registry.Value); err != nil {
-				p.Problems = append(p.Problems, err.Error())
-				return p, nil, nil
-			}
-		}
-		// The file is the registry's entry, and what Save would refuse is a problem now, before the preview.
-		sv := s.registrySave(p, nil)
-		path, err := sv.Check()
-		var se *registry.SaveError
-		if errors.As(err, &se) && (se.Step == registry.SaveExists || se.Step == registry.SaveTaken && se.Entry != nil) {
-			p.Exists = true
-		}
-		if path != "" {
-			p.File = path
-		}
-		if err != nil && problem == "" {
-			p.Problems = append(p.Problems, saveProblem(err, name))
-		}
-	} else if unix.Lstat(p.File, &st) == nil {
-		p.Exists = true
-		p.Problems = append(p.Problems, fmt.Sprintf("%s already holds %s, and a new agent's rules are never written over a "+
-			"file: open it on the Rules page, or pick another folder.", dir, NewFile))
 	}
 	env := s.newEnv()
 	seam := s.Compile != nil || s.Check != nil
@@ -415,6 +397,69 @@ func (s *Service) planNew(ctx context.Context, req NewReq) (*NewPlan, *setup.Res
 	if res == nil {
 		return p, nil, nil
 	}
+	s.planChoices(ctx, p, req, res, env, seam)
+	s.planReview(ctx, p, req, res)
+	if !seam {
+		return p, res, env
+	}
+	return p, res, nil
+}
+
+// planWhere names the folder, the agent and the file the plan would write, and records what already stands in the
+// way. It reports false when no plan can be made at all.
+func (s *Service) planWhere(ctx context.Context, p *NewPlan, req NewReq) bool {
+	dir, problem, unfinished := s.projectDir(ctx, req.Dir)
+	if unfinished != nil {
+		// A check that has not finished yet is not a problem: the plan says it is still checking, and the page asks again.
+		if p.stillChecking(req, unfinished) {
+			return false
+		}
+		problem = unfinished.Error()
+	}
+	if problem != "" {
+		p.Problems = append(p.Problems, problem)
+		return false
+	}
+	p.Dir, p.File = dir, filepath.Join(dir, NewFile)
+	name, problem := newName(req.Name, dir)
+	if problem != "" {
+		p.Problems = append(p.Problems, problem)
+	}
+	p.Name = name
+	p.Registry, p.Reads = req.Registry, req.Reads
+	if !p.Registry {
+		var st unix.Stat_t
+		if unix.Lstat(p.File, &st) == nil {
+			p.Exists = true
+			p.Problems = append(p.Problems, fmt.Sprintf("%s already holds %s, and a new agent's rules are never written over a "+
+				"file: open it on the Rules page, or pick another folder.", dir, NewFile))
+		}
+		return true
+	}
+	if s.Machine != nil {
+		if err := registryNoLinks(s.Machine.Registry.Value); err != nil {
+			p.Problems = append(p.Problems, err.Error())
+			return false
+		}
+	}
+	// The file is the registry's entry, and what Save would refuse is a problem now, before the preview.
+	sv := s.registrySave(p, nil)
+	path, err := sv.Check()
+	var se *registry.SaveError
+	if errors.As(err, &se) && (se.Step == registry.SaveExists || se.Step == registry.SaveTaken && se.Entry != nil) {
+		p.Exists = true
+	}
+	if path != "" {
+		p.File = path
+	}
+	if err != nil && problem == "" {
+		p.Problems = append(p.Problems, saveProblem(err, name))
+	}
+	return true
+}
+
+// planChoices applies the page's choices to the draft, then checks the registry guard and the live mode.
+func (s *Service) planChoices(ctx context.Context, p *NewPlan, req NewReq, res *setup.Result, env *setup.CheckEnv, seam bool) {
 	if err := s.builderChoices(ctx, p, req, res); err != nil {
 		// Capitalise the page's instruction while keeping Go errors lowercase.
 		p.Problems = append(p.Problems, strings.TrimSuffix(sentence(err.Error()), "."))
@@ -426,15 +471,21 @@ func (s *Service) planNew(ctx context.Context, req NewReq) (*NewPlan, *setup.Res
 			p.Problems = append(p.Problems, saveProblem(err, p.Name))
 		}
 	}
-	if len(req.Text) == 0 {
-		switch strings.TrimSpace(req.LiveMode) {
-		case "", NewLiveLocked: // Locked: the contract exactly as it always was
-		case NewLiveAdjustable:
-			s.adjustable(ctx, p, req, res, env, seam)
-		default:
-			p.Problems = append(p.Problems, fmt.Sprintf("%q is not a live mode: pick Locked or Adjustable (live both ways).", req.LiveMode))
-		}
+	if len(req.Text) != 0 {
+		return
 	}
+	switch strings.TrimSpace(req.LiveMode) {
+	case "", NewLiveLocked: // Locked: the contract exactly as it always was
+	case NewLiveAdjustable:
+		s.adjustable(ctx, p, req, res, env, seam)
+	default:
+		p.Problems = append(p.Problems, fmt.Sprintf("%q is not a live mode: pick Locked or Adjustable (live both ways).", req.LiveMode))
+	}
+}
+
+// planReview binds the plan to what the person reviews: the final contract text, the folders to make, the compiled
+// snapshot and setup, and the kept draft.
+func (s *Service) planReview(ctx context.Context, p *NewPlan, req NewReq, res *setup.Result) {
 	p.Text = res.Contract
 	p.planned = append([]string{}, res.MakeDirs...)
 	var errDirectory error
@@ -451,7 +502,9 @@ func (s *Service) planNew(ctx context.Context, req NewReq) (*NewPlan, *setup.Res
 	var errReview error
 	p.dependencies, errReview = s.newSnapshot(ctx, p)
 	if errReview != nil {
-		p.Diagnostics = append(p.Diagnostics, "error: "+errReview.Error())
+		if !p.stillChecking(req, errReview) {
+			p.Diagnostics = append(p.Diagnostics, "error: "+errReview.Error())
+		}
 		p.OK = false
 	}
 	var errSetup error
@@ -474,17 +527,13 @@ func (s *Service) planNew(ctx context.Context, req NewReq) (*NewPlan, *setup.Res
 		}
 	}
 	for _, d := range res.MakeDirs {
-		if rel, err := filepath.Rel(dir, d); err == nil && filepath.IsLocal(rel) {
+		if rel, err := filepath.Rel(p.Dir, d); err == nil && filepath.IsLocal(rel) {
 			d = filepath.ToSlash(rel) + "/"
 		}
 		p.MakeDirs = append(p.MakeDirs, d)
 	}
 	s.sentences(p)
 	p.OK = p.OK && len(p.Problems) == 0
-	if !seam {
-		return p, res, env
-	}
-	return p, res, nil
 }
 
 // liveHeader opens the live: section an Adjustable draft gets, as `tego rules create --live-mode adjustable` writes it.
@@ -566,7 +615,9 @@ func (s *Service) fromPresets(ctx context.Context, p *NewPlan, req NewReq, env *
 	}
 	res, err := draftcompile.Compose(ctx, o)
 	if err != nil {
-		p.Problems = append(p.Problems, sentence(err.Error()))
+		if !p.stillChecking(req, err) {
+			p.Problems = append(p.Problems, sentence(err.Error()))
+		}
 		return nil
 	}
 	p.OK = true

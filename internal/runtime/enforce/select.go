@@ -317,8 +317,8 @@ func (o selectOptions) explain(err error) error {
 }
 
 // TierConflictError is a run refused because `--tier` asked for one tier and the contract's tier: or the
-// machine config's concrete tier pinned another. It is not reported as "pinned but not available", which was
-// the sentence this refusal used to print about a tier the machine had. It is errors.Is ErrTierUnavailable, so
+// machine config's concrete tier pinned another. It is not reported as "pinned but not available", since the machine has the tier.
+// It is errors.Is ErrTierUnavailable, so
 // it keeps the refusal's exit status and code.
 type TierConflictError struct {
 	// Asked is the tier --tier named; Pinned the tier the contract or the machine config pins, as selection

@@ -308,7 +308,7 @@ func compareLine(a, b leakLine, an, bn string) int {
 // address, both next to a secret read) goes to the one the run reached first, whatever order the map r.sends is read
 // in. Either leak withholds the same entry, so the entries the proposal keeps and leaves out never depended on the
 // order; what did was which leak owns the exclusion, and with it the warning that lists the leak, its label and its
-// count: the later of the two used to win, so one record said different things from one `tego learn` to the next.
+// count. The later of the two must not win: one record would say different things from one `tego learn` to the next.
 func (r *leakRule) held(leaks []*Leak) map[netKey]*Leak {
 	byKey := make(map[string]*Leak, len(leaks))
 	rank := make(map[*Leak]int, len(leaks)) // leaks are in the order the run reached them (judge)

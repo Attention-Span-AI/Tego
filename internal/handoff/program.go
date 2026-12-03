@@ -14,7 +14,7 @@ import (
 // ProgramLinePrefix starts the line a running dashboard writes into its own log (stderr, beside its link): the SHA-256 of the program bytes
 // it runs. A later tego compares that content, never a file's device, inode or time: tego-control runs from a fresh
 // sealed memfd on every launch (Exec), so its /proc/self/exe names another inode each time for the same bytes, and
-// an identity made of file attributes never matched (D1 of the 2026-11-19 Windows walkthrough).
+// an identity made of file attributes never matched.
 const ProgramLinePrefix = "tego program sha256:"
 
 // ProgramLine is the log line that records sum, a lowercase-hex SHA-256, newline included.

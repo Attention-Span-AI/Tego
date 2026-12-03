@@ -21,9 +21,9 @@ const LogindRuntimeRoot = "/run/user"
 //
 // The list is kept here, in a package both binaries link, so that everything that compiles a contract or launches a
 // run names the same one: tego's compile, run and rule (internal/cli), the launcher's check (internal/runtime), and
-// the dashboard's rule service (internal/control/rules), which may not link internal/runtime. The service used to
-// keep a copy of the launcher's list; had the two drifted, the dashboard would have refused a change tego runs, or
-// written a contract the next run refuses.
+// the dashboard's rule service (internal/control/rules), which may not link internal/runtime. The service keeps no
+// copy of the launcher's list: were the two to drift, the dashboard would refuse a change tego runs, or
+// write a contract the next run refuses.
 func RuntimeDirBases() []string { return RuntimeDirBasesUnder(LogindRuntimeRoot) }
 
 // RuntimeDirBasesUnder is RuntimeDirBases with logindRoot standing for LogindRuntimeRoot, so a test can keep the

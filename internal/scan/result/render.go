@@ -30,103 +30,9 @@ func Render(out, errs io.Writer, s Snapshot, asJSON, verbose bool, live map[stri
 
 func renderText(w io.Writer, s Snapshot, verbose bool, live map[string]bool) error {
 	var b strings.Builder
-	scope := "own processes only"
-	if s.Mode == "advanced" {
-		scope = "all users: matching processes, configured units and cron; container cgroup suggestions"
-	} else if s.As.UID == 0 {
-		scope = "root's own processes only"
-	}
-	fmt.Fprintf(&b, "Tego scan: uid %d, %s, %s, catalog %s. Saves ~/.tego/scan/last.json unless --check.\n", s.As.UID, scope, s.Finished.Format("2006-01-02T15:04:05Z"), s.Catalog)
-	if slices.Contains(s.Exclusions, "scan-not-performed") {
-		b.WriteString("Read: none; scan not performed.\n")
-	}
-	if s.Counts.Running+s.Counts.Installed+s.Counts.Settings+s.Counts.MCP+s.Counts.Units+s.Counts.SystemUnits+s.Counts.Cron+s.Counts.Project == 0 && len(s.Limits) == 0 && s.Status == "ok" {
-		b.WriteString("No match among the rules and sources read.\n")
-	}
+	writeHeader(&b, s)
 	for _, i := range s.Items {
-		facts := []string{}
-		for _, e := range i.Evidence {
-			facts = append(facts, e.Fact)
-		}
-		switch i.Kind {
-		case "process":
-			p := i.Process()
-			fmt.Fprintf(&b, "Running: program named %s, pid %d; %s; evidence: %s.\n", i.Name, p.PID, MembershipWords(p, live), strings.Join(facts, ", "))
-			foreign := s.Mode == "advanced" && p.UID != s.As.Recipient
-			if s.Mode == "advanced" {
-				if foreign {
-					fmt.Fprintf(&b, "  observed uid %d; folder not recorded for other accounts.\n", p.UID)
-				} else {
-					fmt.Fprintf(&b, "  observed uid %d.\n", p.UID)
-				}
-			}
-			if p.Container != nil {
-				var v Container
-				if json.Unmarshal(*p.Container, &v) == nil {
-					fmt.Fprintf(&b, "  Container cgroup suggestion: %s %s; runtime identity not checked.\n", v.Runtime, v.ID)
-				}
-			}
-			if verbose {
-				fmt.Fprintf(&b, "  uid %d; start ticks %s; exe %s", p.UID, p.Start, pathWord(p.Exe))
-				if !foreign {
-					fmt.Fprintf(&b, "; cwd %s", pathWord(p.Cwd))
-				}
-				b.WriteByte('\n')
-			}
-		case "program":
-			f := i.File()
-			fmt.Fprintf(&b, "Installed candidate: program named %s; %s; evidence: %s.\n", i.Name, pathWord(f.Path), strings.Join(facts, ", "))
-			if f.Target != nil {
-				fmt.Fprintf(&b, "  target %s\n", pathWord(f.Target))
-			}
-		case "settings":
-			fmt.Fprintf(&b, "Settings metadata: %s; %s; evidence: settings path exists, contents not read.\n", i.Name, pathWord(i.File().Path))
-		case "mcp_server":
-			v := i.Config()
-			fmt.Fprintf(&b, "Configured MCP server: %q named in %s (%s, %s); transport %s; program %s; %d arguments; configured only; evidence: mcp-key.\n", v.Server, pathWord(v.Path), v.Client, v.Scope, v.Transport, pathWord(v.Program), v.Arguments)
-		case "user_unit", "system_unit", "timer":
-			v := i.Unit()
-			label := "User"
-			owner := ""
-			if v.UID == nil {
-				label = "System"
-			} else if s.Mode == "advanced" {
-				owner = fmt.Sprintf("; uid %d", *v.UID)
-			}
-			if i.Kind == "timer" {
-				fmt.Fprintf(&b, "%s timer: %s; %s%s; configured to trigger %s; loaded state and firing time not checked; evidence: timer-unit.\n", label, v.Name, pathWord(v.Path), owner, pathWord(v.Triggers))
-				break
-			}
-			fmt.Fprintf(&b, "%s unit: %s; %s%s; startup matches %s; %d arguments; configured only; loaded state not checked; evidence: exec-start.\n", label, v.Name, pathWord(v.Path), owner, i.Name, v.Arguments)
-			if v.Specifiers {
-				b.WriteString("  % specifiers left unexpanded.\n")
-			}
-		case "cron":
-			v := i.Cron()
-			uid := "unknown"
-			if v.UID != nil {
-				uid = fmt.Sprint(*v.UID)
-			}
-			fmt.Fprintf(&b, "Cron entry: %s; uid %s; configured program named %s; schedule and command omitted; execution not checked; evidence: cron-command.\n", pathWord(v.Path), uid, i.Name)
-		case "project":
-			p := i.Project()
-			if p.Dependency != nil {
-				fmt.Fprintf(&b, "Project: %s declares a dependency on %s; evidence: dependency.\n", pathWord(p.Path), *p.Dependency)
-			} else {
-				fmt.Fprintf(&b, "Project: %s; evidence: marker path exists, contents not read.\n", pathWord(p.Path))
-			}
-		case "other_program":
-			p := i.Process()
-			fmt.Fprintf(&b, "Other program: pid %d; exe %s; cwd %s; evidence: interpreter.\n", p.PID, pathWord(p.Exe), pathWord(p.Cwd))
-		}
-		if verbose {
-			for _, e := range i.Evidence {
-				fmt.Fprintf(&b, "  rule %s; source %s; fact %s\n", e.RuleID, e.SourceID, e.Fact)
-			}
-			if len(i.Caveats) > 0 {
-				fmt.Fprintf(&b, "  caveats: %s\n", strings.Join(i.Caveats, ", "))
-			}
-		}
+		writeItem(&b, s, i, verbose, live)
 	}
 	fmt.Fprintf(&b, "Other interpreters: %d. Tego cannot tell whether these are agents.\n", s.Counts.Other)
 	if verbose {
@@ -137,6 +43,121 @@ func renderText(w io.Writer, s Snapshot, verbose bool, live map[string]bool) err
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// writeHeader writes the first line, and the notice for a scan that did not run or found nothing.
+func writeHeader(b *strings.Builder, s Snapshot) {
+	scope := "own processes only"
+	if s.Mode == "advanced" {
+		scope = "all users: matching processes, configured units and cron; container cgroup suggestions"
+	} else if s.As.UID == 0 {
+		scope = "root's own processes only"
+	}
+	fmt.Fprintf(b, "Tego scan: uid %d, %s, %s, catalog %s. Saves ~/.tego/scan/last.json unless --check.\n", s.As.UID, scope, s.Finished.Format("2006-01-02T15:04:05Z"), s.Catalog)
+	if slices.Contains(s.Exclusions, "scan-not-performed") {
+		b.WriteString("Read: none; scan not performed.\n")
+	}
+	if s.Counts.Running+s.Counts.Installed+s.Counts.Settings+s.Counts.MCP+s.Counts.Units+s.Counts.SystemUnits+s.Counts.Cron+s.Counts.Project == 0 && len(s.Limits) == 0 && s.Status == "ok" {
+		b.WriteString("No match among the rules and sources read.\n")
+	}
+}
+
+// writeItem writes the lines of one item: its sentence by kind, then, when verbose, its evidence and caveats.
+func writeItem(b *strings.Builder, s Snapshot, i Item, verbose bool, live map[string]bool) {
+	facts := []string{}
+	for _, e := range i.Evidence {
+		facts = append(facts, e.Fact)
+	}
+	switch i.Kind {
+	case "process":
+		writeProcess(b, s, i, strings.Join(facts, ", "), verbose, live)
+	case "program":
+		f := i.File()
+		fmt.Fprintf(b, "Installed candidate: program named %s; %s; evidence: %s.\n", i.Name, pathWord(f.Path), strings.Join(facts, ", "))
+		if f.Target != nil {
+			fmt.Fprintf(b, "  target %s\n", pathWord(f.Target))
+		}
+	case "settings":
+		fmt.Fprintf(b, "Settings metadata: %s; %s; evidence: settings path exists, contents not read.\n", i.Name, pathWord(i.File().Path))
+	case "mcp_server":
+		v := i.Config()
+		fmt.Fprintf(b, "Configured MCP server: %q named in %s (%s, %s); transport %s; program %s; %d arguments; configured only; evidence: mcp-key.\n", v.Server, pathWord(v.Path), v.Client, v.Scope, v.Transport, pathWord(v.Program), v.Arguments)
+	case "user_unit", "system_unit", "timer":
+		writeUnit(b, s, i)
+	case "cron":
+		v := i.Cron()
+		uid := "unknown"
+		if v.UID != nil {
+			uid = fmt.Sprint(*v.UID)
+		}
+		fmt.Fprintf(b, "Cron entry: %s; uid %s; configured program named %s; schedule and command omitted; execution not checked; evidence: cron-command.\n", pathWord(v.Path), uid, i.Name)
+	case "project":
+		p := i.Project()
+		if p.Dependency != nil {
+			fmt.Fprintf(b, "Project: %s declares a dependency on %s; evidence: dependency.\n", pathWord(p.Path), *p.Dependency)
+		} else {
+			fmt.Fprintf(b, "Project: %s; evidence: marker path exists, contents not read.\n", pathWord(p.Path))
+		}
+	case "other_program":
+		p := i.Process()
+		fmt.Fprintf(b, "Other program: pid %d; exe %s; cwd %s; evidence: interpreter.\n", p.PID, pathWord(p.Exe), pathWord(p.Cwd))
+	}
+	if verbose {
+		for _, e := range i.Evidence {
+			fmt.Fprintf(b, "  rule %s; source %s; fact %s\n", e.RuleID, e.SourceID, e.Fact)
+		}
+		if len(i.Caveats) > 0 {
+			fmt.Fprintf(b, "  caveats: %s\n", strings.Join(i.Caveats, ", "))
+		}
+	}
+}
+
+// writeProcess writes a running process. In advanced scope it also says which account was observed, and leaves out
+// the folder of another account's process.
+func writeProcess(b *strings.Builder, s Snapshot, i Item, facts string, verbose bool, live map[string]bool) {
+	p := i.Process()
+	fmt.Fprintf(b, "Running: program named %s, pid %d; %s; evidence: %s.\n", i.Name, p.PID, MembershipWords(p, live), facts)
+	foreign := s.Mode == "advanced" && p.UID != s.As.Recipient
+	if s.Mode == "advanced" {
+		if foreign {
+			fmt.Fprintf(b, "  observed uid %d; folder not recorded for other accounts.\n", p.UID)
+		} else {
+			fmt.Fprintf(b, "  observed uid %d.\n", p.UID)
+		}
+	}
+	if p.Container != nil {
+		var v Container
+		if json.Unmarshal(*p.Container, &v) == nil {
+			fmt.Fprintf(b, "  Container cgroup suggestion: %s %s; runtime identity not checked.\n", v.Runtime, v.ID)
+		}
+	}
+	if verbose {
+		fmt.Fprintf(b, "  uid %d; start ticks %s; exe %s", p.UID, p.Start, pathWord(p.Exe))
+		if !foreign {
+			fmt.Fprintf(b, "; cwd %s", pathWord(p.Cwd))
+		}
+		b.WriteByte('\n')
+	}
+}
+
+// writeUnit writes a service unit or a timer, the user's or the machine's.
+func writeUnit(b *strings.Builder, s Snapshot, i Item) {
+	v := i.Unit()
+	label := "User"
+	owner := ""
+	if v.UID == nil {
+		label = "System"
+	} else if s.Mode == "advanced" {
+		owner = fmt.Sprintf("; uid %d", *v.UID)
+	}
+	if i.Kind == "timer" {
+		fmt.Fprintf(b, "%s timer: %s; %s%s; configured to trigger %s; loaded state and firing time not checked; evidence: timer-unit.\n", label, v.Name, pathWord(v.Path), owner, pathWord(v.Triggers))
+		return
+	}
+	fmt.Fprintf(b, "%s unit: %s; %s%s; startup matches %s; %d arguments; configured only; loaded state not checked; evidence: exec-start.\n", label, v.Name, pathWord(v.Path), owner, i.Name, v.Arguments)
+	if v.Specifiers {
+		b.WriteString("  % specifiers left unexpanded.\n")
+	}
 }
 
 func pathWord(p *string) string {
@@ -159,11 +180,7 @@ func Footer(w io.Writer, s Snapshot, full bool) error {
 		names = append(names, r.ID+" ("+r.Name+")")
 	}
 	fmt.Fprintf(&b, "Rules: %s\n", strings.Join(names, ", "))
-	read, notRead := 0, 0
-	for _, src := range s.Sources {
-		read += src.Read
-		notRead += src.NotRead
-	}
+	read, notRead := sourceTotals(s)
 	fmt.Fprintf(&b, "Sources: read %d, not read %d.\n", read, notRead)
 	fmt.Fprintf(&b, "Exited during the scan: %d. Kernel threads: %d.\n", s.Counts.Exited, s.Counts.KernelThreads)
 	if s.Counts.UnreadablePrograms > 0 {
@@ -174,34 +191,9 @@ func Footer(w io.Writer, s Snapshot, full bool) error {
 		fmt.Fprintf(&b, ". %s\n", UnreadableProgramsWarning)
 	}
 	for _, src := range s.Sources {
-		if !full && src.State != "not-read" && src.State != "partial" {
-			continue
+		if full || src.State == "not-read" || src.State == "partial" {
+			writeSource(&b, src)
 		}
-		fmt.Fprintf(&b, "Source %s %s %s: %s; read %d, not read %d; reason %s", src.ID, src.Kind, pathWord(src.Locator), src.State, src.Read, src.NotRead, src.Reason)
-		if src.State == "not-read" || src.State == "partial" {
-			if src.Reason == "unresolved" && src.Kind == "E" {
-				b.WriteString("; could not be determined; Tego cannot tell whether these are agents")
-			} else {
-				b.WriteString("; could not be read; Tego cannot tell whether these are agents")
-			}
-		}
-		if src.Reason == "mode" {
-			if src.WritableGroup != nil {
-				fmt.Fprintf(&b, "; group %q: %s; chmod g-w", *src.WritableGroup, groupEvidenceWords(src.GroupEvidence))
-				if src.Locator != nil {
-					fmt.Fprintf(&b, " -- %s", shellword.Quote(*src.Locator))
-				}
-			} else {
-				b.WriteString("; chmod o-w and chmod g-w on this file or folder")
-			}
-		}
-		if src.AccountRepair != "" {
-			fmt.Fprintf(&b, "; %s", src.AccountRepair)
-		}
-		if src.Reason == "owner" {
-			b.WriteString("; use a file or folder owned by you or root; ask its owner to copy it or correct its ownership")
-		}
-		b.WriteByte('\n')
 	}
 	b.WriteString("Not looked at: ")
 	for n, code := range s.Exclusions {
@@ -216,6 +208,35 @@ func Footer(w io.Writer, s Snapshot, full bool) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// writeSource writes one source line: what was read, and for a source that was not, why and how to fix it.
+func writeSource(b *strings.Builder, src Source) {
+	fmt.Fprintf(b, "Source %s %s %s: %s; read %d, not read %d; reason %s", src.ID, src.Kind, pathWord(src.Locator), src.State, src.Read, src.NotRead, src.Reason)
+	if src.State == "not-read" || src.State == "partial" {
+		if src.Reason == "unresolved" && src.Kind == "E" {
+			b.WriteString("; could not be determined; Tego cannot tell whether these are agents")
+		} else {
+			b.WriteString("; could not be read; Tego cannot tell whether these are agents")
+		}
+	}
+	if src.Reason == "mode" {
+		if src.WritableGroup != nil {
+			fmt.Fprintf(b, "; group %q: %s; chmod g-w", *src.WritableGroup, groupEvidenceWords(src.GroupEvidence))
+			if src.Locator != nil {
+				fmt.Fprintf(b, " -- %s", shellword.Quote(*src.Locator))
+			}
+		} else {
+			b.WriteString("; chmod o-w and chmod g-w on this file or folder")
+		}
+	}
+	if src.AccountRepair != "" {
+		fmt.Fprintf(b, "; %s", src.AccountRepair)
+	}
+	if src.Reason == "owner" {
+		b.WriteString("; use a file or folder owned by you or root; ask its owner to copy it or correct its ownership")
+	}
+	b.WriteByte('\n')
 }
 
 func exclusionWords(s string) string {

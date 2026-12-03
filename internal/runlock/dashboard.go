@@ -15,8 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The dashboard (tego-control serve) is non-dumpable, since it holds the sign-in token and keys (ADR 0100 (7), amended
-// 2026-11-22), so a scan from another process of the same user cannot read its program file and counts it among the
+// The dashboard (tego-control serve) is non-dumpable, since it holds the sign-in token and keys (ADR 0100 (7)), so a
+// scan from another process of the same user cannot read its program file and counts it among the
 // unreadable programs. It is named the way a run's launcher is: the dashboard holds the flock of
 // <home>/.tego/dashboard/lock for as long as it lives and writes its pid and start time into that file's one line, and
 // DashboardPID proves the line the way `tego stop` proves a launcher's (the kernel's lock table says that pid holds this

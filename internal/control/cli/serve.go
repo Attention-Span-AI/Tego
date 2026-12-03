@@ -43,7 +43,7 @@ func cmdServe() Command {
 		Summary: "start the local dashboard", // handoff.Nouns' line, held equal by TestHandoffNounsMatchControlCommands
 		Usage:   "[--addr 127.0.0.1:8484] [--ledger DIR] [--open] [--preview]",
 		// The dashboard holds the sign-in token, the CSRF and acknowledgement keys and, while a form handles it, a Vault
-		// value; mainWith makes the process undumpable before this runs (ADR 0100 (7), amended 2026-11-22).
+		// value; mainWith makes the process undumpable before this runs (ADR 0100 (7)).
 		HoldsSecrets: true,
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fs := flag.NewFlagSet(handoff.Name+" serve", flag.ContinueOnError)

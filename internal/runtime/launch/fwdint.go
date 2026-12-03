@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// Interrupt provenance (A51, ADR 0142). A user-scope run has two Tego processes in one job: the outer process that
+// Interrupt provenance (ADR 0142). A user-scope run has two Tego processes in one job: the outer process that
 // the person started and the launcher that systemd-run made in a new scope. They share a process group, so a
 // group-directed INT (a terminal's Ctrl-C, a background job's `kill -INT -- -pgid`) reaches both, while
-// `kill -INT <pid>` reaches one. The outer process used to forward every INT it saw to the launcher with kill(2), so a
-// group-directed one arrived twice, and the second read as the person's deliberate repeat (the double-interrupt
+// `kill -INT <pid>` reaches one. Forwarding every INT the outer process sees to the launcher with kill(2) would be wrong: a
+// group-directed one would arrive twice, and the second would read as the person's deliberate repeat (the double-interrupt
 // window escalates at once). os/signal hands a process the signal and no sender, so neither process can tell the
 // cases apart alone.
 //

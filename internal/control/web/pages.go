@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1196,33 +1197,59 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 	if !ok {
 		return
 	}
-	d := runData{AttentionSource: runAttentionSource(run), Details: r.URL.Query().Get("details") == "1", Run: run, Tab: tab, Now: s.cfg.Now(), Refusals: ledgerview.RunRefusals(run), Verdict: r.URL.Query().Get("verdict"),
+	q := r.URL.Query()
+	d := runData{AttentionSource: runAttentionSource(run), Details: q.Get("details") == "1", Run: run, Tab: tab, Now: s.cfg.Now(), Refusals: ledgerview.RunRefusals(run), Verdict: q.Get("verdict"),
 		Chain: ledgerview.VerifyRun(r.Context(), s.cfg.Ledger, id, s.cfg.Anchor, run)}
 	// Every tab's head links "Make a contract" straight to New contract from this run where it is served; the
 	// Tighten tab offers it too.
 	d.CanSetUp = s.cfg.Setup != nil && !run.Live
 	_, d.CanAct = s.cfg.Rules.(ActService)
 	d.BlockKinds = liveblock.Kinds
-	if k, err := liveblock.ParseKind(r.URL.Query().Get("block")); err == nil {
-		if v := r.URL.Query().Get("value"); len(v) <= liveblock.MaxValueBytes {
+	if k, err := liveblock.ParseKind(q.Get("block")); err == nil {
+		if v := q.Get("value"); len(v) <= liveblock.MaxValueBytes {
 			d.BlockKind, d.BlockValue = string(k), v
 		}
 	}
-	switch tab {
+	s.fillRunTab(r.Context(), &d)
+	s.fillRunLive(&d)
+	view, rows := s.fillRunTimeline(&d, snap, q)
+	s.fillRunSignal(&d, snap, view, rows)
+	d.View, d.BgOpen = q.Get("view"), q.Get("bg") == "open"
+	if d.Verdict == "" {
+		d.Changes = placed(rows, changesOfRun(s.feed(r.Context()), run), d.Before == 0, d.Older == 0)
+	}
+	for _, k := range []string{"exec", "fs", "net", "refused", "ask", "answer", "gap", "limit", "mcp", "decision"} {
+		if n := run.Kinds[k]; n > 0 {
+			d.Kinds = append(d.Kinds, kindCount{k, n})
+		}
+	}
+	s.render(w, http.StatusOK, "run", s.runChrome(snap, d), d)
+}
+
+// fillRunTab reads what the open tab shows beyond the timeline: the process tree, the receipt, the proposal and the
+// rules never used.
+func (s *Server) fillRunTab(ctx context.Context, d *runData) {
+	run, id := d.Run, d.Run.ID
+	switch d.Tab {
 	case "processes":
 		d.Procs = procsFor(s.cfg.Ledger, run, d.Now)
 	case "receipt":
-		d.Receipt = loadReceipt(r.Context(), s.cfg.Ledger, id, s.sensitiveOf(rulesview.RunLists(s.cfg.Ledger, id), run), s.receiptPricing())
+		d.Receipt = loadReceipt(ctx, s.cfg.Ledger, id, s.sensitiveOf(rulesview.RunLists(s.cfg.Ledger, id), run), s.receiptPricing())
 		d.Receipt.Gap = readGap(run)
 	case "least-privilege":
-		d.Learn = rulesview.Learn(r.Context(), s.cfg.Ledger, s.cfg.Anchor, id)
+		d.Learn = rulesview.Learn(ctx, s.cfg.Ledger, s.cfg.Anchor, id)
 		if run.Tier != "observe" {
-			d.Drift = rulesview.Drift(r.Context(), s.cfg.Ledger, id, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor})
+			d.Drift = rulesview.Drift(ctx, s.cfg.Ledger, id, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor})
 			d.Keep, d.Cut = keepOf(rulesview.RunLists(s.cfg.Ledger, id)), cutOf(d.Drift)
 		}
 	case "unused":
-		d.Drift = rulesview.Drift(r.Context(), s.cfg.Ledger, id, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor})
+		d.Drift = rulesview.Drift(ctx, s.cfg.Ledger, id, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor})
 	}
+}
+
+// fillRunLive reads what a running run lets a person do now: stop, pause and block, from the run's live facts and overlay.
+func (s *Server) fillRunLive(d *runData) {
+	run, id := d.Run, d.Run.ID
 	d.Stopping = run.Live && runact.Stopping(s.cfg.Ledger, id)
 	d.Adjustable = ledgerview.LiveFactsOf(run).Adjustable
 	// The live facts (one pass over the run's lines per version) serve only the Block now panel and the head's
@@ -1238,11 +1265,18 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 		d.Blocks, d.Live.Serials, d.Live.Serial = lb.Blocks, lb.Serials, lb.Serial
 		d.Live.Now = s.cfg.Now()
 	}
-	// The timeline reads newest first, with identical refusals folded, so a live run's latest action is at the top.
-	// It shows timelinePage rows at a time and "Older" pages back by seq (?before=<seq>), so a new line never shifts
-	// a page; a live run's newest page adds its new rows itself (static/live.js fetching /runs/<id>/rows).
-	view := run
-	if before, err := strconv.ParseUint(r.URL.Query().Get("before"), 10, 64); err == nil && run.Cut && before > 0 {
+}
+
+// fillRunTimeline picks the page of the timeline the address asks for and returns the run the page reads (a window of
+// it when an older page is asked for) and the page's rows.
+//
+// The timeline reads newest first, with identical refusals folded, so a live run's latest action is at the top.
+// It shows timelinePage rows at a time and "Older" pages back by seq (?before=<seq>), so a new line never shifts
+// a page; a live run's newest page adds its new rows itself (static/live.js fetching /runs/<id>/rows).
+func (s *Server) fillRunTimeline(d *runData, snap *ledgerview.Snapshot, q url.Values) (view *ledgerview.Run, rows []ledgerview.Row) {
+	run := d.Run
+	view = run
+	if before, err := strconv.ParseUint(q.Get("before"), 10, 64); err == nil && run.Cut && before > 0 {
 		if window, err := ledgerview.WindowBefore(s.cfg.Ledger, run, before); err == nil {
 			view = window
 		}
@@ -1254,19 +1288,26 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 		d.Rows = timeline(run, "").Len()
 	}
 	start := 0
-	if b, err := strconv.ParseUint(r.URL.Query().Get("before"), 10, 64); err == nil {
+	if b, err := strconv.ParseUint(q.Get("before"), 10, 64); err == nil {
 		d.Before = b
 		start = tl.Below(b)
 	}
-	rows := tl.Rows(start, start+timelinePage)
+	rows = tl.Rows(start, start+timelinePage)
 	if tl.Len()-start > timelinePage || view.Cut && len(rows) > 0 && rows[len(rows)-1].Seq > 0 {
 		d.Older = rows[len(rows)-1].Seq
 	}
-	lists := rulesview.RunLists(s.cfg.Ledger, id)
+	return view, rows
+}
+
+// fillRunSignal reads the run's signal and verdict, and labels the groups, the timeline rows and the refusals with the
+// rules that decided them.
+func (s *Server) fillRunSignal(d *runData, snap *ledgerview.Snapshot, view *ledgerview.Run, rows []ledgerview.Row) {
+	run := d.Run
+	lists := rulesview.RunLists(s.cfg.Ledger, run.ID)
 	d.Signal = s.signalOf(snap.Runs, run)
 	d.Reads = readContextOf(view, s.signalOf(snap.Runs, view))
 	d.Story, d.Home = ledgerview.RunVerdict(run, d.Signal), ledgerview.RunHome(run)
-	if tab == "least-privilege" && d.Learn != nil && d.Learn.Err == "" && d.Story.Kind == ledgerview.VerdictLeak {
+	if d.Tab == "least-privilege" && d.Learn != nil && d.Learn.Err == "" && d.Story.Kind == ledgerview.VerdictLeak {
 		// A contract made from a run that leaked never allows where its secrets went (QA PW-1). Learned is the
 		// shared cache's value, so the withheld text goes on a copy.
 		l := *d.Learn
@@ -1281,7 +1322,6 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 			g.Label = l
 		}
 	}
-	d.View, d.BgOpen = r.URL.Query().Get("view"), r.URL.Query().Get("bg") == "open"
 	for i := range rows {
 		rows[i].Label = ruleLabel(rows[i].Event, lists)
 		watchLabel(&rows[i], run)
@@ -1293,17 +1333,14 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 	ledgerview.GroupSteps(rows, run)
 	relabelLive(d.Refusals, func(string) *ledgerview.Run { return run })
 	d.Lines, d.Shown = rows, len(rows)
-	if d.Verdict == "" {
-		d.Changes = placed(rows, changesOfRun(s.feed(r.Context()), run), d.Before == 0, d.Older == 0)
-	}
-	for _, k := range []string{"exec", "fs", "net", "refused", "ask", "answer", "gap", "limit", "mcp", "decision"} {
-		if n := run.Kinds[k]; n > 0 {
-			d.Kinds = append(d.Kinds, kindCount{k, n})
-		}
-	}
+}
+
+// runChrome is the run page's frame: its title and navigation, and the notices a bounded or busy record calls for.
+func (s *Server) runChrome(snap *ledgerview.Snapshot, d runData) chrome {
+	run := d.Run
 	title := run.Agent
 	if title == "" {
-		title = id
+		title = run.ID
 	}
 	c := s.chromeOf(snap, title+" · run", "runs")
 	// The run's own numbers follow its own record; the waiting count in the navigation and title stays the queue's.
@@ -1329,7 +1366,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, id string) {
 		c.Notes = append(c.Notes, "Showing a bounded window of this run. Counts cover the full run; highlights, searches and process details cover this window. Older opens earlier timeline windows; download the full ledger for all events.")
 		c.banner("window")
 	}
-	s.render(w, http.StatusOK, "run", c, d)
+	return c
 }
 
 type approvalsData struct {

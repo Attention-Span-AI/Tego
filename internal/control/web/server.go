@@ -231,6 +231,10 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// raceScale is the factor a race build multiplies the deadlines of this package that wrap or race a helper's or a draft
+// compile's by (contracts.RaceScale): an outer deadline must stay longer than the inner one it wraps.
+const raceScale = contracts.RaceScale
+
 // writeTimeout is the server's write deadline, which wraps a page's whole computation (guideCompute, a draft compile's
 // budget, an answer's exchange): 30 s, times raceScale in a race build.
 const writeTimeout = 30 * time.Second * raceScale
@@ -288,20 +292,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(ctx)
 	h := w.Header()
-	h.Set("Content-Security-Policy", csp)
-	h.Set("X-Content-Type-Options", "nosniff")
-	// same-origin, not no-referrer: under no-referrer a browser sends "Origin: null" on the dashboard's own form
-	// posts, and the Origin check could not tell them from a cross-site post. Cross-origin requests still get no
-	// Referer.
-	h.Set("Referrer-Policy", "same-origin")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	setSecurityHeaders(h)
 	if !s.hosts[r.Host] {
 		http.Error(w, "tego-control serve: wrong Host header; open the address tego-control serve printed", http.StatusMisdirectedRequest)
 		return
 	}
-	if err := s.peerOnce(r); err != nil { // before the token and the cookie: another local uid gets neither (F21)
+	if err := s.peerOnce(r); err != nil { // before the token and the cookie: another local uid gets neither
 		s.notYours(w, err)
 		return
 	}
@@ -324,44 +320,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (t != "" || o != "") && !post {
-		// The token (?t=, reusable) or the opener's one-time code (?o=, opencode.go). A used or expired code from a
-		// browser that already holds the session (the opener asked twice) only drops the code from the address.
-		signedIn := t == "" && s.hasSession(r)
-		ok := t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(s.token)) == 1 ||
-			t == "" && (signedIn || r.Method == http.MethodGet && s.takeOpenCode(o))
-		if !ok {
-			if t == "" && openCodeShape(o) {
-				// A code of the opener's shape that does not sign in was used or has expired (or never was one: the
-				// answer is the same, so it tells a guesser nothing). Say so instead of the generic page.
-				s.refuse(w, r, signedOutCode)
-				return
-			}
-			s.unauthorized(w, r)
-			return
-		}
-		if !signedIn {
-			http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: s.session, Path: "/", HttpOnly: true,
-				SameSite: http.SameSiteStrictMode})
-		}
-		q := r.URL.Query()
-		q.Del("t")
-		q.Del("o")
-		dst := r.URL.Path
-		if enc := q.Encode(); enc != "" {
-			dst += "?" + enc
-		}
-		h.Set("Cache-Control", "no-store")
-		http.Redirect(w, r, dst, http.StatusSeeOther)
+		s.signIn(w, r, t, o)
 		return
 	}
 	if (r.URL.Path == favicon || r.URL.Path == faviconICO) && !post && t == "" {
-		// The tab's logo, before the session check, so the 401 page and a fresh tab show it too (favicon).
-		h.Set("Cache-Control", "private, max-age=300")
-		if r.URL.Path == faviconICO {
-			r = r.Clone(r.Context())
-			r.URL.Path, r.URL.RawPath = favicon, ""
-		}
-		s.static.ServeHTTP(w, r)
+		s.serveFavicon(w, r)
 		return
 	}
 	if !s.hasSession(r) {
@@ -374,28 +337,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	asked := r
 	r = r.WithContext(contracts.WithGovernedCaller(r.Context(), func() bool { return s.governed(asked) != nil }))
 	if strings.HasPrefix(r.URL.Path, "/static/") {
-		// no-cache, not max-age: after an upgrade the page must not keep the old stylesheets for minutes; on loopback
-		// fetching them again costs nothing.
-		h.Set("Cache-Control", "private, no-cache")
-		if strings.HasSuffix(r.URL.Path, ".woff2") {
-			// The headline font (static/fonts): Go's own type table has no .woff2, and a host's mime.types may name
-			// it otherwise or not at all, so the type is set here; nosniff above makes a browser hold to it.
-			h.Set("Content-Type", "font/woff2")
-		}
-		s.static.ServeHTTP(w, r)
+		s.serveAsset(w, r)
 		return
 	}
 	h.Set("Cache-Control", "no-store")
 	if post {
-		if s.postAllowed(w, r) && s.baselinePostAllowed(w, r) {
-			// A change can move what a page shows without moving the ledger: no region render from before it (or
-			// begun while it ran) answers after it.
-			s.regionCache.bump()
-			if !s.mcpPost(w, r) && !s.routesPost(w, r) { // the MCP tools and Model routes pages' forms, after the same checks
-				s.routePost(w, r)
-			}
-			s.regionCache.bump()
-		}
+		s.servePost(w, r)
 		return
 	}
 	if v := r.Header.Get(regionHeader); v != "" {
@@ -416,6 +363,89 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.serveGet(w, r) // the MCP tools page (mcp_tools.go), the Model routes page (model_routes.go), then the route table
+}
+
+func setSecurityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	// same-origin, not no-referrer: under no-referrer a browser sends "Origin: null" on the dashboard's own form
+	// posts, and the Origin check could not tell them from a cross-site post. Cross-origin requests still get no
+	// Referer.
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+// signIn answers a request that carries the token (?t=, reusable) or the opener's one-time code (?o=, opencode.go): it
+// sets the session cookie and redirects to the same address without them, or refuses. A used or expired code from a
+// browser that already holds the session (the opener asked twice) only drops the code from the address.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, t, o string) {
+	signedIn := t == "" && s.hasSession(r)
+	ok := t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(s.token)) == 1 ||
+		t == "" && (signedIn || r.Method == http.MethodGet && s.takeOpenCode(o))
+	if !ok {
+		if t == "" && openCodeShape(o) {
+			// A code of the opener's shape that does not sign in was used or has expired (or never was one: the
+			// answer is the same, so it tells a guesser nothing). Say so instead of the generic page.
+			s.refuse(w, r, signedOutCode)
+			return
+		}
+		s.unauthorized(w, r)
+		return
+	}
+	if !signedIn {
+		http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: s.session, Path: "/", HttpOnly: true,
+			SameSite: http.SameSiteStrictMode})
+	}
+	q := r.URL.Query()
+	q.Del("t")
+	q.Del("o")
+	dst := r.URL.Path
+	if enc := q.Encode(); enc != "" {
+		dst += "?" + enc
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, dst, http.StatusSeeOther)
+}
+
+// serveFavicon serves the tab's logo before the session check, so the 401 page and a fresh tab show it too (favicon).
+func (s *Server) serveFavicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	if r.URL.Path == faviconICO {
+		r = r.Clone(r.Context())
+		r.URL.Path, r.URL.RawPath = favicon, ""
+	}
+	s.static.ServeHTTP(w, r)
+}
+
+// serveAsset serves a file of /static/.
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	// no-cache, not max-age: after an upgrade the page must not keep the old stylesheets for minutes; on loopback
+	// fetching them again costs nothing.
+	h.Set("Cache-Control", "private, no-cache")
+	if strings.HasSuffix(r.URL.Path, ".woff2") {
+		// The headline font (static/fonts): Go's own type table has no .woff2, and a host's mime.types may name
+		// it otherwise or not at all, so the type is set here; nosniff above makes a browser hold to it.
+		h.Set("Content-Type", "font/woff2")
+	}
+	s.static.ServeHTTP(w, r)
+}
+
+// servePost handles a POST after the checks every one passes: the same-origin and baseline guards, then the page's own
+// handler.
+func (s *Server) servePost(w http.ResponseWriter, r *http.Request) {
+	if !s.postAllowed(w, r) || !s.baselinePostAllowed(w, r) {
+		return
+	}
+	// A change can move what a page shows without moving the ledger: no region render from before it (or
+	// begun while it ran) answers after it.
+	s.regionCache.bump()
+	if !s.mcpPost(w, r) && !s.routesPost(w, r) { // the MCP tools and Model routes pages' forms, after the same checks
+		s.routePost(w, r)
+	}
+	s.regionCache.bump()
 }
 
 // maxForm bounds a POST body: the forms carry a run id, an ask id, a word and the CSRF token (POST /rules/change

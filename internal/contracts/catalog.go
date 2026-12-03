@@ -136,25 +136,55 @@ func discover(ctx context.Context, o Options) Catalog {
 	if o.General != nil && o.General.State != "absent" {
 		c.General = o.General
 	}
-	snap := o.Snapshot
-	rootProblem := ""
+	snap, rootProblem := o.Snapshot, ""
 	if snap == nil {
-		var problems []error
-		snap, problems = runstart.Load(ctx, c.machine.LedgerRoot.Value)
-		for _, err := range problems {
-			c.issue(c.machine.LedgerRoot.Value, "ledger-unreadable", err.Error())
-			var pe *os.PathError
-			if errors.As(err, &pe) && pe.Path == c.machine.LedgerRoot.Value {
-				rootProblem = err.Error()
-			}
-		}
+		snap, rootProblem = c.loadRuns(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		c.issue("", "interrupted", err.Error())
 		return c
 	}
+	c.addLedgerRoot(rootProblem)
+	d := &discovery{c: &c, ctx: ctx, o: o, byPath: map[string]int{}, roots: map[string]bool{}}
+	d.project(o.Places.Dir, true)
+	if snap != nil {
+		d.addRuns(snap)
+	}
+	c.checkEntries(ctx, o)
+	c.markAmbiguousNames()
+	slices.SortFunc(c.Contracts, func(a, b Entry) int {
+		if n := strings.Compare(a.Name, b.Name); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	if ctx.Err() != nil {
+		c.issue("", "interrupted", ctx.Err().Error())
+	}
+	return c
+}
+
+// loadRuns reads the machine's ledger root for the runs whose contracts and project roots the catalog joins. A problem
+// with the root itself, as opposed to one run, is returned as rootProblem.
+func (c *Catalog) loadRuns(ctx context.Context) (snap *runstart.Snapshot, rootProblem string) {
+	root := c.machine.LedgerRoot.Value
+	snap, problems := runstart.Load(ctx, root)
+	for _, err := range problems {
+		c.issue(root, "ledger-unreadable", err.Error())
+		var pe *os.PathError
+		if errors.As(err, &pe) && pe.Path == root {
+			rootProblem = err.Error()
+		}
+	}
+	return snap, rootProblem
+}
+
+// addLedgerRoot adds the ledger root to the catalog's roots with its state, and marks the catalog incomplete when the
+// root cannot be read.
+func (c *Catalog) addLedgerRoot(rootProblem string) {
+	root := c.machine.LedgerRoot.Value
 	state := "present"
-	fi, err := os.Stat(c.machine.LedgerRoot.Value)
+	fi, err := os.Stat(root)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		state = "absent"
@@ -168,148 +198,11 @@ func discover(ctx context.Context, o Options) Catalog {
 	if state == "unreadable" {
 		c.Incomplete = true
 	}
-	c.Roots = append(c.Roots, Root{Kind: "ledger", Path: c.machine.LedgerRoot.Value, State: state, Problem: rootProblem})
-	byPath := map[string]int{}
-	roots := map[string]bool{}
-	catalogCut := false
-	retainedBytes := 0
-	var checkedRegistry []listedEntry
-	add := func(e Entry) {
-		if i, ok := byPath[e.Path]; ok {
-			if e.Path != c.Contracts[i].Path && !slices.Contains(c.Contracts[i].Aliases, e.Path) {
-				c.Contracts[i].Aliases = append(c.Contracts[i].Aliases, e.Path)
-			}
-			for _, source := range e.FoundIn {
-				if !slices.Contains(c.Contracts[i].FoundIn, source) {
-					c.Contracts[i].FoundIn = append(c.Contracts[i].FoundIn, source)
-				}
-			}
-			return
-		}
-		if len(c.Contracts) >= registry.MaxCatalogEntries {
-			if !catalogCut {
-				c.issue("", "catalog-bound", fmt.Sprintf("catalog exceeds %d contracts; some contracts are missing", registry.MaxCatalogEntries))
-				catalogCut = true
-			}
-			return
-		}
-		if retainedBytes+len(e.data) > registry.MaxCatalogBytes {
-			e.data = nil
-			e.readErr = fmt.Errorf("catalog source bytes exceed %d; this contract was not checked", registry.MaxCatalogBytes)
-			c.issue(e.Path, "catalog-byte-bound", e.readErr.Error())
-		} else {
-			retainedBytes += len(e.data)
-		}
-		byPath[e.Path] = len(c.Contracts)
-		c.Contracts = append(c.Contracts, e)
-	}
-	project := func(dir string, user bool) {
-		key := dir
-		if roots[key] || catalogCut || ctx.Err() != nil {
-			return
-		}
-		roots[key] = true
-		p := o.Places
-		p.Dir = dir
-		if !user {
-			p.User = ""
-		}
-		listed, projectErr := requestCheck(ctx, checkRequest{Operation: "registry", Places: p})
-		es, rs := listed.Entries, listed.Roots
-		if projectErr != nil {
-			c.issue(dir, "registry-interrupted", projectErr.Error())
-			c.Roots = append(c.Roots, Root{Kind: "registry", Path: dir, State: "unreadable", Problem: projectErr.Error()})
-		}
-		for _, r := range rs {
-			root := Root{Kind: r.Kind, Path: r.Path, State: r.State}
-			if r.Err != "" && r.State != "absent" {
-				root.Problem = r.Err
-				c.Incomplete = true
-			}
-			c.Roots = append(c.Roots, root)
-		}
-		for _, e := range es {
-			if e.Err.Bound {
-				c.issue(e.Path, "catalog-byte-bound", e.Err.Message)
-			}
-			alias := false
-			for _, prior := range checkedRegistry {
-				if e.Name == prior.Name && e.sameFile(prior) {
-					if i, ok := byPath[prior.Path]; ok {
-						byPath[e.Path] = i
-						alias = true
-						break
-					}
-				}
-			}
-			add(Entry{Name: e.Name, Path: e.Path, Cwd: dir, FoundIn: []string{e.Registry},
-				Diagnostics: []Diagnostic{}, data: e.Data, readErr: e.Err.error(), expected: e.Name})
-			if !alias {
-				identity := e
-				identity.Data = nil
-				checkedRegistry = append(checkedRegistry, identity)
-			}
-		}
-	}
-	project(o.Places.Dir, true)
-	if snap != nil {
-		if snap.RunsCut || snap.Partial {
-			c.issue(snap.Root, "ledger-incomplete", "the ledger view is bounded or incomplete; some contracts or newer runs may be missing")
-		}
-		// Do not depend on the caller ordering its snapshot.
-		runs := slices.Clone(snap.Runs)
-		slices.SortFunc(runs, func(a, b *runstart.Run) int {
-			if n := b.Start.Compare(a.Start); n != 0 {
-				return n
-			}
-			return strings.Compare(b.ID, a.ID)
-		})
-		for _, r := range runs {
-			if ctx.Err() != nil {
-				break
-			}
-			if r.Bad > 0 {
-				c.issue(snap.Root, "record-invalid", fmt.Sprintf("run %s has %d unreadable record lines", r.ID, r.Bad))
-			}
-			if r.UIDKnown && o.Places.UID != 0 && r.UID != o.Places.UID {
-				c.issue(snap.Root, "other-owner", fmt.Sprintf("run %s belongs to uid %d; its sources were not opened", r.ID, r.UID))
-				continue
-			}
-			if r.Cwd != "" {
-				if safePath(r.Cwd) {
-					before := len(c.Contracts)
-					project(r.Cwd, false)
-					for i := before; i < len(c.Contracts); i++ {
-						owner := r.UID
-						c.Contracts[i].owner = &owner
-						c.Contracts[i].unknownOwner = !r.UIDKnown
-					}
-				} else {
-					c.issue(r.Cwd, "record-path", "recorded project root is not a plain absolute path; it was not opened")
-				}
-			}
-			if r.Contract == "" {
-				continue
-			}
-			if _, ok := byPath[r.Contract]; !ok {
-				owner := r.UID
-				add(Entry{Name: recordedName(r.Agent), Path: r.Contract, Cwd: r.Cwd, FoundIn: []string{"run"}, Diagnostics: []Diagnostic{}, owner: &owner, unknownOwner: !r.UIDKnown})
-			}
-			i, exists := byPath[r.Contract]
-			if !exists {
-				continue
-			}
-			e := &c.Contracts[i]
-			if !slices.Contains(e.FoundIn, "run") {
-				e.FoundIn = append(e.FoundIn, "run")
-			}
-			if e.LastRun == nil {
-				e.Cwd = r.Cwd
-				e.LastRun = lastRun(r.ID, r.Start, r.Tier, r.ContractHash)
-			}
-		}
-	}
-	c.checkEntries(ctx, o)
+	c.Roots = append(c.Roots, Root{Kind: "ledger", Path: root, State: state, Problem: rootProblem})
+}
+
+// markAmbiguousNames flags every contract whose name another contract has.
+func (c *Catalog) markAmbiguousNames() {
 	names := map[string]int{}
 	for _, e := range c.Contracts {
 		names[e.Name]++
@@ -317,16 +210,175 @@ func discover(ctx context.Context, o Options) Catalog {
 	for i := range c.Contracts {
 		c.Contracts[i].Ambiguous = names[c.Contracts[i].Name] > 1
 	}
-	slices.SortFunc(c.Contracts, func(a, b Entry) int {
-		if n := strings.Compare(a.Name, b.Name); n != 0 {
+}
+
+// discovery is the state of one discover call while it joins the registry's entries and the runs' recorded contracts
+// into the catalog: where each contract path sits in the catalog (byPath), which project roots were listed, and how
+// much source the catalog has kept.
+type discovery struct {
+	c   *Catalog
+	ctx context.Context
+	o   Options
+
+	byPath        map[string]int
+	roots         map[string]bool
+	catalogCut    bool
+	retainedBytes int
+	// checkedRegistry are the registry entries listed so far, so a second listing of the same file is an alias.
+	checkedRegistry []listedEntry
+}
+
+// add puts e in the catalog, or merges its path and sources into the entry that has its path. The catalog is bounded in
+// entries and in the source bytes it keeps.
+func (d *discovery) add(e Entry) {
+	c := d.c
+	if i, ok := d.byPath[e.Path]; ok {
+		if e.Path != c.Contracts[i].Path && !slices.Contains(c.Contracts[i].Aliases, e.Path) {
+			c.Contracts[i].Aliases = append(c.Contracts[i].Aliases, e.Path)
+		}
+		for _, source := range e.FoundIn {
+			if !slices.Contains(c.Contracts[i].FoundIn, source) {
+				c.Contracts[i].FoundIn = append(c.Contracts[i].FoundIn, source)
+			}
+		}
+		return
+	}
+	if len(c.Contracts) >= registry.MaxCatalogEntries {
+		if !d.catalogCut {
+			c.issue("", "catalog-bound", fmt.Sprintf("catalog exceeds %d contracts; some contracts are missing", registry.MaxCatalogEntries))
+			d.catalogCut = true
+		}
+		return
+	}
+	if d.retainedBytes+len(e.data) > registry.MaxCatalogBytes {
+		e.data = nil
+		e.readErr = fmt.Errorf("catalog source bytes exceed %d; this contract was not checked", registry.MaxCatalogBytes)
+		c.issue(e.Path, "catalog-byte-bound", e.readErr.Error())
+	} else {
+		d.retainedBytes += len(e.data)
+	}
+	d.byPath[e.Path] = len(c.Contracts)
+	c.Contracts = append(c.Contracts, e)
+}
+
+// project lists the registries of project root dir (and the user's, when user is set) and adds their entries.
+func (d *discovery) project(dir string, user bool) {
+	c := d.c
+	if d.roots[dir] || d.catalogCut || d.ctx.Err() != nil {
+		return
+	}
+	d.roots[dir] = true
+	p := d.o.Places
+	p.Dir = dir
+	if !user {
+		p.User = ""
+	}
+	listed, projectErr := requestCheck(d.ctx, checkRequest{Operation: "registry", Places: p})
+	if projectErr != nil {
+		c.issue(dir, "registry-interrupted", projectErr.Error())
+		c.Roots = append(c.Roots, Root{Kind: "registry", Path: dir, State: "unreadable", Problem: projectErr.Error()})
+	}
+	for _, r := range listed.Roots {
+		root := Root{Kind: r.Kind, Path: r.Path, State: r.State}
+		if r.Err != "" && r.State != "absent" {
+			root.Problem = r.Err
+			c.Incomplete = true
+		}
+		c.Roots = append(c.Roots, root)
+	}
+	for _, e := range listed.Entries {
+		if e.Err.Bound {
+			c.issue(e.Path, "catalog-byte-bound", e.Err.Message)
+		}
+		alias := false
+		for _, prior := range d.checkedRegistry {
+			if e.Name == prior.Name && e.sameFile(prior) {
+				if i, ok := d.byPath[prior.Path]; ok {
+					d.byPath[e.Path] = i
+					alias = true
+					break
+				}
+			}
+		}
+		d.add(Entry{Name: e.Name, Path: e.Path, Cwd: dir, FoundIn: []string{e.Registry},
+			Diagnostics: []Diagnostic{}, data: e.Data, readErr: e.Err.error(), expected: e.Name})
+		if !alias {
+			identity := e
+			identity.Data = nil
+			d.checkedRegistry = append(d.checkedRegistry, identity)
+		}
+	}
+}
+
+// addRuns adds what the ledger's runs recorded: each run's project root, and the contract it ran under.
+func (d *discovery) addRuns(snap *runstart.Snapshot) {
+	c := d.c
+	if snap.RunsCut || snap.Partial {
+		c.issue(snap.Root, "ledger-incomplete", "the ledger view is bounded or incomplete; some contracts or newer runs may be missing")
+	}
+	// Do not depend on the caller ordering its snapshot.
+	runs := slices.Clone(snap.Runs)
+	slices.SortFunc(runs, func(a, b *runstart.Run) int {
+		if n := b.Start.Compare(a.Start); n != 0 {
 			return n
 		}
-		return strings.Compare(a.Path, b.Path)
+		return strings.Compare(b.ID, a.ID)
 	})
-	if ctx.Err() != nil {
-		c.issue("", "interrupted", ctx.Err().Error())
+	for _, r := range runs {
+		if d.ctx.Err() != nil {
+			break
+		}
+		if r.Bad > 0 {
+			c.issue(snap.Root, "record-invalid", fmt.Sprintf("run %s has %d unreadable record lines", r.ID, r.Bad))
+		}
+		if r.UIDKnown && d.o.Places.UID != 0 && r.UID != d.o.Places.UID {
+			c.issue(snap.Root, "other-owner", fmt.Sprintf("run %s belongs to uid %d; its sources were not opened", r.ID, r.UID))
+			continue
+		}
+		d.addRunProject(r)
+		if r.Contract != "" {
+			d.addRunContract(r)
+		}
 	}
-	return c
+}
+
+// addRunProject lists the project root a run recorded, and gives the contracts found there the run's owner.
+func (d *discovery) addRunProject(r *runstart.Run) {
+	if r.Cwd == "" {
+		return
+	}
+	if !safePath(r.Cwd) {
+		d.c.issue(r.Cwd, "record-path", "recorded project root is not a plain absolute path; it was not opened")
+		return
+	}
+	before := len(d.c.Contracts)
+	d.project(r.Cwd, false)
+	for i := before; i < len(d.c.Contracts); i++ {
+		owner := r.UID
+		d.c.Contracts[i].owner = &owner
+		d.c.Contracts[i].unknownOwner = !r.UIDKnown
+	}
+}
+
+// addRunContract adds the contract a run recorded if the catalog has not found it, and notes the run as where it was
+// last used.
+func (d *discovery) addRunContract(r *runstart.Run) {
+	if _, ok := d.byPath[r.Contract]; !ok {
+		owner := r.UID
+		d.add(Entry{Name: recordedName(r.Agent), Path: r.Contract, Cwd: r.Cwd, FoundIn: []string{"run"}, Diagnostics: []Diagnostic{}, owner: &owner, unknownOwner: !r.UIDKnown})
+	}
+	i, exists := d.byPath[r.Contract]
+	if !exists {
+		return
+	}
+	e := &d.c.Contracts[i]
+	if !slices.Contains(e.FoundIn, "run") {
+		e.FoundIn = append(e.FoundIn, "run")
+	}
+	if e.LastRun == nil {
+		e.Cwd = r.Cwd
+		e.LastRun = lastRun(r.ID, r.Start, r.Tier, r.ContractHash)
+	}
 }
 
 func (c *Catalog) checkEntries(ctx context.Context, o Options) {
@@ -392,15 +444,7 @@ func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sou
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	defer func() {
-		if err := ctx.Err(); err != nil {
-			if localCheck(ctx) && errors.Is(err, context.DeadlineExceeded) {
-				err = &unavailableError{err: err, fault: faultDisk}
-			}
-			e.interrupted(err)
-			c.Incomplete = true
-		}
-	}()
+	defer c.noteInterrupted(ctx, e)
 	if ctx.Err() != nil {
 		return
 	}
@@ -411,101 +455,24 @@ func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sou
 	if e.LastRun != nil && e.LastRun.Tier == string(backend.TierObserve) {
 		e.LastRun.SameContract = "not-enforced"
 	}
-	fail := func(code string, err error) {
-		e.Diagnostics = append(e.Diagnostics, Diagnostic{File: e.Path, Code: code, Message: err.Error(), Severity: agent.SeverityError})
-	}
 	if !safePath(e.Path) {
 		e.State = "unsafe"
-		fail("source-path", errors.New("source is not a plain absolute path; it was not opened"))
+		e.fail("source-path", errors.New("source is not a plain absolute path; it was not opened"))
 		return
 	}
-	data, err := e.data, e.readErr
-	if data == nil && err == nil {
-		caller := CallerContext(ctx)
-		g := rulefile.Guard{LedgerRoot: c.machine.LedgerRoot.Value, Refuse: append([]string{}, caller.GuardHomes...)}
-		g.Refuse = append(g.Refuse, o.Places.Own...)
-		data, err = read(ctx, e.Path, g)
-	}
-	if err != nil {
-		if errors.Is(err, syscall.EIO) || errors.Is(err, syscall.ENOTCONN) {
-			e.interrupted(err)
-			c.Incomplete = true
-			return
-		}
-		e.State = "unreadable"
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			e.State = "missing"
-		}
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, config.ErrUntrusted) || errors.Is(err, rulefile.ErrGuard) {
-			e.State = "unsafe"
-		}
-		fail("source-unreadable", err)
+	data, ok := c.readSource(ctx, e, o, read)
+	if !ok || ctx.Err() != nil {
 		return
 	}
-	if ctx.Err() != nil {
+	contract, ok := c.loadContract(ctx, e, data)
+	if !ok || ctx.Err() != nil {
 		return
-	}
-	contract, ds, err := agent.LoadBytes(e.Path, data, profilesrc.Chain(c.machine, *CallerContext(ctx)))
-	e.addDiagnostics(ds)
-	if err != nil {
-		if !agent.HasErrors(ds) {
-			fail(agent.CodeSchema, err)
-		}
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	e.Name = contract.Name
-	canonical, err := contract.Canonical()
-	if err != nil {
-		fail(agent.CodeSchema, err)
-		return
-	}
-	h := sha256.Sum256(canonical)
-	e.Hash = hex.EncodeToString(h[:])
-	if e.LastRun != nil {
-		switch {
-		case e.LastRun.Tier == string(backend.TierObserve):
-			e.LastRun.SameContract = "not-enforced"
-		case (e.LastRun.Tier == string(backend.TierLandlock) || e.LastRun.Tier == string(backend.TierCgroup) || e.LastRun.Tier == string(backend.TierBPFLSM)) && validHash(e.LastRun.ContractHash):
-			e.LastRun.SameContract = "no"
-			if e.Hash == e.LastRun.ContractHash {
-				e.LastRun.SameContract = "yes"
-			}
-		}
 	}
 	if e.expected != "" && (!registry.IsName(e.expected) || contract.Name != e.expected) {
-		fail(registry.CodeEntry, fmt.Errorf("registry entry %q holds name %q; rename the entry or correct its name field", e.expected, contract.Name))
+		e.fail(registry.CodeEntry, fmt.Errorf("registry entry %q holds name %q; rename the entry or correct its name field", e.expected, contract.Name))
 		return
 	}
-	if ctx.Err() != nil {
-		return
-	}
-	if !safePath(e.Cwd) {
-		e.State = "incomplete"
-		fail("compile-context", errors.New("no safe recorded or selected working directory; compilation is incomplete"))
-		c.Incomplete = true
-		return
-	}
-	if fi, err := statCwd(e.Cwd); err != nil || !fi.IsDir() {
-		if errors.Is(err, syscall.EIO) || errors.Is(err, syscall.ENOTCONN) {
-			e.interrupted(err)
-			c.Incomplete = true
-			return
-		}
-		e.State = "incomplete"
-		fail("compile-context", fmt.Errorf("working directory %s is missing, unreadable or not a directory", e.Cwd))
-		c.Incomplete = true
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if e.unknownOwner || (e.owner != nil && *e.owner != o.Places.UID) {
-		e.State = "incomplete"
-		fail("compile-context", errors.New("the recorded owner's home and machine context are not selected; compilation is incomplete"))
-		c.Incomplete = true
+	if ctx.Err() != nil || !c.compileContextKnown(ctx, e, o) {
 		return
 	}
 	o.CompileContext.Caller = CallerContext(ctx)
@@ -518,7 +485,7 @@ func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sou
 	e.addDiagnostics(ds)
 	if err != nil {
 		if !agent.HasErrors(ds) {
-			fail("compile", err)
+			e.fail("compile", err)
 		}
 		return
 	}
@@ -526,6 +493,129 @@ func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sou
 	if o.KeepTableFor == e.Path || o.KeepTableFor == e.Name {
 		e.table = rt
 	}
+}
+
+// noteInterrupted records on e that the check was cut short, when ctx says it was. A local location that ran past
+// its bound is the disk's: slow, not stuck.
+func (c *Catalog) noteInterrupted(ctx context.Context, e *Entry) {
+	err := ctx.Err()
+	if err == nil {
+		return
+	}
+	if localCheck(ctx) && errors.Is(err, context.DeadlineExceeded) {
+		err = &unavailableError{err: err, fault: faultDisk}
+	}
+	e.interrupted(err)
+	c.Incomplete = true
+}
+
+// fail adds an error diagnostic about e's file.
+func (e *Entry) fail(code string, err error) {
+	e.Diagnostics = append(e.Diagnostics, Diagnostic{File: e.Path, Code: code, Message: err.Error(), Severity: agent.SeverityError})
+}
+
+// readSource is e's source bytes: the ones the catalog already holds, or read within the guard. ok is false when e's
+// state says why they are not there. A read that hit a dead mount is an interruption, not a verdict on the file.
+func (c *Catalog) readSource(ctx context.Context, e *Entry, o Options, read sourceReader) (data []byte, ok bool) {
+	data, err := e.data, e.readErr
+	if data == nil && err == nil {
+		caller := CallerContext(ctx)
+		g := rulefile.Guard{LedgerRoot: c.machine.LedgerRoot.Value, Refuse: append([]string{}, caller.GuardHomes...)}
+		g.Refuse = append(g.Refuse, o.Places.Own...)
+		data, err = read(ctx, e.Path, g)
+	}
+	if err == nil {
+		return data, true
+	}
+	if errors.Is(err, syscall.EIO) || errors.Is(err, syscall.ENOTCONN) {
+		e.interrupted(err)
+		c.Incomplete = true
+		return nil, false
+	}
+	e.State = "unreadable"
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		e.State = "missing"
+	}
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, config.ErrUntrusted) || errors.Is(err, rulefile.ErrGuard) {
+		e.State = "unsafe"
+	}
+	e.fail("source-unreadable", err)
+	return nil, false
+}
+
+// loadContract loads data as e's contract and records its name and hash, and whether its text is the last run's. ok is
+// false when the contract does not load.
+func (c *Catalog) loadContract(ctx context.Context, e *Entry, data []byte) (contract *agent.Contract, ok bool) {
+	contract, ds, err := agent.LoadBytes(e.Path, data, profilesrc.Chain(c.machine, *CallerContext(ctx)))
+	e.addDiagnostics(ds)
+	if err != nil {
+		if !agent.HasErrors(ds) {
+			e.fail(agent.CodeSchema, err)
+		}
+		return nil, false
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	e.Name = contract.Name
+	canonical, err := contract.Canonical()
+	if err != nil {
+		e.fail(agent.CodeSchema, err)
+		return nil, false
+	}
+	h := sha256.Sum256(canonical)
+	e.Hash = hex.EncodeToString(h[:])
+	e.noteSameContract()
+	return contract, true
+}
+
+// noteSameContract says whether e's text is the contract its last run recorded: not for a watched run, which enforced
+// nothing, and never from a recorded hash that is not a hash.
+func (e *Entry) noteSameContract() {
+	if e.LastRun == nil {
+		return
+	}
+	switch {
+	case e.LastRun.Tier == string(backend.TierObserve):
+		e.LastRun.SameContract = "not-enforced"
+	case (e.LastRun.Tier == string(backend.TierLandlock) || e.LastRun.Tier == string(backend.TierCgroup) || e.LastRun.Tier == string(backend.TierBPFLSM)) && validHash(e.LastRun.ContractHash):
+		e.LastRun.SameContract = "no"
+		if e.Hash == e.LastRun.ContractHash {
+			e.LastRun.SameContract = "yes"
+		}
+	}
+}
+
+// compileContextKnown reports whether the working directory and owner a compile needs are known, and says on e why
+// not: an incomplete entry is not a contract that does not compile.
+func (c *Catalog) compileContextKnown(ctx context.Context, e *Entry, o Options) bool {
+	if !safePath(e.Cwd) {
+		e.State = "incomplete"
+		e.fail("compile-context", errors.New("no safe recorded or selected working directory; compilation is incomplete"))
+		c.Incomplete = true
+		return false
+	}
+	if fi, err := statCwd(e.Cwd); err != nil || !fi.IsDir() {
+		if errors.Is(err, syscall.EIO) || errors.Is(err, syscall.ENOTCONN) {
+			e.interrupted(err)
+			c.Incomplete = true
+			return false
+		}
+		e.State = "incomplete"
+		e.fail("compile-context", fmt.Errorf("working directory %s is missing, unreadable or not a directory", e.Cwd))
+		c.Incomplete = true
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if e.unknownOwner || (e.owner != nil && *e.owner != o.Places.UID) {
+		e.State = "incomplete"
+		e.fail("compile-context", errors.New("the recorded owner's home and machine context are not selected; compilation is incomplete"))
+		c.Incomplete = true
+		return false
+	}
+	return true
 }
 
 // These operations run only inside a filesystem helper.

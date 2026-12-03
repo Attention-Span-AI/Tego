@@ -12,7 +12,7 @@ import (
 )
 
 // VerdictRootRequired and RootRequiredRule are the answer of a root-tier column that compile, run by a normal user,
-// cannot predict (ADR 0043, amendment 2026-11-18): a step root finishes was cut short by a permission failure, so the
+// cannot predict (ADR 0043): a step root finishes was cut short by a permission failure, so the
 // column is neither allowed nor refused. compile --test and compile --exec print it and exit 125.
 const (
 	VerdictRootRequired Verdict = "cannot tell without root"

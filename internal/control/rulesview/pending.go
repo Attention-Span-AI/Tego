@@ -11,7 +11,7 @@ import (
 )
 
 // Pending is a run's rules file changed after the run started: the run keeps the rules it started with, the next
-// run of that file gets the new ones (F10). The page shows it as a banner with the changes' sentences, or, when
+// run of that file gets the new ones. The page shows it as a banner with the changes' sentences, or, when
 // nothing dates a change (Differs), with a line that says the file differs.
 type Pending struct {
 	// BaselineChanged compares effective bytes without moving source positions.

@@ -123,8 +123,8 @@ func (r *runner) startChild(ctx context.Context) error {
 	return r.arm()
 }
 
-// exemptDeputy names the open deputy to the run's decision plane before the run is armed (ADR 0128, amended
-// 2026-11-21): under net.assurance: kernel the plane's socket_recvmsg refuses every control-bearing receive in the run's
+// exemptDeputy names the open deputy to the run's decision plane before the run is armed (ADR 0128):
+// under net.assurance: kernel the plane's socket_recvmsg refuses every control-bearing receive in the run's
 // cgroup but the deputy's, whose request sockets and dirfds come that way. Its pid and the start time keepDeputy read
 // are the pair; the handle writes them only where the run's slot is flagged (enforce.DeputyExempter). A pair that
 // cannot be written refuses the run: its filter already left recvmsg to the plane, which would refuse the deputy.

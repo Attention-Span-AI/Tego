@@ -189,7 +189,7 @@ func MinOf(c Clock, rounds int, fns ...func()) []time.Duration {
 // A nonblocking sample is additionally bounded by the process CPU charged over it:
 // inner scheduler reads can miss clock-boundary preemption, and wall time can include
 // uncharged steal/IRQ time. This bound keeps all helper CPU; blocked samples retain
-// the whole wall interval. See docs/BENCHMARKS.md, amendment 2026-11-18.
+// the whole wall interval. See docs/BENCHMARKS.md.
 func MinOfThread(rounds int, fns ...func()) []Figure {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

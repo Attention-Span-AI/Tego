@@ -31,8 +31,8 @@ const (
 )
 
 // exec compiles the exec rules (R8, SEMANTICS §4): Command[0] and every
-// ordinary mcp[].command[0] are implicit entries; a business worker gets no agent grant
-// (ADR 0152). Each entry resolves as a path or a
+// ordinary mcp[].command[0] are implicit entries; a business worker gets no agent grant.
+// Each entry resolves as a path or a
 // basename on the run's effective PATH; every resolved binary is opened for
 // its PT_INTERP loader; a script's #! interpreter is granted implicitly for
 // the command and MCP servers and checked against the list for exec.allow.
@@ -58,8 +58,8 @@ func (k *compiler) exec() {
 	// Git's own helper images, which git re-executes from another inode than the one on PATH (ADR 0048 (2)).
 	b.helperImages()
 	// After every entry the contract declares, so a bare run command one of them names by basename runs that
-	// entry's binary, as the launcher resolves it, and adds nothing (R8: before exec.allow was added, an
-	// exec.allow-pinned name was granted again from PATH, and the launcher ran the PATH binary).
+	// entry's binary, as the launcher resolves it, and adds nothing (R8: otherwise an
+	// exec.allow-pinned name would be granted again from PATH, and the launcher would run the PATH binary).
 	b.addRunCommand()
 	if k.c.Exec != nil {
 		b.checkInterpreters()

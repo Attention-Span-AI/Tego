@@ -92,7 +92,7 @@ func (v *receiptView) ShowStall() bool {
 // GapWords is a coverage gap's line for the two gaps that link to the record's gap lines: the receipt's own sentence,
 // the one `tego receipt` and `tego status` say (gaps.MissedWords, gaps.CaptureWords), with its first letter capitalised;
 // "" for every other code, which shows its field and its words as the receipt gives them. The page has no sentence of
-// its own (C175).
+// its own.
 func (v *receiptView) GapWords(code, why string) string {
 	if code != receiptspec.CodeMissedActions && code != receiptspec.CodeCaptureGap {
 		return ""
@@ -101,7 +101,7 @@ func (v *receiptView) GapWords(code, why string) string {
 }
 
 // LevelChip is the word of a coverage gap's chip: its level, or "this tier" for the tier's declared blind spot, which is
-// no loss of the run and so is not "partial" (public issue 97; receiptspec.CoverageGap.DeclaredTierLimit).
+// no loss of the run and so is not "partial" (receiptspec.CoverageGap.DeclaredTierLimit).
 func (v *receiptView) LevelChip(g receiptspec.CoverageGap) string {
 	if g.DeclaredTierLimit() {
 		return "this tier"

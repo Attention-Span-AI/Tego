@@ -71,6 +71,20 @@ func TestBuilderPreviewDiscardsResponsesAfterInput(t *testing.T) {
 	runNodeHarness(t, node, builderPreviewHarness, src)
 }
 
+// A draft the machine was too busy to check yet comes back marked, and the page asks again by itself, saying how long it
+// has waited, until an answer comes without the mark.
+func TestBuilderPreviewAsksAgainWhileTheDraftIsStillChecking(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node to run the builder script in")
+	}
+	src, err := assets.ReadFile("static/builder.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runNodeHarness(t, node, builderCheckingHarness, src)
+}
+
 const builderPreviewHarness = `
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const source=require('node:fs').readFileSync(0,'utf8');
@@ -85,9 +99,9 @@ function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {
   const document={readyState:'complete',addEventListener(){},
    getElementById(id){return {'builder-edit':form,'builder-result':result,'builder-updates':say}[id]||null;},
    querySelector(){return null;},querySelectorAll(){return [button];}};
-  const context=vm.createContext({document,window:{addEventListener(){}},AbortController,
+  const context=vm.createContext({document,window:{addEventListener(){}},AbortController,setTimeout,clearTimeout,
    matchMedia(){return {matches:false};},URLSearchParams,FormData:class{*[Symbol.iterator](){yield ['draft',draft.value];}},
-   DOMParser:class{parseFromString(text){return {getElementById(id){return id==='builder-result'?{}:id==='builder-edit'?{querySelector(){return {value:text.includes('current preview')?'rotated-draft':'stale-draft'};}}:null;}};}},
+   DOMParser:class{parseFromString(text){return {getElementById(id){return id==='builder-result'?{querySelector(){return null;}}:id==='builder-edit'?{querySelector(){return {value:text.includes('current preview')?'rotated-draft':'stale-draft'};}}:null;}};}},
    fetch(url,options){const headers=deferred(),body=deferred();pending.push({headers,body,postedDraft:options.body.get('draft')});return headers.promise;}});
   vm.runInContext(source,context,{filename:'builder.js'});
   const preview=handlers.change();
@@ -132,3 +146,33 @@ func (w *startedWriter) String() string {
 	defer w.mu.Unlock()
 	return w.buf.String()
 }
+
+const builderCheckingHarness = `
+const assert=require('node:assert/strict'),vm=require('node:vm');
+const source=require('node:fs').readFileSync(0,'utf8');
+(async()=>{
+ const handlers={},posts=[],timers=[];let checking=true,now=1000000;
+ const say={textContent:''},result={replaceWith(){}};
+ const form={dataset:{},action:'/rules/new',isConnected:true,
+  addEventListener(k,f){handlers[k]=f;},querySelector(q){return q==='[name="current-view"]'?{value:'simple'}:null;},
+  querySelectorAll(){return [];},before(){}};
+ const document={readyState:'complete',addEventListener(){},
+  getElementById(id){return {'builder-edit':form,'builder-result':result,'builder-updates':say}[id]||null;},
+  querySelector(q){return q==='#builder-result [data-checking]'&&checking?{}:null;},querySelectorAll(){return [];}};
+ const context=vm.createContext({document,window:{addEventListener(){}},AbortController,Date:{now(){return now;}},
+  setTimeout(f){timers.push(f);return timers.length;},clearTimeout(){},
+  matchMedia(){return {matches:false};},URLSearchParams,FormData:class{*[Symbol.iterator](){yield ['draft','d'];}},
+  DOMParser:class{parseFromString(){return {getElementById(id){return id==='builder-result'?{querySelector(q){return checking&&q==='[data-checking]'?{}:null;}}:null;}};}},
+  fetch(url,options){posts.push(options.body.get('waited'));return Promise.resolve({ok:true,text(){return Promise.resolve('x');}});}});
+ vm.runInContext(source,context,{filename:'builder.js'});
+ assert.equal(timers.length,1,'a page that loads still checking asks again');
+ now+=2000;await timers.shift()();
+ assert.deepEqual(posts,['2'],'the first ask says how long the page has waited');
+ assert.equal(timers.length,1,'a draft still checking is asked about again');
+ assert.equal(say.textContent,'Still checking…');
+ now+=3000;checking=false;await timers.shift()();
+ assert.deepEqual(posts,['2','5']);
+ assert.equal(timers.length,0,'an answer ends the asking');
+ assert.match(say.textContent,/Choices checked/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+`

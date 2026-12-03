@@ -15,8 +15,8 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
-// mountAliases gives every fs entry the other names the mount table gives its file (ADR 0011, amended 2026-11-19,
-// rounds 4 and 5): a rule is about the file, not one of its names. Every name comes from one computation
+// mountAliases gives every fs entry the other names the mount table gives its file (ADR 0011):
+// a rule is about the file, not one of its names. Every name comes from one computation
 // (compiler.otherNamesOf: the table's rows of the same filesystem instance, each name confirmed by device AND inode),
 // whatever the entry's kind, and each kind's other names are then what the kernel makes of them:
 //
@@ -469,8 +469,8 @@ func plural(n int, one, many string) string {
 
 // OtherNames is every other name this process's mount table gives the file or tree at p (an absolute path), by the
 // computation compile applies to every fs entry (otherNamesOf: a bind of p or of a folder above it, a bind of a part of
-// its tree elsewhere, each confirmed now by device and inode). A live block takes them when it is added (ADR 0011,
-// amended 2026-11-19, round 5), so a block refuses the file under every name the table shows then; mounts made later
+// its tree elsewhere, each confirmed now by device and inode). A live block takes them when it is added (ADR 0011),
+// so a block refuses the file under every name the table shows then; mounts made later
 // are not seen (GAPS C68). err when the table cannot be read whole or cannot list every name (names are then those
 // it could list).
 func OtherNames(p string) (names []string, err error) {

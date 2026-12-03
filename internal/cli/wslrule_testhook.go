@@ -23,7 +23,7 @@ const EnvTestWSLRule = "TEGO_TEST_WSL_RULE"
 // EnvTestNestedRule is the second switch of a binary built with -tags tegotesthooks, on for the exact value "on":
 // outside WSL, in a cgroup namespace that is not the kernel's first one (a container, a nested system), an ordinary
 // build answers "unknown, system-unproven" where every fact of the rule holds, because no guest has measured the
-// rule there (ADR 0100, amended 2026-11-19); the guest rows that measure it set this. The same limits hold as for
+// rule there (ADR 0100); the guest rows that measure it set this. The same limits hold as for
 // EnvTestWSLRule.
 const EnvTestNestedRule = "TEGO_TEST_NESTED_RULE"
 

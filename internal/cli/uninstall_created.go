@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -97,7 +98,8 @@ func (e *uninstallEnv) planSamples(p *uninstallPlan, list *createdList) {
 			e.notWritten(p, t.Path)
 			continue
 		}
-		if st, err := os.Lstat(t.Path); err != nil || !st.IsDir() {
+		planned, err := os.Lstat(t.Path)
+		if err != nil || !planned.IsDir() {
 			p.forget(createdSample, t.Path) // gone, or no longer a folder: nothing of it to remove
 			continue
 		}
@@ -108,7 +110,11 @@ func (e *uninstallEnv) planSamples(p *uninstallPlan, list *createdList) {
 			what = "remove the sample project " + shown + " (Tego wrote nothing there that is still unchanged)"
 		}
 		p.steps = append(p.steps, step{group: groupCreated, text: what, do: func(context.Context) error {
-			stays, err := removeSample(t, false)
+			stays, err := removeSample(t, planned, false)
+			if errors.Is(err, errChangedWhileRunning) {
+				p.leftOnce(printableName(e.tilde(t.Path)) + ": " + changedWhileRunningNote)
+				return nil
+			}
 			e.sampleOutcome(p, t, stays, false)
 			return err
 		}})
@@ -120,7 +126,11 @@ func (e *uninstallEnv) planSamples(p *uninstallPlan, list *createdList) {
 				ask:      fmt.Sprintf("Also delete the %d file%s in %s that you changed since Tego wrote %s (%s)? This cannot be undone.", n, plural(n), shown, pronoun(n), names),
 				keepNote: fmt.Sprintf("%s: kept the %d file%s you changed (%s)", shown, n, plural(n), names),
 				do: func(context.Context) error {
-					stays, err := removeSample(t, true)
+					stays, err := removeSample(t, planned, true)
+					if errors.Is(err, errChangedWhileRunning) {
+						p.leftOnce(shown + ": " + changedWhileRunningNote)
+						return nil
+					}
 					e.sampleOutcome(p, t, stays, true)
 					return err
 				}})
@@ -180,20 +190,30 @@ func (e *uninstallEnv) planProjectStates(p *uninstallPlan, list *createdList) {
 			e.notWritten(p, t.Path)
 			continue
 		}
-		st, err := os.Lstat(t.Path)
-		if err != nil || !st.IsDir() {
+		tego, err := os.Lstat(t.Path)
+		if err != nil || !tego.IsDir() {
+			p.forget(createdProject, t.Path)
+			continue
+		}
+		project, err := os.Stat(filepath.Dir(t.Path))
+		if err != nil {
 			p.forget(createdProject, t.Path)
 			continue
 		}
 		p.steps = append(p.steps, step{group: groupCreated,
 			text: "remove " + printableName(e.tilde(t.Path)) + " (the folder `tego init` made in that project, when it holds nothing of yours)",
 			do: func(context.Context) error {
-				if mine := projectFilesOfTheirs(t.Path); len(mine) > 0 {
-					p.left = append(p.left, fmt.Sprintf("%s: kept, it holds %d file%s of yours (%s)", printableName(e.tilde(t.Path)), len(mine), plural(len(mine)), printableNames(mine)))
+				shown := printableName(e.tilde(t.Path))
+				mine, err := removeProjectState(t.Path, project, tego)
+				switch {
+				case errors.Is(err, errChangedWhileRunning):
+					p.leftOnce(shown + ": " + changedWhileRunningNote)
 					return nil
-				}
-				if err := os.RemoveAll(t.Path); err != nil {
+				case err != nil:
 					return err
+				case len(mine) > 0:
+					p.left = append(p.left, fmt.Sprintf("%s: kept, it holds %d file%s of yours (%s)", shown, len(mine), plural(len(mine)), printableNames(mine)))
+					return nil
 				}
 				p.forget(createdProject, t.Path)
 				return nil
@@ -213,21 +233,113 @@ func (e *uninstallEnv) isOwnTegoFolder(path string) bool {
 	return path == own
 }
 
+// errChangedWhileRunning means a folder is no longer the one the plan checked: nothing was removed from it.
+var errChangedWhileRunning = errors.New("the folder changed while the removal ran")
+
+const changedWhileRunningNote = "changed while this ran: not removed"
+
+// leftOnce says a line on the last screen, once however many steps reach it.
+func (p *uninstallPlan) leftOnce(line string) {
+	if !slices.Contains(p.left, line) {
+		p.left = append(p.left, line)
+	}
+}
+
+// openPlanned opens the folder dir once and returns it only while it is the folder the plan saw (same device and inode).
+// os.OpenRoot follows a link in the name, so the comparison is what binds the removal to the checked folder: a link
+// swapped in for it, or for a folder above it, opens some other folder. Everything after goes through the returned root,
+// never by path again. A folder that is gone returns fs.ErrNotExist.
+func openPlanned(dir string, planned os.FileInfo) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close() // nothing was changed through it
+		return nil, err
+	}
+	if !os.SameFile(opened, planned) {
+		_ = root.Close()
+		return nil, errChangedWhileRunning
+	}
+	return root, nil
+}
+
+// removeProjectState removes the .tego folder at path unless it holds something of the person's (then it returns what).
+// The project folder is opened once and must be the one the plan saw; .tego must be the plan's too, and is checked and
+// emptied through that folder.
+func removeProjectState(path string, project, tego os.FileInfo) (mine []string, err error) {
+	root, err := openPlanned(filepath.Dir(path), project)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }() // only read and removed through
+	return removeScratchFolder(root, filepath.Base(path), tego)
+}
+
+// removeScratchFolder removes the folder name inside root unless it holds files of the person's (it then returns them).
+// planned is the folder the plan saw, nil when the plan saw none. A name that is a link, or another folder than planned,
+// is errChangedWhileRunning. The folder's contents go through the root opened on it, so a swap of name for a link after
+// the check cannot send the removal elsewhere.
+func removeScratchFolder(root *os.Root, name string, planned os.FileInfo) (mine []string, err error) {
+	st, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !st.IsDir() && planned == nil:
+		return nil, nil // a link or a file is not a folder to remove, and nothing said it would be one
+	case !st.IsDir() || (planned != nil && !os.SameFile(st, planned)):
+		return nil, errChangedWhileRunning
+	}
+	inner, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = inner.Close() }()
+	opened, err := inner.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(opened, st) {
+		return nil, errChangedWhileRunning
+	}
+	if mine = projectFilesOfTheirs(inner.FS()); len(mine) > 0 {
+		return mine, nil
+	}
+	entries, err := fs.ReadDir(inner.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if err := inner.RemoveAll(e.Name()); err != nil {
+			return nil, err
+		}
+	}
+	return nil, root.Remove(name)
+}
+
 // projectFilesOfTheirs lists the regular files in a project's .tego folder that are not in cache or tmp: contracts and
 // notes the person may have written or edited.
-func projectFilesOfTheirs(dir string) []string {
+func projectFilesOfTheirs(dir fs.FS) []string {
 	var out []string
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || path == dir {
+	_ = fs.WalkDir(dir, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, path)
-		top := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+		top, _, _ := strings.Cut(path, "/")
 		if projectScratch[top] && d.IsDir() {
-			return filepath.SkipDir
+			return fs.SkipDir
 		}
 		if !d.IsDir() {
-			out = append(out, filepath.ToSlash(rel))
+			out = append(out, path)
 		}
 		return nil
 	})

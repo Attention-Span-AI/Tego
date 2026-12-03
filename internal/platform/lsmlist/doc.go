@@ -7,7 +7,7 @@
 // believed only when it is the kernel's own bytes (a read-only bind of /sys/kernel/security/lsm) or what root wrote
 // in this container's boot (an owner, a mode, a path and a boot id that nothing the run does can forge), and the task
 // it is read for holds nothing that could rewrite it. Every check runs afresh on every read; nothing is kept.
-// See ADR 0041's 2026-11-25 amendment for what a wrong list would let through.
+// See ADR 0041 for what a wrong list would let through.
 //
 // Imports: standard library, internal/platform/sys, internal/platform/tomoyo, golang.org/x/sys/unix
 // Must not import: internal/runtime, internal/doctor, internal/policy, internal/check

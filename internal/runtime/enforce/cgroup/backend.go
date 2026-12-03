@@ -361,7 +361,7 @@ func (b *Backend) Prepare(ctx context.Context, rt *agent.RuleTable, run Run) (_ 
 		return nil, fmt.Errorf("cgroup: baseline mechanism: %w", err)
 	}
 	// The listener decides this run: a bind alias it cannot hold, or reads only it holds that setuid: true can reach
-	// past, refuse the run before anything is armed (ErrListenerAlias, ErrListenerSetuid; fix round 1, findings 1, 5).
+	// past, refuse the run before anything is armed (ErrListenerAlias, ErrListenerSetuid).
 	if h.planeMode == "" && !b.opts.tier3() {
 		if h.policy.aliasErr != nil {
 			return nil, h.policy.aliasErr
@@ -528,7 +528,7 @@ type Handle struct {
 	planeFilter    []bpf.RawInstruction
 	planeDropped   []string
 	usePlaneFilter bool
-	// importsFilter is the inherited filter with recvmsg(2) left to the plane's socket_recvmsg (ADR 0128, amended), and
+	// importsFilter is the inherited filter with recvmsg(2) left to the plane's socket_recvmsg (ADR 0128), and
 	// importsInPlane that the filter any run gets leaves it so: the run's net.assurance is kernel and the plane reports
 	// the hook attached (preparePlaneFilter). importsFlagged is that the run's slot header carries
 	// PlaneSlotImportsDenied, so the hook refuses a control-bearing receive for this run (fillPlane).

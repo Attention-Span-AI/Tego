@@ -9,8 +9,7 @@ package peer
 // switch: there is no variable to set, no environment variable, flag, file or setting that is read, and so nothing a
 // person, an agent or a program can do to a released binary turns the rule off or on for WSL. The relaxation it gives
 // applies only where WSL shows two of its marks (selfHost.wslHoldsAt): on one mark every hold and restriction stays.
-// It was the constant false until the guest rows that ADR 0100's amendment of 2026-11-19 (round 4) required before the
-// switch had passed, and the amendment of the commit that turned it on names them. The builds that prove the rule in a
+// The guest rows that ADR 0100 requires before the switch is on are named there. The builds that prove the rule in a
 // guest carry the tegotesthooks tag and take wslgate_testhook.go instead, where the switch starts off and a test sets
 // it (TestOrdinaryBuildCannotTurnTheWSLRuleOn, TestOrdinaryBuildOnTwoMarkWSL).
 func wslRuleOn() bool { return true }

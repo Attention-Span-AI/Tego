@@ -12,8 +12,8 @@ import (
 )
 
 // The Model routes page and `tego route list` say, per models[] endpoint, how many of a run's requests went by each
-// route and which route changes the forwarder recorded. Both used to walk the run's whole ledger for it. The read model
-// takes every line once, as it reads it, so it folds those two facts into the run's summary as it goes (Run.add): the
+// route and which route changes the forwarder recorded. Walking the run's whole ledger for them would be slow. The read
+// model takes every line once, as it reads it, so it folds those two facts into the run's summary as it goes (Run.add): the
 // count of ssl_request lines per modelroute.RouteKey and the route-change records, over the whole run and not only the
 // bounded window of lines it keeps. The page then answers from the summary (RouteFacts) for any models[] list, in time
 // that does not grow with the run.

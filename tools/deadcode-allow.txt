@@ -188,42 +188,15 @@ github.com/attention-span-ai/tego/internal/runtime/supervisor.ProtoOfSocket	test
 # internal/scan
 github.com/attention-span-ai/tego/internal/scan/result.PlainExclusion	control-only	PlainFooter, reached as it is
 github.com/attention-span-ai/tego/internal/scan/result.PlainFooter	control-only	internal/control/agents words the saved scan's footer for the Agents page with it
+github.com/attention-span-ai/tego/internal/scan/result.plainCheck	control-only	PlainFooter, reached as it is
 github.com/attention-span-ai/tego/internal/scan/result.plainReason	control-only	PlainFooter, reached as it is
+github.com/attention-span-ai/tego/internal/scan/result.plainScope	control-only	PlainFooter, reached as it is
+github.com/attention-span-ai/tego/internal/scan/result.plainUnreadSource	control-only	PlainFooter, reached as it is
+github.com/attention-span-ai/tego/internal/scan/result.plainUnreadablePrograms	control-only	PlainFooter, reached as it is
 github.com/attention-span-ai/tego/internal/scan/result.plural	control-only	PlainFooter, reached as it is
 
 # internal/watch
 github.com/attention-span-ai/tego/internal/watch/tree.Tree.PIDs	test-api	internal/watch/watcher tests count the watched processes with it (Watcher.Processes)
-
-# pkg/spec/bizrule: compiler imports DecodeBundle; the remaining frozen v1 API
-# and its tool closure are not the live relay (ADR 0152). Keep every finding
-# visible and remove classifications when that migration makes them reachable.
-github.com/attention-span-ai/tego/pkg/spec/bizrule.Compose	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.DecodeRequest	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.EncodeResult	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.Evaluate	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.EvaluateBundle	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.LocalRefusal	test-api	test/bizdiff compares W022 fixture diagnostics with it; production invalid envelopes receive no evaluator answer
-github.com/attention-span-ai/tego/pkg/spec/bizrule.Request.Canonical	public-api	frozen business v1 library API (ADR 0151); live relay wiring remains open under ADR 0152
-github.com/attention-span-ai/tego/pkg/spec/bizrule.answer	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.appendValue	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.checkState	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.condition	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.decimal	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.envelope	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.failure	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.hashText	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.hexText	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.identifier	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.null	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.number	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.object	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.oneOf	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.pair	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.payloadShape	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.rank	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.shape	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.stringValue	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
-github.com/attention-span-ai/tego/pkg/spec/bizrule.validBusiness	tool-only	tools/bizeval through DecodeRequest, Evaluate and EncodeResult; frozen v1 codec/evaluator closure, not live relay authority (ADR 0152)
 
 # pkg/ (public API, docs/REPO-LAYOUT.md)
 github.com/attention-span-ai/tego/pkg/policy/fsplan.Contains	public-api	compares clean absolute paths at component boundaries, for consumers of pkg/policy

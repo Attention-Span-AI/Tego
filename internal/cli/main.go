@@ -48,8 +48,7 @@ type Command struct {
 	// and refuses to run the command when it cannot. A command that does not set it must hold no secret. A command
 	// a broker identifies (`tego ask`, `approve` and `deny`) holds none, so it stays dumpable by choice; it would not be
 	// refused for being undumpable, since the broker admits a peer whose cgroup namespace /proc hides when the kernel's own
-	// files show that the dumpable flag is the reason, and judges it on everything else (peer.Identify, ADR 0100 (7),
-	// amended 2026-11-22).
+	// files show that the dumpable flag is the reason, and judges it on everything else (peer.Identify, ADR 0100 (7)).
 	HoldsSecrets bool
 	// Raw, set instead of Run and Flags, is a noun tego hands to tego-control (handoff.go): it gets every argument
 	// after the noun verbatim, flags included, and tego parses none of them.

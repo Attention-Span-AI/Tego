@@ -64,6 +64,7 @@
   .head-details a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
   .head-more[open] { flex-basis: 100%; }
   .head .head-more .head-actions { display: flex; margin-top: 12px; }
+  .head-more .head-actions a.link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
   .head .lede { display: none; }
   .runs-head .lede { display: block; }
   h2, h3, .panel-head h2 { font-size: 16px; }

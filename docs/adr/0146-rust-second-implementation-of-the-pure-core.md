@@ -224,5 +224,3 @@ Go against itself. Each needs an answer from a source independent of both implem
   a host honest. These limits apply to any future verifier.
 - No speed is claimed for Tego from this ADR. Any future checker speed comparison must use a standalone Go
   program over the same pure check before any number is published.
-- Separating "business rules" (a rule family on an action's facts) is not decided here. If chosen, it is a pure Go
-  package with its own spec and vectors that only tightens (ADR 0007), and its own ADR.

@@ -39,7 +39,7 @@ import (
 // Landlock's union (nestedReadGrant), and is returned instead. A modification is decided by the nearest entry
 // that is not a watch entry (nearestDeciding). ok is false when no such entry lies within MaxWalk steps.
 // The entry is returned in place, not copied: the recorder asks twice per sample, and a copy of each it keeps
-// was two allocations on its drain path (CI bench gate, run #36).
+// would be two allocations on its drain path.
 func FSDecider(rt *agent.RuleTable, path string, read bool) (*agent.FSRule, bool) {
 	if rt == nil || path == "" {
 		return nil, false

@@ -110,7 +110,7 @@ func pathExists(path string) bool {
 // early or late); the folder is another; the kernel release a third.
 var wslMarks = []string{"/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"}
 
-// Detection of WSL is asymmetric (ADR 0100, amended 2026-11-19, round 5), by facts and never by an environment
+// Detection of WSL is asymmetric (ADR 0100), by facts and never by an environment
 // variable (wslMarkCount counts three independent marks):
 //   - any ONE mark is enough to hold or restrict: the gate withholds an outside answer, tego doctor and
 //     tego setup withhold WSL readiness (WSLGateHolds), compile refuses WSL's launcher sockets. A distribution with
@@ -154,7 +154,7 @@ func WSLMarks() int { return machine.wslMarks() }
 // switch, wslRuleOn). tego doctor and tego setup withhold WSL readiness for exactly as long (internal/doctor's WSL
 // qualification), so one switch decides both: the commit that turns the rule on for WSL in every build turns readiness
 // on with it, and is made only when the guest has proven the launcher, home-folder alias, Windows drive and GUI and
-// audio socket rows (ADR 0100, amendments of 2026-11-19, rounds 4 and 5). A test build lifts both with its switch
+// audio socket rows (ADR 0100). A test build lifts both with its switch
 // (wslgate_testhook.go) on a machine that shows two marks, never on one.
 func WSLGateHolds() bool { return machine.wslHolds() }
 
@@ -313,7 +313,7 @@ func (k *selfReads) Proof(ns runscope.Namespace, uid int) runscope.Answer {
 // Withheld is the gate for Decide: selfHost.withheld.
 func (k *selfReads) Withheld(first bool) (runscope.Cause, bool) { return k.host.withheld(first) }
 
-// withheld is the gate (ADR 0100, amended 2026-11-19): where the rule is not proven yet, an answer of outside that
+// withheld is the gate (ADR 0100): where the rule is not proven yet, an answer of outside that
 // every fact supports is still not given, and the cause says why. first says the answer came from the kernel's
 // first cgroup namespace.
 //
@@ -325,7 +325,7 @@ func (k *selfReads) Withheld(first bool) (runscope.Cause, bool) { return k.host.
 // system) is withheld, since no guest has measured the rule there: the answer is the one tego gave before the rule.
 // In the first cgroup namespace outside WSL nothing is withheld, so ordinary Linux keeps its answers; it pays the
 // gate's reads (uname and up to three lstat calls) and nothing more. wslRuleOn and nestedRuleOn are the gate's two
-// switches: in an ordinary build the WSL one is on (wslgate.go; ADR 0100, amended when it was switched on) and the
+// switches: in an ordinary build the WSL one is on (wslgate.go; ADR 0100) and the
 // nested one off, and the proof's own builds set both from their test variables (wslgate_testhook.go, starting off).
 // The WSL switch relaxes the hold only on a machine that shows two marks: on one (interop off, a release alone) the
 // answer stays withheld in every build.

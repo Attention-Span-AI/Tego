@@ -137,7 +137,9 @@ type runState struct {
 	pub       *Run
 	// A scoped view shares the immutable record version while its live source is unreadable.
 	liveView, liveSource *Run
-	live                 bool
+	// live is the run's liveness from the newest liveRuns reading applied so far; liveSeq is that reading's number.
+	live    bool
+	liveSeq uint64
 	// resident is set while b.Events holds the run's lines; bytes is their estimated size; used is the LRU stamp.
 	resident bool
 	bytes    int64
@@ -147,6 +149,24 @@ type runState struct {
 	// prog is the run's program index (program.go), built on first use and continued as the run grows; nil again
 	// when the lines are evicted. It is reached without the Store's mutex, so it is an atomic pointer.
 	prog atomic.Pointer[progEntry]
+}
+
+// liveAfter is the liveness to hold once sample is applied: the sample's, unless it was read before what the run
+// already holds. A reading made before a launch can reach a store after one that saw the launch; it must not put
+// "not running" back. s.mu must be held.
+func (st *runState) liveAfter(sample liveSample) liveSample {
+	if sample.seq < st.liveSeq {
+		return liveSample{live: st.live, seq: st.liveSeq}
+	}
+	return sample
+}
+
+// takeLive applies sample (liveAfter) and reports whether the run's liveness changed. s.mu must be held.
+func (st *runState) takeLive(sample liveSample) (changed bool) {
+	held := st.liveAfter(sample)
+	changed = held.live != st.live
+	st.live, st.liveSeq = held.live, held.seq
+	return changed
 }
 
 func newRunState(id, path string) *runState {

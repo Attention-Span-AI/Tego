@@ -705,7 +705,7 @@ const (
 // Pins under the host's bpf filesystem (bpffs "" or DefaultBPFFS) keep their locks in the host directory only:
 // every tego process on the machine (a launcher's Prepare and last-out removal, a reaper's build duties, the
 // linger timer, gc) locks there for the same pins, so a lock in another directory is one none of them reads, and a
-// sweep would find the build idle under a Prepare that held it (base finding 9). That pairing is refused
+// sweep would find the build idle under a Prepare that held it. That pairing is refused
 // with ErrHostState (lockRootOf). A directory of the caller's own goes with pins under a root of its own (tests,
 // fake kernels).
 func openState(bpffs, dir string) (*hoststate.Dir, error) {

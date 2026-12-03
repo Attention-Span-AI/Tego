@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,7 @@ func TestDashboardIsRestartedWhenThisProgramCannotBeRead(t *testing.T) {
 	starts := 0
 	prev, prevProgram := guideDashboard, thisProgram
 	t.Cleanup(func() { guideDashboard, thisProgram = prev, prevProgram })
-	guideDashboard = func(_ context.Context, home string) string {
+	guideDashboard = func(_ context.Context, home string, _ io.Writer) string {
 		starts++
 		return "http://127.0.0.1:1/?t=started"
 	}

@@ -36,7 +36,7 @@ type Peer struct {
 	// uids are all the connecting uid, and it holds no capability. A process that holds a secret makes itself so
 	// (sys.MakeUndumpable), and /proc then hides its namespace files from every reader without CAP_SYS_PTRACE. It says
 	// nothing of where the peer is: its cgroup path, read from this process's own namespace, is as readable as anyone's,
-	// and Refuse judges it exactly as it does a dumpable peer's (ADR 0100 (7), amended 2026-11-22).
+	// and Refuse judges it exactly as it does a dumpable peer's (ADR 0100 (7)).
 	Undumpable bool
 	// StartBootNS is the peer's start time (/proc/<pid>/stat), which tells it from a later process with its pid.
 	StartBootNS uint64
@@ -476,7 +476,7 @@ func selfCgroupNS() (uint64, error) {
 // outside (Self): every run made inside the namespace then shows in the path. Otherwise every peer is
 // [peer-cgroupns] there, as before. In the initial cgroup namespace the gate is asked too (selfHost.withheld): on
 // WSL, where a process an agent starts through WSL's own launcher is truly outside the run, no peer is served until
-// the launcher's refusal is proven (ADR 0100, amended 2026-11-19); on ordinary Linux the gate holds nothing back.
+// the launcher's refusal is proven (ADR 0100); on ordinary Linux the gate holds nothing back.
 func Refuse(p Peer, ownerUID int) error {
 	ns, err := selfCgroupNS()
 	return refuse(p, ownerUID, ns, err, Self, func() (runscope.Cause, bool) { return machine.withheld(true) })

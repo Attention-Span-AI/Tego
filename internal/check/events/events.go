@@ -496,164 +496,184 @@ func ruleCell(e *record.Event) string {
 // destination a net event reached, the argv an exec ran. It reads the payload leniently, because a newer
 // writer may add fields and a view must not fail on them.
 func Summary(e *record.Event) string {
-	p := map[string]any{}
+	p := payload{}
 	if json.Valid(e.Payload) {
 		decoder := json.NewDecoder(bytes.NewReader(e.Payload))
 		decoder.UseNumber()
 		_ = decoder.Decode(&p)
 	}
-	str := func(k string) string {
-		s, _ := p[k].(string)
-		return s
-	}
-	num := func(k string) string {
-		return numberText(p[k])
-	}
 	switch e.Kind {
 	case record.KindRunStart:
-		s := "tier=" + str("tier") + " capture=" + str("capture") + " " + str("kernel")
-		// The command-line command's grant is not in the contract hash, so the run's first line says it.
-		if g := str("run_command_grant"); g != "" {
-			s += " run_command_grant=" + g
-		}
-		// The gate cells decided on copied syscall facts, never counted as enforced (ADR 0041 D7).
-		if cells, _ := p["best_effort"].([]any); len(cells) != 0 {
-			names := make([]string, 0, len(cells))
-			for _, c := range cells {
-				if n, ok := c.(string); ok {
-					names = append(names, n)
-				}
-			}
-			s += " best_effort=" + strings.Join(names, ",")
-		}
-		return s
+		return p.runStartSummary()
 	case record.KindRunEnd:
-		s := "reason=" + str("reason")
-		if c := num("exit_code"); c != "" {
+		s := "reason=" + p.str("reason")
+		if c := p.num("exit_code"); c != "" {
 			s += " exit=" + c
 		}
 		return s
 	case record.KindExec:
-		// argv is a JSON array: read as a string it was always "", and the summary never showed what an exec
-		// ran, only the binary.
-		s := str("path")
-		if argv, ok := p["argv"].([]any); ok && len(argv) > 0 {
-			parts := make([]string, 0, len(argv))
-			for _, a := range argv {
-				s, _ := a.(string)
-				parts = append(parts, s)
-			}
-			s = strings.Join(parts, " ")
-		}
-		if p["fileless"] == true {
-			s += " [fileless: executable in memory]"
-		}
-		if p["dropped"] == true {
-			s += " [dropped: file written by the agent]"
-		}
-		// An exec's own EACCES result whose decision record the run lost: failed, not refused by any record, not run.
-		var names []string
-		for _, key := range []string{"decision_lost", "decision_unread"} {
-			if lost, ok := p[key].([]any); ok && e.Verdict == record.VerdictObserved {
-				for _, w := range lost {
-					if n, ok := w.(string); ok {
-						names = append(names, n)
-					}
-				}
-			}
-		}
-		if len(names) > 0 {
-			s += " [failed: permission denied; decision record may be lost: " + strings.Join(names, ", ") + "]"
-		}
-		// ADR 0048 (8): an exec a command rule decided names the entry, how it matched and how it was read.
-		if rule := str("command_rule"); rule != "" {
-			s += " command=" + str("command_list") + ":" + rule
-			if m := str("command_match"); m == "ambiguous" {
-				s += " (ambiguous)"
-			}
-			if via := str("command_via"); via != "" && via != "name" {
-				s += " via=" + via
-			}
-		}
-		return s
+		return p.execSummary(e.Verdict)
 	case record.KindFS:
-		s := str("op")
-		if s != "" {
-			s += " "
-		}
-		s += str("path")
-		if c := num("count"); c != "" && c != "0" {
-			s += " x" + c
-		}
-		// An open a person answered with an alternate names the file delivered and the one it stands for.
-		if a := str("alternate_for"); a != "" {
-			s += " (alternate for " + a + ")"
-		}
-		return s
+		return p.fsSummary()
 	case record.KindNet:
-		s := str("proto") + " " + str("dst")
-		if h := str("host"); h != "" {
+		s := p.str("proto") + " " + p.str("dst")
+		if h := p.str("host"); h != "" {
 			s += " (" + h + ")"
 		}
 		return s
 	case record.KindSSLRequest:
-		return str("method") + " " + str("host") + str("path")
+		return p.str("method") + " " + p.str("host") + p.str("path")
 	case record.KindSSLResponse:
-		s := str("model")
-		if st := num("status"); st != "" {
+		s := p.str("model")
+		if st := p.num("status"); st != "" {
 			s = st + " " + s
 		}
 		return strings.TrimSpace(s + " " + usageCell(p))
 	case record.KindDecision:
-		if t := str("tool"); t != "" {
+		if t := p.str("tool"); t != "" {
 			return "tool " + t
 		}
-		return str("why")
+		return p.str("why")
 	case record.KindGap:
-		return str("what") + ": " + str("why")
+		return p.str("what") + ": " + p.str("why")
 	case record.KindLimit:
-		return str("which") + "=" + num("value") + " ceiling=" + num("ceiling")
+		return p.str("which") + "=" + p.num("value") + " ceiling=" + p.num("ceiling")
 	case record.KindRefused:
 		// The refusal's target, when the writer recorded one; the reason is already in the verdict column.
-		return strings.TrimSpace(str("op") + " " + firstNonEmpty(str("target"), str("path"), str("dst")))
+		return strings.TrimSpace(p.str("op") + " " + firstNonEmpty(p.str("target"), p.str("path"), p.str("dst")))
 	case record.KindMCP:
-		s := strings.TrimSpace(firstNonEmpty(str("server"), str("name")) + " " + str("transport"))
-		if tool := str("tool"); tool != "" { // a tools/call
+		s := strings.TrimSpace(firstNonEmpty(p.str("server"), p.str("name")) + " " + p.str("transport"))
+		if tool := p.str("tool"); tool != "" { // a tools/call
 			s += " call " + tool
 		}
 		return s
 	case record.KindAsk:
-		hold := str("hold")
-		if str("op") == "read" { // a held read under fs.ask_read: its hold is the open, its op says it reads
+		hold := p.str("hold")
+		if p.str("op") == "read" { // a held read under fs.ask_read: its hold is the open, its op says it reads
 			hold += " read"
 		}
-		return strings.TrimSpace(hold + " " + firstNonEmpty(str("target"), str("path"), str("dst")))
+		return strings.TrimSpace(hold + " " + firstNonEmpty(p.str("target"), p.str("path"), p.str("dst")))
 	case record.KindAnswer:
-		// What the answer was, then who gave it (ADR 0057 D1): an answer line has no verdict column of its own, and an
-		// alternate is not an approval of what was asked, so it says so. A line older than the approved key (minor 5)
-		// says only who answered.
-		s := ""
-		switch approved, known := p["approved"].(bool); {
-		case str("alternate") != "":
-			s = "alternate " + str("alternate") + " (not the file asked for)"
-		case known && approved:
-			s = "approved"
-		case str("answer_reason") != "":
-			s = "refused " + str("answer_reason")
-		case known:
-			s = "not approved"
-		}
-		if by := str("by"); by != "" {
-			s += " by " + askproto.ByWords(by)
-		}
-		if a := num("after_s"); a != "" {
-			s += " after " + a + "s"
-		}
-		return strings.TrimSpace(s)
+		return p.answerSummary()
 	case record.KindBoundary:
-		return strings.TrimSpace(str("dst") + " " + str("propagated"))
+		return strings.TrimSpace(p.str("dst") + " " + p.str("propagated"))
 	}
 	return ""
+}
+
+// payload is an event's payload read as loosely as Summary needs: a field that is missing or of another type reads as
+// empty.
+type payload map[string]any
+
+func (p payload) str(k string) string {
+	s, _ := p[k].(string)
+	return s
+}
+
+func (p payload) num(k string) string { return numberText(p[k]) }
+
+// list is the string items of the array field k.
+func (p payload) list(k string) []string {
+	items, _ := p[k].([]any)
+	var out []string
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (p payload) runStartSummary() string {
+	s := "tier=" + p.str("tier") + " capture=" + p.str("capture") + " " + p.str("kernel")
+	// The command-line command's grant is not in the contract hash, so the run's first line says it.
+	if g := p.str("run_command_grant"); g != "" {
+		s += " run_command_grant=" + g
+	}
+	// The gate cells decided on copied syscall facts, never counted as enforced (ADR 0041 D7).
+	if cells, _ := p["best_effort"].([]any); len(cells) != 0 {
+		s += " best_effort=" + strings.Join(p.list("best_effort"), ",")
+	}
+	return s
+}
+
+func (p payload) execSummary(verdict record.Verdict) string {
+	// argv is a JSON array: read as a string it was always "", and the summary never showed what an exec ran, only the
+	// binary.
+	s := p.str("path")
+	if argv, ok := p["argv"].([]any); ok && len(argv) > 0 {
+		parts := make([]string, 0, len(argv))
+		for _, a := range argv {
+			part, _ := a.(string)
+			parts = append(parts, part)
+		}
+		s = strings.Join(parts, " ")
+	}
+	if p["fileless"] == true {
+		s += " [fileless: executable in memory]"
+	}
+	if p["dropped"] == true {
+		s += " [dropped: file written by the agent]"
+	}
+	// An exec's own EACCES result whose decision record the run lost: failed, not refused by any record, not run.
+	var names []string
+	if verdict == record.VerdictObserved {
+		names = append(p.list("decision_lost"), p.list("decision_unread")...)
+	}
+	if len(names) > 0 {
+		s += " [failed: permission denied; decision record may be lost: " + strings.Join(names, ", ") + "]"
+	}
+	// ADR 0048 (8): an exec a command rule decided names the entry, how it matched and how it was read.
+	if rule := p.str("command_rule"); rule != "" {
+		s += " command=" + p.str("command_list") + ":" + rule
+		if p.str("command_match") == "ambiguous" {
+			s += " (ambiguous)"
+		}
+		if via := p.str("command_via"); via != "" && via != "name" {
+			s += " via=" + via
+		}
+	}
+	return s
+}
+
+func (p payload) fsSummary() string {
+	s := p.str("op")
+	if s != "" {
+		s += " "
+	}
+	s += p.str("path")
+	if c := p.num("count"); c != "" && c != "0" {
+		s += " x" + c
+	}
+	// An open a person answered with an alternate names the file delivered and the one it stands for.
+	if a := p.str("alternate_for"); a != "" {
+		s += " (alternate for " + a + ")"
+	}
+	return s
+}
+
+// answerSummary is what the answer was, then who gave it (ADR 0057 D1): an answer line has no verdict column of its
+// own, and an alternate is not an approval of what was asked, so it says so. A line older than the approved key (minor
+// 5) says only who answered.
+func (p payload) answerSummary() string {
+	s := ""
+	switch approved, known := p["approved"].(bool); {
+	case p.str("alternate") != "":
+		s = "alternate " + p.str("alternate") + " (not the file asked for)"
+	case known && approved:
+		s = "approved"
+	case p.str("answer_reason") != "":
+		s = "refused " + p.str("answer_reason")
+	case known:
+		s = "not approved"
+	}
+	if by := p.str("by"); by != "" {
+		s += " by " + askproto.ByWords(by)
+	}
+	if a := p.num("after_s"); a != "" {
+		s += " after " + a + "s"
+	}
+	return strings.TrimSpace(s)
 }
 
 func usageCell(p map[string]any) string {

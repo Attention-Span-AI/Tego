@@ -263,8 +263,8 @@ type Options struct {
 	// record.DecisionPlaneFmodRet), which a line whose verdict the plane gave names in decision_plane; "" when the
 	// run has no plane. SetDecisionPlane sets it.
 	DecisionPlane string
-	// LiveBlockRule names the live block whose id a plane refusal's rule carries (bpf.PlaneRuleLiveBlock; ADR 0124,
-	// amendment 2026-11-21): its rule, live.block[<kind>:<value>], and false for an id the launcher never gave.
+	// LiveBlockRule names the live block whose id a plane refusal's rule carries (bpf.PlaneRuleLiveBlock; ADR 0124):
+	// its rule, live.block[<kind>:<value>], and false for an id the launcher never gave.
 	// SetLiveBlockRule sets it; nil names every such refusal unmatched.
 	LiveBlockRule func(id uint16) (string, bool)
 	// ExecPins says the run's handle pinned its plane slot (ADR 0048 (3) P2): each exec's line waits for the plane's
@@ -1012,7 +1012,7 @@ func (r *Recorder) mine(rec *Record) bool {
 // scope reads this run's slot from its own cgroup's run-set row. With no run set there is nothing to scope
 // against and every sample is taken as this run's (Options.RunSet).
 //
-// Another run of the build, and a dead launcher's leftover, no longer need refusing here (ADR 0026 (5)): each
+// Another run of the build, and a dead launcher's leftover, need not be refused here (ADR 0026 (5)): each
 // run reads its own ring, and the slot table hands out no slot a run-set row still carries (ADR 0026 (6)), so
 // no other cgroup's processes write into this run's ring.
 func (r *Recorder) scope(cgroupID uint64) error {

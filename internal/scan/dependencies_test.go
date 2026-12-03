@@ -3,9 +3,12 @@
 package scan
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -146,5 +149,67 @@ func TestManifestBounds(t *testing.T) {
 		if _, e := parseRequirements(t.Context(), strings.NewReader(input)); e == nil {
 			t.Fatal("requirements bound ignored")
 		}
+	}
+}
+
+// failingReader yields data, then fails with err instead of ending.
+type failingReader struct {
+	data string
+	err  error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestJSONStringLimitAndReadError(t *testing.T) {
+	readFailure := errors.New("read failed")
+	for _, tc := range []struct {
+		name  string
+		input io.Reader
+		want  error
+	}{
+		{"read error at the limit byte", &failingReader{`"abc`, readFailure}, readFailure},
+		{"read error under the limit", &failingReader{`"ab`, readFailure}, readFailure},
+		{"end of input is a syntax error", strings.NewReader(`"abc`), errSyntax},
+		{"limit when the read worked", strings.NewReader(`"abcd"`), errLimit},
+		{"short string", strings.NewReader(`"ab"`), nil},
+		{"content exactly at the limit", strings.NewReader(`"abc"`), nil},
+		{"an escape counts all its bytes: at the limit", strings.NewReader(`"a\n"`), nil},
+		{"an escape counts all its bytes: over the limit", strings.NewReader(`"ab\n"`), errLimit},
+		{"an escaped quote is content", strings.NewReader(`"a\""`), nil},
+		{"an escaped quote over the limit", strings.NewReader(`"ab\""`), errLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &manifestStream{ctx: t.Context(), r: bufio.NewReader(tc.input)}
+			if e := s.jsonString(3, nil); !errors.Is(e, tc.want) && e != tc.want {
+				t.Fatalf("got %v, want %v", e, tc.want)
+			}
+		})
+	}
+}
+
+// A string's limit is its content: 4096 bytes between the quotes pass, the closing quote is not one of them, 4097 do not.
+func TestQuotedStringLimitIsTheContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+		want error
+	}{{"one under", 4095, nil}, {"exactly at", 4096, nil}, {"one over", 4097, errLimit}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &manifestStream{ctx: t.Context(), r: bufio.NewReader(strings.NewReader(`"` + strings.Repeat("a", tc.n) + `"`))}
+			got, e := s.quoted(true)
+			if e != tc.want {
+				t.Fatalf("a string of %d bytes: got %v, want %v", tc.n, e, tc.want)
+			}
+			if e == nil && len(got) != tc.n {
+				t.Fatalf("a string of %d bytes came back as %d", tc.n, len(got))
+			}
+		})
 	}
 }

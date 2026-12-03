@@ -41,6 +41,11 @@ type budget struct {
 	refused error
 }
 
+// RaceScale is the factor a build with the race detector multiplies its deadlines by, 1 in every other build
+// (racescale.go, racescale_off.go). The packages that wrap or race this one's budgets (internal/control/draftcompile,
+// internal/control/web) take it from here, so that an outer deadline stays longer than the inner one it wraps.
+const RaceScale = raceScale
+
 // locationTimeout is CheckTimeout, a variable so a test whose worker is traced system call by system call (the
 // lifecycle test's ptrace tracer, which a busy machine starves) can give the location the time such a worker needs.
 var locationTimeout = CheckTimeout

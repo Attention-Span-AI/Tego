@@ -11,7 +11,7 @@
 </div>{{end}}
 {{define "r-ov-head"}}{{with .Data}}<div class="head"><div>
 {{$a := .Attention}}{{if $.Tour}}<h2>{{else}}<h1>{{end}}<span data-number="overview.attention">{{$a.Headline}}</span>{{if $.Tour}}</h2>{{else}}</h1>{{end}}{{if .AttentionSource.PendingReason}}<p class="ov-risk phone-only" data-number="overview.attention">{{$.PhoneWaiting.PhoneReason}}</p>{{end}}
-{{range $a.Items}}<p class="{{.Class}}{{if and $.Data.AttentionSource.PendingReason (or (eq .Kind "waiting") (eq .Kind "unreadable") (eq .Kind "incomplete"))}} desktop-only{{end}}" data-attention="{{.Kind}}"{{if eq .Kind "leak"}} role="alert"{{end}}><span><span data-number="overview.attention">{{.Body}}</span></span> <a class="link" href="{{.URL}}">{{.Link}}</a></p>{{end}}</div></div>{{end}}{{end}}
+{{range $a.Items}}{{if not (and (eq .Kind "waiting") $.WaitingShownAbove)}}<p class="{{.Class}}{{if and $.Data.AttentionSource.PendingReason (or (eq .Kind "waiting") (eq .Kind "unreadable") (eq .Kind "incomplete"))}} desktop-only{{end}}" data-attention="{{.Kind}}"{{if eq .Kind "leak"}} role="alert"{{end}}><span><span data-number="overview.attention">{{.Body}}</span></span> <a class="link" href="{{.URL}}">{{.Link}}</a></p>{{end}}{{end}}</div></div>{{end}}{{end}}
 {{/* r-ov-guide is the guide once the ledger has a run (setupguide.go): the steps open until every one is done, then
      folded to one line; with no run, the empty state below shows it whole, and under it, the recoverable first step for
      any agent (firstrun-step) unless the guide's next step is already that one. */}}

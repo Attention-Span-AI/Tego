@@ -611,7 +611,7 @@ func ledgerRoot(m *config.Machine, secureExec func() (bool, error), envHome func
 }
 
 // hostID hashes the machine id into the run id's host component. An unreadable /etc/machine-id
-// degrades to the hostname and then to a constant: a run id is never refused for it (Q7).
+// degrades to the hostname and then to a constant: a run id is never refused for it.
 func hostID(machineID []byte) [32]byte {
 	if len(machineID) == 0 {
 		if b, err := os.ReadFile("/etc/machine-id"); err == nil {

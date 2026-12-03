@@ -324,7 +324,7 @@ func (f *FD) Borrow(fn func(n int) error) error {
 // LendAll runs fn with the numbers of owners, in order, each under its own lease, and returns fn's error, or
 // ErrClosed (fn not called) when one of them lends nothing. It is Borrow for a call that needs several numbers at
 // once: a kernel pass that reads this process's descriptor table and must find each of them there (the plane's
-// live-block fill, ADR 0023 amendment 2026-11-22). Every lease is returned when fn returns or panics, and a Close
+// live-block fill, ADR 0023). Every lease is returned when fn returns or panics, and a Close
 // meanwhile is deferred until then, so each number names its owner's file for all of fn. fn must not keep, return
 // or hand on nums or any number in it, and fdcheck holds its body to a Borrow callback's uses
 // (tools/fdcheck rootFuncLenders). An owner may appear more than once; nums then repeats its number.

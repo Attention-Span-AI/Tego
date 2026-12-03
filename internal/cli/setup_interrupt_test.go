@@ -172,7 +172,10 @@ func guidePTYHelper(t *testing.T, routeName string) {
 		}
 		return "", nil
 	}
-	guideDashboard = func(context.Context, string) string { t.Error("interrupted guide started dashboard"); return "" }
+	guideDashboard = func(context.Context, string, io.Writer) string {
+		t.Error("interrupted guide started dashboard")
+		return ""
+	}
 	guideInstall = func(context.Context, string, io.Writer) error {
 		t.Error("interrupted guide ran installer")
 		return errStopped

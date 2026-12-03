@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -269,6 +268,56 @@ func routeEndpoint(c *agent.Contract, ref string) (agent.ModelEndpoint, bool) {
 	return agent.ModelEndpoint{}, false
 }
 
+// declaredEndpoint is the models[] entry the person named in the run's contract, once the route asked for is one it
+// declares. A false ok is a refusal already printed, with its exit code.
+func declaredEndpoint(name, run, dir, endpoint, route string, stderr io.Writer) (m agent.ModelEndpoint, code int, ok bool) {
+	c, err := mcpRunContract(dir)
+	if err != nil {
+		// A run launched with sudo has a folder that is root's alone: the contract is the first file the person cannot open.
+		return m, liveRunFailed(name, dir, fmt.Errorf("the run's contract: %w", err), stderr), false
+	}
+	m, ok = routeEndpoint(c, endpoint)
+	if !ok {
+		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s declares no models[] endpoint %s; see tego route list %s", name, run,
+			record.Printable(endpoint), run), codeUsage)
+		return m, identity.ExitUsage, false
+	}
+	if _, declared := modelroute.Resolve(m, route); !declared {
+		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s declares no route %s in run %s (declared: %s); only a route the contract "+
+			"names can be chosen", name, m.ModelAuthority(), record.Printable(route), run, strings.Join(modelroute.Names(m), ", ")), codeUsage)
+		return m, identity.ExitUsage, false
+	}
+	return m, identity.ExitOK, true
+}
+
+// currentRoute is the route the endpoint auth is on in o: direct unless a live change says otherwise.
+func currentRoute(o *modelroutes.Overlay, auth string) string {
+	if e, ok := o.Lookup(auth); ok {
+		return e.Route
+	}
+	return modelroute.Direct
+}
+
+// setRoute writes the route under the overlay's lock. It is decided again there: the question was skipped for the
+// route read before, and a change made since (a clear from another terminal) must not make this a widening nobody
+// confirmed. It returns the route the endpoint was on, whether the write changed anything, and whether it was left
+// undone for want of a confirmation.
+func setRoute(ctx context.Context, dir, run, auth, route, from string, confirmed bool) (now string, changed, stale bool, err error) {
+	now = from
+	by := modelroutes.By("cli")
+	_, err = modelroutes.Update(ctx, dir, run, func(o *modelroutes.Overlay) (bool, error) {
+		now = currentRoute(o, auth)
+		if modelroute.Widens(now, route) && !confirmed {
+			stale = true
+			return false, nil
+		}
+		var err error
+		changed, err = o.Set(auth, route, by, time.Now())
+		return changed, err
+	})
+	return now, changed, stale, err
+}
+
 // routeChange is set and clear: route is a declared route's name, or direct.
 func routeChange(ctx context.Context, name, ref, endpoint, route string, yes bool, stdout, stderr io.Writer) int {
 	// The agent never chooses its route, so neither direction is taken from inside a run.
@@ -283,23 +332,11 @@ func routeChange(ctx context.Context, name, ref, endpoint, route string, yes boo
 	if code != identity.ExitOK {
 		return code
 	}
-	c, err := mcpRunContract(dir)
-	if err != nil {
-		// A run launched with sudo has a folder that is root's alone: the contract is the first file the person cannot open.
-		return liveRunFailed(name, dir, fmt.Errorf("the run's contract: %w", err), stderr)
-	}
-	m, ok := routeEndpoint(c, endpoint)
+	m, code, ok := declaredEndpoint(name, run, dir, endpoint, route, stderr)
 	if !ok {
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: run %s declares no models[] endpoint %s; see tego route list %s", name, run,
-			record.Printable(endpoint), run), codeUsage)
-		return identity.ExitUsage
+		return code
 	}
 	auth := m.ModelAuthority()
-	if _, declared := modelroute.Resolve(m, route); !declared {
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s declares no route %s in run %s (declared: %s); only a route the contract "+
-			"names can be chosen", name, auth, record.Printable(route), run, strings.Join(modelroute.Names(m), ", ")), codeUsage)
-		return identity.ExitUsage
-	}
 	held, _, err := runlock.ProbeLock(dir)
 	if err != nil {
 		return liveRunFailed(name, dir, err, stderr)
@@ -325,41 +362,21 @@ func routeChange(ctx context.Context, name, ref, endpoint, route string, yes boo
 		message(stderr, "", 0, 0, "tego "+name+": "+err.Error(), codeIO)
 		return identity.ExitError
 	}
-	from := modelroute.Direct
-	if e, ok := o.Lookup(auth); ok {
-		from = e.Route
-	}
+	from := currentRoute(o, auth)
 	to, _ := modelroute.Resolve(m, route)
 	confirmed := yes
 	if modelroute.Widens(from, route) && !yes {
 		fmt.Fprintf(stdout, "%s\nGo ahead? [y/N] ", routeQuestion(auth, run, route, to.Authority()))
-		line, _ := bufio.NewReader(routeStdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		if !answeredYes(routeStdin) {
 			fmt.Fprintln(stdout, "Nothing changed.")
 			return identity.ExitFinding
 		}
 		confirmed = true
 	}
-	by := modelroutes.By("cli")
 	if routeBeforeLock != nil {
 		routeBeforeLock()
 	}
-	var changed, stale bool
-	_, err = modelroutes.Update(ctx, dir, run, func(o *modelroutes.Overlay) (bool, error) {
-		// Decided again under the writers' lock: the question was skipped for the route read above, and a change made
-		// since (a clear from another terminal) must not make this a widening nobody confirmed.
-		from = modelroute.Direct
-		if e, ok := o.Lookup(auth); ok {
-			from = e.Route
-		}
-		if modelroute.Widens(from, route) && !confirmed {
-			stale = true
-			return false, nil
-		}
-		var err error
-		changed, err = o.Set(auth, route, by, time.Now())
-		return changed, err
-	})
+	from, changed, stale, err := setRoute(ctx, dir, run, auth, route, from, confirmed)
 	if err == nil && stale {
 		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s moved to %s while this ran, so sending it to %s now needs your "+
 			"confirmation; run it again", name, auth, from, route), codeUsage)

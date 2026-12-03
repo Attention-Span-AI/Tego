@@ -35,6 +35,35 @@ type verifyJSON struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// noVerdictExit says why a run's record could not be checked at all, and returns the exit code: usage for a run id that
+// names no directory and no anchor line, Tego's own error for everything else (R25).
+func noVerdictExit(verr error, dir string, stderr io.Writer) int {
+	switch {
+	case errors.Is(verr, fs.ErrNotExist):
+		// Neither a ledger nor an anchor line: nothing says this run was ever recorded here. A run id
+		// whose directory does not exist either is the caller's typo, the usage error every other command
+		// gives it (R25); a directory the caller named that holds no record stays 125.
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			message(stderr, "", 0, 0, fmt.Sprintf("tego events: %s: %v (no directory at %s and no anchor line); %s",
+				filepath.Base(dir), errRunNotFound, dir, listRunsHint), codeUsage)
+			return identity.ExitUsage
+		}
+		message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
+	case errors.Is(verr, record.ErrNewerRecord):
+		// A record a newer Tego wrote is whole; this build cannot check it. Not a finding, not [ledger-corrupt].
+		message(stderr, "", 0, 0, "tego events: "+readText(verr), codeNewerRecord)
+	case verr != nil:
+		// A read failure says nothing about the ledger's integrity (E26): report it as ours.
+		message(stderr, "", 0, 0, "tego events: verify "+dir+": "+verr.Error(), readCode(verr))
+	default:
+		// A ledger with no run_start that no anchor line names (an empty events.jsonl, a torn line alone)
+		// verified as "0 lines": a check of nothing, where events, drift and measure answer no run record
+		// (R25). An anchored run whose lines are gone is still the finding Verify returns.
+		message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s: %s holds no run_start", dir, recordBase(dir)), codeIO)
+	}
+	return identity.ExitError
+}
+
 // runVerify is `tego events <run> --verify` (R29): it
 // walks the run's hash chain and checks its head against the invoking user's chain.log. Exit 0 when
 // the ledger verifies, 1 when it does not — a line that does not hash to its id, a broken seq or prev
@@ -68,30 +97,7 @@ func runVerify(ctx context.Context, ref string, asJSON bool, stdout, stderr io.W
 	// One reading of the result, the one the dashboard's chain check makes too (ledger.VerdictOf).
 	verdict := ledger.VerdictOf(rep, verr)
 	if verdict == ledger.NoVerdict {
-		switch {
-		case errors.Is(verr, fs.ErrNotExist):
-			// Neither a ledger nor an anchor line: nothing says this run was ever recorded here. A run id
-			// whose directory does not exist either is the caller's typo, the usage error every other command
-			// gives it (R25); a directory the caller named that holds no record stays 125.
-			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-				message(stderr, "", 0, 0, fmt.Sprintf("tego events: %s: %v (no directory at %s and no anchor line); %s",
-					filepath.Base(dir), errRunNotFound, dir, listRunsHint), codeUsage)
-				return identity.ExitUsage
-			}
-			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s", dir), codeIO)
-		case errors.Is(verr, record.ErrNewerRecord):
-			// A record a newer Tego wrote is whole; this build cannot check it. Not a finding, not [ledger-corrupt].
-			message(stderr, "", 0, 0, "tego events: "+readText(verr), codeNewerRecord)
-		case verr != nil:
-			// A read failure says nothing about the ledger's integrity (E26): report it as ours.
-			message(stderr, "", 0, 0, "tego events: verify "+dir+": "+verr.Error(), readCode(verr))
-		default:
-			// A ledger with no run_start that no anchor line names (an empty events.jsonl, a torn line alone)
-			// verified as "0 lines": a check of nothing, where events, drift and measure answer no run record
-			// (R25). An anchored run whose lines are gone is still the finding Verify returns.
-			message(stderr, "", 0, 0, fmt.Sprintf("tego events: no run record at %s: %s holds no run_start", dir, recordBase(dir)), codeIO)
-		}
-		return identity.ExitError
+		return noVerdictExit(verr, dir, stderr)
 	}
 	if asJSON {
 		out := verifyJSON{

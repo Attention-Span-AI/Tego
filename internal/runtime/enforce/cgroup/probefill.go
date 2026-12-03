@@ -30,7 +30,7 @@ type ProbeRows struct {
 	// the probe's collections as the rows are: doctor's exec pin cell fills a pinned slot (FillPinned) and writes its
 	// pins (PutPin) through them.
 	ExecPins, PinKeys *ebpf.Map
-	// Blocks is the live-block rows' outer (ADR 0124, amendment 2026-11-21), which the fill build is loaded over; the
+	// Blocks is the live-block rows' outer (ADR 0124), which the fill build is loaded over; the
 	// probe places no block, so it holds no slot.
 	Blocks                                                  *ebpf.Map
 	rowsInner, execInner, listenInner, nameInner, pinsInner *ebpf.MapSpec

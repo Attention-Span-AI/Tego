@@ -109,7 +109,7 @@ var readerAccount = guide.ReaderAccount
 // forReader is a hint's text and command as the person who reads this process's lines types them (guide.ForReader): a
 // tego command read by an administrator who ran sudo -u svc tego ... is written with sudo -u svc and this tego's
 // absolute path in front, since typed bare in their own shell it reads their record, not the service account's, and
-// `sudo -u svc tego` is found only where sudo's secure_path has tego (acceptance 4, 2026-11-11). A tego whose path
+// `sudo -u svc tego` is found only where sudo's secure_path has tego. A tego whose path
 // cannot be named gives no command, and the text says why instead.
 func forReader(text, command string) (string, string) {
 	if command == "" {
@@ -137,7 +137,7 @@ func writeHint(stderr io.Writer, text, command string) {
 			"(in a shell sudo or su opened, type exit first)."
 		if strings.Contains(typed, " sh -c ") {
 			// Tego cannot read the sudoers policy: a grant that lets the account run only tego refuses a shell, so the words
-			// do not promise the line works (the confirm pass).
+			// do not promise the line works.
 			note += " It runs sh as the account, which your sudoers may not allow; if sudo refuses it, open a shell as the account" +
 				" and run the same command there."
 		}
@@ -173,7 +173,7 @@ func outsideHint(stderr io.Writer, then string) {
 	switch {
 	case o.Command == "" && o.As != "":
 		// Another user reads it (sudo -u svc tego run): the manager is svc's, and the fix: line names no command either
-		// (cgroup.placementRemedy). Integration pass 5, 2026-11-11.
+		// (cgroup.placementRemedy).
 		writeGuide(stderr, "\nsystemd-run --user cannot open a shell in "+o.As+"'s user manager's cgroup from here: "+
 			record.Printable(o.Missing)+"; a terminal on that user's desktop is in it.\n")
 		text = "open a shell in " + o.As + "'s user manager's cgroup, then " + then + "."

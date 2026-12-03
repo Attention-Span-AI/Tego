@@ -602,105 +602,130 @@ func (s *Snapshot) Query(f Filter) Page {
 	if f.PageSize <= 0 {
 		f.PageSize = 100
 	}
-	pg := Page{Counts: map[string]int{}}
-	m := newMatcher(&f)
-	// No filter but the run: each run's lines folded once per version (allFolded).
-	plain := f.plain()
-	if !plain {
-		m.warmText(s.Runs)
+	w := &queryWalk{f: &f, pg: Page{Counts: map[string]int{}}, m: newMatcher(&f), plain: f.plain()}
+	if !w.plain {
+		w.m.warmText(s.Runs)
 	}
-	var fc *facetCounter
 	if f.Facets {
-		fc = newFacetCounter(&f)
+		w.fc = newFacetCounter(&f)
 	}
-	type part struct {
-		folded
-		pos   int
-		run   *Run
-		names []string
-		of    []int32
-	}
-	var parts []*part
+	var parts []*queryPart
 	for _, r := range s.Runs {
 		evs := r.AllEvents()
 		if len(evs) == 0 {
 			continue
 		}
-		var fr folded
-		if plain {
-			if !f.wantsRun(r) {
-				continue
-			}
-			var counts map[string]int
-			fr, counts = r.allFolded()
-			for k, v := range counts {
-				pg.Counts[k] += v
-				pg.Matched += v
-			}
-			if fc != nil {
-				fc.add(r, fc.plainTally(r))
-			}
-		} else {
-			rm, ok := m.forRun(r)
-			if !ok {
-				continue
-			}
-			t, cached := fc.cached(r)
-			var progOf []int32
-			var progNames []string
-			if t != nil && !cached {
-				progNames, progOf = r.progs()
-			}
-			fr = foldRun(evs, r.newestFirst(), func(i int32, e *Event) bool {
-				ok, sys := rm.match(i, e)
-				if sys {
-					pg.SysHidden++
-					if !(f.HideSys && e.SystemLookup) {
-						pg.NoiseHidden++
-					}
-				}
-				if !ok {
-					if e.Mirror && t != nil && !cached {
-						t.countMirror(rm, i, e)
-					}
-					return false
-				}
-				pg.Counts[verdictOf(e)]++
-				pg.Matched++
-				if t != nil && !cached {
-					t.count(e, programAt(progNames, progOf, i))
-				}
-				return true
-			})
-			if fc != nil {
-				fc.keep(r, t, cached)
-				fc.add(r, t)
-			}
-		}
-		if len(fr.reps) == 0 {
+		fr, ok := w.fold(r, evs)
+		if !ok || len(fr.reps) == 0 {
 			continue
 		}
-		pg.Runs++ // a fold never spans runs, so a run with a row is a run with a matched line
-		pg.Groups += len(fr.reps)
+		w.pg.Runs++ // a fold never spans runs, so a run with a row is a run with a matched line
+		w.pg.Groups += len(fr.reps)
 		if f.Appended != nil {
 			if fr.reps = f.Appended.keep(r, fr); len(fr.reps) == 0 {
 				continue
 			}
 		}
-		p := &part{folded: fr, run: r}
-		if c, ok := parseCursor(f.Before); ok {
-			p.pos = sort.Search(len(fr.reps), func(k int) bool {
-				e := &fr.evs[fr.reps[k]]
-				return !less(e, &c) && !sameKey(e, &c)
-			})
+		parts = append(parts, w.part(r, fr))
+	}
+	if w.fc != nil {
+		w.pg.Facets = w.fc.facets()
+	}
+	w.mergeRows(parts)
+	return w.pg
+}
+
+// queryWalk is the state of one Query: the filter, its matcher, the facet counter (nil without facets), and the page
+// being built. plain says the filter holds nothing but the run, so each run's folded lines are the kept ones.
+type queryWalk struct {
+	f     *Filter
+	pg    Page
+	m     *matcher
+	fc    *facetCounter
+	plain bool
+}
+
+// queryPart is one run's folded lines in a Query, offered row by row from pos.
+type queryPart struct {
+	folded
+	pos   int
+	run   *Run
+	names []string // the run's programs, looked up when a row of it is made
+	of    []int32
+}
+
+// fold folds the lines of r that match, counting them in the page and the facets. ok is false when the run is not in
+// the search at all.
+func (w *queryWalk) fold(r *Run, evs []Event) (fr folded, ok bool) {
+	if w.plain {
+		if !w.f.wantsRun(r) {
+			return folded{}, false
 		}
-		parts = append(parts, p)
+		fr, counts := r.allFolded()
+		for k, v := range counts {
+			w.pg.Counts[k] += v
+			w.pg.Matched += v
+		}
+		if w.fc != nil {
+			w.fc.add(r, w.fc.plainTally(r))
+		}
+		return fr, true
 	}
-	if fc != nil {
-		pg.Facets = fc.facets()
+	rm, ok := w.m.forRun(r)
+	if !ok {
+		return folded{}, false
 	}
-	next := func() *part {
-		var best *part
+	t, cached := w.fc.cached(r)
+	var progOf []int32
+	var progNames []string
+	if t != nil && !cached {
+		progNames, progOf = r.progs()
+	}
+	fr = foldRun(evs, r.newestFirst(), func(i int32, e *Event) bool {
+		ok, sys := rm.match(i, e)
+		if sys {
+			w.pg.SysHidden++
+			if !(w.f.HideSys && e.SystemLookup) {
+				w.pg.NoiseHidden++
+			}
+		}
+		if !ok {
+			if e.Mirror && t != nil && !cached {
+				t.countMirror(rm, i, e)
+			}
+			return false
+		}
+		w.pg.Counts[verdictOf(e)]++
+		w.pg.Matched++
+		if t != nil && !cached {
+			t.count(e, programAt(progNames, progOf, i))
+		}
+		return true
+	})
+	if w.fc != nil {
+		w.fc.keep(r, t, cached)
+		w.fc.add(r, t)
+	}
+	return fr, true
+}
+
+// part is run r's folded lines as a part of the merge, starting after the page's cursor when the filter has one.
+func (w *queryWalk) part(r *Run, fr folded) *queryPart {
+	p := &queryPart{folded: fr, run: r}
+	if c, ok := parseCursor(w.f.Before); ok {
+		p.pos = sort.Search(len(fr.reps), func(k int) bool {
+			e := &fr.evs[fr.reps[k]]
+			return !less(e, &c) && !sameKey(e, &c)
+		})
+	}
+	return p
+}
+
+// mergeRows fills the page with the newest rows across the runs, one PageSize of them, and sets the cursor of the next
+// page when more follow.
+func (w *queryWalk) mergeRows(parts []*queryPart) {
+	next := func() *queryPart {
+		var best *queryPart
 		for _, p := range parts {
 			if p.pos < len(p.reps) && (best == nil || less(&p.evs[p.reps[p.pos]], &best.evs[best.reps[best.pos]])) {
 				best = p
@@ -708,7 +733,8 @@ func (s *Snapshot) Query(f Filter) Page {
 		}
 		return best
 	}
-	for len(pg.Rows) < f.PageSize {
+	pg := &w.pg
+	for len(pg.Rows) < w.f.PageSize {
 		p := next()
 		if p == nil {
 			break
@@ -721,10 +747,9 @@ func (s *Snapshot) Query(f Filter) Page {
 		pg.Rows = append(pg.Rows, row)
 		p.pos++
 	}
-	if len(pg.Rows) == f.PageSize && next() != nil {
+	if len(pg.Rows) == w.f.PageSize && next() != nil {
 		pg.Next = pg.Rows[len(pg.Rows)-1].Cursor()
 	}
-	return pg
 }
 
 // haystack appends what the text search looks in (op, target, rule, reason, agent, run, kind, ask id and what an ask

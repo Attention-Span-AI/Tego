@@ -1,45 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Command fdcheck holds ADR 0023's descriptor rules where forbidigo cannot (A9 and A10,
-// F1–F11), on type-checked packages (the standard library's go/types, over the export data `go list -export`
-// builds; gopkg.in/yaml.v3 reads .golangci.yml):
+// Command fdcheck holds ADR 0023's descriptor rules where forbidigo cannot (A9 and A10, F1-F11), on type-checked
+// packages (go/types over the export data `go list -export` builds; gopkg.in/yaml.v3 reads .golangci.yml):
 //
-//	F1   a fresh number becomes an owner in the expression that creates it: sys.Own around a direct call of a
-//	     producer (producers.txt, generated from x/sys/unix and syscall), sys.OwnSyscall around an admitted raw
-//	     syscall, or a sys helper; any other producer call, or a producer taken as a value, is a raw site
-//	F2   a Hold is followed, past its error check and in its block, by its deferred Return (outside a loop) or
-//	     by its hand-off to a goroutine that returns it by defer first, and is returned no other way;
-//	     a *sys.Lease is never stored; a lent number (a lender's callback parameter, a Lease's Num) is used
-//	     only in the closed set of ways lent.go admits, and a callback fdcheck cannot follow is refused
-//	F3   ReleaseNumber's number goes to one taker (link.NewFromFD, ebpf.NewMapFromFD, ebpf.NewProgramFromFD), in
-//	     the statement after the release's error check
-//	F4   Adopt, Abandon, Inherited, Stdio and CloseInheritedFrom only at the sites adopt.txt, abandon.txt,
-//	     inherited.txt, stdio.txt and sweep.txt list; InertForTest only in tests; other *ForTest accessors only
-//	     in tests and testhooks files
-//	F5   every call, method value and method expression of an Fd or FD method (an embedded *os.File, an
-//	     interface{ Fd() uintptr }, cilium's FD), a Syscall whose trap is not a SYS_ constant, an fcntl command or
-//	     ioctl request (raw, or through any x/sys Ioctl wrapper) outside its allowlist, unshare(CLONE_FILES)
-//	F6   every non-test file is type-checked under a build configuration that builds it (load.go); a file no
-//	     configuration builds is a problem
-//	F7   the ratchet (A9): baseline.txt counts each unmigrated package's raw sites by kind, exactly; a package
-//	     not listed has none; the list and .golangci.yml's per-package ADR 0023 exclusions name the same packages
-//	F8   an exported API takes or returns a bare number named fd, ...fd or ...FD (or an unnamed one from a
-//	     function named ...FD) only in a package the baseline still lists, and only such a package uses another
-//	     package's (A6's edge list, edges.txt)
-//	F9   an owned producer's flags are a constant expression carrying its CLOEXEC flag, and a recvmsg with a
-//	     control buffer carries MSG_CMSG_CLOEXEC
+//	F1   a fresh number becomes an owner in the expression that creates it: sys.Own around a direct call of a producer
+//	     (producers.txt), sys.OwnSyscall around an admitted raw syscall, or a sys helper; any other producer call, or a
+//	     producer taken as a value, is a raw site
+//	F2   a Hold is followed, past its error check and in its block, by its deferred Return (outside a loop) or by its
+//	     hand-off to a goroutine that returns it by defer first; a *sys.Lease is never stored; a lent number is used only
+//	     in the ways lent.go admits, and a callback fdcheck cannot follow is refused
+//	F3   ReleaseNumber's number goes to one taker (link.NewFromFD, ebpf.NewMapFromFD, ebpf.NewProgramFromFD), in the
+//	     statement after the release's error check
+//	F4   Adopt, Abandon, Inherited, Stdio and CloseInheritedFrom only at the sites adopt.txt, abandon.txt, inherited.txt,
+//	     stdio.txt and sweep.txt list; InertForTest only in tests; other *ForTest accessors only in tests and testhooks
+//	F5   every use of an Fd or FD method, a Syscall whose trap is not a SYS_ constant, an fcntl command or ioctl request
+//	     outside its allowlist, unshare(CLONE_FILES)
+//	F6   every non-test file is type-checked under a build configuration that builds it (load.go)
+//	F7   the ratchet (A9): baseline.txt counts each unmigrated package's raw sites by kind, exactly; a package not
+//	     listed has none; the list and .golangci.yml's per-package ADR 0023 exclusions name the same packages
+//	F8   an exported API takes or returns a bare descriptor number only in a package the baseline still lists, and only
+//	     such a package uses another package's (A6's edge list, edges.txt)
+//	F9   an owned producer's flags are a constant expression carrying CLOEXEC, and a recvmsg with a control buffer
+//	     carries MSG_CMSG_CLOEXEC
 //	F10  sys.OwnSyscall's admitted (trap, command or flags) pairs
-//	F11  no product binary (./cmd/... under the four tag sets, for amd64 and arm64, and amd64 with cgo) links
+//	F11  no product binary (./cmd/... under the four tag sets, amd64 and arm64, and amd64 with cgo) links
 //	     internal/testutil, tools, test or a testdata fixture
 //
-// The A4 primitives (close, dup, os.NewFile, Fd, ParseUnixRights and the control-message decoders, SCM_RIGHTS,
-// io_uring, cilium's *FromFD) are counted too, by
-// the objects they are, so the ratchet holds whatever golangci-lint reports: fdcheck reads no nolint comment as
-// leave to skip a site, and counts a nolint directive that silences forbidigo as a site itself (kind nolint), since
-// it hides forbidigo's reports from the lint. .golangci.yml must keep forbidigo on, typed, linting
-// generated files, with every report failing the run and the lint's build tags kept, and excluded only where A7
-// and A9 say (ParseShrinking); and no .golangci.json, .toml or .yaml at the root may shadow it (golangciShadow).
-// The files are the ones git lists, tracked or untracked but not ignored, so worktree copies are never read.
+// The A4 primitives (close, dup, os.NewFile, Fd, SCM_RIGHTS decoders, io_uring, cilium's *FromFD) are counted too. A
+// nolint is never leave to skip a site, and one that silences forbidigo counts as a site itself (kind nolint).
+// .golangci.yml must keep forbidigo on, typed, linting generated files, with every report failing the run, and no other
+// golangci config at the root may shadow it. The files are the ones git lists, tracked or untracked but not ignored.
 // Exempt (A7): _test.go files, internal/testutil, tools, test, testdata fixtures, the sys owner's files and
 // internal/bpf/fdborrow.go.
 //
@@ -53,9 +43,8 @@
 //	go run ./tools/fdcheck -regen [root]        regenerate them all, lower baseline.txt and the F4 lists to the code
 //	                                            (exit 3 when a kind's raw sites rose, which only a person may accept)
 //
-// -base REV also holds each kind's total, each package's count of each kind (a rise only by sites moved from
-// another package), and the F4 lists', to REV's (A9's total check; precommit passes the merge base with main,
-// CI's bench-gate job the push's base).
+// -base REV also holds each kind's totals, each package's counts (a rise only by sites moved from another package) and
+// the F4 lists to REV's; precommit passes the merge base with main, CI's bench-gate job the push's base.
 //
 // Exit: 0 when every rule holds; 1 when one does not; 2 on a read, parse or tool error.
 //
@@ -501,7 +490,7 @@ type declSet map[string]map[string]bool
 // another package, each matched by its siteID to a site that left one, and only when the declaration it is in
 // moved with it: base's source package declared it and the checkout's does not, and the checkout's destination
 // package declares it and base's did not. So a new raw site in one listed package cannot ride on a same-kind
-// migration in another, nor on a site taken out of a same-named declaration that stays (the round-2 note's
+// migration in another, nor on a site taken out of a same-named declaration that stays (the
 // residual of functions of the same name in two packages). Within one package a new site can still stand in for
 // a migrated one of the same kind; that is the ratchet's residual (the per-package count does not rise).
 func moveCheck(base string, was, cur []Finding, wasDecls, curDecls declSet) []string {

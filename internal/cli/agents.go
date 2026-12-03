@@ -45,108 +45,113 @@ func init() { register(cmdAgents) }
 // whose real, effective and saved uid are one --uid is adopted (tego adopt), its tree moved into a run and recorded
 // from the kernel; any other is reported and left alone. --uid is required: any local user can name a program claude.
 func cmdAgents() Command {
-	var (
-		specs      []string
-		follow     bool
-		children   bool
-		asJSON     bool
-		noDefaults bool
-		adoptAll   bool
-		uids       []int
-		boundary   string
-		recordMode string
-	)
+	var f agentsFlags
 	return Command{
 		Name:    "agents",
 		Summary: "(root) list the agent processes running here, and report new ones (observes only, unless --adopt)",
 		Usage: "[--signature <rule>]... [--follow [--adopt --uid <uid>... [--boundary <agent.yaml | name>] [--record <mode>]]] " +
 			"[--children] [--json] [--no-default-signatures]",
-		Flags: func(fs *flag.FlagSet) {
-			fs.Func("signature", "a rule naming an agent, added to the list (repeatable): a program name (claude), an absolute path "+
-				"(/opt/a/agent), or name=<argv pattern> (web=node .../web/cli.js), or name=file:<dev>:<inode>; "+
-				"the same name as a shipped rule replaces it, name= alone removes it", func(s string) error {
-				specs = append(specs, s)
-				return nil
-			})
-			fs.BoolVar(&noDefaults, "no-default-signatures", false, "start from an empty list instead of the shipped one (claude, codex, opencode, gemini)")
-			fs.BoolVar(&follow, "follow", false, "keep running and report each agent as it starts and exits, until interrupted (observation only: no process is signaled, moved, blocked or changed)")
-			fs.BoolVar(&children, "children", false, "with --follow, also report each process an agent starts: its forks, programs and exits")
-			fs.BoolVar(&asJSON, "json", false, "one JSON object per line")
-			fs.BoolVar(&adoptAll, "adopt", false, "with --follow, adopt each agent found outside a governed run whose uid is a --uid: "+
-				"its process tree moves into a run that records it from the kernel (tego adopt); it is released, never killed, when this stops")
-			fs.Func("uid", "with --adopt, a uid whose agents are adopted (repeatable; required): real, effective and saved uid must all be it; "+
-				"root's processes only with --uid 0", func(v string) error {
-				n, err := strconv.ParseUint(v, 10, 32)
-				if err != nil {
-					return fmt.Errorf("%q is not a uid", v)
-				}
-				uids = append(uids, int(n))
-				return nil
-			})
-			fs.StringVar(&boundary, "boundary", "", "with --adopt, hold every adopted agent to this contract's file rules and exec allow-list (tego adopt --boundary)")
-			fs.StringVar(&recordMode, "record", "", "with --adopt, the record level of each adoption (full|summary|off)")
-		},
-		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
-			if fs.NArg() != 0 {
-				message(stderr, "", 0, 0, "tego agents: no arguments; the rules are --signature", codeUsage)
-				return identity.ExitUsage
-			}
-			if children && !follow {
-				message(stderr, "", 0, 0, "tego agents: --children needs --follow", codeUsage)
-				return identity.ExitUsage
-			}
-			if adoptAll && !follow {
-				message(stderr, "", 0, 0, "tego agents: --adopt needs --follow", codeUsage)
-				return identity.ExitUsage
-			}
-			if boundary == "" && flagGiven(fs, "boundary") {
-				// An unset "$CONTRACT" would otherwise adopt every agent record-only, no rule refusing anything.
-				message(stderr, "", 0, 0, "tego agents: --boundary is an empty string; name a contract, or leave --boundary out to only record", codeUsage)
-				return identity.ExitUsage
-			}
-			if !adoptAll && (len(uids) > 0 || boundary != "" || recordMode != "") {
-				message(stderr, "", 0, 0, "tego agents: --uid, --boundary and --record need --adopt", codeUsage)
-				return identity.ExitUsage
-			}
-			if adoptAll && len(uids) == 0 {
-				message(stderr, "", 0, 0, "tego agents: --adopt needs at least one --uid: a signature alone is a name any local user "+
-					"can give a program, so the guard adopts only the agents of the users you list (--uid 1000; --uid 0 for root's)", codeUsage)
-				return identity.ExitUsage
-			}
-			if recordMode != "" {
-				if _, err := parseRecordMode(recordMode); err != nil {
-					message(stderr, "", 0, 0, "tego agents: "+err.Error(), codeUsage)
-					return identity.ExitUsage
-				}
-			}
-			var base sig.List
-			if !noDefaults {
-				base = sig.Default()
-			}
-			rules, err := sig.Merge(base, specs)
-			if err != nil {
-				message(stderr, "", 0, 0, "tego agents: --signature: "+err.Error(), codeUsage)
-				return identity.ExitUsage
-			}
-			if len(rules) == 0 {
-				message(stderr, "", 0, 0, "tego agents: no signatures to look for: add one with --signature", codeUsage)
-				return identity.ExitUsage
-			}
-			var guardOpts *agentsAdopt
-			if adoptAll {
-				guardOpts = &agentsAdopt{uids: uids, o: adoptOptions{boundary: boundary, record: recordMode}}
-			}
-			if !agentsPrivileged() {
-				message(stderr, "", 0, 0, agentsPrivilegeMessage(rules, fs.NFlag() > 0), codePrivilege)
-				// The way without root, part of the refusal (an exit 125 has no hint): tego watch records any agent
-				// started under it, by whatever name.
-				fmt.Fprintln(stderr, "to record any agent without root, start it under tego watch -- "+startPlaceholder)
-				fmt.Fprintln(stderr, "to look for your own agents without root: tego scan")
-				return identity.ExitLauncher
-			}
-			return runAgents(ctx, rules, follow, children, asJSON, guardOpts, stdout, stderr)
-		},
+		Flags: f.register,
+		Run:   f.run,
 	}
+}
+
+// agentsFlags is what `tego agents`' flags resolved to.
+type agentsFlags struct {
+	specs      []string
+	follow     bool
+	children   bool
+	asJSON     bool
+	noDefaults bool
+	adoptAll   bool
+	uids       []int
+	boundary   string
+	recordMode string
+}
+
+func (f *agentsFlags) register(fs *flag.FlagSet) {
+	fs.Func("signature", "a rule naming an agent, added to the list (repeatable): a program name (claude), an absolute path "+
+		"(/opt/a/agent), or name=<argv pattern> (web=node .../web/cli.js), or name=file:<dev>:<inode>; "+
+		"the same name as a shipped rule replaces it, name= alone removes it", func(s string) error {
+		f.specs = append(f.specs, s)
+		return nil
+	})
+	fs.BoolVar(&f.noDefaults, "no-default-signatures", false, "start from an empty list instead of the shipped one (claude, codex, opencode, gemini)")
+	fs.BoolVar(&f.follow, "follow", false, "keep running and report each agent as it starts and exits, until interrupted (observation only: no process is signaled, moved, blocked or changed)")
+	fs.BoolVar(&f.children, "children", false, "with --follow, also report each process an agent starts: its forks, programs and exits")
+	fs.BoolVar(&f.asJSON, "json", false, "one JSON object per line")
+	fs.BoolVar(&f.adoptAll, "adopt", false, "with --follow, adopt each agent found outside a governed run whose uid is a --uid: "+
+		"its process tree moves into a run that records it from the kernel (tego adopt); it is released, never killed, when this stops")
+	fs.Func("uid", "with --adopt, a uid whose agents are adopted (repeatable; required): real, effective and saved uid must all be it; "+
+		"root's processes only with --uid 0", func(v string) error {
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return fmt.Errorf("%q is not a uid", v)
+		}
+		f.uids = append(f.uids, int(n))
+		return nil
+	})
+	fs.StringVar(&f.boundary, "boundary", "", "with --adopt, hold every adopted agent to this contract's file rules and exec allow-list (tego adopt --boundary)")
+	fs.StringVar(&f.recordMode, "record", "", "with --adopt, the record level of each adoption (full|summary|off)")
+}
+
+// usageProblem is the first thing wrong with the arguments and flags as given, as the line to say, or "" for none.
+func (f *agentsFlags) usageProblem(fs *flag.FlagSet) string {
+	switch {
+	case fs.NArg() != 0:
+		return "tego agents: no arguments; the rules are --signature"
+	case f.children && !f.follow:
+		return "tego agents: --children needs --follow"
+	case f.adoptAll && !f.follow:
+		return "tego agents: --adopt needs --follow"
+	case f.boundary == "" && flagGiven(fs, "boundary"):
+		// An unset "$CONTRACT" would otherwise adopt every agent record-only, no rule refusing anything.
+		return "tego agents: --boundary is an empty string; name a contract, or leave --boundary out to only record"
+	case !f.adoptAll && (len(f.uids) > 0 || f.boundary != "" || f.recordMode != ""):
+		return "tego agents: --uid, --boundary and --record need --adopt"
+	case f.adoptAll && len(f.uids) == 0:
+		return "tego agents: --adopt needs at least one --uid: a signature alone is a name any local user " +
+			"can give a program, so the guard adopts only the agents of the users you list (--uid 1000; --uid 0 for root's)"
+	}
+	if f.recordMode != "" {
+		if _, err := parseRecordMode(f.recordMode); err != nil {
+			return "tego agents: " + err.Error()
+		}
+	}
+	return ""
+}
+
+func (f *agentsFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	if problem := f.usageProblem(fs); problem != "" {
+		message(stderr, "", 0, 0, problem, codeUsage)
+		return identity.ExitUsage
+	}
+	var base sig.List
+	if !f.noDefaults {
+		base = sig.Default()
+	}
+	rules, err := sig.Merge(base, f.specs)
+	if err != nil {
+		message(stderr, "", 0, 0, "tego agents: --signature: "+err.Error(), codeUsage)
+		return identity.ExitUsage
+	}
+	if len(rules) == 0 {
+		message(stderr, "", 0, 0, "tego agents: no signatures to look for: add one with --signature", codeUsage)
+		return identity.ExitUsage
+	}
+	var guardOpts *agentsAdopt
+	if f.adoptAll {
+		guardOpts = &agentsAdopt{uids: f.uids, o: adoptOptions{boundary: f.boundary, record: f.recordMode}}
+	}
+	if !agentsPrivileged() {
+		message(stderr, "", 0, 0, agentsPrivilegeMessage(rules, fs.NFlag() > 0), codePrivilege)
+		// The way without root, part of the refusal (an exit 125 has no hint): tego watch records any agent
+		// started under it, by whatever name.
+		fmt.Fprintln(stderr, "to record any agent without root, start it under tego watch -- "+startPlaceholder)
+		fmt.Fprintln(stderr, "to look for your own agents without root: tego scan")
+		return identity.ExitLauncher
+	}
+	return runAgents(ctx, rules, f.follow, f.children, f.asJSON, guardOpts, stdout, stderr)
 }
 
 // privilegeMessage is the one sentence a refusal for want of privilege says once the command is running as root
@@ -213,6 +218,58 @@ type agentsAdopt struct {
 	o    adoptOptions
 }
 
+// agentCount counts the agents a scan found, and says which are outside every governed run and which are inside one.
+type agentCount struct {
+	found   int
+	outside []int32
+	runs    []string
+}
+
+func (c *agentCount) see(s watcher.Sighting) {
+	if s.Event != watcher.EventAgentStarted {
+		return
+	}
+	c.found++
+	if s.OutsideGovernedRun != nil && *s.OutsideGovernedRun {
+		c.outside = append(c.outside, s.PID)
+	} else if s.RunCgroupID != "" {
+		c.runs = append(c.runs, s.RunCgroupID)
+	}
+}
+
+// scanAgentsOnce looks at the processes running now, once, and says what it found and what to type next.
+func scanAgentsOnce(w *watcher.Watcher, seen *agentCount, rules sig.List, asJSON bool, stdout, stderr io.Writer) int {
+	if err := w.Scan(); err != nil {
+		message(stderr, "", 0, 0, "tego agents: "+err.Error(), codeIO)
+		return identity.ExitError
+	}
+	if seen.found == 0 {
+		fmt.Fprintf(stderr, "tego agents: rules %s; for another name, use tego watch -- %s\n", ruleNames(rules), startPlaceholder)
+	}
+	if !asJSON {
+		if seen.found == 0 {
+			fmt.Fprintln(stdout, "no agent process is running")
+		}
+		text, command := agentsNext(seen.outside, seen.runs)
+		runHint(stderr, text, command)
+	}
+	return identity.ExitOK
+}
+
+// agentsOpenFailed says why the process-event source could not be opened.
+func agentsOpenFailed(err error, stderr io.Writer) int {
+	if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+		message(stderr, "", 0, 0, privilegeMessage, codePrivilege)
+		return identity.ExitLauncher
+	}
+	hint := ""
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.EAFNOSUPPORT) {
+		hint = " (this kernel has no proc connector: CONFIG_PROC_EVENTS and CONFIG_CONNECTOR)"
+	}
+	message(stderr, "", 0, 0, "tego agents: "+err.Error()+hint, codeIO)
+	return identity.ExitLauncher
+}
+
 // runAgents is the scan or the follow, once the caller has checked for root (agentsPrivilegeMessage).
 func runAgents(ctx context.Context, rules sig.List, follow, children, asJSON bool, adoptAll *agentsAdopt, stdout, stderr io.Writer) int {
 	emit := watcher.Text(stdout)
@@ -238,20 +295,9 @@ func runAgents(ctx context.Context, rules sig.List, follow, children, asJSON boo
 		}
 		emit = g.emit
 	}
-	var (
-		found   int
-		outside []int32
-		runs    []string
-	)
+	var seen agentCount
 	counted := func(s watcher.Sighting) error {
-		if s.Event == watcher.EventAgentStarted {
-			found++
-			if s.OutsideGovernedRun != nil && *s.OutsideGovernedRun {
-				outside = append(outside, s.PID)
-			} else if s.RunCgroupID != "" {
-				runs = append(runs, s.RunCgroupID)
-			}
-		}
+		seen.see(s)
 		err := emit(s)
 		if g != nil {
 			g.observe(s)
@@ -272,34 +318,11 @@ func runAgents(ctx context.Context, rules sig.List, follow, children, asJSON boo
 			"blocks or changes a process\n", ruleNames(rules))
 	}
 	if !follow {
-		if err := w.Scan(); err != nil {
-			message(stderr, "", 0, 0, "tego agents: "+err.Error(), codeIO)
-			return identity.ExitError
-		}
-		if found == 0 {
-			fmt.Fprintf(stderr, "tego agents: rules %s; for another name, use tego watch -- %s\n", ruleNames(rules), startPlaceholder)
-		}
-		if !asJSON {
-			if found == 0 {
-				fmt.Fprintln(stdout, "no agent process is running")
-			}
-			text, command := agentsNext(outside, runs)
-			runHint(stderr, text, command)
-		}
-		return identity.ExitOK
+		return scanAgentsOnce(w, &seen, rules, asJSON, stdout, stderr)
 	}
 	src, err := agentsOpen()
 	if err != nil {
-		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
-			message(stderr, "", 0, 0, privilegeMessage, codePrivilege)
-			return identity.ExitLauncher
-		}
-		hint := ""
-		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.EAFNOSUPPORT) {
-			hint = " (this kernel has no proc connector: CONFIG_PROC_EVENTS and CONFIG_CONNECTOR)"
-		}
-		message(stderr, "", 0, 0, "tego agents: "+err.Error()+hint, codeIO)
-		return identity.ExitLauncher
+		return agentsOpenFailed(err, stderr)
 	}
 	runErr := w.Run(ctx, src)
 	gcancel()

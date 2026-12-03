@@ -147,20 +147,9 @@ func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) 
 	if s.remote() {
 		return remoteService[*Reverted](s, ctx, "Revert", struct{ Req RevertReq }{req})
 	}
-
-	es, err := rulefile.ReadJournal(s.Ledger)
+	e, err := s.revertEntry(req.ID)
 	if err != nil {
 		return nil, err
-	}
-	var e *rulefile.Entry
-	for i := len(es) - 1; i >= 0; i-- {
-		if es[i].ID == req.ID && (es[i].Op == rulefile.OpChange || es[i].Op == rulefile.OpRevert) {
-			e = &es[i]
-			break
-		}
-	}
-	if e == nil {
-		return nil, fmt.Errorf("%w: %w: the journal holds no change %q", ErrRefused, rulefile.ErrNoChange, req.ID)
 	}
 	c, err := s.contractOfPath(e.Contract)
 	if err != nil {
@@ -174,17 +163,7 @@ func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) 
 		return nil, fmt.Errorf("%w: %s holds other text than %s wrote, so it is not undone (that would lose a later change)",
 			ErrStale, c.Path, e.ID)
 	}
-	// The blocks the entry placed that still hold: the journal folded for the contract has its later live outcomes.
-	// Only its own blocks are lifted (liftable): the rest stay in force.
-	var all []LiftOption
-	var hist []rulefile.Entry
-	if h, herr := rulefile.History(s.Ledger, e.Contract); herr == nil {
-		hist = h
-		if i := slices.IndexFunc(hist, func(h rulefile.Entry) bool { return h.ID == e.ID }); i >= 0 {
-			all = s.liftable(hist[i], hist)
-		}
-	}
-	lift := mine(all)
+	live := s.liveOf(e)
 	via := Via
 	switch req.Via {
 	case "":
@@ -195,21 +174,10 @@ func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) 
 	}
 	dir := inverse(e.Direction)
 	ackOK := s.ackOK(req.Ack, revertRef(e.ID), e.NewSHA256, e.OldSHA256)
-	if (dir != string(rule.Narrows) || req.Lift && len(lift) > 0) && !ackOK {
+	if (dir != string(rule.Narrows) || req.Lift && len(live.lift) > 0) && !ackOK {
 		return nil, ackErr(req.Ack)
 	}
-	// What an undo of a revert (a Redo) puts back, taken before the write while the journal is read: the blocks that
-	// revert's Undo lifted, and each it will not put back with why (what the person is told it skipped).
-	var back []LiftOption
-	var skipped []LiveResult
-	if e.Op == rulefile.OpRevert {
-		i := slices.IndexFunc(hist, func(h rulefile.Entry) bool { return h.ID == e.ID })
-		if i >= 0 {
-			back, skipped = s.restorable(hist[i])
-		} else {
-			skipped = []LiveResult{{By: rulefile.LiveByRedo, Err: "not put back: the journal could not be read, so which live blocks the Undo had lifted is not known"}}
-		}
-	}
+	s.redoOf(e, &live)
 	chk := s.check(ctx, c.context(s))
 	r, err := s.writer().Revert(ctx, e.ID, rulefile.RevertOptions{
 		// The older text that the compiler no longer accepts is a refusal (ErrNotCompiled, nothing written), not a
@@ -235,38 +203,101 @@ func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) 
 		out.ID, out.Bak = r.ID, r.Bak
 	}
 	if err != nil {
-		// Written, not journaled (ErrJournal): no journal line holds the ID, so nothing offers to undo it, and no
-		// live block is lifted or put back: what is in force must be what the journal shows. The blocks stay.
-		out.ID = ""
-		out.Kept = all
-		out.Restored = skipped
-		for _, o := range back {
-			out.Restored = append(out.Restored, LiveResult{Run: o.Run, Block: o.Block, By: rulefile.LiveByRedo,
-				Err: "not put back: the journal does not hold this undo"})
-		}
-		return out, fmt.Errorf("%w; no live block was lifted or put back, since the journal does not hold this undo", err)
+		return out, notJournaled(out, live, err)
 	}
-	if !req.Lift {
-		out.Kept = all
+	return out, s.followLive(ctx, req.Lift, out, live)
+}
+
+// revertEntry is the journal's change or revert with id, the latest one when several carry it.
+func (s *Service) revertEntry(id string) (*rulefile.Entry, error) {
+	es, err := rulefile.ReadJournal(s.Ledger)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(es) - 1; i >= 0; i-- {
+		if es[i].ID == id && (es[i].Op == rulefile.OpChange || es[i].Op == rulefile.OpRevert) {
+			return &es[i], nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %w: the journal holds no change %q", ErrRefused, rulefile.ErrNoChange, id)
+}
+
+// revertLive is the live blocks a revert touches: those the entry placed that still hold (all, of which the entry's own
+// are lifted, lift), and what an undo of a revert would put back.
+type revertLive struct {
+	hist []rulefile.Entry
+	all  []LiftOption
+	lift []LiftOption
+	// back is what an undo of a revert (a Redo) puts back: the blocks that revert's Undo lifted. skipped is each it
+	// will not put back, with why (what the person is told it skipped).
+	back    []LiftOption
+	skipped []LiveResult
+}
+
+// liveOf reads the blocks the entry placed that still hold: the journal folded for the contract has its later live
+// outcomes. Only its own blocks are lifted (liftable): the rest stay in force.
+func (s *Service) liveOf(e *rulefile.Entry) revertLive {
+	var live revertLive
+	if h, herr := rulefile.History(s.Ledger, e.Contract); herr == nil {
+		live.hist = h
+		if i := slices.IndexFunc(h, func(h rulefile.Entry) bool { return h.ID == e.ID }); i >= 0 {
+			live.all = s.liftable(h[i], h)
+		}
+	}
+	live.lift = mine(live.all)
+	return live
+}
+
+// redoOf fills in what an undo of the revert e would put back, taken before the write while the journal is read.
+func (s *Service) redoOf(e *rulefile.Entry, live *revertLive) {
+	if e.Op != rulefile.OpRevert {
+		return
+	}
+	if i := slices.IndexFunc(live.hist, func(h rulefile.Entry) bool { return h.ID == e.ID }); i >= 0 {
+		live.back, live.skipped = s.restorable(live.hist[i])
+		return
+	}
+	live.skipped = []LiveResult{{By: rulefile.LiveByRedo, Err: "not put back: the journal could not be read, so which live blocks the Undo had lifted is not known"}}
+}
+
+// notJournaled is the error of a revert that was written but not journaled (ErrJournal): no journal line holds the ID,
+// so nothing offers to undo it, and no live block is lifted or put back: what is in force must be what the journal
+// shows. The blocks stay.
+func notJournaled(out *Reverted, live revertLive, err error) error {
+	out.ID = ""
+	out.Kept = live.all
+	out.Restored = live.skipped
+	for _, o := range live.back {
+		out.Restored = append(out.Restored, LiveResult{Run: o.Run, Block: o.Block, By: rulefile.LiveByRedo,
+			Err: "not put back: the journal does not hold this undo"})
+	}
+	return fmt.Errorf("%w; no live block was lifted or put back, since the journal does not hold this undo", err)
+}
+
+// followLive makes the live blocks follow the file's old text: with lift, the entry's own blocks are lifted; the blocks
+// a Redo puts back are restored. A lift or restore that fails is reported, never a reason to take the Undo back, and is
+// journaled (begun, then done) so its history says what was done.
+func (s *Service) followLive(ctx context.Context, lift bool, out *Reverted, live revertLive) error {
+	var err error
+	if !lift {
+		out.Kept = live.all
 	} else {
-		// The file holds its old text now; the blocks follow it. A lift that fails is reported, never a reason to take
-		// the Undo back, and is journaled (begun, then done) so its history says what was lifted.
 		var jerr error
-		out.Lifted, jerr = s.journaled(ctx, out.ID, lift, true, s.lift)
-		out.Kept = theirs(all)
+		out.Lifted, jerr = s.journaled(ctx, out.ID, live.lift, true, s.lift)
+		out.Kept = theirs(live.all)
 		if jerr != nil {
 			err = jerr
 		}
 	}
-	if len(back) > 0 {
+	if len(live.back) > 0 {
 		var jerr error
-		out.Restored, jerr = s.journaled(ctx, out.ID, back, false, s.restore)
+		out.Restored, jerr = s.journaled(ctx, out.ID, live.back, false, s.restore)
 		if jerr != nil && err == nil {
 			err = jerr
 		}
 	}
-	out.Restored = append(out.Restored, skipped...)
-	return out, err
+	out.Restored = append(out.Restored, live.skipped...)
+	return err
 }
 
 // inverse is the direction of undoing a change of direction d: a narrowing undone widens, a widening undone narrows,

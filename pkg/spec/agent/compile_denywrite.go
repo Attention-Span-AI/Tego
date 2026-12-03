@@ -679,7 +679,7 @@ type denySearch struct {
 	globalHooks, globalUnread []string
 
 	// cutShort is compiler.namePredictionUnavailable: a listing, read or probe of the search that a permission failure
-	// cut short is one root finishes, so a root-tier prediction is unknown (ADR 0043, amendment 2026-11-19).
+	// cut short is one root finishes, so a root-tier prediction is unknown (ADR 0043).
 	cutShort func(path string, err error)
 
 	cur                *entrySearch

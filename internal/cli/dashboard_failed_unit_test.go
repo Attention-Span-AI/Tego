@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func TestDashboardStartsAfterItsUnitWasKilled(t *testing.T) {
 	}
 	link := server.URL + "/?t=0123abcd"
 	calls := fakeUserManager(t, link, true)
-	if got := guideDashboard(context.Background(), home); got != link {
+	if got := guideDashboard(context.Background(), home, io.Discard); got != link {
 		t.Fatalf("the dashboard did not start after its unit failed: %q (calls %v)", got, callsOf(t, calls))
 	}
 	var sawReset, sawRun bool

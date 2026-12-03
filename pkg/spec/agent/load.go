@@ -387,8 +387,8 @@ func (l *loader) notFound(pos Pos, name string, err error) {
 		d.fix("%v", err)
 		return
 	}
-	// A profile is a file its author writes. The fix used to name `tego init --profile`, a
-	// flag init has never had (E6); it names the file to create instead.
+	// A profile is a file its author writes. The fix names the file to create, not `tego init --profile`, a
+	// flag init has never had (E6).
 	where := ""
 	if loc, ok := l.profiles.(ProfileLocator); ok {
 		where = loc.Location(name)

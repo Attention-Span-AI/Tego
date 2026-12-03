@@ -28,14 +28,7 @@ func init() { register(cmdWatch) }
 // command given on the line. It is run's launch path, not a second one: the contract is built here, the rest is
 // runRun, so the agent starts under the same filters, with the same terminal, and its exit code is the agent's.
 func cmdWatch() Command {
-	var (
-		boundary   string
-		tier       string
-		recordMode string
-		offline    bool
-		verbose    bool
-		noSummary  bool
-	)
+	var f watchFlags
 	return Command{
 		Name:         "watch",
 		Passthrough:  true,
@@ -43,79 +36,97 @@ func cmdWatch() Command {
 		HoldsSecrets: true,
 		Summary:      "run any command as a black box and record everything it does",
 		Usage:        "[--boundary <agent.yaml | name>] [--tier <t>] [--record <full|summary|off>] [--offline] [--no-summary] [-v] -- <command> [args]",
-		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&boundary, "boundary", "", "hold the command to this contract (files, programs, connections, limits, approvals); without it no rule refuses anything and the run only records")
-			fs.StringVar(&tier, "tier", "", "with --boundary, pin the enforcement tier (auto|landlock|cgroup|bpflsm)")
-			fs.StringVar(&recordMode, "record", "", "record level (full|summary|off); without --boundary full, with it the contract's")
-			fs.BoolVar(&offline, "offline", false, "an unresolvable host is a warning, not an error")
-			fs.BoolVar(&verbose, "v", false, "print the full notice (what is and is not recorded, what is still refused) and every compile note")
-			fs.BoolVar(&verbose, "verbose", false, "same as -v")
-			fs.BoolVar(&noSummary, "no-summary", false, "when the command exits, print only where the record is, not what it did")
-		},
-		Run: func(ctx context.Context, fs *flag.FlagSet, _, stderr io.Writer) int {
-			command := fs.Args()
-			if len(command) == 0 || command[0] == "" {
-				message(stderr, "", 0, 0, "tego watch: a command after \"--\", for example: tego watch -- codex", codeUsage)
-				return identity.ExitUsage
-			}
-			if boundary == "" && flagGiven(fs, "boundary") {
-				// An unset "$CONTRACT" would otherwise run the command under the record-only contract, no rule refusing
-				// anything, with only the notice to say so.
-				message(stderr, "", 0, 0, "tego watch: --boundary is an empty string; name a contract, or leave --boundary out to only record", codeUsage)
-				return identity.ExitUsage
-			}
-			if boundary == "" && tier != "" {
-				message(stderr, "", 0, 0, "tego watch: --tier needs --boundary: a run with no boundary only records", codeUsage)
-				return identity.ExitUsage
-			}
-			if _, err := parseRecordMode(recordMode); recordMode != "" && err != nil {
-				message(stderr, "", 0, 0, "tego watch: "+err.Error(), codeUsage)
-				return identity.ExitUsage
-			}
-			if code, done := rulesBeforeScope(runOptions{cmd: "tego watch", contract: boundary, command: command, tier: tier,
-				record: recordMode, offline: offline, verbose: verbose, watched: true}, stderr); done {
-				return code
-			}
-			if code, done := enterUserScope(ctx, stderr); done {
-				return code
-			}
-			path, cleanup := boundary, func() {}
-			if boundary == "" {
-				var err error
-				if path, cleanup, err = writeGenericContract(command); err != nil {
-					message(stderr, "", 0, 0, "tego watch: "+err.Error(), codeIO)
-					return identity.ExitLauncher
-				}
-				if recordMode == "" {
-					recordMode = "full"
-				}
-			}
-			defer cleanup()
-			sockets := stdioHasSocket(tegoruntime.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr})
-			fmt.Fprint(stderr, watchNotice(command[0], boundary != "", agent.RecordMode(recordMode), verbose, sockets))
-			// How a recording ends: a long-running agent has no end of its own, and nothing said that Ctrl-C keeps
-			// what was recorded (the run forwards the signal and closes its record with run_end). Guidance, so not with
-			// --no-summary. It is part of the notice, so it is said with it, before the run's own checks, which can
-			// still refuse the run (exit 125) as they can after the notice.
-			if !noSummary {
-				writeGuide(stderr, watchStopLine)
-			}
-			cwd, _ := os.Getwd() // the folder the hint names the contract after; "" gives "<name>"
-			// tego's own lines name the command the person typed: the run path writes "tego watch: " where a run writes
-			// "tego run: " (runOptions.cmd).
-			return runRun(ctx, runOptions{
-				cmd: "tego watch", contract: path, generated: boundary == "", command: command, tier: tier, record: recordMode,
-				observe: boundary == "", offline: offline, verbose: verbose, watched: true, noSummary: noSummary,
-				report: func(res tegoruntime.Result, sum *endSummary) {
-					// The footer, then the reads line (a bounded watch can refuse a read), then the next step.
-					fmt.Fprint(stderr, fitTerminal(stderr, watchFooter(res, sum)+sum.readsLine()))
-					if text, command := watchNext(ctx, stderr, res, sum, boundary, cwd); text != "" {
-						writeHint(stderr, text, command)
-					}
-				},
-			}, stderr)
-		},
+		Flags:        f.register,
+		Run:          f.run,
 	}
+}
+
+// watchFlags is what `tego watch`'s flags resolved to.
+type watchFlags struct {
+	boundary   string
+	tier       string
+	recordMode string
+	offline    bool
+	verbose    bool
+	noSummary  bool
+}
+
+func (f *watchFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.boundary, "boundary", "", "hold the command to this contract (files, programs, connections, limits, approvals); without it no rule refuses anything and the run only records")
+	fs.StringVar(&f.tier, "tier", "", "with --boundary, pin the enforcement tier (auto|landlock|cgroup|bpflsm)")
+	fs.StringVar(&f.recordMode, "record", "", "record level (full|summary|off); without --boundary full, with it the contract's")
+	fs.BoolVar(&f.offline, "offline", false, "an unresolvable host is a warning, not an error")
+	fs.BoolVar(&f.verbose, "v", false, "print the full notice (what is and is not recorded, what is still refused) and every compile note")
+	fs.BoolVar(&f.verbose, "verbose", false, "same as -v")
+	fs.BoolVar(&f.noSummary, "no-summary", false, "when the command exits, print only where the record is, not what it did")
+}
+
+// usageProblem is the first thing wrong with the command line, as the line to say, or "" for none.
+func (f *watchFlags) usageProblem(fs *flag.FlagSet) string {
+	command := fs.Args()
+	switch {
+	case len(command) == 0 || command[0] == "":
+		return "tego watch: a command after \"--\", for example: tego watch -- codex"
+	case f.boundary == "" && flagGiven(fs, "boundary"):
+		// An unset "$CONTRACT" would otherwise run the command under the record-only contract, no rule refusing
+		// anything, with only the notice to say so.
+		return "tego watch: --boundary is an empty string; name a contract, or leave --boundary out to only record"
+	case f.boundary == "" && f.tier != "":
+		return "tego watch: --tier needs --boundary: a run with no boundary only records"
+	}
+	if _, err := parseRecordMode(f.recordMode); f.recordMode != "" && err != nil {
+		return "tego watch: " + err.Error()
+	}
+	return ""
+}
+
+func (f *watchFlags) run(ctx context.Context, fs *flag.FlagSet, _, stderr io.Writer) int {
+	if problem := f.usageProblem(fs); problem != "" {
+		message(stderr, "", 0, 0, problem, codeUsage)
+		return identity.ExitUsage
+	}
+	command := fs.Args()
+	if code, done := rulesBeforeScope(runOptions{cmd: "tego watch", contract: f.boundary, command: command, tier: f.tier,
+		record: f.recordMode, offline: f.offline, verbose: f.verbose, watched: true}, stderr); done {
+		return code
+	}
+	if code, done := enterUserScope(ctx, stderr); done {
+		return code
+	}
+	path, cleanup := f.boundary, func() {}
+	if f.boundary == "" {
+		var err error
+		if path, cleanup, err = writeGenericContract(command); err != nil {
+			message(stderr, "", 0, 0, "tego watch: "+err.Error(), codeIO)
+			return identity.ExitLauncher
+		}
+		if f.recordMode == "" {
+			f.recordMode = "full"
+		}
+	}
+	defer cleanup()
+	sockets := stdioHasSocket(tegoruntime.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr})
+	fmt.Fprint(stderr, watchNotice(command[0], f.boundary != "", agent.RecordMode(f.recordMode), f.verbose, sockets))
+	// How a recording ends: a long-running agent has no end of its own, and Ctrl-C keeps what was recorded (the run
+	// forwards the signal and closes its record with run_end). Guidance, so not with --no-summary. It is part of the
+	// notice, so it is said with it, before the run's own checks, which can still refuse the run (exit 125).
+	if !f.noSummary {
+		writeGuide(stderr, watchStopLine)
+	}
+	cwd, _ := os.Getwd() // the folder the hint names the contract after; "" gives "<name>"
+	// tego's own lines name the command the person typed: the run path writes "tego watch: " where a run writes
+	// "tego run: " (runOptions.cmd).
+	return runRun(ctx, runOptions{
+		cmd: "tego watch", contract: path, generated: f.boundary == "", command: command, tier: f.tier, record: f.recordMode,
+		observe: f.boundary == "", offline: f.offline, verbose: f.verbose, watched: true, noSummary: f.noSummary,
+		report: func(res tegoruntime.Result, sum *endSummary) {
+			// The footer, then the reads line (a bounded watch can refuse a read), then the next step.
+			fmt.Fprint(stderr, fitTerminal(stderr, watchFooter(res, sum)+sum.readsLine()))
+			if text, command := watchNext(ctx, stderr, res, sum, f.boundary, cwd); text != "" {
+				writeHint(stderr, text, command)
+			}
+		},
+	}, stderr)
 }
 
 // flagGiven says whether the command line set the flag name, an empty value included: a flag given as "" is not
@@ -140,7 +151,7 @@ type genericContract struct {
 // genericContractYAML is that contract for command, written by Canonical's writer (agent.EncodeYAML). The encoder
 // quotes a program that would read as something else, so it cannot become a key or end the list, and the writer
 // double-quotes one it would write as a block that does not load back: yaml.Marshal wrote "\tagent\n", "\nagent\n"
-// and " agent\nx" as blocks the loader refused, so tego watch refused to run them.
+// and " agent\nx" as blocks the loader refuses.
 func genericContractYAML(command []string) ([]byte, error) {
 	return agent.EncodeYAML(genericContract{Version: 0, Name: watchName(command[0]), Command: command[:1], Record: "full"})
 }

@@ -218,115 +218,158 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 	for _, opt := range opts {
 		opt(&o)
 	}
-	s := &Snapshot{LockHeld: lockHeld, StallAfter: stallAfter, StallAfterSource: SourceRunStart}
-	var (
-		runEnd *record.RunEndPayload
-		// openRequest is R10's "a request newer than the last response"; toolPending is R11's
-		// "the last decision asked for a tool and no request followed it".
-		//
-		// R10's two halves qualify one request and together come to exactly this bool: a response is
-		// always recorded after the request it answers, so a request newer than the last response is
-		// by construction one that no ssl_response shares a request_id with. Keying R10 on the ids
-		// instead would not be the same rule but a worse one, because nothing retires the id of a
-		// request that was never answered: the forwarder writes ssl_request before the upstream leg
-		// and no ssl_response at all when that leg fails, so one failed call would pin the run to
-		// "waiting model" for every later poll, and tier 2 reads the request's id and the response's
-		// out of different header sets, where a provider's own id routinely differs from the
-		// client's. TestDeriveOverlappingModelRequests pins all of that.
-		openRequest  bool
-		toolPending  bool
-		declaredIdle time.Duration
-		// stallDeclared tells a run_start stall_after of "0s" from none at all: 0 is the tightest
-		// budget and limits.Watcher enforces it (E16), so it must not fall back to the machine's hour.
-		stallDeclared bool
-		gapTally      gaps.Tally
-		// costBudget is whether run_start declared a cost_usd budget: the only thing a missing price table breaks.
-		costBudget bool
-		// activity is the largest mono_ns of a non-gap line and when it was stamped: R4's "last event" as
-		// limits.Watcher reads it, which skips gap lines (they record tego's own losses, not the agent's
-		// activity) and takes the largest reading, since lines are not in mono_ns order along seq
-		// (a producer's line keeps its capture-time reading). Taken from the last line, idle would disagree with the watcher's stall
-		// check in both directions.
-		activityMono uint64
-		activityTS   time.Time
-		approvals    pendingApprovals
-	)
+	d := &derivation{s: &Snapshot{LockHeld: lockHeld, StallAfter: stallAfter, StallAfterSource: SourceRunStart}}
 	for e, err := range r.Iter() {
 		if err != nil {
 			return nil, fmt.Errorf("status: read run: %w", err)
 		}
-		if o.ctx != nil && s.Events%ctxEvery == 0 {
+		if o.ctx != nil && d.s.Events%ctxEvery == 0 {
 			if err := o.ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		s.Events++
-		if err := approvals.add(e); err != nil {
-			return nil, fmt.Errorf("status: decode approvals: %w", err)
-		}
-		s.Run, s.Agent = e.Run, e.Agent
-		s.LastEvent = e
-		gapTally.Add(e)
-		if e.Kind != record.KindGap && e.MonoNS > activityMono {
-			activityMono, activityTS = e.MonoNS, e.TS
-		}
-		if e.Attr != nil && e.Attr.Step > s.Step {
-			s.Step = e.Attr.Step
-		}
-		switch e.Kind {
-		case record.KindRunStart:
-			var p record.RunStartPayload
-			if err := e.DecodePayload(&p); err != nil {
-				return nil, fmt.Errorf("status: decode run_start: %w", err)
-			}
-			s.Tier, s.Capabilities, s.RunCommandGrant = p.Tier, p.Capabilities, p.RunCommandGrant
-			s.BestEffort = p.BestEffort
-			s.TegoVersion = p.TegoVersion
-			costBudget = p.Limits != nil && p.Limits.CostUSD != nil
-			if p.Limits != nil && p.Limits.LedgerBytes != nil {
-				s.LedgerCeiling = *p.Limits.LedgerBytes
-			}
-			if p.Limits != nil && p.Limits.StallAfter != "" {
-				if d, err := time.ParseDuration(p.Limits.StallAfter); err == nil {
-					declaredIdle, stallDeclared = max(d, 0), true
-				}
-			}
-		case record.KindSSLRequest:
-			openRequest, toolPending = true, false
-		case record.KindSSLResponse:
-			openRequest = false
-		case record.KindDecision:
-			var p record.DecisionPayload
-			if err := e.DecodePayload(&p); err != nil {
-				return nil, fmt.Errorf("status: decode decision: %w", err)
-			}
-			s.LastDecision = e
-			if p.Step > s.Step {
-				s.Step = p.Step // R18: the model's own turn counter, as measure reads it
-			}
-			toolPending = p.Tool != "" || p.ToolUseID != ""
-		case record.KindRunEnd:
-			if runEnd != nil {
-				s.ExtraRunEnds++ // §6 case 5: two run_end lines, the first by chain order wins, reported
-				continue
-			}
-			var p record.RunEndPayload
-			if err := e.DecodePayload(&p); err != nil {
-				return nil, fmt.Errorf("status: decode run_end: %w", err)
-			}
-			runEnd = &p
-			s.ResourcesRecorded = resources.Recorded(e)
+		if err := d.take(e); err != nil {
+			return nil, err
 		}
 	}
-	if s.StallAfter == 0 {
-		s.StallAfter, s.StallAfterSource = declaredIdle, SourceRunStart
-		if !stallDeclared {
-			s.StallAfter, s.StallAfterSource = DefaultStallAfter, SourceMachine
+	d.settleStallAfter()
+	d.settleSince(r)
+	d.settleIdle(r, now, o.mono())
+	d.conclude(r)
+	return d.s, nil
+}
+
+// derivation is what Derive learns from a run's lines, one line at a time.
+type derivation struct {
+	s      *Snapshot
+	runEnd *record.RunEndPayload
+	// openRequest is R10's "a request newer than the last response"; toolPending is R11's "the last decision asked for
+	// a tool and no request followed it".
+	//
+	// R10's two halves qualify one request and together come to exactly this bool: a response is always recorded after
+	// the request it answers, so a request newer than the last response is by construction one that no ssl_response
+	// shares a request_id with. Keying R10 on the ids instead would be a worse rule: nothing retires the id of a
+	// request that was never answered (the forwarder writes ssl_request before the upstream leg and no ssl_response at
+	// all when that leg fails), so one failed call would pin the run to "waiting model" for every later poll, and
+	// tier 2 reads the request's id and the response's out of different header sets, where a provider's own id
+	// routinely differs from the client's. TestDeriveOverlappingModelRequests pins all of that.
+	openRequest  bool
+	toolPending  bool
+	declaredIdle time.Duration
+	// stallDeclared tells a run_start stall_after of "0s" from none at all: 0 is the tightest budget and
+	// limits.Watcher enforces it (E16), so it must not fall back to the machine's hour.
+	stallDeclared bool
+	gapTally      gaps.Tally
+	// costBudget is whether run_start declared a cost_usd budget: the only thing a missing price table breaks.
+	costBudget bool
+	// activity is the largest mono_ns of a non-gap line and when it was stamped: R4's "last event" as limits.Watcher
+	// reads it, which skips gap lines (they record tego's own losses, not the agent's activity) and takes the largest
+	// reading, since lines are not in mono_ns order along seq (a producer's line keeps its capture-time reading). Taken
+	// from the last line, idle would disagree with the watcher's stall check in both directions.
+	activityMono uint64
+	activityTS   time.Time
+	approvals    pendingApprovals
+}
+
+// take counts one line of the ledger.
+func (d *derivation) take(e *record.Event) error {
+	s := d.s
+	s.Events++
+	if err := d.approvals.add(e); err != nil {
+		return fmt.Errorf("status: decode approvals: %w", err)
+	}
+	s.Run, s.Agent = e.Run, e.Agent
+	s.LastEvent = e
+	d.gapTally.Add(e)
+	if e.Kind != record.KindGap && e.MonoNS > d.activityMono {
+		d.activityMono, d.activityTS = e.MonoNS, e.TS
+	}
+	if e.Attr != nil && e.Attr.Step > s.Step {
+		s.Step = e.Attr.Step
+	}
+	switch e.Kind {
+	case record.KindRunStart:
+		return d.runStart(e)
+	case record.KindSSLRequest:
+		d.openRequest, d.toolPending = true, false
+	case record.KindSSLResponse:
+		d.openRequest = false
+	case record.KindDecision:
+		return d.decision(e)
+	case record.KindRunEnd:
+		return d.runEndLine(e)
+	}
+	return nil
+}
+
+func (d *derivation) runStart(e *record.Event) error {
+	var p record.RunStartPayload
+	if err := e.DecodePayload(&p); err != nil {
+		return fmt.Errorf("status: decode run_start: %w", err)
+	}
+	s := d.s
+	s.Tier, s.Capabilities, s.RunCommandGrant = p.Tier, p.Capabilities, p.RunCommandGrant
+	s.BestEffort = p.BestEffort
+	s.TegoVersion = p.TegoVersion
+	d.costBudget = p.Limits != nil && p.Limits.CostUSD != nil
+	if p.Limits != nil && p.Limits.LedgerBytes != nil {
+		s.LedgerCeiling = *p.Limits.LedgerBytes
+	}
+	if p.Limits != nil && p.Limits.StallAfter != "" {
+		if v, err := time.ParseDuration(p.Limits.StallAfter); err == nil {
+			d.declaredIdle, d.stallDeclared = max(v, 0), true
 		}
 	}
+	return nil
+}
+
+func (d *derivation) decision(e *record.Event) error {
+	var p record.DecisionPayload
+	if err := e.DecodePayload(&p); err != nil {
+		return fmt.Errorf("status: decode decision: %w", err)
+	}
+	d.s.LastDecision = e
+	if p.Step > d.s.Step {
+		d.s.Step = p.Step // R18: the model's own turn counter, as measure reads it
+	}
+	d.toolPending = p.Tool != "" || p.ToolUseID != ""
+	return nil
+}
+
+// runEndLine keeps the first run_end by chain order and counts any other (§6 case 5).
+func (d *derivation) runEndLine(e *record.Event) error {
+	if d.runEnd != nil {
+		d.s.ExtraRunEnds++
+		return nil
+	}
+	var p record.RunEndPayload
+	if err := e.DecodePayload(&p); err != nil {
+		return fmt.Errorf("status: decode run_end: %w", err)
+	}
+	d.runEnd = &p
+	d.s.ResourcesRecorded = resources.Recorded(e)
+	return nil
+}
+
+// settleStallAfter takes the run's own declared ceiling, or the machine's, when the caller named none.
+func (d *derivation) settleStallAfter() {
+	s := d.s
+	if s.StallAfter != 0 {
+		return
+	}
+	s.StallAfter, s.StallAfterSource = d.declaredIdle, SourceRunStart
+	if !d.stallDeclared {
+		s.StallAfter, s.StallAfterSource = DefaultStallAfter, SourceMachine
+	}
+}
+
+// settleSince is the moment idle time is counted from: the last activity, else the last line, else, for an empty
+// ledger, its file's time.
+func (d *derivation) settleSince(r *ledger.Reader) {
+	s := d.s
 	switch {
-	case activityMono > 0:
-		s.Since, s.SinceMonoNS = activityTS, activityMono
+	case d.activityMono > 0:
+		s.Since, s.SinceMonoNS = d.activityTS, d.activityMono
 	case s.LastEvent != nil:
 		s.Since, s.SinceMonoNS = s.LastEvent.TS, s.LastEvent.MonoNS
 	default:
@@ -334,28 +377,35 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 			s.Since = info.ModTime // §6 case 1: an empty ledger's grace window runs from the file (the newest one of a split record)
 		}
 	}
-	nowMono := o.mono()
+}
+
+// settleIdle measures the idle time. R9 with the activity sidecar: what the watcher counted without a line is as much
+// its last activity as a line is. The reading is a monotonic one from the live writer's boot, so it is compared only
+// under the lock (idle's argument) and only when the clock has reached it; Since is its wall-clock equivalent at now.
+func (d *derivation) settleIdle(r *ledger.Reader, now time.Time, nowMono uint64) {
+	s := d.s
 	s.IdleFrom = IdleFromLedger
-	// R9 with the activity sidecar: what the watcher counted without a line is as much its last activity as a
-	// line is. The reading is a monotonic one from the live writer's boot, so it is compared only under the lock
-	// (idle's argument) and only when the clock has reached it; Since is its wall-clock equivalent at now.
 	if s.LockHeld {
 		if v, ok := ledger.ReadActivity(r.Dir()); ok && v > s.SinceMonoNS && v <= nowMono {
 			s.Since, s.SinceMonoNS, s.IdleFrom = now.Add(-time.Duration(nowMono-v)), v, IdleFromActivity
 		}
 	}
 	s.Idle, s.IdleClock = idle(s, s.LockHeld, nowMono, now)
-	s.Gaps = statusGaps(gapTally.Counts(), costBudget)
+}
+
+// conclude sets what the whole run says: its gaps, approvals, state and how it ended.
+func (d *derivation) conclude(r *ledger.Reader) {
+	s, runEnd := d.s, d.runEnd
+	s.Gaps = statusGaps(d.gapTally.Counts(), d.costBudget)
 	if s.LockHeld && runEnd == nil {
-		s.PendingApprovals = approvals.len()
+		s.PendingApprovals = d.approvals.len()
 	}
-	s.RepeatedAsks, s.UnpairedAnswers = approvals.malformed()
-	s.St = state(s, runEnd, openRequest, toolPending)
+	s.RepeatedAsks, s.UnpairedAnswers = d.approvals.malformed()
+	s.St = state(s, runEnd, d.openRequest, d.toolPending)
 	if runEnd != nil && s.St == Done {
 		s.ExitReason, s.ExitCode = runEnd.Reason, runEnd.ExitCode
-		// Older sweepers omitted exit_code for an orphan, whose decoded zero
-		// would imply success. Interpret it as launcher failure without changing
-		// the stored ledger, its hash, or any explicit nonzero terminal code.
+		// Older sweepers omitted exit_code for an orphan, whose decoded zero would imply success. Interpret it as
+		// launcher failure without changing the stored ledger, its hash, or any explicit nonzero terminal code.
 		if runEnd.Reason == record.RunEndOrphaned && s.ExitCode == 0 {
 			s.ExitCode = identity.ExitLauncher
 		}
@@ -364,7 +414,6 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 		s.Ended, s.Resources = true, runEnd.Resources
 	}
 	s.SkippedNewer = r.SkippedNewer()
-	return s, nil
 }
 
 // ResourcesLine renders the snapshot's resource peaks as one line:
@@ -541,7 +590,7 @@ func LockHeld(dir string) (bool, error) { return ledger.LockHeld(dir) }
 
 // statusGaps is the gap line status shows: every gap the run recorded, except record/no-price-table for a run with
 // no cost_usd budget, which no price table would have served (tokens are counted without one). The gap stays in the
-// ledger and in tego measure; only the status line is quiet about it (G10).
+// ledger and in tego measure; only the status line is quiet about it.
 func statusGaps(cs []gaps.Count, costBudget bool) []gaps.Count {
 	if costBudget {
 		return cs

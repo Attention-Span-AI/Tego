@@ -124,7 +124,7 @@ var lentSinks = map[string]map[int]bool{
 	"strconv.Itoa":                 nil, // encoders: their result holds the number
 	"strconv.FormatInt":            nil,
 	"strconv.FormatUint":           nil,
-	// The plane's live-block fill pass (ADR 0023 amendment 2026-11-22): the kernel's fill reads this process's
+	// The plane's live-block fill pass (ADR 0023): the kernel's fill reads this process's
 	// descriptor table and finds each row's template by its descriptor's number, so the numbers sys.LendAll lends
 	// are encoded as the templates' keys, written, read and deleted inside the one lease. PlaneFillBlockKeys is an
 	// encoder; the three wants-map calls take its keys and keep none past the callback, which deletes them before

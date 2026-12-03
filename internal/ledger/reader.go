@@ -687,7 +687,7 @@ const (
 // Only the tail of events.jsonl is read, never the whole file: §4's definition needs two facts — whether a
 // complete line exists and what the last one is — and gc asks for them once per run directory on every
 // `tego run` (sweepBeforeRun), where a full decode of every retained ledger would be paid before the agent is
-// even launched. One consequence is deliberate: damage before the last complete line no longer makes State an
+// even launched. One consequence is deliberate: damage before the last complete line does not make State an
 // error, because a run's state is what run_end and the lock say (I7) and reporting chain damage is Verify's
 // job, not the state probe's. A last complete line that does not decode is still ErrCorruptLedger — the state
 // itself cannot be read then.

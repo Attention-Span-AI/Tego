@@ -276,7 +276,7 @@ func WithTiers(tiers ...backend.Tier) CompileOption {
 
 // WithNamePrediction includes name entries for offline root-tier predictions even when
 // the caller cannot launch at those tiers. It leaves the launch reach and selected tier unchanged.
-// Launchers must use their ordinary reach (ADR 0043, amendment 2026-11-18).
+// Launchers must use their ordinary reach (ADR 0043).
 // onUnavailable reports each place whose permissions prevent constructing that prediction, with how far what lies
 // behind it can reach (NameCut).
 func WithNamePrediction(onUnavailable func(NameCut)) CompileOption {
@@ -1205,7 +1205,7 @@ func (k *compiler) budgetsUnseenUnderRecordOff() {
 // binds a listener only for a declared endpoint and so never starts (capture.Select, gap why=no-models), which
 // includes an auto contract under record: off at every tier (recordOffCapture). Such a
 // run is refused at launch, 125 [budget-unmetered] (runtime.ErrBudgetUnmetered);
-// it used to exit 0 with only a gap and this warning tagged [unenforced], a limit that silently did nothing. The
+// exiting 0 with only a gap and a warning tagged [unenforced] would be a limit that silently does nothing. The
 // finding is [budget-unmetered] and a warning, as compile reports a pinned tier the build lacks
 // [tier-unavailable]: compile answers for the contract on this machine, while the refusal is the run's, decided
 // on the capture that actually starts. The uprobe source reads the agent's own TLS by host, so a run that lands
