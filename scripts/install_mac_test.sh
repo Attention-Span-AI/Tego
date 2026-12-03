@@ -706,16 +706,18 @@ check "start copies the Mac folder the guide asks for" 0 "TEGO_MAC_COPY=1" "guid
 [ -f "$vmhome/projects/my app/src/a.txt" ] || { echo 'FAIL the Mac folder is not in the VM'; fails=$((fails + 1)); }
 # A new VM's umask is 0002: the folders the helper makes first must still be private, or tego run refuses the registry.
 for d in "$vmhome/.config" "$vmhome/.config/tego" "$vmhome/.config/tego/mac-copy"; do
-	case "$(ls -ld "$d" | cut -c1-10)" in
-		drwx------) ;;
-		*) echo "FAIL the copy helper made $d with $(ls -ld "$d" | cut -c1-10)"; fails=$((fails + 1)) ;;
-	esac
+	# -perm 0700 matches that mode exactly: a group- or other-writable folder is not found
+	[ -n "$(find "$d" -maxdepth 0 -type d -perm 0700)" ] || { echo "FAIL the copy helper made $d without mode 700"; fails=$((fails + 1)); }
 done
+shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
+check "a second copy never lands on the first" 0 "guide got: error ~/projects/my app is already in Tego's VM: choose My own project to use it, or remove it there first"
+absent_log "the second copy is not made" "limactl copy"
 shim_run SHIM_COMMAND=start FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
 check "a missing Mac folder is said, not copied" 0 "guide got: error /nonexistent isn't a folder on this Mac"
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=~" "FAKE_VM_HOME=$vmhome"
 check "the whole Mac home is refused" 0 "guide got: error pick a project folder, not your whole home folder"
 absent_log "the Mac home is never copied" "limactl copy"
+rm -rf "$vmhome/projects"
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome" FAKE_COPY_FAIL=1
 check "a failed copy is said" 0 "guide got: error could not copy $tmp/mac/my app into Tego's VM"
 shim_run SHIM_COMMAND=setup "FAKE_VM_HOME=$vmhome"

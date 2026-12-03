@@ -33,8 +33,9 @@ func macCopyOffered(host guideHost) bool {
 	return host == hostMac && os.Getenv("TEGO_MAC_COPY") == "1"
 }
 
-// errMacCopyGone is the Mac command not answering: tego start was not started by it, or it stopped.
-var errMacCopyGone = errors.New("the tego command on your Mac isn't answering. Run tego start in a Terminal window on your Mac, or choose another project")
+// errMacCopyGone is the Mac command not answering: tego start was not started by it, or it stopped. The project step
+// then offers the other choices again, without the Mac's.
+var errMacCopyGone = errors.New("the tego command on your Mac didn't answer, so nothing was copied. Choose another project")
 
 // projectFromMac asks for a folder on the Mac, has the Mac command copy it into the VM, and says where it landed and
 // that it does not stay in sync. A path the Mac refuses is said in one line, then asked again.
@@ -62,7 +63,7 @@ func (g *walk) projectFromMac(home string) (string, error) {
 		}
 		abs := filepath.Join(home, rel)
 		g.ok("Copied " + typed + " to " + tildeHome(abs, home) + " in Tego's VM")
-		g.detail("Changes you make on your Mac later don't reach the VM. Run tego start again to copy it fresh.")
+		g.detail("Changes you make on your Mac later don't reach the VM.")
 		return abs, nil
 	}
 }
@@ -70,9 +71,7 @@ func (g *walk) projectFromMac(home string) (string, error) {
 // copyFromMac hands typed to the Mac command and waits for its answer: the copy's folder relative to home, or what the
 // Mac said was wrong.
 func copyFromMac(ctx context.Context, home, typed string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	typed = strings.TrimSpace(typed)
 	dir := filepath.Join(home, macCopyRel)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("preparing the copy: %w", err)

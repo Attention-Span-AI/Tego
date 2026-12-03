@@ -682,6 +682,10 @@ mac_copy_helper() {
 			mac_copy_answer "error $req isn't a folder on this Mac"
 		elif [ "$src" = / ] || [ "$src" = "$(cd "$HOME" && pwd -P)" ]; then
 			mac_copy_answer "error pick a project folder, not your whole home folder"
+		elif limactl shell --workdir / "$vm" sh -c 'test -e "$HOME/projects/$1"' sh "${src##*/}" 2>/dev/null; then
+			# A copy never lands on an existing folder: it would overwrite the agent's work there and keep what the Mac
+			# deleted, so the person decides what happens to it.
+			mac_copy_answer "error ~/projects/${src##*/} is already in Tego's VM: choose My own project to use it, or remove it there first"
 		elif mac_copy_vm 'mkdir -p "$HOME/projects"' && limactl copy -r "$src" "$vm:projects/" >/dev/null 2>&1; then
 			mac_copy_answer "ok projects/${src##*/}"
 		else
@@ -700,8 +704,12 @@ if { [ "${1:-}" = start ] || [ "${1:-}" = setup ]; } && [ $# -eq 1 ]; then
 	status=0
 	limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 '"$copy_env"'"$(command -v tego)" '"$sub" || status=$?
 	if [ -n "$helper" ]; then
-		mac_copy_vm 'touch "$HOME/.config/tego/mac-copy/stop"' 2>/dev/null || kill "$helper" 2>/dev/null
+		# The guide has ended, even in the middle of a copy (a Ctrl-C reaches the guide, not this command): stop the
+		# helper and the copy it runs now rather than leave the terminal waiting, and end its wait in the VM.
+		pkill -P "$helper" 2>/dev/null
+		kill "$helper" 2>/dev/null
 		wait "$helper" 2>/dev/null
+		mac_copy_vm 'touch "$HOME/.config/tego/mac-copy/stop"' 2>/dev/null
 	fi
 	[ "$status" = 0 ] || exit "$status"
 	url=$(limactl shell --workdir / "$vm" sh -c 'grep -o "http://127[.]0[.]0[.]1:[0-9][0-9]*/[^ ]*" "$HOME/.tego/dashboard.log" 2>/dev/null | head -n 1')
@@ -1112,6 +1120,11 @@ main() {
 		wait "$fish_pid" 2>/dev/null || :
 		fish_pid=""
 		printf '\r\033[K'
+	}
+	# warn LINE: a line on stderr. While mac_setup's fish swims, one write clears the fish's line first, so the line is
+	# never drawn after a fish, and the fish goes on below it.
+	warn() {
+		if [ -n "${fish_pid:-}" ]; then printf '\r\033[K%s\n' "$1" >&2; else printf '%s\n' "$1" >&2; fi
 	}
 	die() {
 		fish_stop
@@ -1855,7 +1868,7 @@ except Exception:
 				wrap "  " "    " "The download stopped: $(fail_plain "$fe_got"). Trying again in ${fe_wait} seconds (try ${fe_try} of ${fe_total})." >&3
 				detail "(it was ${fe_what}, ${fe_url})"
 			else
-				echo "${prog}: ${fe_what}: $(fail_words "$fe_got"); trying again in ${fe_wait}s (try ${fe_try} of ${fe_total})" >&2
+				warn "${prog}: ${fe_what}: $(fail_words "$fe_got"); trying again in ${fe_wait}s (try ${fe_try} of ${fe_total})"
 			fi
 			sleep "$fe_wait"
 		done
@@ -1998,7 +2011,7 @@ except Exception:
 					if [ "$os" = linux ]; then
 						wrap "  " "    " "The lookup stopped: $(fail_plain "$lookup_why"). Trying again in ${lookup_wait} seconds (try ${lookup_try} of ${lookup_total})." >&3
 					else
-						echo "${prog}: the latest release: $(fail_words "$lookup_why"); trying again in ${lookup_wait}s (try ${lookup_try} of ${lookup_total})" >&2
+						warn "${prog}: the latest release: $(fail_words "$lookup_why"); trying again in ${lookup_wait}s (try ${lookup_try} of ${lookup_total})"
 					fi
 					sleep "$lookup_wait"
 				done
@@ -2244,6 +2257,7 @@ except Exception:
 		# an unreachable trust root.
 		show_verifier() {
 			{ [ "$os" != linux ] || [ "$verbose" = 1 ]; } || return 0
+			fish_stop # several lines follow, and the install stops after them
 			sed "s/^/  $1: /" "$verifier_out" >&2
 		}
 		case "$verify" in
@@ -2298,7 +2312,7 @@ except Exception:
 					detail "Only the checksums are checked: they show the download is intact, not who published it."
 					detail "To check who did, install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login), then run this again."
 				else
-					echo "${prog}: note: neither cosign nor a logged-in gh is on PATH, so only the checksum is checked. It proves the download is intact, not who published it: install cosign (how: https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login) and run this again, or set TEGO_VERIFY=sha256 to silence this." >&2
+					warn "${prog}: note: neither cosign nor a logged-in gh is on PATH, so only the checksum is checked. It proves the download is intact, not who published it: install cosign (how: https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login) and run this again, or set TEGO_VERIFY=sha256 to silence this."
 				fi
 				;;
 		esac
@@ -2377,7 +2391,7 @@ except Exception:
 				if [ "$os" = linux ]; then
 					say "  The download is damaged. Downloading it again (try ${vd_try} of 3)."
 				else
-					echo "${prog}: ${3}: the download does not match its checksum; downloading it again (try ${vd_try} of 3)" >&2
+					warn "${prog}: ${3}: the download does not match its checksum; downloading it again (try ${vd_try} of 3)"
 				fi
 				[ -z "$retry_waits" ] || sleep "${retry_waits%% *}"
 				download "$2" "$1" "$3"

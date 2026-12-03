@@ -311,7 +311,7 @@ func goldenBin(t *testing.T, dir string) {
 		"rm", "cp", "mv", "touch", "chmod", "pytest", "ruff", "black", "tsc", "yarn", "pnpm", "deno", "bun", "cargo",
 		"rustc", "java", "mvn", "gradle", "docker", "kubectl", "ssh", "scp", "rsync", "wget", "tar", "gzip", "unzip",
 		"zip", "less", "more", "vim", "nano", "code", "gh", "aws", "gcloud", "az", "terraform", "helm", "openssl", "tr", "date",
-		"mcp-postgres"} {
+		"mcp-postgres", "seq", "locale", "locale-check"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte("stub\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}

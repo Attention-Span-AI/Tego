@@ -21,35 +21,45 @@ func (g *walk) project(name, home string, host guideHost) (string, bool, error) 
 	wd, _ := os.Getwd()
 	inProject := wd != "" && wd != home && wd != "/" && !strings.HasPrefix(home, wd+"/") && unixWritable(wd) &&
 		filepath.Base(wd) != guideSample
-	items := []choice{{name: "Tego test project", desc: "A small app whose test dependency tries to steal a fake secret", recommended: true}}
-	if inProject {
-		items = append(items, choice{name: "This folder", desc: tildeHome(wd, home)})
-	}
-	own := choice{name: "My own project", desc: "A folder on this machine"}
-	if macCopyOffered(host) {
-		items = append(items, choice{name: "A folder on my Mac", desc: "Copied into Tego's VM. Later changes on the Mac don't sync"})
-		own.desc = "A folder in Tego's VM"
-	}
-	items = append(items, own)
-	pick, err := g.chooseOne("Which project should "+name+" work in?", items)
-	if err != nil {
-		return "", false, err
-	}
-	switch items[pick].name {
-	case "Tego test project":
-		dir, err := g.sampleProject(home)
+	offerMac := macCopyOffered(host)
+	for {
+		items := []choice{{name: "Tego test project", desc: "A small app whose test dependency tries to steal a fake secret", recommended: true}}
+		if inProject {
+			items = append(items, choice{name: "This folder", desc: tildeHome(wd, home)})
+		}
+		own := choice{name: "My own project", desc: "A folder on this machine"}
+		if offerMac {
+			items = append(items, choice{name: "A folder on my Mac", desc: "Copied into Tego's VM. Later changes on the Mac don't sync"})
+			own.desc = "A folder in Tego's VM"
+		}
+		items = append(items, own)
+		pick, err := g.chooseOne("Which project should "+name+" work in?", items)
 		if err != nil {
 			return "", false, err
 		}
-		g.detail("A small app whose test dependency tries to steal a fake secret.")
-		g.detail("Files: " + sampleURL)
-		return dir, true, nil
-	case "This folder":
-		g.ok("Using " + tildeHome(wd, home))
-		return wd, false, nil
-	case "A folder on my Mac":
-		dir, err := g.projectFromMac(home)
-		return dir, false, err
+		switch items[pick].name {
+		case "Tego test project":
+			dir, err := g.sampleProject(home)
+			if err != nil {
+				return "", false, err
+			}
+			g.detail("A small app whose test dependency tries to steal a fake secret.")
+			g.detail("Files: " + sampleURL)
+			return dir, true, nil
+		case "This folder":
+			g.ok("Using " + tildeHome(wd, home))
+			return wd, false, nil
+		case "A folder on my Mac":
+			dir, err := g.projectFromMac(home)
+			if errors.Is(err, errMacCopyGone) {
+				// The Mac's command stopped answering: say so, and ask again without the choice it serves.
+				g.bad(upperFirst(err.Error()))
+				offerMac = false
+				continue
+			}
+			return dir, false, err
+		}
+		break
 	}
 	placeholder := "~/code/my-app"
 	if host == hostWindows {

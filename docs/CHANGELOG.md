@@ -419,7 +419,6 @@ The dashboard:
 - The Mac installer says the first VM takes about 5 minutes and a 600 MB download (it said 2 minutes, without the
   download), and its fish swims from "Set it up now?" until the VM is ready, through the release check that was
   silent. `tego start` shows the fish while an agent's installer runs and while a folder is copied from the Mac.
-
 - `tego doctor` answers in at most five lines: whether Tego is ready and at which protection level (Basic, Plus or Max,
   the names the dashboard uses), what to know first, one next step and where the rest is. `tego doctor --verbose` prints
   everything it printed before, on both streams; `--json`, `--require` and the exit statuses are unchanged, and so is
@@ -580,9 +579,6 @@ The dashboard:
   makes it work here. Every check the installer made is unchanged. The Mac setup's screen is unchanged.
 
 ### Fixed
-
-- On a new Mac VM, copying a folder from the Mac could make `~/.config/tego` group-writable before Tego made it, and
-  `tego run` then refused every saved contract (`config-untrusted`). The copy now makes its folders private.
 
 - The dashboard's Receipt tab left out the limits the receipt itself states (public issue 163): that the user who
   started the run can rewrite the record and its receipt together, that lines are not synced to disk during the run,

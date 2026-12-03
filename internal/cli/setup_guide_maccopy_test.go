@@ -92,7 +92,7 @@ func TestProjectFromMacCopiesThroughTheMacCommand(t *testing.T) {
 		"A folder on my Mac", "Copied into Tego's VM. Later changes on the Mac don't sync", "A folder in Tego's VM",
 		"✗ ~/nope isn't a folder on this Mac",
 		"✓ Copied ~/code/app to ~/projects/app in Tego's VM",
-		"Changes you make on your Mac later don't reach the VM. Run tego start again to copy it fresh.")
+		"Changes you make on your Mac later don't reach the VM.")
 }
 
 // TestCopyFromMacWithNoHelperSaysSo: a request nobody picks up ends in one line that says what to do, and is not left
@@ -108,6 +108,33 @@ func TestCopyFromMacWithNoHelperSaysSo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, macCopyRel, "request")); !os.IsNotExist(err) {
 		t.Errorf("the unanswered request was left behind: %v", err)
+	}
+}
+
+// TestProjectWithoutAnAnsweringMacOffersTheOthers: when the Mac's command never picks up the request, the guide says
+// so in one line and asks the project question again without "A folder on my Mac", instead of ending tego start.
+func TestProjectWithoutAnAnsweringMacOffersTheOthers(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(home)
+	t.Setenv("TEGO_MAC_COPY", "1")
+	old := macCopyPickup
+	macCopyPickup = 50 * time.Millisecond
+	t.Cleanup(func() { macCopyPickup = old })
+	if err := os.MkdirAll(filepath.Join(home, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	// 2: A folder on my Mac; then, asked again with two choices, 2: My own project.
+	g := newWalk(strings.NewReader("2\n~/code/app\n2\n~/app\n"), &out, false)
+	g.ctx = context.Background()
+	dir, _, err := g.project("Claude Code", home, hostMac)
+	if err != nil || dir != filepath.Join(home, "app") {
+		t.Fatalf("project: %q, %v\n%s", dir, err, &out)
+	}
+	got := out.String()
+	wantAll(t, "a Mac that does not answer", got, "✗ The tego command on your Mac didn't answer, so nothing was copied")
+	if _, after, _ := strings.Cut(got, "didn't answer"); strings.Contains(after, "A folder on my Mac") {
+		t.Errorf("the Mac choice was offered again after the Mac stopped answering:\n%s", got)
 	}
 }
 

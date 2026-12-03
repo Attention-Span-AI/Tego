@@ -11,7 +11,7 @@ capture: off
 record: full                               # the dashboard lists every file and command
 
 fs:
-  write: ["./work/", "./out/", "./.claude-state/", "/dev/null", "/dev/tty"]   # everything else is read-only
+  write: ["./.claude-state/", "/dev/null", "/dev/tty"]   # Claude's own state; the project and everything else is read-only
 
 exec:
   allow:                                   # any program or kubectl command not listed is refused
@@ -52,7 +52,7 @@ env:
   pass: ["PATH", "HOME", "LANG", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
   set:
     KUBECONFIG: "${TEGO_PROJECT_DIR}/.agent-kube/config"
-    KUBECACHEDIR: "${TEGO_PROJECT_DIR}/work/.kube-cache"
+    KUBECACHEDIR: "${TEGO_PROJECT_DIR}/.claude-state/kube-cache"
     CLAUDE_CONFIG_DIR: "${TEGO_PROJECT_DIR}/.claude-state"
     TMPDIR: "${TEGO_PROJECT_DIR}/.claude-state/tmp"
     XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.claude-state/state"
