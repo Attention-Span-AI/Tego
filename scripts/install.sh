@@ -80,7 +80,8 @@ make_folder() {
 # run, watch and test enter the scope themselves, and start, setup and doctor say what they find). It says something
 # in two cases it can see cheaply and surely, with tego's own words (internal/cli/userbus.go; a Go test holds the two
 # together): this login has no user service manager, and a manager with no message bus (D-Bus) on a Debian or Ubuntu
-# with apt, where the dashboard cannot start. $1 is 1 when the installed tego has the dashboard check (it lists start).
+# with apt, where the dashboard cannot start. $1 is 1 when the installed tego has the dashboard check (guide=setup, or
+# an older release that lists start).
 # Anything it cannot tell it leaves unsaid: systemd not the init, root, a bus address of another kind than a socket
 # path, another distribution family, no apt-get. The same facts as tego reads them: XDG_RUNTIME_DIR when it is an
 # absolute path, else /run/user/<uid>, is the manager's folder; its bus is <folder>/bus or the unix path
@@ -375,7 +376,7 @@ BEGIN { print compare(left, right) }'
 			cat >"$shim" <<EOF
 #!/bin/sh
 # tego on a Mac, written by Tego's installer: runs tego inside Tego's Linux VM (the Lima instance "${vm}").
-# "tego shell" opens a shell in the VM, in the project tego start set up last. "tego uninstall" removes Tego from the Mac.
+# "tego shell" opens a shell in the VM, in the project tego setup set up last. "tego uninstall" removes Tego from the Mac.
 vm=${vm}
 install_line='${install_line}'
 EOF
@@ -648,10 +649,10 @@ open_dashboard() {
 	fi
 	open "$1" 2>/dev/null || { echo "tego: could not open the dashboard in your browser." >&2; return 1; }
 }
-# tego start (and tego setup) runs the guide in the VM, which starts the dashboard there; then the dashboard opens in the
+# tego setup runs the guide in the VM, which starts the dashboard there; then the dashboard opens in the
 # Mac's browser, and the person is left in the VM, in the project, where the commands the guide printed work. When the
 # guide fails or is stopped, the person is back on the Mac with its error, never in a shell with no next step.
-# tego start's "A folder on my Mac": the guide in the VM cannot read the Mac, so it writes the path as typed into
+# tego setup's "A folder on my Mac": the guide in the VM cannot read the Mac, so it writes the path as typed into
 # ~/.config/tego/mac-copy/request there; this helper, waiting beside the guide, copies that folder into ~/projects/ in
 # the VM and answers in response, "ok projects/<name>" or "error <why>" (internal/cli/setup_guide_maccopy.go). The VM
 # side of its wait ends when the guide is done (stop), when this command's connection is gone, or after two hours.
@@ -697,10 +698,35 @@ mac_copy_helper() {
 		fi
 	done
 }
-if { [ "${1:-}" = start ] || [ "${1:-}" = setup ]; } && [ $# -eq 1 ]; then
-	sub=$1 # start or setup: a fixed word, put into the VM's command line here
+# tego rules import <a file on the Mac>: the VM cannot read the Mac, so the file is copied into a fresh private folder in
+# the VM first, keeping its name (rules with no name: line are named after their file), imported from there with the
+# terminal attached (so the Overwrite question can be asked), and the folder is removed. A link, or a path that is no
+# file on the Mac (one in the VM), goes on to the VM as it is.
+if [ "${1:-}" = rules ] && [ "${2:-}" = import ]; then
+	src="" force="" n=0
+	for a in "$@"; do
+		n=$((n + 1))
+		[ "$n" -gt 2 ] || continue
+		case "$a" in --force | -force) force=--force ;; *) src=$a ;; esac
+	done
+	case "$src" in "~/"*) mac_src="$HOME/${src#\~/}" ;; *) mac_src=$src ;; esac
+	if [ -n "$src" ] && [ -f "$mac_src" ]; then
+		tmpdir=$(mac_copy_vm 'mktemp -d') || exit 125
+		status=0
+		if limactl copy "$mac_src" "$vm:$tmpdir/${mac_src##*/}" >/dev/null 2>&1; then
+			limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet "$(command -v tego)" rules import "$@"' tego $force "$tmpdir/${mac_src##*/}" || status=$?
+		else
+			echo "tego: could not copy $src into Tego's VM. Check the VM has space, then try again" >&2
+			status=1
+		fi
+		limactl shell --workdir / "$vm" sh -c 'rm -rf "$1"' sh "$tmpdir" 2>/dev/null
+		exit "$status"
+	fi
+fi
+if [ "${1:-}" = setup ] && [ $# -eq 1 ]; then
+	sub=setup
 	helper="" copy_env=""
-	if [ "$sub" = start ] &&
+	if
 		mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; mkdir -p "$d" && chmod 700 "$d" && rm -f "$d/stop" "$d/request" "$d/response"' 2>/dev/null; then
 		mac_copy_helper &
 		helper=$! copy_env="TEGO_MAC_COPY=1 "
@@ -819,16 +845,16 @@ TEGO_VERSION="$1" TEGO_BASE_URL="$2" TEGO_CHECKSUMS_SHA256="$4" sh "$work/instal
 		fi
 	fi
 
-	# The installer ends here, with the one step that comes next: tego start walks through the rest.
+	# The installer ends here, with the one step that comes next: tego setup walks through the rest.
 	restore_term
 	echo ""
 	printf '  %sNext steps%s\n' "$bold" "$off"
 	if [ "$reopen" = 1 ]; then
 		# this script cannot change the PATH of the shell that started it; a new shell reads the PATH line
 		# a login shell, the kind a new terminal window starts: it reads the file the PATH line went into
-		printf '    Open a new Terminal window, then type %stego start%s (or run exec %s -l here first).\n' "$bold" "$off" "$(basename "${SHELL:-sh}")"
+		printf '    Open a new Terminal window, then type %stego setup%s (or run exec %s -l here first).\n' "$bold" "$off" "$(basename "${SHELL:-sh}")"
 	else
-		printf '    Run   %stego start%s\n' "$bold" "$off"
+		printf '    Run   %stego setup%s\n' "$bold" "$off"
 	fi
 	echo ""
 	exit 0
@@ -2640,12 +2666,15 @@ except Exception:
 	# A tego that lists start (or, in an older build's words, a run that opens a user scope) enters a user scope by itself
 	# when its shell is outside the user manager's cgroup, so the installer no longer says to open one (it said
 	# `systemd-run --user --scope bash` to everyone over SSH, which is untrue of this version: Public issue 88). What it
-	# can see it says (session_notes); the rest is left to tego start and tego doctor, which explain. An older tego is told nothing.
+	# can see it says (session_notes); the rest is left to tego setup and tego doctor, which explain. An older tego is told nothing.
 	installed_help=$("$installed" help -a </dev/null 2>/dev/null || :)
+	# tego version names the guide (guide=setup) since tego start was retired; an older release lists start instead.
+	has_guide=0
+	"$installed" version </dev/null 2>/dev/null | grep -qx 'guide=setup' && has_guide=1
 	has_start=0
 	printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}start ' && has_start=1
 	# What tego doctor finds, once, when it finds a problem (it exits non-zero): its first finding, in its own words, and doctor
-	# as the next command, since tego start would only run into the same thing. A clean doctor is not mentioned. The fixes
+	# as the next command, since tego setup would only run into the same thing. A clean doctor is not mentioned. The fixes
 	# it names change the system (root, a service manager's settings, a kernel's boot line) or need a login again: they are
 	# printed for the person, not applied here, and doctor's own logic is not repeated.
 	# Not as root in a folder chosen with TEGO_PREFIX: the install is then a system one, and doctor would write its state to
@@ -2682,21 +2711,25 @@ except Exception:
 		wrap "    " "    " "${doctor_first:-no details}" >&3
 		detail "(the check, tego doctor, exited ${doctor_rc})"
 	fi
-	if [ "$has_start" = 1 ] || printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}run .*opens a user scope'; then
+	has_check=0
+	[ "$has_guide" = 0 ] && [ "$has_start" = 0 ] || has_check=1
+	if [ "$has_check" = 1 ] || printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}run .*opens a user scope'; then
 		# its lines are tego's own words (a Go test holds them), written long: wrapped here, a line to type kept whole
-		session_notes "$has_start" | while IFS= read -r note_line; do
+		session_notes "$has_check" | while IFS= read -r note_line; do
 			case "$note_line" in
 				"" | "  "*) printf '%s\n' "$note_line" ;;
 				*) wrap "" "" "$note_line" ;;
 			esac
 		done >&3
 	fi
-	# tego start walks a new user through the rest; tego setup, before it, says which step this machine is on (ADR 0142). A
-	# release made before them lacks both, and this script installs any tag, so the installed tego's own
+	# tego setup walks a new user through the rest (an older release named its guide tego start, and one older still had
+	# neither, then tego doctor); a release made before them lacks both, and this script installs any tag, so the installed tego's own
 	# command list decides: the line never names a command that tego lacks. Its stdin is not the script's (see the
 	# version check above).
 	if [ "$doctor_failed" = 1 ]; then
 		next_words="doctor"
+	elif [ "$has_guide" = 1 ]; then
+		next_words="setup"
 	elif [ "$has_start" = 1 ]; then
 		next_words="start"
 	elif printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}setup '; then

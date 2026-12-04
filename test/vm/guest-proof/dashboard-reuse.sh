@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# N8: `tego dashboard` and `tego start` reuse a running dashboard of the same program bytes and start another for
+# N8: `tego dashboard` and `tego setup` reuse a running dashboard of the same program bytes and start another for
 # other bytes. Run as an ordinary user inside a user scope, with /mnt/p2 mounted (guest-proof.py).
 # shellcheck source=common.sh
 . /mnt/p2/guest-proof/common.sh
@@ -36,11 +36,11 @@ state S2
 chk "S2 said already running" "grep -q 'The dashboard is already running' $OUT/s2.out"
 chk "S2 the same unit invocation and the same link" "[ \"\$(inv)\" = '$INV1' ] && [ \"\$(link)\" = '$LINK1' ] && grep -q -F '$LINK1' $OUT/s2.out"
 
-echo "== S3 pair A, same bytes: tego start reuses it"
+echo "== S3 pair A, same bytes: tego setup reuses it"
 python3 /mnt/p2/guest-proof/drive-start.py "$OUT/s3.transcript"; rc=$?
 echo "rc=$rc"; sed -e 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' "$OUT/s3.transcript" | tr -d '\r' | grep -v '^\s*$' | tail -40
 state S3
-chk "S3 tego start finished" "[ $rc = 0 ]"
+chk "S3 tego setup finished" "[ $rc = 0 ]"
 chk "S3 the same unit invocation and the same link" "[ \"\$(inv)\" = '$INV1' ] && [ \"\$(link)\" = '$LINK1' ]"
 chk "S3 the Ready panel shows that link" "sed -e 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' $OUT/s3.transcript | tr -d '\r' | grep -q -F '$LINK1'"
 
@@ -62,13 +62,13 @@ cat "$OUT/s5.out"; echo "rc=$rc"
 state S5
 chk "S5 said already running, same invocation and link" "grep -q 'The dashboard is already running' $OUT/s5.out && [ \"\$(inv)\" = '$INV4' ] && [ \"\$(link)\" = '$LINK4' ]"
 
-echo "== S6 back to pair A: tego start does not reuse B's dashboard"
+echo "== S6 back to pair A: tego setup does not reuse B's dashboard"
 inst A
 python3 /mnt/p2/guest-proof/drive-start.py "$OUT/s6.transcript"; rc=$?
 echo "rc=$rc"; sed -e 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' "$OUT/s6.transcript" | tr -d '\r' | grep -v '^\s*$' | tail -40
 state S6
 INV6=$(inv); LINK6=$(link)
-chk "S6 tego start finished" "[ $rc = 0 ]"
+chk "S6 tego setup finished" "[ $rc = 0 ]"
 chk "S6 a new unit invocation, another link, pair A's bytes" "[ '$INV6' != '$INV4' ] && [ '$LINK6' != '$LINK4' ] && [ \"\$(prog)\" = '$A_SUM' ]"
 chk "S6 the Ready panel shows the new link" "sed -e 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' $OUT/s6.transcript | tr -d '\r' | grep -q -F '$LINK6'"
 

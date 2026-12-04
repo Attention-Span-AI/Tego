@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Run `tego start` in a pseudo-terminal inside a guest and answer its questions.
+"""Run `tego setup` in a pseudo-terminal inside a guest and answer its questions.
 
 Usage: drive-start.py TRANSCRIPT [TEGO]
 
@@ -54,7 +54,7 @@ def main() -> int:
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
         os.environ.update(TERM="xterm-256color", NO_COLOR="1", HISTFILE="/dev/null")
-        os.execvp(tego, [tego, "start"])
+        os.execvp(tego, [tego, "setup"])
     out = open(transcript, "wb")
     seen, mark, deadline = b"", 0, time.monotonic() + 150
     status = None
@@ -90,7 +90,7 @@ def main() -> int:
         done, st = os.waitpid(pid, os.WNOHANG)
         if done:
             status = st
-    out.write(b"\n[drive-start: tego start ended, status %d]\n" % os.waitstatus_to_exitcode(status))
+    out.write(b"\n[drive-start: tego setup ended, status %d]\n" % os.waitstatus_to_exitcode(status))
     return os.waitstatus_to_exitcode(status)
 
 

@@ -178,7 +178,7 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         $exe=Join-Path $script:Root 'bin/tego.exe'
         $text=$script:Messages -join "`n"
         $text | Should -Match '(?m)^Tego is installed\. \(v0\.2\.0\)$'
-        $text | Should -Match '(?m)^Next: tego start$'
+        $text | Should -Match '(?m)^Next: tego setup$'
         $lines=@($script:Messages | Where-Object { $_ -match 'tego\.exe' -and $_ -match ' start$' })
         if ($Keeps) { $lines.Count | Should -Be 0 }
         else {
@@ -1691,7 +1691,7 @@ Describe 'the first-install screen: short, plain, in one order' {
         $head = [Array]::IndexOf($m, 'Tego is installed. (v0.2.0)')
         $head | Should -BeGreaterThan 0
         $m[$head - 1] | Should -Be ''
-        $m[$head + 1] | Should -Be 'Next: tego start'
+        $m[$head + 1] | Should -Be 'Next: tego setup'
         $m[$head + 2] | Should -Be 'Optional extra check of who published it: https://github.com/attention-span-ai/tego/blob/main/docs/INSTALL.md#check-the-publisher-windows'
         $m.Count | Should -Be ($head + 3)
         # Question lines are the only others, and none is longer than 90 columns or uses a specialist word.

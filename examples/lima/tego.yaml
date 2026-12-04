@@ -5,7 +5,7 @@
 # Linux. Usage, from a Mac (Apple silicon or Intel):
 #
 #   curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
-#   tego start
+#   tego setup
 #
 # Or start the template directly (the installer above also verifies it before Lima starts):
 #   limactl start --name=tego https://github.com/Attention-Span-AI/Tego/releases/latest/download/tego.yaml
