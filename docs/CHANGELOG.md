@@ -428,6 +428,8 @@ The dashboard:
 
 - The installers end with `Next: tego setup` (an older pinned release still gets `tego start`), and `tego version`
   prints `guide=setup`, the name of the guide this build has.
+- In a terminal, `tego run` says its rules' warnings in one line with their count (`! 2 notes on how exactly this
+  protection level enforces these rules: run with -v to see them`); `-v` and piped output print each in full.
 - By an agent's name, `tego run`, `tego rules check` and `tego rules edit` work in the project `tego setup` linked,
   from any folder; `tego run` says `Running in <project> (<name>'s project)` when started elsewhere.
 - `tego rules import` and `tego setup`'s rules step check only the rules themselves, not this machine: a program
