@@ -3,7 +3,7 @@
 Your first governed run, from `tego version` to the dashboard. It takes a few minutes and needs no root and no agent
 account: the demo command it runs is a short shell script that shows what each rule does.
 
-For the guided setup, run `tego start` instead ([README](../README.md#quickstart)); with no agent installed and signed
+For the guided setup, run `tego setup` instead ([README](../README.md#quickstart)); with no agent installed and signed
 in, it offers a demonstration agent that needs no account and ends with a governed run. This page does each step by
 hand and explains the output.
 
@@ -30,7 +30,7 @@ shell you are in. If something stops the install, it says in one line what to ty
 ([If something goes wrong](INSTALL.md#if-something-goes-wrong)).
 
 On **macOS**, the installer sets up Lima, verifies the VM template and adds the Mac `tego` command. Follow its
-printed shell restart line if needed, then use `tego start` for the guide, or `tego shell` to do the steps below inside
+printed shell restart line if needed, then use `tego setup` for the guide, or `tego shell` to do the steps below inside
 the VM in your user's cgroup:
 
 ```sh
@@ -44,7 +44,7 @@ the mount is writable and its contract permits it.
 
 **Windows/WSL is not fully qualified.** The measured WSL 3.0.5 ordinary shell refused setup and automatic first-run
 entry until the run-membership rule was switched on for WSL; its four containment rows then passed in the guest, and
-the ordinary build passed the six beginner steps there (install, `tego start`, a supervised run, the dashboard, an
+the ordinary build passed the six beginner steps there (install, `tego setup`, a supervised run, the dashboard, an
 approval in the browser, uninstall). A signed executable, a real HTTPS release, ARM64 and Windows 10 are not tested. See [the installation limits](INSTALL.md#windows) before trying these steps.
 
 The second way is to [build from source](INSTALL.md#build-from-source). [INSTALL.md](INSTALL.md) says what each way
@@ -67,6 +67,7 @@ record_readers=1
 bpf_hash=<hash of the BPF objects>
 parsers=anthropic
 control_sha256=<hash of your tego-control>
+guide=setup
 ```
 
 The first lines are your version and commit. A build from a checkout with no release tag names its commit, as here; a

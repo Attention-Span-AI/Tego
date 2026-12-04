@@ -1124,7 +1124,7 @@ binary runs on the host. Every check prints `CHECK PASS` or `CHECK FAIL`; the sc
 
 | Proof | What it shows |
 |---|---|
-| `dashboard-reuse` | `tego dashboard` and `tego start` (driven in a pseudo-terminal by `drive-start.py`) reuse a running dashboard that runs the bytes of the tego-control they would start, and start another for other bytes; the dashboard is undumpable (its own user cannot read `/proc/<pid>/exe`) and reuse still works |
+| `dashboard-reuse` | `tego dashboard` and `tego setup` (driven in a pseudo-terminal by `drive-start.py`) reuse a running dashboard that runs the bytes of the tego-control they would start, and start another for other bytes; the dashboard is undumpable (its own user cannot read `/proc/<pid>/exe`) and reuse still works |
 | `uninstall-dropin` | `tego uninstall --yes --stop-agents` with the service guide's `10-delegate.conf` beside a copy of the template: the drop-in and its empty folder go; another file, or an edited `10-delegate.conf`, is named and left; without `--stop-agents` the drop-in stays |
 
 `scripts/load-repeat.sh` repeats one compiled integration test under busy loops (none for a quiet host), in the
