@@ -144,7 +144,8 @@ changelog:
 
 release:
   github:
-    owner: attention-span-ai
+    # temporary: Attention-Span-AI/Tego is not public for now
+    owner: panizghi
     name: tego
   prerelease: auto
   # Published by release.yml once the checksums are signed and the provenance attested (see the top). A re-run

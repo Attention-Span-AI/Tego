@@ -287,8 +287,8 @@ done
 
 # 16. no GitHub namespace but the repository's own owner is named as an owner or a homepage.
 while IFS= read -r line; do
-	echo "FAIL: .goreleaser.yaml names a GitHub namespace other than attention-span-ai: $line"; fail=1
-done < <(grep -nE '^ *(owner: |homepage: https://github\.com/)' .goreleaser.yaml | grep -v 'attention-span-ai')
+	echo "FAIL: .goreleaser.yaml names a GitHub namespace other than panizghi: $line"; fail=1
+done < <(grep -nE '^ *(owner: |homepage: https://github\.com/)' .goreleaser.yaml | grep -v 'panizghi')
 
 rp="$(sed -n '/^  reproduce:/,/^  container:/p' .github/workflows/release.yml)"
 
@@ -330,11 +330,11 @@ done
 im="$(mktemp -d)"
 mkdir -p "$im/bin" "$im/container-binaries"
 for tag in v0.1.0 v12.34.56 v0.1.0-rc.1; do
-	TAG=$tag IMAGE=ghcr.io/attention-span-ai/tego GITHUB_OUTPUT="$im/meta" bash -c "$image_meta" >"$im/out" 2>&1 || fail=1
+	TAG=$tag IMAGE=ghcr.io/panizghi/tego GITHUB_OUTPUT="$im/meta" bash -c "$image_meta" >"$im/out" 2>&1 || fail=1
 	tags="$(sed -n '/^tags<<TAGS$/,/^TAGS$/p' "$im/meta" | sed '1d;$d')"
 	version="${tag#v}"
-	want="ghcr.io/attention-span-ai/tego:$version"
-	if [[ "$tag" != *-* ]]; then want+=$'\n'"ghcr.io/attention-span-ai/tego:${version%.*}"$'\n'"ghcr.io/attention-span-ai/tego:latest"; fi
+	want="ghcr.io/panizghi/tego:$version"
+	if [[ "$tag" != *-* ]]; then want+=$'\n'"ghcr.io/panizghi/tego:${version%.*}"$'\n'"ghcr.io/panizghi/tego:latest"; fi
 	[ "$tags" = "$want" ] || { echo "FAIL: image tags for $tag: $tags"; fail=1; }
 	rm -f "$im/meta"
 done
@@ -402,7 +402,7 @@ printf 'inert bundle\n' >"$im/release-signatures/tego_0.1.0_checksums.txt.sigsto
 digest="sha256:$(printf '%064d' 1)"
 if ! RUNNER_TEMP="$im" TAG=v0.1.0 GITHUB_REPOSITORY=Attention-Span-AI/Tego DIGEST="$digest" \
 	IMAGE_NOTES="$im/notes" PATH="$im/bin:$PATH" bash -c "$image_publish" >"$im/out" 2>&1 ||
-	! grep -q '^Existing changelog notes$' "$im/notes" || ! grep -qF "ghcr.io/attention-span-ai/tego@$digest" "$im/notes"; then
+	! grep -q '^Existing changelog notes$' "$im/notes" || ! grep -qF "ghcr.io/panizghi/tego@$digest" "$im/notes"; then
 	echo "FAIL: release notes lose the changelog or image digest"; cat "$im/out"; fail=1
 fi
 if RUNNER_TEMP="$im" TAG=v0.1.0 GITHUB_REPOSITORY=Attention-Span-AI/Tego DIGEST='' \

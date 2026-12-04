@@ -106,7 +106,7 @@ type updateEnv struct {
 var releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$`)
 
 // releasesPage is where a person reads which versions exist.
-const releasesPage = "https://github.com/Attention-Span-AI/Tego/releases"
+const releasesPage = "https://github.com/Panizghi/Tego/releases"
 
 // compareRelease orders two names that matched releaseVersion as Semantic Versioning does: v0.2.0-rc.4 comes before
 // v0.2.0-rc.10, which comes before v0.2.0, which comes before v0.2.1. It is negative when a comes first.
@@ -176,7 +176,7 @@ func updateLine(tag, dir, defaultDir string) string {
 	if tag == "" {
 		return strings.TrimSuffix(installLine, "| sh") + "| " + prefix + "sh"
 	}
-	return "curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/" + tag + "/install.sh | " + prefix + "TEGO_VERSION=" + tag + " sh"
+	return "curl -fsSL https://github.com/Panizghi/Tego/releases/download/" + tag + "/install.sh | " + prefix + "TEGO_VERSION=" + tag + " sh"
 }
 
 // runUpdate is the in-process body of update.
@@ -364,7 +364,7 @@ func installerURL(tag string) string {
 	if tag == "" {
 		return strings.TrimSuffix(strings.TrimPrefix(installLine, "curl -fsSL "), " | sh")
 	}
-	return "https://github.com/Attention-Span-AI/Tego/releases/download/" + tag + "/install.sh"
+	return "https://github.com/Panizghi/Tego/releases/download/" + tag + "/install.sh"
 }
 
 // installerShown are the installer settings tego update passes on when it finds them in the environment, and shows before it

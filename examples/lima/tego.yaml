@@ -4,11 +4,11 @@
 # its rules with Linux kernel features (Landlock, cgroups, eBPF) that macOS does not have, so on a Mac it runs inside
 # Linux. Usage, from a Mac (Apple silicon or Intel):
 #
-#   curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 #   tego setup
 #
 # Or start the template directly (the installer above also verifies it before Lima starts):
-#   limactl start --name=tego https://github.com/Attention-Span-AI/Tego/releases/latest/download/tego.yaml
+#   limactl start --name=tego https://github.com/Panizghi/Tego/releases/latest/download/tego.yaml
 #
 # This file is a release asset, like install.sh, and both are in the release's signed checksums file. The
 # provisioning below runs the one-line Linux install inside the VM, as the VM's default user, taking install.sh from
@@ -59,7 +59,7 @@ containerd:
 # A direct template start defaults to latest and checks the installer against that release's checksum.
 param:
   tego_version: latest
-  release_base: "https://github.com/Attention-Span-AI/Tego/releases/download"
+  release_base: "https://github.com/Panizghi/Tego/releases/download"
   installer_sha256: ""
   checksums_sha256: ""
 
@@ -74,7 +74,7 @@ provision:
       version="$PARAM_tego_version"
       base="$PARAM_release_base"
       if [ "$version" = latest ]; then
-        version=$(curl -fsSL https://api.github.com/repos/Attention-Span-AI/Tego/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+        version=$(curl -fsSL https://api.github.com/repos/Panizghi/Tego/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
       fi
       [ -n "$version" ]
       work=$(mktemp -d)
@@ -100,7 +100,7 @@ probes:
       fi
     hint: |
       The install did not finish. Read /var/log/cloud-init-output.log in the VM (limactl shell {{.Name}}), or run the
-      installer by hand there: curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+      installer by hand there: curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 
 message: |
   Tego is installed in the VM. Next:

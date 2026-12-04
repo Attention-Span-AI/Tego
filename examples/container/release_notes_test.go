@@ -153,7 +153,7 @@ esac
 			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "NOTES_TEST_ROOT="+dir,
 				"PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "NOTES_FIXTURE="+fixture,
 				"DRAFT_MODE="+draftMode, "POST_MODE="+postMode, "EDIT_ERROR="+editError,
-				"TAG=v0.1.0", "DIGEST="+digest, "GITHUB_REPOSITORY=Attention-Span-AI/Tego", "GH_TOKEN=inert")
+				"TAG=v0.1.0", "DIGEST="+digest, "GITHUB_REPOSITORY=Panizghi/Tego", "GH_TOKEN=inert")
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != scenario.ok {
 				t.Fatalf("script error = %v: %s", err, out)
@@ -180,7 +180,7 @@ esac
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !strings.Contains(string(body), notes) || !strings.Contains(string(body), "ghcr.io/attention-span-ai/tego@"+digest) {
+					if !strings.Contains(string(body), notes) || !strings.Contains(string(body), "ghcr.io/panizghi/tego@"+digest) {
 						t.Fatalf("published body lost the changelog or digest: %s", body)
 					}
 				}

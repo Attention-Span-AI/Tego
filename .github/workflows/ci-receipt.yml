@@ -104,7 +104,7 @@ jobs:
       - name: check out pinned Tego code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Attention-Span-AI/Tego
+          repository: Panizghi/Tego
           ref: ${{ vars.TEGO_CI_ACTION_SHA }}
           persist-credentials: false
           path: tego-code
@@ -171,7 +171,7 @@ jobs:
       - name: check out pinned Tego code only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Attention-Span-AI/Tego
+          repository: Panizghi/Tego
           ref: ${{ vars.TEGO_CI_ACTION_SHA }}
           persist-credentials: false
           path: tego-code

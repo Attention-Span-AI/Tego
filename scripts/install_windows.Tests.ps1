@@ -1692,7 +1692,7 @@ Describe 'the first-install screen: short, plain, in one order' {
         $head | Should -BeGreaterThan 0
         $m[$head - 1] | Should -Be ''
         $m[$head + 1] | Should -Be 'Next: tego setup'
-        $m[$head + 2] | Should -Be 'Optional extra check of who published it: https://github.com/attention-span-ai/tego/blob/main/docs/INSTALL.md#check-the-publisher-windows'
+        $m[$head + 2] | Should -Be 'Optional extra check of who published it: https://github.com/Panizghi/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows'
         $m.Count | Should -Be ($head + 3)
         # Question lines are the only others, and none is longer than 90 columns or uses a specialist word.
         foreach ($line in @($m | Where-Object { $_ -notmatch '^  OK Installed in|https://' })) { if ($line.Length -gt 90) { throw "too long: $line" } }
@@ -1746,7 +1746,7 @@ Describe 'the first-install screen: short, plain, in one order' {
         $m[-1] | Should -Be '  Do this: choose one from the releases page.'
     }
     It 'keeps a command to paste whole on one line' {
-        $line = '$env:TEGO_VERSION=''v0.2.0-rc.3''; irm ''https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.3/install.ps1'' | iex'
+        $line = '$env:TEGO_VERSION=''v0.2.0-rc.3''; irm ''https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.3/install.ps1'' | iex'
         { Stop-TegoInstall 5 "Release v0.1.3 has no Windows installer: Windows support starts with v0.2.0. Next: paste this line to install v0.2.0-rc.3, the newest release for Windows: $line" } | Should -Throw
         @($script:Messages) -contains ('    ' + $line) | Should -BeTrue
         $script:Messages[0] | Should -Be '  X Release v0.1.3 has no Windows installer: Windows support starts with v0.2.0.'
@@ -1803,7 +1803,7 @@ Describe 'the release with no Windows files, and a missing release' {
         try { Get-TegoRelease $script:W } catch { $failure = $_ }
         $failure.Exception.Data['TegoExitCode'] | Should -Be 5
         $script:Messages[0] | Should -Be '  X There is no release named v9.9.9.'
-        $script:Messages[1] | Should -Match '^  Do this: choose one from https://github.com/attention-span-ai/tego/releases'
+        $script:Messages[1] | Should -Match '^  Do this: choose one from https://github.com/Panizghi/Tego/releases'
     }
 }
 

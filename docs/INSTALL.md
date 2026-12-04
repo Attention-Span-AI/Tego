@@ -5,9 +5,9 @@ source is the other way.
 
 | System | Install | Tested on |
 |---|---|---|
-| Linux | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
-| macOS | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
-| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego setup`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
+| Linux | `curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
+| macOS | `curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
+| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.7/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego setup`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
 
 ## Requirements
 
@@ -24,7 +24,7 @@ Tego keeps AI agents inside rules and records what they do. On Linux it needs no
 about 60 MB to download.
 
 ```sh
-curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 ```
 
 When it ends it says `Next: tego setup`. Type that; you can stop reading here.
@@ -32,7 +32,7 @@ When it ends it says `Next: tego setup`. Type that; you can stop reading here.
 > While v0.2.0 is in testing, that line installs the latest release, v0.1.3, whose installer prints a longer screen than
 > the one below. To install the release candidate this page describes:
 >
-> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.sh | TEGO_VERSION=v0.2.0-rc.7 sh`
+> `curl -fsSL https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.7/install.sh | TEGO_VERSION=v0.2.0-rc.7 sh`
 
 **What you will see** (a first install on Ubuntu 24.04, copied from the terminal; while it downloads, a percent line is
 rewritten in place and is gone when the step ends):
@@ -49,7 +49,7 @@ Tego is installed. (v0.2.0-rc.7)
 Next: tego setup
   This window does not find tego yet. Run this line first:
     export PATH="/home/tego/.local/bin:$PATH"
-Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher
+Optional extra check of who published it: https://github.com/Panizghi/Tego/blob/main/docs/INSTALL.md#check-the-publisher
 ```
 
 `tego update` runs this line for you ([Update](#update)). A second run of the same version fetches only the release's list of checksums and says `Already up to date (<version>): both
@@ -62,9 +62,9 @@ has no `curl`. Use whichever of these you have; each is one line, and each ends 
 
 ```sh
 # with wget
-wget -qO- https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+wget -qO- https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 # with python3
-python3 -c 'import sys, urllib.request as u; sys.stdout.write(u.urlopen(sys.argv[1]).read().decode())' https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+python3 -c 'import sys, urllib.request as u; sys.stdout.write(u.urlopen(sys.argv[1]).read().decode())' https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 ```
 
 On Alpine as it comes (BusyBox's `wget`, no certificates) use the `apk` line below instead: BusyBox's `wget` cannot check
@@ -109,11 +109,11 @@ beginner meets.
 | `X ... belongs to root, not to you` | An earlier `sudo` install did it: type the `sudo chown -R <you> ...` line it prints |
 | `X ... cannot be written`, or `The new Tego is not allowed to run from ...` | The folder is read-only or on a `noexec` mount: run the line with `TEGO_PREFIX=/some/folder` in front of `sh` |
 | `X The latest release (...) is older than the Tego you have` | Nothing was changed. To go back, run the line with `TEGO_VERSION=<that version>` in front of `sh` |
-| `X The check of who published ... failed` | Do not install this release. Run the line with `TEGO_VERBOSE=1` in front of `sh` to see why, and [report it](https://github.com/Attention-Span-AI/Tego/issues) |
+| `X The check of who published ... failed` | Do not install this release. Run the line with `TEGO_VERBOSE=1` in front of `sh` to see why, and [report it](https://github.com/Panizghi/Tego/issues) |
 | `X This is WSL 1` or `This is a 32-bit system` | Switch the distribution to WSL 2 (`wsl --set-version <distribution> 2`); Tego ships for 64-bit Intel, AMD and ARM |
 | `X This computer has no tool to check downloads with` | Install `coreutils` (the line it prints) |
 | `X Cannot make a temporary folder`, or `Cannot save the download` | Run the line with `TMPDIR=/folder` in front of `sh`, naming a folder you can write with about 150 MB free |
-| Anything else | Run the line with `TEGO_VERBOSE=1` in front of `sh`, and send what it prints to the [issues page](https://github.com/Attention-Span-AI/Tego/issues) |
+| Anything else | Run the line with `TEGO_VERBOSE=1` in front of `sh`, and send what it prints to the [issues page](https://github.com/Panizghi/Tego/issues) |
 
 The rarer cases (a missing `HOME`, an interrupted earlier run, another `tego` first on the `PATH`, an IPv6-only network) are
 in the longer table under [Settings and exit statuses](#settings-and-exit-statuses).
@@ -159,7 +159,7 @@ WSL 1, ChromeOS, and an upgrade while a `tego` is running. The enforcement tiers
 Settings are environment variables, given to `sh`:
 
 ```sh
-curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_VERSION=v0.2.0 sh
+curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | TEGO_VERSION=v0.2.0 sh
 ```
 
 `TEGO_VERSION` picks a tag (default: the latest release, which the installer reads from the redirect of the releases/latest
@@ -243,7 +243,7 @@ whole order.
 ### Licence notices
 
 Keep `tego_<version>_licenses.tar.gz` with a release you pass on; [Check the installer first](#check-the-installer-first)
-says more. Its address is `https://github.com/Attention-Span-AI/Tego/releases/download/<tag>/tego_<version>_licenses.tar.gz`,
+says more. Its address is `https://github.com/Panizghi/Tego/releases/download/<tag>/tego_<version>_licenses.tar.gz`,
 and `tego licenses` prints the same texts. The installer prints that address in verbose mode.
 
 ### Check the publisher
@@ -262,7 +262,7 @@ itself before it runs: [Check the installer first](#check-the-installer-first).
 Tego runs in an Ubuntu 24.04 VM made by [Lima](https://lima-vm.io), on Apple silicon or Intel.
 
 ```sh
-curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 tego setup
 ```
 
@@ -380,10 +380,10 @@ with stand-ins for Homebrew, Lima, SSH and the browser.
 PowerShell 5.1 or PowerShell 7, from Start). It installs the newest release candidate, and it works today:
 
 ```powershell
-$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
+$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
 ```
 
-When v0.2.0 is released, this changes to the plain line `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 | iex`.
+When v0.2.0 is released, this changes to the plain line `irm https://github.com/Panizghi/Tego/releases/latest/download/install.ps1 | iex`.
 That line does not work yet: the latest release, v0.1.3, has no Windows installer, and Windows PowerShell then prints a
 page of web text instead of an install.
 
@@ -408,7 +408,7 @@ This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minute
 
 Tego is installed. (v0.2.0-rc.7)
 Next: tego setup
-Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
+Optional extra check of who published it: https://github.com/Panizghi/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
 ```
 
 Then type `tego setup`, in the same window or a new one. If the installer says the window does not know the command yet,
@@ -449,7 +449,7 @@ the release lists; it does not show who published the release. To check who did,
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then run the line with `TEGO_VERIFY` set:
 
 ```powershell
-$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
+$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
 ```
 
 The installer then checks the signature on the checksums file against the release workflow of this repository, and stops
@@ -573,7 +573,7 @@ fault.
 | WSL cannot come from the Microsoft Store | The Store or Windows Update is blocked | Nothing: in the same administrator step the installer fetches WSL from its GitHub release (`wsl --install --web-download`). If your company blocks that too, ask who manages the PC |
 | "Tego's Linux is on WSL 1" | It was converted back by hand | Answer yes to convert it (`wsl --set-version tego 2`); your files are kept |
 | "Release vX has no Windows installer" | The release it chose (v0.1.3 and older) has no Windows files; Windows support starts with v0.2.0 | Paste the line it prints under "Do this" (it names the newest release that has Windows files) |
-| "There is no release named vX" | The `TEGO_VERSION` you set is not a published release | Choose a name from the [releases page](https://github.com/Attention-Span-AI/Tego/releases) |
+| "There is no release named vX" | The `TEGO_VERSION` you set is not a published release | Choose a name from the [releases page](https://github.com/Panizghi/Tego/releases) |
 | "The download was interrupted. Trying again" | A dropped connection or a busy server | Nothing: it tries up to three times, waiting 2 and 6 seconds. A missing file or a refusal is not tried again |
 | "The download kept breaking off" or "This computer cannot reach the site" | The connection failed three times, or there is none | Check the internet connection, a VPN or a proxy, then paste the same line again |
 | "your network or a security program is replacing secure connections" | A company proxy or antivirus re-signs HTTPS | Ask for github.com to be allowed, or use another network |
@@ -734,7 +734,7 @@ tag=v0.1.2
 image=ghcr.io/attention-span-ai/tego
 digest='sha256:REPLACE_WITH_THE_RELEASE_NOTES_DIGEST'
 cosign verify \
-  --certificate-identity "https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-identity "https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/$tag" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$image@$digest" &&
 docker run --rm --user 10001:10001 --cap-drop ALL \
@@ -745,7 +745,7 @@ Build provenance is stored in GitHub and GHCR for the same digest. With an authe
 
 ```sh
 gh attestation verify "oci://$image@$digest" --repo Attention-Span-AI/Tego \
-  --cert-identity "https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/$tag" \
+  --cert-identity "https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/$tag" \
   --source-ref "refs/tags/$tag"
 ```
 
@@ -794,7 +794,7 @@ the GHCR package public once; see [the release runbook](VERSIONING.md#72-how-the
 ## Build from source
 
 ```sh
-git clone https://github.com/Attention-Span-AI/Tego
+git clone https://github.com/Panizghi/Tego
 cd Tego
 make build
 mkdir -p ~/.local/bin
@@ -852,7 +852,7 @@ new home is mode 0750 and the service account cannot enter it. Install tego as t
 `PATH` in its `~/.profile`. The explicit `sh -lc` reads that profile even if the account's configured shell is `nologin`:
 
 ```sh
-sudo -u svc -H sh -c 'curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh'
+sudo -u svc -H sh -c 'curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh'
 sudo -u svc -H sh -lc 'exec "$(command -v tego)" setup'
 ```
 
@@ -996,10 +996,10 @@ script before it runs:
 ```sh
 tag=v0.1.2
 sums=tego_${tag#v}_checksums.txt
-base=https://github.com/Attention-Span-AI/Tego/releases/download/$tag
+base=https://github.com/Panizghi/Tego/releases/download/$tag
 curl -fsSL -O "$base/install.sh" -O "$base/$sums" -O "$base/$sums.sigstore.json"
 cosign verify-blob --bundle "$sums.sigstore.json" \
-  --certificate-identity "https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-identity "https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/$tag" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "$sums"
 grep '  install\.sh$' "$sums" | sha256sum -c -
 TEGO_VERSION=$tag sh install.sh
@@ -1042,7 +1042,7 @@ no terminal it prints the line and stops with exit status 2, since a person must
 - **Which version.** On a release it installs the latest release. On a release candidate (a name like `v0.2.0-rc.4`) it runs
   nothing by itself, because the latest release can be older than the candidate you have. You name the version: for example
   `tego update --version v0.2.0-rc.5`, or `tego update --version v0.2.0` once it is released. The versions are listed at
-  <https://github.com/Attention-Span-AI/Tego/releases>. A version older than the Tego you have is installed only after you
+  <https://github.com/Panizghi/Tego/releases>. A version older than the Tego you have is installed only after you
   type `yes`.
 - **What stays.** Your records, contracts, saved sign-ins, services and the list of what Tego made are not touched; the installer
   replaces the two programs by rename.

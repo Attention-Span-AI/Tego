@@ -32,8 +32,8 @@ import (
 
 // Links the guide shows for reading more.
 const (
-	presetsDocURL = "https://github.com/Attention-Span-AI/Tego/blob/main/docs/user/presets.md"
-	sampleURL     = "https://github.com/Attention-Span-AI/Tego/tree/main/internal/setup/sample"
+	presetsDocURL = "https://github.com/Panizghi/Tego/blob/main/docs/user/presets.md"
+	sampleURL     = "https://github.com/Panizghi/Tego/tree/main/internal/setup/sample"
 )
 
 // guideInteractive reports whether tego setup talks to a person: both its input and its output are a terminal.

@@ -287,7 +287,7 @@ jobs:
       contents: read
       packages: write # push the image; only sign can request an OIDC token
     env:
-      IMAGE: ghcr.io/attention-span-ai/tego
+      IMAGE: ghcr.io/panizghi/tego
     outputs:
       digest: ${{ steps.image.outputs.digest }}
     steps:
@@ -396,7 +396,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      IMAGE: ghcr.io/attention-span-ai/tego
+      IMAGE: ghcr.io/panizghi/tego
       SIGNER: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
     outputs:
       digest: ${{ steps.verify.outputs.digest }}
@@ -437,9 +437,9 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$digest" = "$EXPECTED_DIGEST" ]] || exit 1
           # Fetch the actual index by digest, hash its bytes and verify its tagged-source annotations.
           token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
-            'https://ghcr.io/token?service=ghcr.io&scope=repository:attention-span-ai/tego:pull' | jq -er .token)
+            'https://ghcr.io/token?service=ghcr.io&scope=repository:panizghi/tego:pull' | jq -er .token)
           curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
-            "https://ghcr.io/v2/attention-span-ai/tego/manifests/$digest" -o "$RUNNER_TEMP/image-index.json"
+            "https://ghcr.io/v2/panizghi/tego/manifests/$digest" -o "$RUNNER_TEMP/image-index.json"
           [ "sha256:$(sha256sum "$RUNNER_TEMP/image-index.json" | cut -d' ' -f1)" = "$digest" ] || exit 1
           jq -e --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg revision "$GITHUB_SHA" --arg version "${TAG#v}" '
             .annotations["org.opencontainers.image.source"] == $source and
@@ -541,7 +541,7 @@ jobs:
           notes="$RUNNER_TEMP/publish-notes.md"
           cp "$expected_file" "$notes"
           # shellcheck disable=SC2016 # Markdown backticks are literal.
-          printf '\n### Container image\n\n`ghcr.io/attention-span-ai/tego@%s` (linux/amd64, linux/arm64).\n' "$DIGEST" >> "$notes"
+          printf '\n### Container image\n\n`ghcr.io/panizghi/tego@%s` (linux/amd64, linux/arm64).\n' "$DIGEST" >> "$notes"
           gh release upload "$TAG" "$bundle" --repo "$GITHUB_REPOSITORY"
           # Compare with the release job's artifact immediately before publication, not with a captured draft.
           body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft --jq 'if .isDraft == true then .body // "" else error("release is not a draft") end')

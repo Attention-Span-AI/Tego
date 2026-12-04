@@ -234,7 +234,7 @@ run() {
 			BREW=0) rm -f "$bin/brew" ;;
 			OLD_TEMPLATE=1)
 				# v0.1.3 provisioning ignores all parameters and fetches mutable latest.
-				printf 'provision:\n  - mode: user\n    script: |\n      curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh\n' >"$bin/tego.yaml"
+				printf 'provision:\n  - mode: user\n    script: |\n      curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh\n' >"$bin/tego.yaml"
 				(cd "$bin" && suite_sha256 tego.yaml install.sh) >"$bin/checksums"
 				;;
 		esac
@@ -287,7 +287,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 PYTTY
 }
 
-latest="https://github.com/Attention-Span-AI/Tego/releases/download/v0.1.3/tego.yaml"
+latest="https://github.com/Panizghi/Tego/releases/download/v0.1.3/tego.yaml"
 
 # Public issue 87: the folders the installer makes for the tego command are never group-writable, even under the login
 # umask 0002 (the VM's install makes its own the same way: scripts/install_test.sh).
@@ -428,7 +428,7 @@ fi
 run normalized LIMA=1 TEGO_YES=1 TEGO_VERSION=0.1.3 TEGO_VERIFY=gh
 check "normalized tag binds template provenance and guest version" 0 "curl $latest" \
 	"--source-ref refs/tags/v0.1.3" "--param=tego_version=v0.1.3"
-check "gh authenticates guest Linux binaries before digest handoff" 0 "linux_arm64 --repo Attention-Span-AI/Tego" "tego-control_0.1.3_linux_arm64"
+check "gh authenticates guest Linux binaries before digest handoff" 0 "linux_arm64 --repo Panizghi/Tego" "tego-control_0.1.3_linux_arm64"
 run guestattestation LIMA=1 TEGO_YES=1 TEGO_VERIFY=gh FAKE_GH_REFUSE=tego_0.1.3_linux_arm64
 check "failed guest binary attestation refuses VM creation" 9 "gh could not verify"
 absent "unattested guest binary never starts Lima" "limactl start"

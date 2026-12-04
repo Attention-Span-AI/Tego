@@ -85,7 +85,7 @@ mkdir -p "$fake/cosign" "$fake/gh" "$fake/curl"
 cat >"$fake/cosign/cosign" <<'EOF'
 #!/bin/sh
 echo "$@" >>"$FAKE_LOG"
-signed="https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/${FAKE_SIGNED_TAG:-$TEGO_VERSION}"
+signed="https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/${FAKE_SIGNED_TAG:-$TEGO_VERSION}"
 prev=""
 for a in "$@"; do
 	if [ "$prev" = "--certificate-identity" ] && [ "$a" != "$signed" ]; then
@@ -104,7 +104,7 @@ case "$1" in auth) exit "${FAKE_GH_AUTH_EXIT:-0}" ;; esac
 # FAKE_GH_REFUSE: a file name whose attestation the stand-in does not find (one binary of the release unattested).
 case "$*" in *"${FAKE_GH_REFUSE:-//none//}"*) echo "fake-gh: no attestations found for $FAKE_GH_REFUSE" >&2; exit 1 ;; esac
 ref="refs/tags/${FAKE_SIGNED_TAG:-$TEGO_VERSION}"
-workflow="Attention-Span-AI/Tego/.github/workflows/release.yml"
+workflow="Panizghi/Tego/.github/workflows/release.yml"
 prev=""
 for a in "$@"; do
 	case "$prev" in
@@ -190,7 +190,7 @@ release
 run "" && code=0 || code=$?
 check "auto mode with no verifier installs, and says the checksum is all it checked" 0 "$code"
 # One closing line points to the guide's section on checking who published a release; the specialist words wait for verbose.
-expect "auto mode with no verifier ends with the one optional line" "^Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher$" "$tmp/out"
+expect "auto mode with no verifier ends with the one optional line" "^Optional extra check of who published it: https://github.com/Panizghi/Tego/blob/main/docs/INSTALL.md#check-the-publisher$" "$tmp/out"
 if grep -qi 'cosign\|gh auth\|provenance\|attestation\|service unit' "$tmp/out"; then echo "FAIL the default screen has a specialist word" >&2; sed 's/^/     /' "$tmp/out" >&2; fail=1; fi
 run "" TEGO_VERBOSE=1 && code=0 || code=$?
 check "verbose mode with no verifier installs" 0 "$code"
@@ -203,7 +203,7 @@ run "$fake/cosign" && code=0 || code=$?
 check "auto mode picks cosign and installs when the bundle verifies" 0 "$code"
 expect "cosign is asked about the checksums file" "verify-blob --bundle .*${sums}.sigstore.json" "$tmp/log"
 expect "cosign is asked for the release workflow at this tag" \
-	"--certificate-identity https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/${version}" "$tmp/log"
+	"--certificate-identity https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/${version}" "$tmp/log"
 expect "cosign is asked for GitHub's OIDC issuer" "--certificate-oidc-issuer https://token.actions.githubusercontent.com" "$tmp/log"
 
 run "$fake/cosign" FAKE_COSIGN_EXIT=1 && code=0 || code=$?
@@ -250,9 +250,9 @@ expect "a server error on the bundle names the status" "HTTP 500" "$tmp/out"
 
 run "$fake/gh" && code=0 || code=$?
 check "auto mode picks a logged-in gh and installs when the attestation verifies" 0 "$code"
-expect "gh is asked about the downloaded binary" "attestation verify .*${archive} --repo Attention-Span-AI/Tego" "$tmp/log"
+expect "gh is asked about the downloaded binary" "attestation verify .*${archive} --repo Panizghi/Tego" "$tmp/log"
 expect "gh is asked for the release workflow at this tag" \
-	"--cert-identity https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@refs/tags/${version}" "$tmp/log"
+	"--cert-identity https://github.com/Panizghi/Tego/.github/workflows/release.yml@refs/tags/${version}" "$tmp/log"
 expect "gh is asked for this tag as the source ref" "--source-ref refs/tags/${version}" "$tmp/log"
 
 run "$fake/gh" FAKE_SIGNED_TAG=v0.0.0 && code=0 || code=$?
@@ -309,22 +309,22 @@ expect "verbose mode names the Quickstart" "Quickstart: https://github.com/" "$t
 expect "verbose mode says a service account needs its own copy, because sudo does not search ~/.local/bin" "install both binaries in that account's ~/.local/bin" "$tmp/out"
 
 run "$fake/curl" REAL_CURL="$sysbin/curl" TEGO_VERIFY=sha256 TEGO_VERSION= \
-	TEGO_API_URL="https://api.github.invalid/repos/Attention-Span-AI/Tego/releases/latest" FAKE_CURL_API=403 && code=0 || code=$?
+	TEGO_API_URL="https://api.github.invalid/repos/Panizghi/Tego/releases/latest" FAKE_CURL_API=403 && code=0 || code=$?
 check "a rate-limited latest lookup is a download failure, not a repository without releases" 6 "$code"
 expect "a rate-limited latest lookup names the status" "answered HTTP 403" "$tmp/out"
 
 run "$fake/curl" REAL_CURL="$sysbin/curl" TEGO_VERIFY=sha256 TEGO_VERSION= \
-	TEGO_API_URL="https://api.github.invalid/repos/Attention-Span-AI/Tego/releases/latest" FAKE_CURL_API=404 && code=0 || code=$?
+	TEGO_API_URL="https://api.github.invalid/repos/Panizghi/Tego/releases/latest" FAKE_CURL_API=404 && code=0 || code=$?
 check "a latest lookup the API answers 404 for means no release yet" 5 "$code"
 expect "a 404 latest lookup says there is no release" "There is no published release to install yet" "$tmp/out"
 
 # The repository install.sh names is the one the release is built in (release.yml runs this check first).
-"$here/check-installer-repo.sh" Attention-Span-AI/Tego >/dev/null && code=0 || code=$?
+"$here/check-installer-repo.sh" Panizghi/Tego >/dev/null && code=0 || code=$?
 check "check-installer-repo accepts the repository install.sh names" 0 "$code"
 # A release built in a repository other than the one install.sh names is refused.
 "$here/check-installer-repo.sh" example-org/other-repo >"$tmp/out" 2>&1 && code=0 || code=$?
 check "check-installer-repo refuses a release built in another repository" 1 "$code"
-expect "check-installer-repo names both" "Attention-Span-AI/Tego, but this release is built in example-org/other-repo" "$tmp/out"
+expect "check-installer-repo names both" "Panizghi/Tego, but this release is built in example-org/other-repo" "$tmp/out"
 
 # A server that accepts the connection and then sends nothing ends at TEGO_MAX_TIME as a network failure,
 # for the archive and for the "latest" lookup, instead of hanging the install.
@@ -462,7 +462,7 @@ done
 
 run "$fake/gh" && code=0 || code=$?
 check "gh mode installs both when both are attested" 0 "$code"
-expect "gh is asked about tego-control too" "attestation verify .*${control} --repo Attention-Span-AI/Tego" "$tmp/log"
+expect "gh is asked about tego-control too" "attestation verify .*${control} --repo Panizghi/Tego" "$tmp/log"
 
 run "$fake/gh" FAKE_GH_REFUSE="$control" && code=0 || code=$?
 check "gh mode refuses a release whose tego-control has no attestation" 9 "$code"
@@ -1133,12 +1133,12 @@ for form in file piped; do
 	fi
 	check "sudo sh for another account, $form: nothing installed, exit 2" 2 "$code"
 	expect "sudo sh, $form: the reason" "Tego installs into your own home and needs no sudo, so nothing was installed" "$tmp/out"
-	expect "sudo sh, $form: the line to run again, for the version asked" "^    curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_VERSION=$version .*sh\$" "$tmp/out"
+	expect "sudo sh, $form: the line to run again, for the version asked" "^    curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | TEGO_VERSION=$version .*sh\$" "$tmp/out"
 	[ ! -e "$tmp/habit-home/.local" ] || { echo "FAIL sudo sh ($form) wrote into the home of the account that typed it" >&2; fail=1; }
 	[ ! -s "$tmp/log" ] || { echo "FAIL sudo sh ($form) ran something as root" >&2; sed 's/^/     /' "$tmp/log" >&2; fail=1; }
 done
 rootrun HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit TEGO_VERSION= && code=0 || code=$?
-expect "sudo sh with no version asked gives the plain line" "^    curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_BASE_URL=file://.*sh\$" "$tmp/out"
+expect "sudo sh with no version asked gives the plain line" "^    curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | TEGO_BASE_URL=file://.*sh\$" "$tmp/out"
 rootrun HOME="$tmp/habit-home" TEGO_PREFIX= SUDO_USER=habit 'TEGO_VERSION=v1;touch /x' && code=0 || code=$?
 refute "a hostile version is never put in the line to run" "touch" "$tmp/out"
 # A value is shown only when it is printable ASCII without "!" (single-quoted when a shell would treat it specially); any other is left
@@ -1211,7 +1211,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/latest":
             return self.reply(302, headers=[("Location", me + "/tag/v0.0.1")])
         if path == "/latest-other":
-            return self.reply(302, headers=[("Location", "https://evil.example/Attention-Span-AI/Tego/releases/tag/v0.0.1")])
+            return self.reply(302, headers=[("Location", "https://evil.example/Panizghi/Tego/releases/tag/v0.0.1")])
         if path == "/latest-shell":
             return self.reply(302, headers=[("Location", me + "/tag/v0.0.1;touch")])
         if path == "/latest-hyphen":
@@ -1923,7 +1923,7 @@ check "a first install on a machine with no verifier installs" 0 "$code"
 in_order "a first install's screen is in the order of the style" "^Tego keeps AI agents inside rules and records what they do.$" \
 	"^This installs Tego for your account in" "^  OK This system can run Tego (Linux, 64-bit " "^  OK Downloaded Tego $version (" \
 	"^  OK The download matches the release's checksums$" "^  OK Installed in $tmp/prefix$" "^Tego is installed. ($version)$" \
-	"^Next: tego start$" "^Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher$"
+	"^Next: tego start$" "^Optional extra check of who published it: https://github.com/Panizghi/Tego/blob/main/docs/INSTALL.md#check-the-publisher$"
 if [ "$(awk 'length($0) > 90 && $0 !~ /^    / && $0 !~ /^Optional extra check/' "$tmp/out" | wc -l)" != 0 ]; then
 	echo "FAIL a first install's screen has a line over 90 columns that is not a command or the address line" >&2
 	fail=1
@@ -2024,7 +2024,7 @@ env -i HOME="$tmp/habit-home" TMPDIR="$tmp" PATH="$pd4" REAL_ID="$(command -v id
 code=$?
 set -e
 check "sudo with settings only in sudo's own environment: nothing installed, exit 2" 2 "$code"
-expect "the line to run again keeps the version asked for" "^    curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | TEGO_VERSION=v0.0.1-rc.2 TEGO_VERIFY=cosign TEGO_VERBOSE=1 sh\$" "$tmp/out"
+expect "the line to run again keeps the version asked for" "^    curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | TEGO_VERSION=v0.0.1-rc.2 TEGO_VERIFY=cosign TEGO_VERBOSE=1 sh\$" "$tmp/out"
 in_order "the sudo refusal is the short form" "^  X Tego installs into your own home and needs no sudo" "^  Do this: run the line again as yourself, without sudo:"
 rm -f "$tmp/sudo"
 release

@@ -11,7 +11,7 @@ import (
 )
 
 // installLine is the line that installs the latest release of Tego.
-const installLine = "curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh"
+const installLine = "curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh"
 
 // readText is err as a person reads it after a failed read of a run's record: the plain sentence for a record written by
 // a newer Tego (newerRecordWords), else the error as it is. A newer Tego's record carries the code [newer-record] (the

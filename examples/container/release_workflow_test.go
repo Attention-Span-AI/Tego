@@ -175,7 +175,7 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 
 	image := w.Jobs["container"]
-	requireReleaseValue(t, image.Env["IMAGE"], "ghcr.io/attention-span-ai/tego")
+	requireReleaseValue(t, image.Env["IMAGE"], "ghcr.io/panizghi/tego")
 	requireReleaseValue(t, image.Outputs["digest"], "${{ steps.image.outputs.digest }}")
 	build := releaseStepNamed(t, image, "build and push the release image")
 	for key, want := range map[string]string{
@@ -318,7 +318,7 @@ func TestReleaseSigningInputs(t *testing.T) {
 			if name != "missing-sums" {
 				write(filepath.Join(assets, "tego_0.1.0_checksums.txt"), []byte(checksumText))
 			}
-			annotations := map[string]string{"source": "https://github.com/Attention-Span-AI/Tego", "revision": "tagged-commit", "version": "0.1.0", "licenses": "Apache-2.0"}
+			annotations := map[string]string{"source": "https://github.com/Panizghi/Tego", "revision": "tagged-commit", "version": "0.1.0", "licenses": "Apache-2.0"}
 			if _, ok := annotations[name]; ok {
 				annotations[name] = "wrong"
 			}
@@ -358,7 +358,7 @@ func TestReleaseSigningInputs(t *testing.T) {
 			cmd := exec.Command("bash", "-c", run)
 			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "PATH="+filepath.Dir(curl)+":"+os.Getenv("PATH"),
 				"TAG=v0.1.0", "EXPECTED_DIGEST="+expected, "GITHUB_OUTPUT="+filepath.Join(dir, "outputs"),
-				"GITHUB_ACTOR=test", "GH_TOKEN=inert", "GITHUB_SERVER_URL=https://github.com", "GITHUB_REPOSITORY=Attention-Span-AI/Tego", "GITHUB_SHA=tagged-commit")
+				"GITHUB_ACTOR=test", "GH_TOKEN=inert", "GITHUB_SERVER_URL=https://github.com", "GITHUB_REPOSITORY=Panizghi/Tego", "GITHUB_SHA=tagged-commit")
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != strings.HasPrefix(name, "valid") {
 				t.Fatalf("verification error = %v: %s", err, out)

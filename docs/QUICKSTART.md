@@ -19,7 +19,7 @@ its SSH and console behavior is **owed in a guest**.
 On **Linux**:
 
 ```sh
-curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 ```
 
 If `~/.local/bin` is not on your `PATH` yet, the installer asks whether to add one line for it to your shell's start-up
@@ -34,7 +34,7 @@ printed shell restart line if needed, then use `tego setup` for the guide, or `t
 the VM in your user's cgroup:
 
 ```sh
-curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh
 tego shell
 ```
 

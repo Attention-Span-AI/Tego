@@ -1,0 +1,347 @@
+# fork-checks: the five checks that caught real problems in recent pull requests, copied unchanged from ci.yml,
+# mac-install.yml and windows-install.yml. They run on every pull request (and by hand: gh workflow run fork-checks
+# --ref <branch>) while Attention-Span-AI/Tego is hidden and this fork's other workflows are switched off in its
+# settings to save CI minutes. Delete this file when the original repository and its CI are back.
+name: fork-checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fork-checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GO_VERSION: '1.27.4'
+  GORELEASER_VERSION: v2.18.2
+jobs:
+  build-test-checks:
+    # Everything that needs no run cgroup: the formatting, the vets, the two lint runs, the repository's own checks
+    # and the shell and Python self-tests: 10 minutes on a quiet hosted runner and about 12 on a slower one; 25 is
+    # twice that.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
+      # (bpf-gen); every later go command then reads the module cache.
+      - name: download the modules, retried
+        shell: bash
+        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
+      # The files, not only the verdict; golangci-lint's gofmt formatter reports them too.
+      - name: fmt
+        shell: bash
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "::error::gofmt would reformat these files; run gofmt -w on them"
+            echo "$files"
+            exit 1
+          fi
+      - name: vet
+        run: go vet ./...
+      # The files behind the build tags are code too: the tegobpf files ship in the tier-2 binary and the
+      # integration files hold the privileged suites, and a plain `go vet ./...` compiles neither.
+      - name: vet (integration and tegobpf files)
+        run: go vet -tags 'integration tegobpf' ./...
+      # --config names the file tools/fdcheck checks: a .golangci.json, .toml or .yaml would otherwise be read
+      # first (fdcheck also refuses one at the root; ADR 0023).
+      - name: lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: --config .golangci.yml
+      # The tags above leave out the files that build only without them (.golangci.yml names them), so they
+      # are linted again from the same config with no tags. unused is off in this run: without the
+      # integration tag it reports every helper only an integration test calls, which the run above checks.
+      # The copy sits in the checkout so paths resolve as they do for the committed file; it is untracked.
+      - name: untagged lint config
+        shell: bash
+        run: |
+          sed 's/^  build-tags: \[integration, tegobpf, tegotesthooks\]$/  build-tags: []/' .golangci.yml >.golangci-untagged.yml
+          grep -qx '  build-tags: \[\]' .golangci-untagged.yml ||
+            { echo "::error::.golangci.yml's build-tags line changed; update the untagged lint step with it"; exit 1; }
+      - name: lint (the files the tags leave out)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: --config .golangci-untagged.yml --disable unused
+      - name: spdx
+        run: ./scripts/check-spdx.sh
+      - name: license texts and linked dependency notices
+        run: ./scripts/check-licenses.sh
+      # The skip and must-pass lists name tests that exist, once each, and every root-only skip the integration
+      # step allows is held by the root run's lists.
+      - name: the skip lists name real tests
+        run: ./scripts/check-skiplists.sh
+      # os.Exit only in cmd/, no bare exit code in internal/cli.
+      - name: exit codes (os.Exit only in cmd/, no bare code in internal/cli)
+        run: ./scripts/check-exits.sh
+      # ADR 0023 A9 and A10: tools/fdcheck's descriptor rules and the per-package ratchet (no raw close, dup,
+      # os.NewFile, Fd() or unowned producer outside the packages baseline.txt counts, and no count rises), then
+      # the forbidigo rules against their one-hit-per-primitive fixture. The total against the base runs in
+      # bench-gate, the job whose clone holds the base.
+      - name: descriptor ownership (ADR 0023)
+        run: ./scripts/check-fd.sh && ./scripts/check-fd_test.sh
+      # ADR 0100 (1d): the edge's socket ban against its one-report-per-primitive fixture, inside the edge's packages.
+      - name: the edge opens no socket (ADR 0100 (1d))
+        run: ./scripts/check-edgelint_test.sh
+      # ADR 0030's first step: every spec's rule IDs are unique in it, and no reference in docs/ or spec/ names a
+      # rule, edge case or lettered part its document does not have. Untested rules are listed, not failed.
+      - name: rulecheck (rule IDs and references in the specs)
+        run: go run ./tools/rulecheck
+      # A test harness that runs tego sets the chain anchor, the own-log home and the shell
+      # history the test build and the shell need to keep out of the invoking user's own ~/.tego and ~/.bash_history.
+      - name: isocheck (test harnesses keep out of ~/.tego)
+        run: go run ./tools/isocheck
+      # Fails on a vulnerability the code can reach (govulncheck's source mode exits non-zero only then) and
+      # lists the ones only a required module carries. Pinned by version; the module comes through the Go
+      # checksum database like any other. The release job scans the built binary as well (release.yml).
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -tags tegobpf ./...
+      - name: install.sh verification paths
+        run: ./scripts/install_test.sh
+      - name: install.sh macOS path
+        run: ./scripts/install_mac_test.sh
+      # Skips with a line where PowerShell is absent; the windows-install workflow runs it with PowerShell and the Pester suite.
+      - name: Windows installer's script tests and Python tests
+        run: ./scripts/install_windows_test.sh
+      - name: coverage.sh arguments and guest harvest
+        run: ./scripts/coverage_test.sh
+      - name: bench-gate.sh's decision and runs (stand-ins for go and benchstat)
+        run: ./scripts/bench-gate_test.sh
+      - name: timing-budgets.sh's runs and decision (a stand-in for go)
+        run: ./scripts/timing-budgets_test.sh
+      - name: gate-cost.sh's measurement and budget decision (a stand-in gate)
+        run: ./scripts/gate-cost_test.sh
+      - name: check-spdx.sh's enumeration and header refusals, check-licenses.sh's empty listing, per-package notices and archive
+        run: ./scripts/check-spdx_test.sh && ./scripts/check-licenses_test.sh
+      - name: scrub-capture.sh removes the home, uid, user, host and e-mail it plants
+        run: ./scripts/scrub-capture_test.sh
+      # report.py judges the reason-channel twin (TestReasonEndToEndThroughTheStandIn) and run.sh alike.
+      - name: report.py's own tests (the reason channel's end-to-end judge)
+        working-directory: test/e2e/reason-claude
+        run: python3 -I -m unittest
+      - name: fuzz workflow corpus count handles an empty cache
+        run: ./scripts/fuzz-corpus_test.sh
+      # The raced job's integration step runs only the packages tag-twins.py says the tag changes something in; a wrong
+      # "twin" would leave a package's tagged tests out, so each case it must tell apart has a package here.
+      - name: tag-twins.py tells a package the tag changes from one it does not
+        run: ./scripts/tag-twins_test.sh
+      # ADR 0023's churn harness: its negative control, a double close racing an open, fails under it within
+      # -count=50, and the same test closing once passes. The harness races its tests, which needs cgo.
+      - name: fd-churn.sh's negative control (ADR 0023)
+        run: ./scripts/fd-churn_test.sh
+      - name: skipgate.sh's allowlist and must-pass reading, regen.sh's steps
+        run: ./scripts/skipgate_test.sh && ./scripts/check-skiplists_test.sh && ./scripts/regen_test.sh
+      - name: release.sh push and tag refusals, bpf-toolchain.sh directory guard
+        run: ./scripts/release_test.sh && ./scripts/check-control-pin_test.sh && ./scripts/bpf-toolchain_test.sh && ./scripts/tree-files_test.sh && ./scripts/precommit_test.sh && ./scripts/check-bpf-objects_test.sh
+      - name: vm-matrix's KVM step waits for udev
+        run: ./test/vm/kvm-step_test.sh && ./test/vm/held-label_test.sh && ./test/vm/python-pkgs_test.sh && ./test/vm/fetch-kernel_test.sh && ./test/vm/guarded-run_test.sh && ./test/vm/bounded-run_test.sh && ./test/vm/fwd-run_test.sh && ./test/vm/kvm-modules_test.sh && ./test/vm/kvm-files_test.sh && ./test/vm/kvm-cleanup_test.sh && ./test/vm/tier2-pairs_test.sh && ./test/vm/pairs_test.sh && ./test/vm/doctor-refusal_test.sh && ./test/vm/doctor-facts_test.sh && ./test/vm/perf_test.sh && ./test/vm/kvm-run_test.sh && ./test/vm/ssh-suite_test.sh && ./test/vm/measure-plane-verifier_test.sh
+      # With kvm-step_test.sh above, this is make harness-test.
+      - name: the kill tests' (kill test 2's request pairing included), overhead harness's and kernel matrix's own tests (kt_run's bound, kill test 4's timing, kill test 5's budget and contracts, kill test 3's cache, run.sh's ledgers and rows, matrix.sh, root-suites.sh's copy)
+        run: >
+          ./test/e2e/lib_test.sh && ./test/e2e/pydeps_test.sh && ./test/e2e/kt4_test.sh && ./test/e2e/kt5_test.sh && ./test/e2e/kt2_pairs_test.sh && ./test/e2e/m0_demo_test.sh && ./test/e2e/overhead/kt3_test.sh && ./test/e2e/overhead/bench_test.sh &&
+          ./test/e2e/overhead/run_test.sh && ./test/vm/matrix_test.sh && ./test/vm/capture-stack_test.sh && ./test/vm/root-suites_test.sh && ./test/vm/host-facts_test.sh
+
+  build-test-unit:
+    # The unit steps, which put processes in a run cgroup and so run in the runner user's systemd manager: 8 minutes
+    # on a quiet hosted runner (5.5 of them the unit step, 2.1 the tegotesthooks one), 10 on a slower one; 25 is
+    # two and a half times that.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
+      # (bpf-gen); every later go command then reads the module cache.
+      - name: download the modules, retried
+        shell: bash
+        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
+      # The suites that put a process in a run cgroup run inside the runner user's systemd user manager, where an
+      # unprivileged tego run can place its agent. A step runs in the runner's own service, outside that subtree,
+      # and from there the kernel refuses every placement, so those tests would
+      # skip. Lingering starts the manager where the image has not already; the wait is for its socket.
+      - name: the runner user's systemd manager
+        shell: bash
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/systemd/private" ] && exit 0; sleep 1; done
+          echo "::error::no systemd user manager for $(id -un) after 30 s"; exit 1
+      # Every go test step here runs with -count=1: setup-go restores GOCACHE at the same checkout path, and go
+      # test replays a cached pass when only files a subprocess read changed (the link gates and the binary-closure
+      # tests build or list the tree), so a failing tree went green (precommit_test.sh 19).
+      # As JSON, so that skipgate.sh holds the run to test/unit-skips.txt: a skip exits 0 like a pass, and a
+      # test that stopped running went unnoticed. The gate prints each package's result,
+      # each failed test's output and every skip with its reason; go test's own status still fails the step.
+      # -count=1 here and in the two test steps below: setup-go restores GOCACHE, and go test's result cache replays a
+      # pass whose verdict came from a go build or go list the test ran (the link gate, the binary-building suites)
+      # while the test binary is unchanged (scripts/precommit.sh does the same).
+      - name: unit
+        shell: bash
+        run: |
+          status=0
+          ./scripts/in-user-manager.sh go test -count=1 -json ./... >"$RUNNER_TEMP/unit.json" || status=$?
+          ./scripts/skipgate.sh test/unit-skips.txt "$RUNNER_TEMP/unit.json" || status=1
+          exit "$status"
+      # The test hooks build's own tests (identity-config.md R27: it refuses a ledger root, anchor or own-log home in
+      # the invoking user's ~/.tego, and has no anchor or own log without its variables). They are compiled only with
+      # this tag, so no other step runs them. In the runner user's systemd manager, as the unit step: run tests
+      # need its delegated cgroup subtree, and a step's own shell leaves descriptors open past the standard three.
+      - name: unit (-tags tegotesthooks)
+        run: ./scripts/in-user-manager.sh go test -count=1 -tags tegotesthooks ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
+      - name: p0 example compiles clean
+        run: go build -o /tmp/tego-ci ./cmd/tego && dir=$(mktemp -d) && mkdir -p "$dir/config" "$dir/out" && cp spec/agent/v0/example.p0.retriever.yaml "$dir/agent.yaml" && (cd "$dir" && /tmp/tego-ci compile agent.yaml --offline)
+      # The unit steps' go test -json stream, kept when the job failed: a package go test killed at its -timeout said
+      # nothing in the log but its FAIL line (internal/runtime at 600 s, 40de30f), and its stream holds every
+      # test's output, the tests it was running, its panic and its goroutine dump, which skipgate.sh prints in part.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: build-test-json-unit
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/unit.json
+
+  mac-tools:
+    name: mac-tools (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15] # fork-checks: one Mac (Apple silicon)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: system facts before any installs
+        shell: bash
+        run: |
+          echo 'CHECK macOS version, architecture, system shell and utility identities'
+          sw_vers
+          uname -m
+          /bin/sh --version
+          for tool in /usr/bin/sed /usr/bin/awk /usr/bin/grep /usr/bin/stat /usr/bin/mktemp /usr/sbin/lsof /usr/bin/shasum; do
+            ls -l "$tool"
+            file "$tool"
+            /usr/bin/shasum -a 256 "$tool"
+          done
+      - name: stand-in suite with system sh and Apple userland
+        shell: bash
+        run: |
+          echo 'CHECK installer lines under /bin/sh and BSD tools; stand-ins supply only external services and fault fixtures'
+          mkdir -p "$RUNNER_TEMP/mac-tools-raw"
+          set -o pipefail
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh scripts/install_mac_test.sh 2>&1 | tee "$RUNNER_TEMP/mac-tools-raw/suite.log"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: template Go contracts
+        run: |
+          echo 'CHECK template contracts on the Mac'
+          set -o pipefail
+          go test -count=1 ./examples/lima/... 2>&1 | tee "$RUNNER_TEMP/mac-tools-raw/template-test.log"
+      - name: validate this template with Homebrew Lima
+        run: |
+          echo 'CHECK Homebrew Lima version and actual validation (no VM boot here)'
+          brew install lima
+          limactl --version
+          set -o pipefail
+          limactl validate examples/lima/tego.yaml 2>&1 | tee "$RUNNER_TEMP/mac-tools-raw/validate.log"
+      - name: scrub diagnostics
+        if: always()
+        env:
+          MAC_CI_LOGS: ${{ runner.temp }}/mac-tools-raw
+          MAC_CI_TMP: ${{ runner.temp }}/mac-tools-tmp
+        run: python3 test/hosted/mac/mac-install-ci.py collect "$RUNNER_TEMP/mac-tools-scrubbed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-tools-${{ matrix.runner }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/mac-tools-scrubbed/
+
+  release-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: build this commit as a release-shaped fixture with the real control pin
+        env:
+          TEGO_FIXTURE_VERSION: v0.2.0
+          TEGO_FIXTURE_PUBLIC_COMMIT: ${{ github.sha }}
+        run: |
+          ./scripts/windows-release-fixture.sh "$GITHUB_WORKSPACE/dist/windows-fixture"
+          mkdir -p "$RUNNER_TEMP/windows-release/v0.2.0"
+          cp "$GITHUB_WORKSPACE"/dist/windows-fixture/staged/* "$RUNNER_TEMP/windows-release/v0.2.0/"
+      - name: Linux stand-ins and Windows PowerShell compatibility
+        run: |
+          python3 scripts/fetch-windows-test-tools.py "$RUNNER_TEMP/windows-tools"
+          export TEGO_PWSH="$RUNNER_TEMP/windows-tools/pwsh/pwsh"
+          export PSModulePath="$RUNNER_TEMP/windows-tools/modules"
+          ./scripts/install_windows_test.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release
+          path: ${{ runner.temp }}/windows-release
+          retention-days: 7
+  windows:
+    needs: release-fixture
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell] # fork-checks: Windows PowerShell 5.1, the one every Windows has
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release
+          path: ${{ runner.temp }}/windows-release
+      - name: Windows PowerShell 5.1 real install and acceptance
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        env:
+          POWERSHELL_TELEMETRY_OPTOUT: '1'
+        run: ./scripts/windows-hosted-test.ps1
+      - name: PowerShell 7 real install and acceptance
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        env:
+          POWERSHELL_TELEMETRY_OPTOUT: '1'
+        run: ./scripts/windows-hosted-test.ps1
+      - name: collect WSL diagnostics after any failure
+        if: failure()
+        shell: pwsh
+        run: |
+          wsl.exe --version
+          wsl.exe --status
+          wsl.exe --list --verbose
+          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent,Model
+          Get-CimInstance Win32_Processor | Format-List VirtualizationFirmwareEnabled
+          wsl.exe -d tego -u root --exec journalctl -b --no-pager -n 200
+          wsl.exe -d tego -u root --exec cat /etc/wsl.conf
+          wsl.exe -d tego -u root --exec cat /proc/self/mountinfo
+          Get-ChildItem $env:LOCALAPPDATA/wsl -ErrorAction SilentlyContinue
+          # This step only reports. The acceptance step's own failure is what fails the job; a distribution that is
+          # already gone, or the last wsl.exe's exit code, must not turn the report into a second failure.
+          $global:LASTEXITCODE = 0

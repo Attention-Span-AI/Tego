@@ -58,7 +58,8 @@
 #                      sha256  the checksum alone: integrity against the download's own origin, nothing more
 set -eu
 
-repo_owner="Attention-Span-AI"
+# temporary: Attention-Span-AI/Tego is not public for now; releases come from this fork
+repo_owner="Panizghi"
 repo_name="Tego"
 tego_note_name=".tego-created"
 

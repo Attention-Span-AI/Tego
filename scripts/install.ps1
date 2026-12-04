@@ -3,7 +3,7 @@
 & {
 param([switch]$Yes, [switch]$Uninstall, [switch]$DisableWslg, [switch]$LoadOnly, [switch]$Verbose, [int]$LauncherPid = 0)
 $ErrorActionPreference = 'Stop'
-$TegoRepository = 'Attention-Span-AI/Tego'
+$TegoRepository = 'Panizghi/Tego'
 # The one place the live line (a progress or "still working" line) is remembered: Active when one is on screen.
 $TegoLive = @{ Active = $false; Width = 0; LastLine = $null; LastPrint = $null; Clock = $null; Label = '' }
 

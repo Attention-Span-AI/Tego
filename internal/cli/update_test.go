@@ -56,13 +56,13 @@ func (r *updateRig) run(input string) int {
 	return runUpdate(context.Background(), r.env)
 }
 
-const guideLatestLine = "curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh"
+const guideLatestLine = "curl -fsSL https://github.com/Panizghi/Tego/releases/latest/download/install.sh | sh"
 
 // latestURL and tagURL are the addresses tego update downloads the installer from: the ones the guide's lines name.
-const latestURL = "https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh"
+const latestURL = "https://github.com/Panizghi/Tego/releases/latest/download/install.sh"
 
 func tagURL(tag string) string {
-	return "https://github.com/Attention-Span-AI/Tego/releases/download/" + tag + "/install.sh"
+	return "https://github.com/Panizghi/Tego/releases/download/" + tag + "/install.sh"
 }
 
 // hasEnv reports whether the environment holds exactly name=value.
@@ -272,7 +272,7 @@ func TestTheUpdateScreenHasTwoLevelsOfIndent(t *testing.T) {
 			t.Errorf("the candidate's screen lacks %q:\n%s", want, out)
 		}
 	}
-	if out := screens["named"].out.String(); !strings.Contains(out, "\n    curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.5/install.sh | TEGO_VERSION=v0.2.0-rc.5 sh\n") {
+	if out := screens["named"].out.String(); !strings.Contains(out, "\n    curl -fsSL https://github.com/Panizghi/Tego/releases/download/v0.2.0-rc.5/install.sh | TEGO_VERSION=v0.2.0-rc.5 sh\n") {
 		t.Errorf("the installer's line is not four spaces in:\n%s", out)
 	}
 }
@@ -348,7 +348,7 @@ func TestUpdateNamesTheFolderWhenTegoIsNotInTheInstallersDefault(t *testing.T) {
 	if !strings.Contains(out, "installed in /opt/tools/bin.") || !strings.Contains(out, "| TEGO_PREFIX=/opt/tools/bin sh") {
 		t.Errorf("a tego outside ~/.local/bin is updated by the line for ~/.local/bin:\n%s", out)
 	}
-	if got := updateLine("v0.2.0", "/o t", "/h/.local/bin"); got != "curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0/install.sh | TEGO_PREFIX='/o t' TEGO_VERSION=v0.2.0 sh" {
+	if got := updateLine("v0.2.0", "/o t", "/h/.local/bin"); got != "curl -fsSL https://github.com/Panizghi/Tego/releases/download/v0.2.0/install.sh | TEGO_PREFIX='/o t' TEGO_VERSION=v0.2.0 sh" {
 		t.Errorf("a folder with a space is not one shell word: %s", got)
 	}
 }
