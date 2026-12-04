@@ -105,3 +105,32 @@ func TestStatusNoPriceTableSpellingMatchesTheRuntime(t *testing.T) {
 		t.Fatalf("limits.GapNoPriceTable = %q: internal/check/status filters the literal no-price-table", limits.GapNoPriceTable)
 	}
 }
+
+// TestRunNoticesInATerminal: in a terminal without -v, warnings are one line with their count; errors print in full,
+// and -v or piped output print every warning.
+func TestRunNoticesInATerminal(t *testing.T) {
+	old := stderrIsTerminal
+	t.Cleanup(func() { stderrIsTerminal = old })
+	ds := []agent.Diagnostic{
+		{Code: agent.CodeUnenforced, Message: "argv is copied", Severity: agent.SeverityWarning},
+		{Code: agent.CodeExecRuleCoverage, Message: "every image's #! line", Severity: agent.SeverityWarning},
+	}
+	stderrIsTerminal = func() bool { return true }
+	var out bytes.Buffer
+	writeRunNotices(&out, ds, false)
+	if got := out.String(); got != "! 2 notes on how exactly this protection level enforces these rules: run with -v to see them\n" {
+		t.Errorf("terminal:\n%s", got)
+	}
+	for _, c := range []struct {
+		name     string
+		terminal bool
+		verbose  bool
+	}{{"-v", true, true}, {"piped", false, false}} {
+		stderrIsTerminal = func() bool { return c.terminal }
+		out.Reset()
+		writeRunNotices(&out, ds, c.verbose)
+		if !strings.Contains(out.String(), "argv is copied") || !strings.Contains(out.String(), "#! line") {
+			t.Errorf("%s:\n%s", c.name, &out)
+		}
+	}
+}
