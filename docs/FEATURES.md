@@ -223,7 +223,7 @@ host, never hides from root, and root can always see and remove what it installs
 
 | ID | Feature | Status | Notes |
 |----|---------|--------|-------|
-| U1 | `tego start`: a guided first run in four steps (agent, login, project, rules) that ends by printing the command for the next step | Built | Needs no root. Never starts the agent itself. Ctrl-C ends it and every program it started. |
+| U1 | `tego setup`: a guided first run in four steps (agent, login, project, rules) that ends by printing the command for the next step | Built | Needs no root. Never starts the agent itself. Ctrl-C ends it and every program it started. |
 | U2 | `tego scan`: a private snapshot of your running agents, installed candidates and settings metadata; `--check` for CI; `--advanced` adds explicit discovery across users (root) | Built | [docs/user/scan.md](user/scan.md). A scan inside a nested PID namespace answers unknown, never "none observed". |
 | U3 | `tego contracts`: find contracts, check today's files offline and list each one's newest recorded runs | Built | [docs/user/contracts.md](user/contracts.md). Runs no agent. |
 | U4 | `tego rules history` and `tego rules undo`: the dashboard's change history and its Undo, from a terminal | Built | An undo that lets the next run do more asks for a typed `undo`. A saved `tego rules edit` is in the history and can be undone, unless the writer refuses the file (not yours alone, writable by every user, under Tego's own folders) or the machine has no ledger root yet; the output then says it cannot be undone. |

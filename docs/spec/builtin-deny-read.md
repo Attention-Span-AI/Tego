@@ -105,12 +105,12 @@ of the tool open. The departure from "the tool's documentation" is recorded in A
 
 | Row | Kind | Tool | Why it is a row |
 |---|---|---|---|
-| `~/.config/tego/agent.env` | file | Tego (`tego start`) | Tego names this location itself: `tego start` saves each sign-in it is given (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CODEX_API_KEY`) there, one `VAR='value'` line each, mode 0600, and `tego run` reads it for the run it starts. It is the same credential as the vendor stores above, so it is held to the same rule. |
+| `~/.config/tego/agent.env` | file | Tego (`tego setup`) | Tego names this location itself: `tego setup` saves each sign-in it is given (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CODEX_API_KEY`) there, one `VAR='value'` line each, mode 0600, and `tego run` reads it for the run it starts. It is the same credential as the vendor stores above, so it is held to the same rule. |
 
 Added on 2026-12-01 (ADR 0067, amendment): the file was not a row in the v0.2.0 release candidates, so every run could
 read every saved sign-in. The row is the file, not `~/.config/tego`: that folder also holds the registry's contracts
-(`agents/<name>.yaml`), the project `tego start` set up last and the list of what Tego made, none a credential, and a run
-may read them. `tego start` writes the file through a temporary copy made in `~/.tego`, which every run already
+(`agents/<name>.yaml`), the project `tego setup` set up last and the list of what Tego made, none a credential, and a run
+may read them. `tego setup` writes the file through a temporary copy made in `~/.tego`, which every run already
 read-denies, so no second copy of a sign-in is ever beside it. The launcher, which is outside the rules, still reads the
 file. A sign-in reaches a run only as a variable, and only the variable of the agent the run starts (ADR 0067,
 amendment).

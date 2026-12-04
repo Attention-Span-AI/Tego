@@ -5,7 +5,7 @@
 # Linux. Usage, from a Mac (Apple silicon or Intel):
 #
 #   curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
-#   tego start
+#   tego setup
 #
 # Or start the template directly (the installer above also verifies it before Lima starts):
 #   limactl start --name=tego https://github.com/Attention-Span-AI/Tego/releases/latest/download/tego.yaml
@@ -31,9 +31,10 @@ images:
     arch: "x86_64"
     digest: "sha256:6a81c37564db9b1ee84e141922625e1d7c5b389b99bb3c572e0243607d5bb4d2"
 
-# Enough for an agent and its tools. Change them with `limactl edit tego` while the VM is stopped.
+# Enough for an agent, its tools and a local Kubernetes lab (kind with monitoring needs about 8 GiB of memory and
+# 11 GiB of disk); the disk grows as it fills. Change them with `limactl edit tego` while the VM is stopped.
 cpus: 4
-memory: "4GiB"
+memory: "8GiB"
 disk: "20GiB"
 
 # No Mac folders are shared, including the Mac home and /tmp/lima. Projects and Tego's data live in the VM home.

@@ -158,6 +158,7 @@ var freshSetup = map[string][]setupStep{
 	"custom-agent.yaml":            {installPrices},
 	"langgraph.yaml":               {makeVenv, installProfiles, mcpServerFile, tegoBinary},
 	"retriever.yaml":               {installProfiles, installPrices, makeConfigDir},
+	"sre-agent.yaml":               {claudePrivateRuntime},
 }
 
 // TestEveryExampleCompilesOnAFreshMachine is the README's promise to a stranger: on a machine that has the agent's own

@@ -93,6 +93,9 @@ func cmdRun() Command {
 			if code := checkRunFlags(runOptions{tier: tier, record: recordMode, observe: observe, statusFile: statusFile}, stderr); code != identity.ExitOK {
 				return code
 			}
+			if code, done := enterRunProject(args[0], stderr); done {
+				return code
+			}
 			if code, done := rulesBeforeScope(runOptions{contract: args[0], command: args[1:], tier: tier, record: recordMode,
 				observe: observe, offline: offline, verbose: verbose, service: service, statusFile: statusFile}, stderr); done {
 				return code
@@ -217,7 +220,7 @@ type selectedRun struct {
 // wait line once the agent has started.
 func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun, finishWait func(), stderr io.Writer) int {
 	m, b, rt := p.m, sel.b, sel.rt
-	_ = agent.WriteDiagnostics(stderr, runNotices(agent.ForTier(p.held, b.Tier()), o.verbose))
+	writeRunNotices(stderr, agent.ForTier(p.held, b.Tier()), o.verbose)
 	// R20: a crashed launcher's orphan is ended before this run competes with it; once per gc_interval gc's retention
 	// pass runs too.
 	sweepBeforeRun(ctx, m, o.cmdName(), stderr)
@@ -615,6 +618,28 @@ func runNotices(ds []agent.Diagnostic, verbose bool) []agent.Diagnostic {
 	return slices.DeleteFunc(slices.Clone(ds), agent.Diagnostic.Informational)
 }
 
+// writeRunNotices prints a run's notices. In a terminal without -v, the warnings (what this protection level
+// enforces less exactly than the rules wrote) are one line with their count, so the start reads at a glance; errors,
+// piped output and -v print every one in full, as the record keeps them.
+func writeRunNotices(stderr io.Writer, ds []agent.Diagnostic, verbose bool) {
+	ds = runNotices(ds, verbose)
+	if !verbose && stderrIsTerminal() {
+		warned := 0
+		ds = slices.DeleteFunc(ds, func(d agent.Diagnostic) bool {
+			if d.IsError() {
+				return false
+			}
+			warned++
+			return true
+		})
+		if warned > 0 {
+			fmt.Fprintf(stderr, "! %d %s on how exactly this protection level enforces these rules: run with -v to see %s\n",
+				warned, pluralWord(warned, "note", "notes"), pluralWord(warned, "it", "them"))
+		}
+	}
+	_ = agent.WriteDiagnostics(stderr, ds)
+}
+
 // commandFor is the command the run execs: the one given on the command line, or, with none, the contract's
 // own command: (R29: `tego run a.yaml` was a usage error though the contract names its command). A command
 // given on the command line is the launching user's choice, not the agent's, and compileForRun grants it as
@@ -972,7 +997,7 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 	if o.generated {
 		label, ds = agent.CommandLineFile, onCommandLine(ds)
 	}
-	_ = agent.WriteDiagnostics(stderr, runNotices(agent.ForTier(ds, ""), o.verbose))
+	writeRunNotices(stderr, agent.ForTier(ds, ""), o.verbose)
 	if err != nil {
 		if !agent.HasErrors(ds) {
 			message(stderr, label, 0, 0, missingFileWhy(err, label), loadCode(err))
@@ -1081,7 +1106,7 @@ func loadRunContract(o runOptions, m *config.Machine, stderr io.Writer) (*loaded
 		return nil, identity.ExitLauncher
 	}
 	c, ds, err := ref.load(profileSources(m))
-	_ = agent.WriteDiagnostics(stderr, runNotices(ds, o.verbose))
+	writeRunNotices(stderr, ds, o.verbose)
 	if err != nil {
 		if !agent.HasErrors(ds) {
 			message(stderr, ref.label(), 0, 0, missingFileWhy(err, ref.label()), loadCode(err))

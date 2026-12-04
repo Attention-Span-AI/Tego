@@ -3,7 +3,7 @@ usage: tego [-h | --help] <command> [<args>]
 All Tego commands:
 
 get started
-   start            Set up Tego and connect your first agent
+   setup            Set up Tego and connect your first agent
    dashboard        Print its link (Mac: open in browser)
 
 supervise an agent
@@ -70,7 +70,6 @@ older names
    resume           Same as 'tego session resume'
 
 about Tego
-   setup            Show where this machine is and what to type next
    serve            (tego-control) Start the dashboard server
    version          Print the build's versions
    licenses         Print the licence texts and third-party notices

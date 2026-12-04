@@ -43,34 +43,34 @@ type mountLayout struct {
 }
 
 var mountLayouts = []mountLayout{
-	{"ordinary host", func(string, string) []string { return slices.Clone(hostMounts) }, nil, nil, 19},
+	{"ordinary host", func(string, string) []string { return slices.Clone(hostMounts) }, nil, nil, 20},
 	{"/tmp holding a container's private proc and sysfs", func(string, string) []string {
 		return append(slices.Clone(hostMounts), "40 28 0:60 / /tmp/ctr/rootfs/proc rw - proc proc rw", "41 28 0:61 / /tmp/ctr/rootfs/sys rw - sysfs sysfs rw")
-	}, []string{"variant__grant-tmp"}, nil, 18},
+	}, []string{"variant__grant-tmp"}, nil, 19},
 	{"home holding a container rootfs with its proc", func(home, _ string) []string {
 		m := filepath.Join(home, ".local/share/containers/storage/overlay/x/merged")
 		return append(slices.Clone(hostMounts), "40 1 0:70 / "+m+" rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w",
 			"41 40 0:71 / "+m+"/proc rw - proc proc rw")
-	}, []string{"variant__grant-home"}, nil, 18},
+	}, []string{"variant__grant-home"}, nil, 19},
 	{"project tree holding a chroot with its proc", func(_, cwd string) []string {
 		return append(slices.Clone(hostMounts), "40 1 0:72 / "+cwd+"/work/rootfs/proc rw - proc proc rw")
-	}, []string{"examples__agents__custom-agent.yaml", "variant__grant-project"}, nil, 17},
+	}, []string{"examples__agents__custom-agent.yaml", "variant__grant-project"}, nil, 18},
 	{"CI container with overlay root and unplaced host layers", func(home, _ string) []string {
 		return containerOverlayMounts(home)
-	}, nil, nil, 19},
+	}, nil, nil, 20},
 	{"CI overlay root with workspace volumes", func(home, cwd string) []string {
 		return append(containerOverlayMounts(home), "40 1 8:2 /output "+cwd+"/out rw - ext4 /dev/sdb1 rw", "41 1 8:2 /work "+cwd+"/work rw - ext4 /dev/sdb1 rw")
 	}, nil, []string{
 		"examples__agents__anthropic-sdk-python.yaml", "examples__agents__claude-code.yaml", "examples__agents__custom-agent.yaml",
 		"examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",
 		"variant__bpflsm-open", "variant__cgroup-all", "variant__deny-list-exec", "variant__landlock-unix", "variant__reads-direct", "variant__grant-project",
-	}, 19},
+	}, 20},
 	{"CI overlay root with binary directory on a plain mount", func(home, _ string) []string {
 		// The test's PATH holds every discovered tego and the place beside it for tego-control. Model replacing
 		// their image directory with a plain mount, rather than leaving another discovered copy on the overlay.
 		bin := filepath.Join(filepath.Dir(home), "bin")
 		return append(containerOverlayMounts(home), "40 1 8:2 /usr/local/bin "+bin+" rw - ext4 /dev/sdb1 rw")
-	}, nil, nil, 19},
+	}, nil, nil, 20},
 	{"partial chroot whose root is not a mount point", func(home, cwd string) []string {
 		// The root filesystem is omitted. Binaries and writable data still have
 		// visible binds, so binary discovery alone cannot establish R10's floor.
@@ -82,7 +82,7 @@ var mountLayouts = []mountLayout{
 		}
 	}, []string{
 		"examples__agents__anthropic-sdk-python.yaml", "examples__agents__claude-code.yaml", "examples__agents__custom-agent.yaml",
-		"examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",
+		"examples__agents__sre-agent.yaml", "examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",
 		"preset__no-prod", "preset__no-secrets", "preset__repo-only-writes",
 		"variant__bpflsm-open", "variant__cgroup-all", "variant__deny-list-exec", "variant__landlock-unix", "variant__reads-direct",
 		"variant__grant-devshm", "variant__grant-home", "variant__grant-project", "variant__grant-tmp",
@@ -107,7 +107,7 @@ var mountCompatBaseline = []struct {
 }{
 	{"compiles", "", "", []string{
 		"examples__agents__anthropic-sdk-python.yaml", "examples__agents__claude-code.yaml", "examples__agents__custom-agent.yaml",
-		"examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",
+		"examples__agents__sre-agent.yaml", "examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",
 		"testdata__good__bom-crlf.yaml", "testdata__good__minimal.yaml",
 		"preset__no-prod", "preset__no-secrets", "preset__repo-only-writes",
 		"variant__bpflsm-open", "variant__cgroup-all", "variant__deny-list-exec", "variant__landlock-unix", "variant__reads-direct",
@@ -299,7 +299,7 @@ func checkMountLayoutsCompatibility(t *testing.T, layouts []mountLayout, binaryI
 		t.Errorf("input %s has no expected probe-off outcome", name)
 	}
 	var table strings.Builder
-	fmt.Fprintf(&table, "%d inputs: 19 compile without probing; 5 non-contract YAML files, 3 unfilled templates, 12 missing-path cases, 2 contradictions\n", len(contracts))
+	fmt.Fprintf(&table, "%d inputs: 20 compile without probing; 5 non-contract YAML files, 3 unfilled templates, 12 missing-path cases, 2 contradictions\n", len(contracts))
 	fmt.Fprintf(&table, "%-52s %8s %8s %s\n", "layout", "baseline", "probe-on", "refused by the probe")
 	for _, l := range layouts {
 		on := 0
@@ -354,7 +354,7 @@ func checkMountLayoutsCompatibility(t *testing.T, layouts []mountLayout, binaryI
 						allWarnings++
 					}
 				}
-				if strings.Contains(l.name, "nspawn") && l.accepted == 19 {
+				if strings.Contains(l.name, "nspawn") && l.accepted == 20 {
 					// Restoring ordinary compilation must add no warning beyond the
 					// same table with only the unlinked-root rows removed.
 					var warnings, baselineWarnings []string
@@ -464,7 +464,7 @@ func TestCompileRuntimeMountLayoutsCompatibility(t *testing.T) {
 					}
 				}
 			}
-			layouts = append(layouts, mountLayout{name: fmt.Sprintf("%s volume=%v", name, volume), accepted: 19, warned: warned, lines: func(home, cwd string) []string {
+			layouts = append(layouts, mountLayout{name: fmt.Sprintf("%s volume=%v", name, volume), accepted: 20, warned: warned, lines: func(home, cwd string) []string {
 				fixture := name
 				if volume && !strings.HasPrefix(name, "home-") {
 					fixture += "-volume"

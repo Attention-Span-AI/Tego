@@ -172,9 +172,9 @@ where systemd runs as process 1 (LXC, systemd-nspawn) it keeps the host's advice
 the `fix:` names the same things this page does: the delegated cgroup subtree the entrypoint makes (`cgroup: private`
 and `SYS_ADMIN` to remount `/sys/fs/cgroup` read-write), `apparmor=unconfined` where AppArmor runs, and the kernel's
 list of security modules handed in at `/run/tego-lsm/lsm-list`. `tego doctor`, `tego machine check` and `tego run` say it, once per
-report, and never tell you to edit a systemd unit or a WSL setting here. `tego start` and `tego setup` look for a user
-session, which a container does not have: they refuse under their own names, say so, and point to the same settings
-and to `tego run`. Started as root, which is a container's default user, they say that Tego does not judge root there and that an ordinary
+report, and never tell you to edit a systemd unit or a WSL setting here. `tego setup` looks for a user
+session, which a container does not have: it refuses under its own name, says so, and points to the same settings
+and to `tego run`. Started as root, which is a container's default user, it says that Tego does not judge root there and that an ordinary
 user inside the container is what works (the image's entrypoint makes one, and `docker run --user` or compose's `user:` starts as one),
 not the sentence for WSL and `sudo`. A Kubernetes pod under containerd has none of the three marks and so keeps the host's words. Were the
 cgroup there, `clone3` would fail with `ENOSYS` and tego says so, naming the outer seccomp profile (moby#42680).

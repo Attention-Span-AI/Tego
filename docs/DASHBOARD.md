@@ -25,7 +25,7 @@ tego dashboard
 
 This is the usual way. It starts the dashboard as a service of your user (`tego-dashboard`), so it keeps running after
 the terminal closes, and prints its sign-in link; on a Mac it also opens the link in your browser. Run again, it reuses
-the running dashboard, and restarts it once after Tego is updated. `tego start` does the same at the end of the guide.
+the running dashboard, and restarts it once after Tego is updated. `tego setup` does the same at the end of the guide.
 
 To choose the address, the ledger or the preview pages, start the dashboard yourself instead, with `tego serve` (which
 hands off to `tego-control serve`) and these options:
@@ -66,7 +66,7 @@ one hashed style, no script, nothing from the request reflected), every other cl
 code (`?o=`, 32 hex) that was used or has expired, or was never minted, gets the same page led by "This one-time open
 link was used or expired; run tego dashboard to open a new one". The plain line says "this dashboard needs the link it
 printed when it started (it carries ?t=<token>); tego dashboard opens it". `tego dashboard` reuses the dashboard
-`tego start` left running, so the tabs open on it stay signed in; only a dashboard that is not running is started. An open tab whose next poll, stream or region
+`tego setup` left running, so the tabs open on it stay signed in; only a dashboard that is not running is started. An open tab whose next poll, stream or region
 fetch gets 401 (each `serve` prints a new token) stops following and shows "Signed out: open the link from your
 terminal"; the top bar reads "signed out". It checks `/status.json` once every 30 s and, once the browser is signed
 in again (the link opened in another tab sets the same cookie), takes the banner down and follows again. The favicon

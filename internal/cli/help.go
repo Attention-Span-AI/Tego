@@ -28,7 +28,7 @@ func commonGroups(all bool) []helpGroup {
 		session = append(session, "session pause", "session resume")
 	}
 	return []helpGroup{
-		{"get started", []string{"start", "dashboard"}},
+		{"get started", []string{"setup", "dashboard"}},
 		{"supervise an agent", session},
 		{"write the rules (see also: tego help rules)", []string{"rules create", "rules edit", "rules check", "rules learn"}},
 		{"check this machine", []string{"machine check", "machine test"}},
@@ -42,13 +42,12 @@ var advancedGroups = []helpGroup{
 	{"supervise other programs", []string{"watch", "adopt", "agents", "scan", "contracts"}},
 	{"tools for agents", []string{"mcp", "route", "dns"}},
 	{"older names", []string{"init", "compile", "learn", "receipt", "doctor", "test", "stop", "pause", "resume"}},
-	{"about Tego", []string{"setup", "serve", "version", "licenses", "update", "uninstall"}},
+	{"about Tego", []string{"serve", "version", "licenses", "update", "uninstall"}},
 }
 
 // commonSummaries are the help pages' summaries of the one-word commands: verb first, in a person's words. A
 // command's own Summary keeps its detail for the code and tests that read it. (root) marks a command that needs root.
 var commonSummaries = map[string]string{
-	"start":           "Set up Tego and connect your first agent",
 	"dashboard":       "Print its link (Mac: open in browser)",
 	"run":             "Run an agent under its rules",
 	"ask":             "List the actions waiting for an answer",
@@ -73,7 +72,7 @@ var commonSummaries = map[string]string{
 	"mcp":             "Set the MCP tool rules of a running session",
 	"route":           "Set the model routes of a running session",
 	"dns":             "Query a session's DNS broker",
-	"setup":           "Show where this machine is and what to type next",
+	"setup":           "Set up Tego and connect your first agent",
 	"serve":           "(tego-control) Start the dashboard server",
 	"version":         "Print the build's versions",
 	"licenses":        "Print the licence texts and third-party notices",

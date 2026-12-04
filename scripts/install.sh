@@ -80,7 +80,8 @@ make_folder() {
 # run, watch and test enter the scope themselves, and start, setup and doctor say what they find). It says something
 # in two cases it can see cheaply and surely, with tego's own words (internal/cli/userbus.go; a Go test holds the two
 # together): this login has no user service manager, and a manager with no message bus (D-Bus) on a Debian or Ubuntu
-# with apt, where the dashboard cannot start. $1 is 1 when the installed tego has the dashboard check (it lists start).
+# with apt, where the dashboard cannot start. $1 is 1 when the installed tego has the dashboard check (guide=setup, or
+# an older release that lists start).
 # Anything it cannot tell it leaves unsaid: systemd not the init, root, a bus address of another kind than a socket
 # path, another distribution family, no apt-get. The same facts as tego reads them: XDG_RUNTIME_DIR when it is an
 # absolute path, else /run/user/<uid>, is the manager's folder; its bus is <folder>/bus or the unix path
@@ -207,14 +208,13 @@ BEGIN { print compare(left, right) }'
 		echo "  Then run this installer again: ${install_line}"
 		exit "$code"
 	}
-	# quietly CMD...: runs CMD with its output in the log. On a terminal a fish swims while it runs. On failure it
-	# shows the log's last lines and where the whole log is.
-	quietly() {
-		"$@" >>"$log" 2>&1 &
-		pid=$!
-		if [ "$tty" = 1 ]; then
+	# fish_start: on a terminal a fish swims with a timer until fish_stop, so no wait looks frozen. A second
+	# fish_start keeps the running fish and its timer. The fish ends with this shell if nothing stops it.
+	fish_start() {
+		[ "$tty" = 1 ] && [ -z "${fish_pid:-}" ] || return 0
+		(
 			start=$(date +%s) pos=0 dir=1 width=34
-			while kill -0 "$pid" 2>/dev/null; do
+			while kill -0 $$ 2>/dev/null; do
 				if [ "$dir" = 1 ]; then fish='><(((º>'; else fish='<º)))><'; fi
 				t=$(($(date +%s) - start))
 				printf '\r       %*s%s%*s %s%d:%02d%s' "$pos" '' "$fish" $((width - pos)) '' "$dim" $((t / 60)) $((t % 60)) "$off"
@@ -222,9 +222,17 @@ BEGIN { print compare(left, right) }'
 				if [ "$pos" -ge "$width" ] || [ "$pos" -le 0 ]; then dir=$((0 - dir)); fi
 				sleep 0.15
 			done
-			printf '\r\033[K'
-		fi
-		if wait "$pid"; then return 0; fi
+		) &
+		fish_pid=$!
+	}
+	# quietly CMD...: runs CMD with its output in the log, with the fish. On failure it shows the log's last lines
+	# and where the whole log is.
+	quietly() {
+		"$@" >>"$log" 2>&1 &
+		pid=$!
+		fish_start
+		if wait "$pid"; then fish_stop; return 0; fi
+		fish_stop
 		echo ""
 		tail -n 5 "$log" | sed 's/^/      /'
 		note "The full log is in $log"
@@ -318,9 +326,11 @@ BEGIN { print compare(left, right) }'
 			done_ "Tego's VM is running"
 			;;
 		*)
-			todo "Tego's VM isn't set up yet. It takes about 2 minutes, only the first time."
+			todo "Tego's VM isn't set up yet: about 5 minutes and a 600 MB download, the first time."
 			ask "Set it up now?" && rc=0 || rc=$?
 			[ "$rc" = 0 ] || stop 0
+			# One fish and one timer from here until the VM is ready: checking the release is silent too.
+			fish_start
 			prepare_release
 			verify_guest_install
 			quietly limactl start --tty=false --name="$vm" --mount-none --param="tego_version=$tag" \
@@ -366,7 +376,7 @@ BEGIN { print compare(left, right) }'
 			cat >"$shim" <<EOF
 #!/bin/sh
 # tego on a Mac, written by Tego's installer: runs tego inside Tego's Linux VM (the Lima instance "${vm}").
-# "tego shell" opens a shell in the VM, in the project tego start set up last. "tego uninstall" removes Tego from the Mac.
+# "tego shell" opens a shell in the VM, in the project tego setup set up last. "tego uninstall" removes Tego from the Mac.
 vm=${vm}
 install_line='${install_line}'
 EOF
@@ -639,12 +649,106 @@ open_dashboard() {
 	fi
 	open "$1" 2>/dev/null || { echo "tego: could not open the dashboard in your browser." >&2; return 1; }
 }
-# tego start (and tego setup) runs the guide in the VM, which starts the dashboard there; then the dashboard opens in the
+# tego setup runs the guide in the VM, which starts the dashboard there; then the dashboard opens in the
 # Mac's browser, and the person is left in the VM, in the project, where the commands the guide printed work. When the
 # guide fails or is stopped, the person is back on the Mac with its error, never in a shell with no next step.
-if { [ "${1:-}" = start ] || [ "${1:-}" = setup ]; } && [ $# -eq 1 ]; then
-	sub=$1 # start or setup: a fixed word, put into the VM's command line here
-	limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" '"$sub" || exit $?
+# tego setup's "A folder on my Mac": the guide in the VM cannot read the Mac, so it writes the path as typed into
+# ~/.config/tego/mac-copy/request there; this helper, waiting beside the guide, copies that folder into ~/projects/ in
+# the VM and answers in response, "ok projects/<name>" or "error <why>" (internal/cli/setup_guide_maccopy.go). The VM
+# side of its wait ends when the guide is done (stop), when this command's connection is gone, or after two hours.
+# umask 077: a folder this makes first, such as ~/.config/tego on a new VM whose umask is 0002, must not be group
+# writable, or tego refuses the agents registry under it (config-untrusted).
+mac_copy_vm() { limactl shell --workdir / "$vm" sh -c "umask 077; $1"; }
+mac_copy_answer() {
+	printf '%s\n' "$1" | mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; cat >"$d/response.tmp" && mv "$d/response.tmp" "$d/response"'
+}
+mac_copy_helper() {
+	while :; do
+		# Only this run's helper answers: one left over from an earlier run sees another session and ends.
+		req=$(mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; i=0
+			while [ ! -s "$d/request" ]; do
+				[ ! -e "$d/stop" ] || exit 0
+				[ "$(cat "$d/session" 2>/dev/null)" = '"$session"' ] || exit 0
+				kill -0 "$PPID" 2>/dev/null || exit 0
+				i=$((i + 1)); [ "$i" -lt 24000 ] || exit 0
+				sleep 0.3
+			done
+			[ "$(cat "$d/session" 2>/dev/null)" = '"$session"' ] || exit 0
+			cat "$d/request"; rm -f "$d/request"') || return 0
+		[ -n "$req" ] || return 0
+		# The request is the path as typed, and a second line "replace" once the person agreed to overwrite.
+		mode=$(printf '%s\n' "$req" | sed -n 2p)
+		req=$(printf '%s\n' "$req" | sed -n 1p)
+		case "$req" in
+			"~") src=$HOME ;;
+			"~/"*) src="$HOME/${req#\~/}" ;;
+			/*) src=$req ;;
+			*) src="$PWD/$req" ;;
+		esac
+		if ! src=$(cd "$src" 2>/dev/null && pwd -P); then
+			mac_copy_answer "error $req isn't a folder on this Mac"
+		elif [ "$src" = / ] || [ "$src" = "$(cd "$HOME" && pwd -P)" ]; then
+			mac_copy_answer "error pick a project folder, not your whole home folder"
+		elif [ "$mode" != replace ] && limactl shell --workdir / "$vm" sh -c 'test -e "$HOME/projects/$1"' sh "${src##*/}" 2>/dev/null; then
+			# A copy never lands on an existing folder unasked: it would overwrite the agent's work there and keep what
+			# the Mac deleted. The guide asks, and asks again with "replace".
+			mac_copy_answer "exists projects/${src##*/}"
+		elif { [ "$mode" != replace ] || limactl shell --workdir / "$vm" sh -c 'rm -rf "$HOME/projects/$1"' sh "${src##*/}"; } &&
+			mac_copy_vm 'mkdir -p "$HOME/projects"' && limactl copy -r "$src" "$vm:projects/" >/dev/null 2>&1; then
+			mac_copy_answer "ok projects/${src##*/}"
+		else
+			mac_copy_answer "error could not copy $req into Tego's VM. Check the VM has space, then try again"
+		fi
+	done
+}
+# tego rules import <a file on the Mac>: the VM cannot read the Mac, so the file is copied into a fresh private folder in
+# the VM first, keeping its name (rules with no name: line are named after their file), imported from there with the
+# terminal attached (so the Overwrite question can be asked), and the folder is removed. A link, or a path that is no
+# file on the Mac (one in the VM), goes on to the VM as it is.
+if [ "${1:-}" = rules ] && [ "${2:-}" = import ]; then
+	src="" force="" n=0 files=0 odd=""
+	for a in "$@"; do
+		n=$((n + 1))
+		[ "$n" -gt 2 ] || continue
+		case "$a" in --force | -force) force=--force ;; -*) odd=1 ;; *) src=$a files=$((files + 1)) ;; esac
+	done
+	# Anything but one file and --force goes on as typed, so the VM's tego says what is wrong with it.
+	if [ -n "$odd" ] || [ "$files" -ne 1 ]; then src=""; fi
+	case "$src" in "~/"*) mac_src="$HOME/${src#\~/}" ;; *) mac_src=$src ;; esac
+	if [ -n "$src" ] && [ -f "$mac_src" ]; then
+		tmpdir=$(mac_copy_vm 'mktemp -d') || exit 125
+		status=0
+		if limactl copy "$mac_src" "$vm:$tmpdir/${mac_src##*/}" >/dev/null 2>&1; then
+			limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" rules import "$@"' tego $force "$tmpdir/${mac_src##*/}" || status=$?
+		else
+			echo "tego: could not copy $src into Tego's VM. Check the VM has space, then try again" >&2
+			status=1
+		fi
+		limactl shell --workdir / "$vm" sh -c 'rm -rf "$1"' sh "$tmpdir" 2>/dev/null
+		exit "$status"
+	fi
+	# A link, or a path in the VM: imported there as typed; TEGO_ON_MAC lets it say the rules went into the VM.
+	exec limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" "$@"' tego "$@"
+fi
+if [ "${1:-}" = setup ] && [ $# -eq 1 ]; then
+	sub=setup
+	helper="" copy_env="" session="$$.$(date +%s)"
+	if
+		mac_copy_vm 'd="$HOME/.config/tego/mac-copy"; mkdir -p "$d" && chmod 700 "$d" && rm -f "$d/stop" "$d/request" "$d/response" && echo '"$session"' >"$d/session"' 2>/dev/null; then
+		mac_copy_helper &
+		helper=$! copy_env="TEGO_MAC_COPY=1 "
+	fi
+	status=0
+	limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 '"$copy_env"'"$(command -v tego)" '"$sub" || status=$?
+	if [ -n "$helper" ]; then
+		# The guide has ended, even in the middle of a copy (a Ctrl-C reaches the guide, not this command): stop the
+		# helper and the copy it runs now rather than leave the terminal waiting, and end its wait in the VM.
+		pkill -P "$helper" 2>/dev/null
+		kill "$helper" 2>/dev/null
+		wait "$helper" 2>/dev/null
+		mac_copy_vm 'touch "$HOME/.config/tego/mac-copy/stop"' 2>/dev/null
+	fi
+	[ "$status" = 0 ] || exit "$status"
 	url=$(limactl shell --workdir / "$vm" sh -c 'grep -o "http://127[.]0[.]0[.]1:[0-9][0-9]*/[^ ]*" "$HOME/.tego/dashboard.log" 2>/dev/null | head -n 1')
 	if [ -z "$url" ]; then
 		echo "tego: the dashboard is not running. Run tego dashboard to start it." >&2
@@ -748,16 +852,21 @@ TEGO_VERSION="$1" TEGO_BASE_URL="$2" TEGO_CHECKSUMS_SHA256="$4" sh "$work/instal
 		fi
 	fi
 
-	# The installer ends here, with the one step that comes next: tego start walks through the rest.
+	# The installer ends here, with the one step that comes next: tego setup walks through the rest.
 	restore_term
 	echo ""
 	printf '  %sNext steps%s\n' "$bold" "$off"
 	if [ "$reopen" = 1 ]; then
 		# this script cannot change the PATH of the shell that started it; a new shell reads the PATH line
 		# a login shell, the kind a new terminal window starts: it reads the file the PATH line went into
-		printf '    Open a new Terminal window, then type %stego start%s (or run exec %s -l here first).\n' "$bold" "$off" "$(basename "${SHELL:-sh}")"
+		printf '    Open a new Terminal window, then type %stego setup%s (or run exec %s -l here first).\n' "$bold" "$off" "$(basename "${SHELL:-sh}")"
 	else
-		printf '    Run   %stego start%s\n' "$bold" "$off"
+		printf '    Run   %stego setup%s\n' "$bold" "$off"
+	fi
+	# Rules of your own go in before setup, which offers them; only a tego that has the command names it.
+	# shellcheck disable=SC2016 # expanded by the guest shell
+	if limactl shell --workdir / "$vm" sh -c 'exec "$HOME/.local/bin/tego" version' 2>/dev/null </dev/null | grep -qx 'guide=setup'; then
+		printf '    %sHave your own rules? Import them first: tego rules import <file | https link>%s\n' "$dim" "$off"
 	fi
 	echo ""
 	exit 0
@@ -1046,7 +1155,21 @@ main() {
 	# mismatch, 8 local install step failed, 9 the release's signature or provenance did not verify.
 	# The Mac setup keeps this form; on Linux every stop goes through bail (below), which says it in the Windows
 	# installer's words.
+	# fish_stop: ends mac_setup's fish, if one swims, and clears its line. Defined here so die can call it everywhere.
+	fish_stop() {
+		[ -n "${fish_pid:-}" ] || return 0
+		kill "$fish_pid" 2>/dev/null || :
+		wait "$fish_pid" 2>/dev/null || :
+		fish_pid=""
+		printf '\r\033[K'
+	}
+	# warn LINE: a line on stderr. While mac_setup's fish swims, one write clears the fish's line first, so the line is
+	# never drawn after a fish, and the fish goes on below it.
+	warn() {
+		if [ -n "${fish_pid:-}" ]; then printf '\r\033[K%s\n' "$1" >&2; else printf '%s\n' "$1" >&2; fi
+	}
 	die() {
+		fish_stop
 		echo "${prog}: $1" >&2
 		exit "$2"
 	}
@@ -1068,9 +1191,9 @@ main() {
 		rm -f "$live_flag"
 		printf '\r\033[K' >&3
 	}
-	# live TEXT: a line rewritten in place, on a terminal only.
+	# live TEXT: a line rewritten in place, on a terminal only. Not while mac_setup's fish swims on that line.
 	live() {
-		[ "$live_ok" = 1 ] && [ -n "$live_flag" ] || return 0
+		[ "$live_ok" = 1 ] && [ -n "$live_flag" ] && [ -z "${fish_pid:-}" ] || return 0
 		: >"$live_flag"
 		printf '\r%s\033[K' "$1" >&3
 	}
@@ -1324,6 +1447,7 @@ main() {
 	term_state=""
 	cleanup() {
 		cleanup_status=$?
+		fish_stop
 		end_background
 		live_clear
 		[ -z "${term_state:-}" ] || restore_term
@@ -1786,7 +1910,7 @@ except Exception:
 				wrap "  " "    " "The download stopped: $(fail_plain "$fe_got"). Trying again in ${fe_wait} seconds (try ${fe_try} of ${fe_total})." >&3
 				detail "(it was ${fe_what}, ${fe_url})"
 			else
-				echo "${prog}: ${fe_what}: $(fail_words "$fe_got"); trying again in ${fe_wait}s (try ${fe_try} of ${fe_total})" >&2
+				warn "${prog}: ${fe_what}: $(fail_words "$fe_got"); trying again in ${fe_wait}s (try ${fe_try} of ${fe_total})"
 			fi
 			sleep "$fe_wait"
 		done
@@ -1929,7 +2053,7 @@ except Exception:
 					if [ "$os" = linux ]; then
 						wrap "  " "    " "The lookup stopped: $(fail_plain "$lookup_why"). Trying again in ${lookup_wait} seconds (try ${lookup_try} of ${lookup_total})." >&3
 					else
-						echo "${prog}: the latest release: $(fail_words "$lookup_why"); trying again in ${lookup_wait}s (try ${lookup_try} of ${lookup_total})" >&2
+						warn "${prog}: the latest release: $(fail_words "$lookup_why"); trying again in ${lookup_wait}s (try ${lookup_try} of ${lookup_total})"
 					fi
 					sleep "$lookup_wait"
 				done
@@ -2175,6 +2299,7 @@ except Exception:
 		# an unreachable trust root.
 		show_verifier() {
 			{ [ "$os" != linux ] || [ "$verbose" = 1 ]; } || return 0
+			fish_stop # several lines follow, and the install stops after them
 			sed "s/^/  $1: /" "$verifier_out" >&2
 		}
 		case "$verify" in
@@ -2229,7 +2354,7 @@ except Exception:
 					detail "Only the checksums are checked: they show the download is intact, not who published it."
 					detail "To check who did, install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login), then run this again."
 				else
-					echo "${prog}: note: neither cosign nor a logged-in gh is on PATH, so only the checksum is checked. It proves the download is intact, not who published it: install cosign (how: https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login) and run this again, or set TEGO_VERIFY=sha256 to silence this." >&2
+					warn "${prog}: note: neither cosign nor a logged-in gh is on PATH, so only the checksum is checked. It proves the download is intact, not who published it: install cosign (how: https://docs.sigstore.dev/cosign/system_config/installation/) or log gh in (gh auth login) and run this again, or set TEGO_VERIFY=sha256 to silence this."
 				fi
 				;;
 		esac
@@ -2308,7 +2433,7 @@ except Exception:
 				if [ "$os" = linux ]; then
 					say "  The download is damaged. Downloading it again (try ${vd_try} of 3)."
 				else
-					echo "${prog}: ${3}: the download does not match its checksum; downloading it again (try ${vd_try} of 3)" >&2
+					warn "${prog}: ${3}: the download does not match its checksum; downloading it again (try ${vd_try} of 3)"
 				fi
 				[ -z "$retry_waits" ] || sleep "${retry_waits%% *}"
 				download "$2" "$1" "$3"
@@ -2553,12 +2678,15 @@ except Exception:
 	# A tego that lists start (or, in an older build's words, a run that opens a user scope) enters a user scope by itself
 	# when its shell is outside the user manager's cgroup, so the installer no longer says to open one (it said
 	# `systemd-run --user --scope bash` to everyone over SSH, which is untrue of this version: Public issue 88). What it
-	# can see it says (session_notes); the rest is left to tego start and tego doctor, which explain. An older tego is told nothing.
+	# can see it says (session_notes); the rest is left to tego setup and tego doctor, which explain. An older tego is told nothing.
 	installed_help=$("$installed" help -a </dev/null 2>/dev/null || :)
+	# tego version names the guide (guide=setup) since tego start was retired; an older release lists start instead.
+	has_guide=0
+	"$installed" version </dev/null 2>/dev/null | grep -qx 'guide=setup' && has_guide=1
 	has_start=0
 	printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}start ' && has_start=1
 	# What tego doctor finds, once, when it finds a problem (it exits non-zero): its first finding, in its own words, and doctor
-	# as the next command, since tego start would only run into the same thing. A clean doctor is not mentioned. The fixes
+	# as the next command, since tego setup would only run into the same thing. A clean doctor is not mentioned. The fixes
 	# it names change the system (root, a service manager's settings, a kernel's boot line) or need a login again: they are
 	# printed for the person, not applied here, and doctor's own logic is not repeated.
 	# Not as root in a folder chosen with TEGO_PREFIX: the install is then a system one, and doctor would write its state to
@@ -2595,21 +2723,25 @@ except Exception:
 		wrap "    " "    " "${doctor_first:-no details}" >&3
 		detail "(the check, tego doctor, exited ${doctor_rc})"
 	fi
-	if [ "$has_start" = 1 ] || printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}run .*opens a user scope'; then
+	has_check=0
+	[ "$has_guide" = 0 ] && [ "$has_start" = 0 ] || has_check=1
+	if [ "$has_check" = 1 ] || printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}run .*opens a user scope'; then
 		# its lines are tego's own words (a Go test holds them), written long: wrapped here, a line to type kept whole
-		session_notes "$has_start" | while IFS= read -r note_line; do
+		session_notes "$has_check" | while IFS= read -r note_line; do
 			case "$note_line" in
 				"" | "  "*) printf '%s\n' "$note_line" ;;
 				*) wrap "" "" "$note_line" ;;
 			esac
 		done >&3
 	fi
-	# tego start walks a new user through the rest; tego setup, before it, says which step this machine is on (ADR 0142). A
-	# release made before them lacks both, and this script installs any tag, so the installed tego's own
+	# tego setup walks a new user through the rest (an older release named its guide tego start, and one older still had
+	# neither, then tego doctor); a release made before them lacks both, and this script installs any tag, so the installed tego's own
 	# command list decides: the line never names a command that tego lacks. Its stdin is not the script's (see the
 	# version check above).
 	if [ "$doctor_failed" = 1 ]; then
 		next_words="doctor"
+	elif [ "$has_guide" = 1 ]; then
+		next_words="setup"
 	elif [ "$has_start" = 1 ]; then
 		next_words="start"
 	elif printf '%s\n' "$installed_help" | grep -Eq '^ {2,3}setup '; then
@@ -2618,6 +2750,9 @@ except Exception:
 		next_words="doctor"
 	fi
 	say "Next: ${tego_cmd} ${next_words}"
+	if [ "$next_words" = setup ] && [ "$has_guide" = 1 ]; then
+		say "  Have your own rules? Import them first: ${tego_cmd} rules import <file | https link>"
+	fi
 	if [ "$path_here" = 0 ] && [ "$other_first" = 0 ]; then
 		# the folder as it goes between double quotes: the four characters that stay special there are escaped
 		prefix_quoted=$(printf '%s' "$prefix" | sed 's/[\\"$`]/\\&/g')

@@ -26,7 +26,7 @@ func TestCompileAdditionalCapturedMountTables(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-		layouts = append(layouts, mountLayout{name: "captured " + name, accepted: 19, lines: func(_, cwd string) []string {
+		layouts = append(layouts, mountLayout{name: "captured " + name, accepted: 20, lines: func(_, cwd string) []string {
 			out := make([]string, 0, len(rows))
 			for _, row := range rows {
 				fields := strings.Split(row, " ")
@@ -178,10 +178,10 @@ func TestCompileBuiltinDenyReadHostLayouts(t *testing.T) {
 				}
 				warnings += count
 			}
-			if accepted != 19 {
-				t.Errorf("%d contracts compile, want 19", accepted)
+			if accepted != 20 {
+				t.Errorf("%d contracts compile, want 20", accepted)
 			}
-			t.Logf("mount-probe compatibility: modeled %s: %d/19 accepted; %d backing warnings; %d all warnings", tc.Name, accepted, warnings, allWarnings)
+			t.Logf("mount-probe compatibility: modeled %s: %d/20 accepted; %d backing warnings; %d all warnings", tc.Name, accepted, warnings, allWarnings)
 			t.Log("ambiguous sibling groups: 0")
 		})
 	}
@@ -213,7 +213,7 @@ func TestCompileRemainingContainerMountTables(t *testing.T) {
 		if strings.HasSuffix(name, "-volume") {
 			warned = append(warned, mountLayouts[5].warned...)
 		}
-		layouts = append(layouts, mountLayout{name: name, accepted: 19, warned: warned, lines: func(home, cwd string) []string {
+		layouts = append(layouts, mountLayout{name: name, accepted: 20, warned: warned, lines: func(home, cwd string) []string {
 			data := runtimeMountFixture(t, name, home, filepath.Join(home, "absent-host"))
 			data = strings.ReplaceAll(data, " /work/out ", " "+cwd+"/out ")
 			if strings.HasSuffix(name, "-volume") {
@@ -232,7 +232,7 @@ func TestCompileRemainingContainerMountTables(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		layouts = append(layouts, mountLayout{name: "captured host " + name, accepted: 19, lines: func(home, _ string) []string {
+		layouts = append(layouts, mountLayout{name: "captured host " + name, accepted: 20, lines: func(home, _ string) []string {
 			storage := filepath.Join(filepath.Dir(home), "host-storage")
 			data := strings.NewReplacer("/home/runner", home, "/var/lib/docker", storage+"/docker",
 				"/var/lib/containerd", storage+"/containerd", "/data", storage+"/data").Replace(string(input))
@@ -250,7 +250,7 @@ func TestCompileRemainingContainerMountTables(t *testing.T) {
 				warned = append(warned, name)
 			}
 		}
-		checkMountLayoutsCompatibility(t, []mountLayout{{name: "home-fuse-nonpath", accepted: 19, warned: warned,
+		checkMountLayoutsCompatibility(t, []mountLayout{{name: "home-fuse-nonpath", accepted: 20, warned: warned,
 			lines: func(home, _ string) []string {
 				data := runtimeMountFixture(t, "home-fuse-nonpath", home, filepath.Join(home, "absent-host"))
 				// Keep the common ordinary host's kernel and memory mounts, as in the other encrypted-home rows.

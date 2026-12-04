@@ -868,7 +868,7 @@ internal/cli/compile.go:declarations:evidence-tag	3	internal/cli/receipt_test.go
 internal/cli/compile.go:declarations:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineAliasFunctionValueNegativeControl
 internal/cli/compile.go:loadContract:evidence-call	5	tools/rulecheck/baseline_readers_test.go:TestBaselineAliasFunctionValueNegativeControl
 internal/cli/compile.go:loadContract:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineAliasFunctionValueNegativeControl
-internal/cli/compile.go:runCompile:evidence-call	33	internal/cli/compile_unknown_test.go:TestRootPredictionBuiltinFolderCutKeepsOtherRows
+internal/cli/compile.go:runCompile:evidence-call	35	internal/cli/compile_unknown_test.go:TestRootPredictionBuiltinFolderCutKeepsOtherRows
 internal/cli/compile.go:runCompile:evidence-field	1	internal/cli/compile_baseline_test.go:TestCompileBaselineDualHashAndEffectiveOutput
 internal/cli/compile.go:runCompile:evidence-member	1	internal/cli/compile_baseline_test.go:TestCompileBaselineDualHashAndEffectiveOutput
 internal/cli/compile.go:runCompileTest:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
@@ -1001,7 +1001,7 @@ internal/cli/lift.go:findFenceLine:json-decode	1	internal/cli/lift_reread_test.g
 internal/cli/lift.go:findFenceLine:offset-read	1	internal/cli/lift_reread_test.go:TestFenceRereadReportsDecoderRefusal
 internal/cli/lift.go:findFenceLine:payload-decode	1	internal/cli/lift_reread_test.go:TestFenceRereadReportsDecoderRefusal
 internal/cli/lift.go:findFenceLine:untyped-context	1	internal/cli/lift_reread_test.go:TestFenceRereadReportsDecoderRefusal
-internal/cli/main.go:dispatch:evidence-call	11	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
+internal/cli/main.go:dispatch:evidence-call	12	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/cli/main.go:dispatch:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineNamedDecoderValueNegativeControl
 internal/cli/main.go:flagTakesValue:evidence-call	5	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 internal/cli/main.go:flagTakesValue:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
@@ -1076,11 +1076,11 @@ internal/cli/run.go:bindCapture:untyped-context	1	internal/cli/receipt_test.go:T
 internal/cli/run.go:checkRunFlags:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:checkRunFlags:evidence-call	13	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:cmdRun:carrier-reference	3	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:cmdRun:evidence-call	18	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:cmdRun:evidence-call	19	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:commandFor:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:commandFor:evidence-call	2	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:compileForRun:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:compileForRun:evidence-call	24	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:compileForRun:evidence-call	23	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:compileForRun:evidence-member	2	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:compileOptions:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:compileOptions:evidence-call	32	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
@@ -1091,10 +1091,10 @@ internal/cli/run.go:declarations:untyped-context	3	tools/rulecheck/baseline_read
 internal/cli/run.go:interruptedBeforeStart:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:interruptedBeforeStart:evidence-call	3	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:launchRun:carrier-reference	5	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:launchRun:evidence-call	45	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:launchRun:evidence-call	44	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:launchRun:evidence-member	2	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:loadRunContract:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
-internal/cli/run.go:loadRunContract:evidence-call	14	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
+internal/cli/run.go:loadRunContract:evidence-call	13	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:loadRunMachine:carrier-reference	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:loadRunMachine:evidence-call	15	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
 internal/cli/run.go:loadRunMachine:evidence-member	1	internal/cli/receipt_test.go:TestReceiptAgreesWithMeasure
@@ -5071,6 +5071,8 @@ pkg/spec/agent/canonical.go:canonicalDoc:untyped-context	1	tools/rulecheck/basel
 pkg/spec/agent/canonical.go:canonicalNode:evidence-call	18	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 pkg/spec/agent/canonical.go:canonicalNode:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 pkg/spec/agent/compile.go:WithResolver:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineAliasFunctionValueNegativeControl
+pkg/spec/agent/compile.go:compiler.pathMissing:evidence-call	2	pkg/spec/agent/compile_defer_test.go:TestDeferMissingPaths
+pkg/spec/agent/compile.go:compiler.pathMissing:untyped-context	1	pkg/spec/agent/compile_defer_test.go:TestDeferMissingPaths
 pkg/spec/agent/compile.go:belowStart:evidence-call	2	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 pkg/spec/agent/compile.go:belowStart:untyped-context	1	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers
 pkg/spec/agent/compile.go:ceilPtr:evidence-call	7	tools/rulecheck/baseline_readers_test.go:TestBaselineUntypedDecodingHelpers

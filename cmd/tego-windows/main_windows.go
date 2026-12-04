@@ -45,7 +45,7 @@ func run(args []string) int {
 	switch {
 	case opensDashboard(args):
 		return openDashboard()
-	case len(args) == 1 && (args[0] == "start" || args[0] == "setup"):
+	case len(args) == 1 && args[0] == "setup":
 		// The guide's last step: open the dashboard it started, then the project shell. A browser failure is
 		// told in one line and does not keep the person out of their shell.
 		_ = openDashboard()

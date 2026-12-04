@@ -42,7 +42,7 @@ type doctorReport struct {
 	Dashboard dashboardCheck `json:"dashboard"`
 	// DashboardUnit is set when the dashboard's own unit is in the failed state (doctordashboard.go); absent otherwise.
 	DashboardUnit *dashboardUnitCheck `json:"dashboard_unit,omitempty"`
-	// UserBus is what tego dashboard and tego start cannot do without the user's message bus (userbus.go); absent when
+	// UserBus is what tego dashboard and tego setup cannot do without the user's message bus (userbus.go); absent when
 	// nothing is missing.
 	UserBus *userBusCheck `json:"user_bus,omitempty"`
 	// Multicall is the file ls leads to when it is a possible multi-call program (doctormulticall.go); absent when it

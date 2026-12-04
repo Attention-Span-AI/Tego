@@ -497,7 +497,7 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 				continue
 			}
 			if missing := firstMissing(p); missing != p && !slices.Contains(k.o.plannedDirectories, p) {
-				k.ds.errorf(pos, CodePathMissing, "fs.write %q: parent %s does not exist (run creates only the entry itself)", raw, missing).
+				k.pathMissing(pos, "fs.write %q: parent %s does not exist (run creates only the entry itself)", raw, missing).
 					fix("mkdir -p %s", filepath.Dir(p))
 				continue
 			}
@@ -908,7 +908,7 @@ func (b *fsBuilder) declared(entries []string, key string, kind FSKind, writes [
 			continue
 		}
 		if _, err := os.Stat(p); err != nil {
-			k.ds.errorf(pos, CodePathMissing, "%s %q: %s does not exist", key, raw, p).
+			k.pathMissing(pos, "%s %q: %s does not exist", key, raw, p).
 				fix("create it or remove the entry; run refuses to start for a missing %s entry", kind)
 			continue
 		}
