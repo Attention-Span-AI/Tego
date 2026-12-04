@@ -258,6 +258,10 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 		configRefused(stderr, "tego compile", err)
 		return identity.ExitError // R25: Tego's own error (I/O on a config layer)
 	}
+	if _, rerr := enterProject(path, m); rerr != nil {
+		printRefusedName(stderr, "tego rules check", rerr)
+		return identity.ExitFinding
+	}
 	ref, rerr := resolveContract(path, false, m)
 	if rerr != nil {
 		printRefusedName(stderr, "tego rules check", rerr)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/guide"
+	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/shellword"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -154,10 +155,31 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	if code, err := g.saveAgent(ctx, m, c.agent, c.command, agentName, abs, &rc, test, stderr); code != identity.ExitOK || err != nil {
 		return code, err
 	}
+	if err := g.linkProject(m, agentName, abs); err != nil {
+		return 0, err
+	}
 	rememberProject(home, abs)
 	recordSampleGenerated(home, abs)
 	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home,
 		rulesFile: savedRulesFile(m, agentName)})
+}
+
+// linkProject links the agent to the project it was set up with, so tego run, tego rules check and tego rules edit by
+// its name work in that project from any folder (registry.ProjectOf). A link to another folder is replaced only when
+// the person says so; a link that cannot be written is said in one line, and the agent still works from its project.
+func (g *walk) linkProject(m *config.Machine, name, abs string) error {
+	uid, _ := config.InvokingUID()
+	places := registry.Places{User: m.Registry.Value, UID: uid}
+	if old, err := places.ProjectOf(name); err == nil && old != "" && !sameDir(old, abs) {
+		yes, err := g.overwrite(name + "'s project is already " + tildeHome(old, m.Home))
+		if err != nil || !yes {
+			return err
+		}
+	}
+	if err := registry.WriteProject(m.Registry.Value, name, abs); err != nil {
+		g.bad("Couldn't link " + name + " to " + tildeHome(abs, m.Home) + ": " + err.Error() + ". Run it from that folder.")
+	}
+	return nil
 }
 
 // welcome greets, then checks that this machine can supervise an agent started from this shell. Anything but

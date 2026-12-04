@@ -768,7 +768,11 @@ func (e *uninstallEnv) scanRecords(ctx context.Context, p *uninstallPlan) {
 		dirs = append(dirs, contracts)
 		n := 0
 		if r, err := os.ReadDir(filepath.Join(contracts, "agents")); err == nil {
-			n = len(r)
+			for _, f := range r {
+				if strings.HasSuffix(f.Name(), ".yaml") { // the rules; an agent's project link (.project) is not one
+					n++
+				}
+			}
 		}
 		kept = append(kept, fmt.Sprintf("your contracts in %s (%d agent contract%s)", e.tilde(contracts), n, plural(n)))
 	}

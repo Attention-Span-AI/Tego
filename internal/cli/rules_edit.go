@@ -44,6 +44,10 @@ func cmdRulesEdit() Command {
 			if m == nil {
 				return identity.ExitError
 			}
+			if _, rerr := enterProject(fs.Arg(0), m); rerr != nil {
+				printRefusedName(stderr, "tego rules edit", rerr)
+				return identity.ExitUsage
+			}
 			ref, rerr := resolveContract(fs.Arg(0), false, m)
 			if rerr != nil {
 				printRefusedName(stderr, "tego rules edit", rerr)

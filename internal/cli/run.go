@@ -93,6 +93,9 @@ func cmdRun() Command {
 			if code := checkRunFlags(runOptions{tier: tier, record: recordMode, observe: observe, statusFile: statusFile}, stderr); code != identity.ExitOK {
 				return code
 			}
+			if code, done := enterRunProject(args[0], stderr); done {
+				return code
+			}
 			if code, done := rulesBeforeScope(runOptions{contract: args[0], command: args[1:], tier: tier, record: recordMode,
 				observe: observe, offline: offline, verbose: verbose, service: service, statusFile: statusFile}, stderr); done {
 				return code
