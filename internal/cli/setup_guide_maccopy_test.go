@@ -102,7 +102,7 @@ func TestCopyFromMacWithNoHelperSaysSo(t *testing.T) {
 	old := macCopyPickup
 	macCopyPickup = 50 * time.Millisecond
 	t.Cleanup(func() { macCopyPickup = old })
-	_, err := copyFromMac(context.Background(), home, "~/code/app")
+	_, err := copyFromMac(context.Background(), home, "~/code/app", false)
 	if !errors.Is(err, errMacCopyGone) {
 		t.Fatalf("err %v, want errMacCopyGone", err)
 	}
@@ -138,9 +138,50 @@ func TestProjectWithoutAnAnsweringMacOffersTheOthers(t *testing.T) {
 	}
 }
 
+// TestProjectFromMacAsksBeforeReplacingAFolderInTheVM: a folder already in the VM is never overwritten unasked. No
+// keeps it as it is (nothing copied again); Yes has the Mac's copy replace it (asked as "replace").
+func TestProjectFromMacAsksBeforeReplacingAFolderInTheVM(t *testing.T) {
+	for _, c := range []struct {
+		name, answer string
+		replaced     bool
+	}{{"no keeps it", "1", false}, {"yes overwrites it", "2", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Chdir(home)
+			t.Setenv("TEGO_MAC_COPY", "1")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			asked := fakeMacHelper(ctx, t, home, func(req string) string {
+				if strings.HasSuffix(req, "\nreplace") {
+					return "ok projects/app"
+				}
+				return "exists projects/app"
+			})
+			var out bytes.Buffer
+			g := newWalk(strings.NewReader("2\n~/code/app\n"+c.answer+"\n"), &out, false)
+			g.ctx = ctx
+			dir, _, err := g.project("Claude Code", home, hostMac)
+			cancel()
+			if err != nil || dir != filepath.Join(home, "projects", "app") {
+				t.Fatalf("project: %q, %v\n%s", dir, err, &out)
+			}
+			got := <-asked
+			want := []string{"~/code/app"}
+			if c.replaced {
+				want = append(want, "~/code/app\nreplace")
+			}
+			if strings.Join(got, "|") != strings.Join(want, "|") {
+				t.Errorf("the Mac was asked %q, want %q", got, want)
+			}
+			wantAll(t, c.name, out.String(), "~/projects/app already exists in Tego's VM", "Overwrite it?")
+		})
+	}
+}
+
 func TestParseMacCopyAnswer(t *testing.T) {
 	for _, c := range []struct{ in, rel, err string }{
 		{"ok projects/app\n", "projects/app", ""},
+		{"exists projects/app", "", "~/projects/app already exists in Tego's VM"},
 		{"ok projects/my app", "projects/my app", ""},
 		{"error /x isn't a folder on this Mac", "", "/x isn't a folder on this Mac"},
 		{"error", "", "the copy failed"},

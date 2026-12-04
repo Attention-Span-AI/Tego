@@ -185,7 +185,7 @@ func TestGuideDemonstrationKeepsEditedRules(t *testing.T) {
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
-	wantAll(t, "second run", out, "Agent tego-demo already exists. Replace its rules?", "✓ Kept agent tego-demo", "The demonstration run finished")
+	wantAll(t, "second run", out, "tego-demo.yaml already exists", "Overwrite it?", "✓ Kept agent tego-demo", "The demonstration run finished")
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
 		t.Errorf("kept rules changed")
 	}

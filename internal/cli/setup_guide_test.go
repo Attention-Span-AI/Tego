@@ -260,7 +260,7 @@ func TestStartTestProjectWithClaude(t *testing.T) {
 		t.Fatalf("second run: exit %d\n%s\n%s", code, out, errs)
 	}
 	wantAll(t, "second run", out, "✓ Logged in to Claude Code", "✓ Using ~/tego-sample",
-		"Agent tego-sample already exists. Replace its rules?", "✓ Kept agent tego-sample")
+		"tego-sample.yaml already exists", "Overwrite it?", "✓ Kept agent tego-sample")
 	if b, err := os.ReadFile(filepath.Join(f.Home, ".bashrc")); err == nil {
 		t.Errorf("tego start wrote a shell start-up file:\n%s", b)
 	}

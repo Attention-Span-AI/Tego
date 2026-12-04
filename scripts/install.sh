@@ -672,6 +672,9 @@ mac_copy_helper() {
 			done
 			cat "$d/request"; rm -f "$d/request"') || return 0
 		[ -n "$req" ] || return 0
+		# The request is the path as typed, and a second line "replace" once the person agreed to overwrite.
+		mode=$(printf '%s\n' "$req" | sed -n 2p)
+		req=$(printf '%s\n' "$req" | sed -n 1p)
 		case "$req" in
 			"~") src=$HOME ;;
 			"~/"*) src="$HOME/${req#\~/}" ;;
@@ -682,11 +685,12 @@ mac_copy_helper() {
 			mac_copy_answer "error $req isn't a folder on this Mac"
 		elif [ "$src" = / ] || [ "$src" = "$(cd "$HOME" && pwd -P)" ]; then
 			mac_copy_answer "error pick a project folder, not your whole home folder"
-		elif limactl shell --workdir / "$vm" sh -c 'test -e "$HOME/projects/$1"' sh "${src##*/}" 2>/dev/null; then
-			# A copy never lands on an existing folder: it would overwrite the agent's work there and keep what the Mac
-			# deleted, so the person decides what happens to it.
-			mac_copy_answer "error ~/projects/${src##*/} is already in Tego's VM: choose My own project to use it, or remove it there first"
-		elif mac_copy_vm 'mkdir -p "$HOME/projects"' && limactl copy -r "$src" "$vm:projects/" >/dev/null 2>&1; then
+		elif [ "$mode" != replace ] && limactl shell --workdir / "$vm" sh -c 'test -e "$HOME/projects/$1"' sh "${src##*/}" 2>/dev/null; then
+			# A copy never lands on an existing folder unasked: it would overwrite the agent's work there and keep what
+			# the Mac deleted. The guide asks, and asks again with "replace".
+			mac_copy_answer "exists projects/${src##*/}"
+		elif { [ "$mode" != replace ] || limactl shell --workdir / "$vm" sh -c 'rm -rf "$HOME/projects/$1"' sh "${src##*/}"; } &&
+			mac_copy_vm 'mkdir -p "$HOME/projects"' && limactl copy -r "$src" "$vm:projects/" >/dev/null 2>&1; then
 			mac_copy_answer "ok projects/${src##*/}"
 		else
 			mac_copy_answer "error could not copy $req into Tego's VM. Check the VM has space, then try again"

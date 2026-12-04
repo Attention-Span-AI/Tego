@@ -62,7 +62,7 @@ func guidePTYRoutes() []guidePTYRoute {
 		{"subscription", []guidePTYStep{claude, {"How do you want to log in to Claude Code?", "\r"},
 			{"Paste the token Claude Code printed", "test-token\r"}}},
 		{"file", []guidePTYStep{agent, project, {rules.prompt, "\x1b[B\x1b[B\x1b[B\r"}, {"Path to the rules file", "~/own.yaml\r"}}},
-		{"replace", []guidePTYStep{agent, project, rules, {"Agent bot already exists. Replace its rules?", "\r"}}},
+		{"replace", []guidePTYStep{agent, project, rules, {"Overwrite it?", "\r"}}},
 	}
 }
 

@@ -85,7 +85,7 @@ case "$1" in
 				# The guide, asking for a folder on the Mac when FAKE_MAC_COPY names one, as setup_guide_maccopy.go does.
 				if [ -n "${FAKE_MAC_COPY:-}" ]; then
 					d="${FAKE_VM_HOME:-$HOME/vm}/.config/tego/mac-copy"
-					printf '%s\n' "$FAKE_MAC_COPY" >"$d/request"
+					{ printf '%s\n' "$FAKE_MAC_COPY"; [ -z "${FAKE_MAC_COPY_MODE:-}" ] || printf '%s\n' "$FAKE_MAC_COPY_MODE"; } >"$d/request"
 					i=0
 					while [ ! -f "$d/response" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 					echo "guide got: $(cat "$d/response" 2>/dev/null)" >>"$FAKE_LOG"
@@ -710,8 +710,13 @@ for d in "$vmhome/.config" "$vmhome/.config/tego" "$vmhome/.config/tego/mac-copy
 	[ -n "$(find "$d" -maxdepth 0 -type d -perm 0700)" ] || { echo "FAIL the copy helper made $d without mode 700"; fails=$((fails + 1)); }
 done
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
-check "a second copy never lands on the first" 0 "guide got: error ~/projects/my app is already in Tego's VM: choose My own project to use it, or remove it there first"
+check "a second copy never lands on the first unasked" 0 "guide got: exists projects/my app"
 absent_log "the second copy is not made" "limactl copy"
+echo stale >"$vmhome/projects/my app/only-in-vm.txt"
+shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=$tmp/mac/my app" FAKE_MAC_COPY_MODE=replace "FAKE_VM_HOME=$vmhome"
+check "replace overwrites the folder in the VM" 0 "guide got: ok projects/my app" "limactl copy -r"
+[ ! -e "$vmhome/projects/my app/only-in-vm.txt" ] && [ -f "$vmhome/projects/my app/src/a.txt" ] ||
+	{ echo 'FAIL replace left the old VM folder in place'; fails=$((fails + 1)); }
 shim_run SHIM_COMMAND=start FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
 check "a missing Mac folder is said, not copied" 0 "guide got: error /nonexistent isn't a folder on this Mac"
 shim_run SHIM_COMMAND=start "FAKE_MAC_COPY=~" "FAKE_VM_HOME=$vmhome"

@@ -195,12 +195,11 @@ func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, c
 	replace := false
 	if file, err := agentFile(m, name); err == nil {
 		if _, err := os.Stat(file); err == nil {
-			items := yesNoItems("Writes the new rules over them", "Keeps the rules it has", false)
-			pick, err := g.chooseOne("Agent "+name+" already exists. Replace its rules?", items)
+			yes, err := g.overwrite(tildeHome(file, m.Home) + " already exists")
 			if err != nil {
 				return 0, err
 			}
-			if items[pick].name == "No" {
+			if !yes {
 				rc.label = "Kept file: " + tildeHome(file, m.Home)
 				rc.file = file
 				g.ok("Kept agent " + name)

@@ -14,7 +14,9 @@ import (
 
 // A project on the Mac reaches Tego's VM as a copy. The guide runs in the VM and cannot see the Mac's files, so it asks
 // the Mac's tego command, which started it and waits beside it (scripts/install.sh, mac_copy_helper), through two files
-// in the VM: request holds the path as typed on the Mac; response is "ok <folder under home>" or "error <one line>".
+// in the VM: request holds the path as typed on the Mac, and a second line "replace" when the copy may replace a folder
+// already in the VM; response is "ok <folder under home>", "exists <folder under home>" (that folder is already in
+// the VM, so nothing was copied) or "error <one line>".
 // The Mac command sets TEGO_MAC_COPY=1 only while its helper runs, so the choice is offered only when it can work.
 
 // macCopyRel is the folder, under home, where the guide and the Mac command exchange a copy's request and answer.
@@ -32,6 +34,11 @@ var (
 func macCopyOffered(host guideHost) bool {
 	return host == hostMac && os.Getenv("TEGO_MAC_COPY") == "1"
 }
+
+// macCopyExists is the Mac command's answer that the folder is already in the VM, under home at Rel.
+type macCopyExists struct{ Rel string }
+
+func (e macCopyExists) Error() string { return "~/" + e.Rel + " already exists in Tego's VM" }
 
 // errMacCopyGone is the Mac command not answering: tego start was not started by it, or it stopped. The project step
 // then offers the other choices again, without the Mac's.
@@ -52,8 +59,25 @@ func (g *walk) projectFromMac(home string) (string, error) {
 		}
 		g.detail("Copying " + typed + " into Tego's VM...")
 		stop := g.swim()
-		rel, err := copyFromMac(g.ctx, home, typed)
+		rel, err := copyFromMac(g.ctx, home, typed, false)
 		stop()
+		var exists macCopyExists
+		if errors.As(err, &exists) {
+			// A copy never lands on a folder already there unasked: the agent's work in it would be lost. No is the default.
+			yes, cerr := g.overwrite(exists.Error())
+			if cerr != nil {
+				return "", cerr
+			}
+			if !yes {
+				abs := filepath.Join(home, exists.Rel)
+				g.ok("Using " + tildeHome(abs, home))
+				return abs, nil
+			}
+			g.detail("Copying " + typed + " into Tego's VM...")
+			stop = g.swim()
+			rel, err = copyFromMac(g.ctx, home, typed, true)
+			stop()
+		}
 		if errors.Is(err, errMacCopyGone) || g.ctx.Err() != nil {
 			return "", err
 		}
@@ -68,9 +92,9 @@ func (g *walk) projectFromMac(home string) (string, error) {
 	}
 }
 
-// copyFromMac hands typed to the Mac command and waits for its answer: the copy's folder relative to home, or what the
-// Mac said was wrong.
-func copyFromMac(ctx context.Context, home, typed string) (string, error) {
+// copyFromMac hands typed to the Mac command and waits for its answer: the copy's folder relative to home, a
+// macCopyExists when that folder is already in the VM and replace is false, or what the Mac said was wrong.
+func copyFromMac(ctx context.Context, home, typed string, replace bool) (string, error) {
 	typed = strings.TrimSpace(typed)
 	dir := filepath.Join(home, macCopyRel)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -79,7 +103,11 @@ func copyFromMac(ctx context.Context, home, typed string) (string, error) {
 	req, resp := filepath.Join(dir, "request"), filepath.Join(dir, "response")
 	_ = os.Remove(resp) // an answer left from an earlier run must not be read as this one's
 	tmp := req + ".tmp"
-	if err := os.WriteFile(tmp, []byte(typed+"\n"), 0o600); err != nil {
+	request := typed + "\n"
+	if replace {
+		request += "replace\n"
+	}
+	if err := os.WriteFile(tmp, []byte(request), 0o600); err != nil {
 		return "", fmt.Errorf("preparing the copy: %w", err)
 	}
 	if err := os.Rename(tmp, req); err != nil {
@@ -110,10 +138,13 @@ func parseMacCopyAnswer(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	kind, rest, _ := strings.Cut(s, " ")
 	switch kind {
-	case "ok":
+	case "ok", "exists":
 		rel := filepath.Clean(rest)
 		if rest == "" || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
 			return "", fmt.Errorf("the Mac's answer named no folder in the VM (%q)", s)
+		}
+		if kind == "exists" {
+			return "", macCopyExists{Rel: rel}
 		}
 		return rel, nil
 	case "error":
