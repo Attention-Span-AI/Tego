@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("data:{\"usage\":{\"prompt_tokens\":\ndata:0,\"completion_tokens\":0}}")
+bool(true)
+bool(false)

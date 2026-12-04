@@ -171,11 +171,18 @@ func cutHost(t string, n int) string {
 	return head + "…" + lastRunes(rest, room) + port
 }
 
+// cutPath cuts a rename's two names once each, at the first arrow: a name may itself hold " → " (the agent chose it),
+// and splitting again would halve the room at every arrow down to nothing.
 func cutPath(t string, n int) string {
 	if a, b, ok := strings.Cut(t, " → "); ok {
 		m := (n - 3) / 2
-		return cutPath(a, m) + " → " + cutPath(b, n-3-m)
+		return cutName(a, m) + " → " + cutName(b, n-3-m)
 	}
+	return cutName(t, n)
+}
+
+// cutName is one name of a file cut to at most n characters.
+func cutName(t string, n int) string {
 	if utf8.RuneCountInString(t) <= n {
 		return t
 	}

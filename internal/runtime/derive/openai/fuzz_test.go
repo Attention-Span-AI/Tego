@@ -8,14 +8,16 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 )
 
 // reference is a plain decode of what a body says its usage is, written independently of the parser: encoding/json into
-// generic maps (names matched case-sensitively, as the API writes them), the stream read line by line for the lines that
-// are a whole `data:` object. It is the yardstick the invariants below hold the parser to.
+// generic maps (names matched case-sensitively, as the API writes them), the stream read frame by frame (the `data:`
+// lines of a frame joined by newlines) for the frames that are a whole JSON object. It is the yardstick the invariants
+// below hold the parser to.
 type reference struct {
 	in, out float64 // the largest counts any readable usage stated, and whether any was
 	found   bool
@@ -51,39 +53,54 @@ func referenceOf(body []byte, path string, stream bool) reference {
 		return ref
 	}
 	body = bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf})
-	name := "" // the event: name of the frame in progress, which routes a payload that names no type
-	for _, line := range lineEnd.Split(string(body), -1) {
-		if line == "" {
-			name = ""
-			continue
-		}
-		if v, ok := bytes.CutPrefix([]byte(line), []byte("event:")); ok {
-			name = string(bytes.TrimPrefix(v, []byte(" ")))
-			continue
-		}
-		data, ok := bytes.CutPrefix([]byte(line), []byte("data:"))
-		if !ok {
-			continue
+	// A frame is the lines up to a blank one (or the end): its event: name routes a payload that names no type, and
+	// its data: lines are ONE payload joined by newlines, as the event-stream format says, so a JSON object may span
+	// several lines.
+	var name string
+	var data []string
+	frame := func() {
+		payload, event := data, name
+		name, data = "", nil
+		if payload == nil {
+			return
 		}
 		var obj map[string]any
-		if json.Unmarshal(bytes.TrimSpace(bytes.TrimPrefix(data, []byte(" "))), &obj) != nil {
-			continue
+		if json.Unmarshal(bytes.TrimSpace([]byte(strings.Join(payload, "\n"))), &obj) != nil {
+			return
 		}
 		if path == ResponsesPath {
 			typ, _ := obj["type"].(string)
 			if typ == "" {
-				typ = name
+				typ = event
 			}
 			if typ != EventResponseCompleted {
-				continue
+				return
 			}
 			if resp, ok := obj["response"].(map[string]any); ok {
 				usageOf(resp)
 			}
-			continue
+			return
 		}
 		usageOf(obj)
 	}
+	for _, line := range lineEnd.Split(string(body), -1) {
+		if line == "" {
+			frame()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, value, _ := strings.Cut(line, ":")
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			name = value
+		case "data":
+			data = append(data, value)
+		}
+	}
+	frame()
 	return ref
 }
 
@@ -135,6 +152,21 @@ func checkFacts(t *testing.T, path string, body []byte, sseFlag, cut bool, f der
 	}
 	if float64(u.Input+u.CacheRead) != ref.in || float64(u.Output) != ref.out {
 		t.Fatalf("%s: counted input+cache %d and output %d, the reference decode says %v and %v", path, u.Input+u.CacheRead, u.Output, ref.in, ref.out)
+	}
+}
+
+// TestStreamObjectAcrossDataLines: the data lines of one frame are one payload, so a usage object written over two
+// lines is read, and the reference decode finds the same counts.
+func TestStreamObjectAcrossDataLines(t *testing.T) {
+	body := []byte("data:{\"usage\":{\"prompt_tokens\":12,\ndata:\"completion_tokens\":7}}\n\ndata: [DONE]\n\n")
+	req := &derive.Message{Method: "POST", Path: ChatCompletionsPath, Body: []byte(`{"model":"m"}`), Header: http.Header{}, Decoded: true}
+	resp := &derive.Message{Status: 200, Body: body, Header: http.Header{}, Decoded: true, SSE: true, WireSSE: true}
+	facts, err := New().Parse(req, resp)
+	if err != nil || facts.Usage == nil || facts.Usage.Input != 12 || facts.Usage.Output != 7 {
+		t.Fatalf("usage over two data lines: %+v, %v", facts.Usage, err)
+	}
+	if ref := referenceOf(body, ChatCompletionsPath, true); !ref.found || ref.in != 12 || ref.out != 7 {
+		t.Fatalf("reference decode: %+v", ref)
 	}
 }
 

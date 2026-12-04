@@ -532,3 +532,43 @@ func FuzzRequestForms(f *testing.F) {
 		}
 	})
 }
+
+// TestCutPathHoldsItsWidthAtEveryArrow: a file name may hold " → " (the agent chose it), and cutPath splits a rename at
+// the first arrow only, so each name keeps its half of the room whatever the number of arrows. Splitting at every arrow
+// halved the room until a name was cut to no characters, and cutMiddle sliced past the end of it.
+func TestCutPathHoldsItsWidthAtEveryArrow(t *testing.T) {
+	arrows := strings.Repeat(" → 0000000000000", 6)
+	for _, tc := range []struct{ name, in string }{
+		{"the fuzz input", "/ →  → 0000000000000 → 0000000000000 → "},
+		{"many arrows", "/a/b" + arrows},
+		{"arrows without a slash", "x" + arrows},
+		{"only arrows", strings.Repeat(" → ", 20)},
+		{"long halves", strings.Repeat("a", 90) + " → " + strings.Repeat("b → ", 40)},
+	} {
+		for n := requestTargetLeast; n <= requestTargetLeast+40; n++ {
+			got := cutPath(tc.in, n)
+			if c := utf8.RuneCountInString(got); c > n || !utf8.ValidString(got) {
+				t.Errorf("%s: cutPath(%q, %d) = %q (%d characters)", tc.name, tc.in, n, got, c)
+			}
+		}
+	}
+}
+
+// TestCutMiddleAtNarrowWidths: the least width a caller may give cutMiddle is 1 (the ellipsis alone); 0 or less has no output that fits.
+func TestCutMiddleAtNarrowWidths(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"abcdef", 1, "…"},
+		{"abcdef", 2, "a…"},
+		{"abcdef", 3, "ab…"},
+		{"abcdef", 6, "abcdef"},
+		{"é→ü→ö", 3, "é→…"},
+	} {
+		if got := cutMiddle(tc.in, tc.n); got != tc.want {
+			t.Errorf("cutMiddle(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+}

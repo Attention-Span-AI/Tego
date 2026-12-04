@@ -24,9 +24,10 @@ treat them as affected too. Two entries, the new namespaces and the approval-soc
 been affected. Where an entry names a virtual-machine run, it says what that run showed. Where it says unit-tested,
 no virtual-machine run has shown it. An entry that says neither makes no claim about a virtual-machine run.
 
-- A run could read the sign-ins you saved with `tego setup`, and a run of one agent was given the others' sign-ins.
-  This is in the v0.2.0 release candidates only, up to and including v0.2.0-rc.4; v0.1.3 and earlier have no
-  `tego setup` and are not affected. `tego setup` saves each sign-in you give it (a Claude Code token or API key, a
+- A run could read the sign-ins you saved with the guide (`tego start` in those candidates, `tego setup` now), and a
+  run of one agent was given the others' sign-ins. This is in the v0.2.0 release candidates only, up to and including
+  v0.2.0-rc.4; v0.1.3 and earlier have no guide that saves sign-ins and are not affected. The guide saves each sign-in
+  you give it (a Claude Code token or API key, a
   Codex API key) in `~/.config/tego/agent.env`. A run's rules refused the agents' own login files but not that one, so
   an agent, or any program it started, could read every saved sign-in and send it anywhere the run's network rules
   allowed, and a run whose rules had no `env:` section was also handed all of them in its environment. That file is now
@@ -437,7 +438,7 @@ The dashboard:
   they name may be installed later. `tego rules edit` saves an edit naming a program not installed yet and says
   `! <program> isn't installed: install it, then check with tego rules check <name>`. `tego rules check <name>` and
   `tego run` still refuse until it is there.
-- On a Mac, Tego's VM has 8 GiB of memory (was 4 GiB), enough for a local Kubernetes lab beside the agent. Its disk
+- On a Mac, a new Tego VM gets 8 GiB of memory (was 4 GiB), enough for a local Kubernetes lab beside the agent. Its disk
   stays 20 GiB and takes up only what is used.
 - The Mac installer says the first VM takes about 5 minutes and a 600 MB download (it said 2 minutes, without the
   download), and its fish swims from "Set it up now?" until the VM is ready, through the release check that was
@@ -1274,6 +1275,40 @@ What this release does not do, or has not proved, in plain words.
   the wrong owner or mode, which now stops launch and compile commands. `tego rules check` tells you which.
 - Scripts. JSON `fix` and `next` fields name the new commands. Compare them with the new names, or keep calling the old
   commands, which still work.
+
+### Record `v`
+1 (`spec/record/v1`, record minor 42)
+
+### Contract schema
+0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
+
+### Kernel minimums
+Linux 5.14 with Landlock ABI 2 or newer, which is Linux 5.19 or a backport such as RHEL 9's 5.14; tested from 6.1 and on
+RHEL 9 and 10, as AlmaLinux 9.8 and 10.2, with what ran where in `docs/TIERS.md` (tier 1: ABI 1 is unsupported,
+and features are gated per ABI, see `spec/backend/CAPABILITIES.md`;
+tier 2 needs root and cgroup v2; tier 3 needs root and `bpf` in the LSM list). A unix socket under an `fs.write` path is
+admitted without a `unix:` entry only with the kernel's socket diagnostics for `AF_UNIX` (`CONFIG_UNIX_DIAG`, built in
+or the loadable `unix_diag` module); without them such a socket is refused `unix-origin-unread`, and `tego doctor` says so.
+Syscall outcome hooks require readable tracefs event formats with an eight-byte `ret` at offset 16; unsupported
+or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
+
+## v0.2.0-rc.7 - 2026-12-04
+
+This is the seventh release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.6 it brings:
+one guide, `tego setup` (`tego start`, the name the earlier candidates gave it, is retired and says so);
+`tego rules import`, which saves a rules file or an https link to your saved rules, and a guide that offers saved rules
+and links an agent to its project, so `tego run`, `tego rules check` and `tego rules edit` by name work there from any
+folder; on a Mac, a guide that copies a folder from the Mac into Tego's VM, a new VM with 8 GiB of memory, and an install
+that says how long the first VM takes; an example contract for an agent that works on a Kubernetes cluster with
+`kubectl`; three fixes from the first runs of a real Claude Code under Tego (a path-only open is no longer counted as a
+read of a sensitive file, Claude Code's own housekeeping is no longer refused, and in print mode a note from Tego no
+longer takes the place of the answer; public issues 145 to 147); and a record that tells the listing of a read-denied
+folder at the no-root tier from a refusal, with a run page that names every refusal (public issues 161 to 163); and a
+dashboard whose pages no longer fail to load while a rename whose names hold several arrows waits for an answer (found
+by the nightly fuzz job, public issue 198). Known
+in this candidate: on a Mac, while `tego setup` runs, the Mac's `tego` command copies the folder the guide in the VM asks
+for and does not ask again on the Mac, so run `tego setup` before you start a program you do not trust in the VM
+(`docs/INSTALL.md`). Use v0.1.3, or wait for v0.2.0, unless you are testing the release itself.
 
 ### Record `v`
 1 (`spec/record/v1`, record minor 42)
