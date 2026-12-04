@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/guide"
+	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/shellword"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -23,7 +24,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// tego start's guide: four steps (agent, login, project, rules), then a recap with the dashboard and what to type next.
+// tego setup's guide: four steps (agent, login, project, rules), then a recap with the dashboard and what to type next.
 // This file is the flow. The pieces are beside it: setup_guide_agents.go (the agents it knows), _screen.go and
 // _questions.go (what it prints and asks), _install.go and _signin.go (steps 1 and 2), _project.go and _rules.go
 // (steps 3 and 4), _dashboard.go (the Ready panel), _process.go (every program it starts) and _files.go (how it reads
@@ -35,7 +36,7 @@ const (
 	sampleURL     = "https://github.com/Attention-Span-AI/Tego/tree/main/internal/setup/sample"
 )
 
-// guideInteractive reports whether tego start talks to a person: both its input and its output are a terminal.
+// guideInteractive reports whether tego setup talks to a person: both its input and its output are a terminal.
 func guideInteractive(stdout io.Writer) bool {
 	if o, ok := stdout.(*outputWriter); ok {
 		stdout = o.dst
@@ -65,14 +66,14 @@ func holdSignalsToExit() {
 	guideSignalsOnce.Do(func() { signal.Notify(guideSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) })
 }
 
-// runSetupGuideCommand is how tego start and tego setup run the guide: the guide, then the process's exit with its own
+// runSetupGuideCommand is how tego setup and tego setup run the guide: the guide, then the process's exit with its own
 // status whatever signal comes between them.
 func runSetupGuideCommand(ctx context.Context, stdout, stderr io.Writer) int {
 	holdSignalsToExit()
 	return runSetupGuide(ctx, os.Stdin, stdout, stderr, true)
 }
 
-// runSetupGuide is tego start: it connects the agent the person wants to supervise, logs it in, picks its project and
+// runSetupGuide is tego setup: it connects the agent the person wants to supervise, logs it in, picks its project and
 // its rules, saves it as an agent, opens the dashboard, and shows how to start the first session. It asks before it
 // changes anything and never starts the agent itself.
 func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, tty bool) int {
@@ -86,7 +87,7 @@ func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, 
 	g.ctx = ctx
 	term, err := openGuideTerminal(in, stop)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
 	g.terminal = term
@@ -100,22 +101,22 @@ func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, 
 	switch {
 	case errors.Is(err, errStopped):
 		g.line("")
-		g.line("%s%s✗%s Stopped. Run tego start to pick up again.", colTop, g.red, g.offEsc)
+		g.line("%s%s✗%s Stopped. Run tego setup to pick up again.", colTop, g.red, g.offEsc)
 		return identity.ExitFinding
 	case err != nil:
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
 	return code
 }
 
-// guide is the four steps of tego start: the agent, its login, its project and its rules. Each step asks before it
+// guide is the four steps of tego setup: the agent, its login, its project and its rules. Each step asks before it
 // changes anything. A step the person leaves is errStopped; a finding or an error ends with its exit code.
 func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	m, cds, err := loadMachine(config.TrustWarn)
 	writeConfigDiagnostics(stderr, cds)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: machine config: "+err.Error(), config.CodeUntrusted)
+		message(stderr, "", 0, 0, "tego setup: machine config: "+err.Error(), config.CodeUntrusted)
 		return identity.ExitError, nil
 	}
 	home := m.Home
@@ -151,12 +152,47 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 			agentName = n
 		}
 	}
+	abs, err = g.projectFor(m, agentName, abs)
+	if err != nil {
+		return 0, err
+	}
 	if code, err := g.saveAgent(ctx, m, c.agent, c.command, agentName, abs, &rc, test, stderr); code != identity.ExitOK || err != nil {
 		return code, err
 	}
+	g.linkProject(m, agentName, abs)
 	rememberProject(home, abs)
 	recordSampleGenerated(home, abs)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home})
+	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home,
+		rulesFile: savedRulesFile(m, agentName)})
+}
+
+// projectFor is the project the agent is set up in: abs, or, when the agent is already linked to another folder and
+// the person answers No to moving it, that folder, so the rules, the link and the recap all name the same one.
+func (g *walk) projectFor(m *config.Machine, name, abs string) (string, error) {
+	uid, _ := config.InvokingUID()
+	places := registry.Places{User: m.Registry.Value, UID: uid}
+	old, err := places.ProjectOf(name)
+	if err != nil || old == "" || sameDir(old, abs) {
+		return abs, nil
+	}
+	yes, err := g.overwrite(name + "'s project is already " + tildeHome(old, m.Home))
+	if err != nil {
+		return "", err
+	}
+	if !yes {
+		g.ok("Kept " + name + " in " + tildeHome(old, m.Home))
+		return old, nil
+	}
+	return abs, nil
+}
+
+// linkProject links the agent to the project it was set up with, so tego run, tego rules check and tego rules edit by
+// its name work in that project from any folder (registry.ProjectOf). A link that cannot be written is said in one
+// line, and the agent still works from its project.
+func (g *walk) linkProject(m *config.Machine, name, abs string) {
+	if err := registry.WriteProject(m.Registry.Value, name, abs); err != nil {
+		g.bad("Couldn't link " + name + " to " + tildeHome(abs, m.Home) + ": " + err.Error() + ". Run it from that folder.")
+	}
 }
 
 // welcome greets, then checks that this machine can supervise an agent started from this shell. Anything but
@@ -179,7 +215,7 @@ func (g *walk) welcome(ctx context.Context, m *config.Machine, home string) (int
 				colTop, record.Printable(pa.scopeError))
 		}
 		if o := scopeOpener(); o.Command != "" {
-			g.line("%s  Open one where it can, then run tego start again: %s%s%s", colTop, g.bold, o.Command, g.offEsc)
+			g.line("%s  Open one where it can, then run tego setup again: %s%s%s", colTop, g.bold, o.Command, g.offEsc)
 		}
 		return identity.ExitFinding, nil
 	case pa.tier == "":
@@ -274,6 +310,19 @@ type guideOutcome struct {
 	rc                   rulesChoice
 	demo                 bool   // the demonstration agent: the guide runs it once, as the first governed run
 	home                 string // the person's home, for the list of what Tego made
+	rulesFile            string // where the saved rules are, for the person to read and edit; "" when unknown
+}
+
+// savedRulesFile is where saveAgent put the agent's rules, or "" when that cannot be said.
+func savedRulesFile(m *config.Machine, name string) string {
+	file, err := agentFile(m, name)
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(file); err != nil {
+		return ""
+	}
+	return file
 }
 
 // demonstration is the three steps after the demonstration agent is picked: nothing to log in to, the test project, and
@@ -297,7 +346,8 @@ func (g *walk) demonstration(ctx context.Context, m *config.Machine, home string
 	}
 	rememberProject(home, dir)
 	recordSampleGenerated(home, dir)
-	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true, home: home})
+	return g.guideRecap(ctx, home, host, guideOutcome{name: guideDemo.label, agentName: guideDemoName, abs: dir, rc: rc, demo: true, home: home,
+		rulesFile: savedRulesFile(m, guideDemoName)})
 }
 
 // guideRecap is the recap, the dashboard and what to type next. The person starts the session: Tego never starts the agent
@@ -338,6 +388,9 @@ func (g *walk) readyPanel(home string, host guideHost, o guideOutcome, url strin
 	row("Agent", o.agentName+" · "+o.name)
 	row("Project", tildeHome(o.abs, home))
 	row("Rules", o.rc.label)
+	if o.rulesFile != "" {
+		row("Rules file", tildeHome(o.rulesFile, home))
+	}
 	for i, v := range dashboardRows(host, url, busProblem, windowsNative(), g.dim, g.offEsc) {
 		k := ""
 		if i == 0 {
@@ -367,7 +420,7 @@ func (g *walk) nextSteps(host guideHost, o guideOutcome) {
 		next("Show what the run did", "tego receipt")
 		next("Run it again", "cd "+shellword.Quote(o.abs)+" && tego run "+o.agentName)
 		next("Edit the rules", "tego rules edit "+o.agentName)
-		next("Supervise an agent of your own", "tego start")
+		next("Supervise an agent of your own", "tego setup")
 		g.line("")
 		return
 	}

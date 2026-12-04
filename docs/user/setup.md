@@ -35,6 +35,33 @@ Overview and the optional dashboard tour use the same stored facts. If a step is
 again. An ended run stays unconfirmed until its record and chain anchor verify; an invalid record stays blocked.
 With scripts off, use the reload link. Facts already checked can take up to 15 seconds to refresh.
 
+## In a terminal: the guide
+
+In a terminal, `tego setup` is the guide (`tego start` is retired): it asks for the agent, its login, its project and
+its rules, then prints the command that starts the agent. The checklist below is what `--json` and `-v` print. On a
+Mac, type it on the Mac: it can copy a folder from your Mac into Tego's VM, and it ends in the VM, in the project.
+
+The guide links the agent to its project (`~/.config/tego/agents/<name>.project`, beside the rules). By the agent's
+name, `tego run`, `tego rules check` and `tego rules edit` then work in that project from any folder; `tego run` says
+`Running in <project> (<name>'s project)` when you start it elsewhere. The link wins over an `agent.yaml` of the same
+name in the folder you are in. Given a path instead of a name, they use the folder you are in. Run `tego setup` again
+to link the agent to another folder.
+
+### Bring your own rules
+
+```sh
+tego rules import <file | https link>   # on a Mac, a Mac file works too
+tego setup                              # pick Use saved rules
+tego rules check <name>                 # any time, from any folder
+tego rules edit <name>                  # change them (on a Mac, inside the VM: tego shell)
+```
+
+Import only saves the rules (on a Mac, into Tego's VM) and prints where; it checks their form, not this machine, so
+you can import before your tools exist. Once the tools and the project are in place, `tego rules check <name>`
+checks everything the rules name: programs, folders and hosts; `tego run` refuses until they are there. Wherever something would be replaced (saved rules of the same
+name, a folder already copied into the VM, an agent already linked to another folder), Tego asks
+`Overwrite it?`, No by default; without a terminal it never replaces, and `tego rules import --force` does.
+
 ## Over SSH, or on a console login
 
 Automatic user-scope entry is built for `tego run`, `tego watch` and `tego machine test`. They try it when this shell
@@ -78,7 +105,7 @@ and a later sweep remain the fallback. All of these complete-login behaviors are
 
 While a run is up, Ctrl-C asks it to stop: on a terminal Tego prints one line saying the agent has its `stop_grace` to finish and that pressing again ends it at once, the record says the signal that asked (2), and a second Ctrl-C or Ctrl-\ within two seconds ends the run at once.
 While a run is up, Ctrl-\ asks it to stop: on a terminal Tego prints one line saying the agent has its `stop_grace` to finish and that pressing again ends it at once, the record says the signal that asked (3), and a second Ctrl-\ or Ctrl-C within two seconds ends the run at once.
-Ctrl-\ pressed while Tego is still preparing a run, or in `tego start` or the dashboard, keeps the terminal's default: a dump of Go's goroutines and exit status 2.
+Ctrl-\ pressed while Tego is still preparing a run, or in `tego setup` or the dashboard, keeps the terminal's default: a dump of Go's goroutines and exit status 2.
 
 ## A user with no user manager (a service account)
 

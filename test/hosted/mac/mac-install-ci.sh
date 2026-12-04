@@ -186,7 +186,7 @@ printf '%s\n' "$1" >>"$MAC_CI_LOGS/browser-links.txt"
 BROWSER
   chmod +x "$MAC_CI_TMP/browser/open"
   export PATH="$MAC_CI_TMP/browser:$PATH"
-  terminal 300 "$MAC_CI_LOGS/guide.log" guide tego start
+  terminal 300 "$MAC_CI_LOGS/guide.log" guide tego setup
   for step in '1/4  Agent' '2/4  Login' '3/4  Project' '4/4  Rules' 'CHECK_PROJECT_FILES' 'tego-sample'; do
     need "$MAC_CI_LOGS/guide.log" "$step"
   done

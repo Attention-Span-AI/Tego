@@ -84,7 +84,8 @@ func bareMachine(t *testing.T) standIn {
 	// codex.yaml names the programs a Codex task uses (cat, ls and mkdir beside bash and git); a name compile cannot
 	// find on PATH is an exec-not-on-path error.
 	for _, name := range []string{"claude", "codex", "bash", "git", "python3", "make", "go", "env", "mcp-postgres", "cat", "ls", "mkdir",
-		"touch", "grep", "sed", "head", "tail", "find", "wc", "tr", "sort", "codex-code-mode-host"} {
+		"touch", "grep", "sed", "head", "tail", "find", "wc", "tr", "sort", "codex-code-mode-host",
+		"sh", "awk", "sleep", "seq", "locale", "locale-check", "kubectl"} {
 		if err := os.WriteFile(filepath.Join(m.bin, name), stand, 0o755); err != nil {
 			t.Fatal(err)
 		}

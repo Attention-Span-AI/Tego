@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/rule"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -42,6 +44,16 @@ func cmdRulesEdit() Command {
 			m := verbMachine("rules edit", stderr)
 			if m == nil {
 				return identity.ExitError
+			}
+			// Editing needs no project: with the linked folder gone the rules are still edited, their paths unchecked.
+			var deferPaths []agent.CompileOption
+			if _, rerr := enterProject(fs.Arg(0), m); rerr != nil {
+				if !errors.Is(rerr, registry.ErrProjectGone) {
+					printRefusedName(stderr, "tego rules edit", rerr)
+					return identity.ExitUsage
+				}
+				fmt.Fprintln(stdout, "! "+rerr.What+": its paths are not checked; run tego setup to link it again")
+				deferPaths = append(deferPaths, agent.DeferMissingPaths())
 			}
 			ref, rerr := resolveContract(fs.Arg(0), false, m)
 			if rerr != nil {
@@ -69,7 +81,8 @@ func cmdRulesEdit() Command {
 				fmt.Fprintf(stdout, "✓ No changes to %s\n", path)
 				return identity.ExitOK
 			}
-			if err := checkRules(ctx, m, path, edited, stderr); err != nil {
+			missing, err := checkRules(ctx, m, path, edited, stderr, deferPaths...)
+			if err != nil {
 				keep := path + ".rejected"
 				if err := atomicRulesWrite(keep, edited, 0o600, nil); err != nil {
 					message(stderr, keep, 0, 0, "tego rules edit: could not keep the rejected edit: "+err.Error(), codeIO)
@@ -78,7 +91,13 @@ func cmdRulesEdit() Command {
 				fmt.Fprintf(stdout, "✗ Not saved: the rules have errors (above). %s is unchanged; your edit is in %s\n", path, keep)
 				return identity.ExitFinding
 			}
-			return saveEdit(ctx, m, path, edited, original, text, stdout, stderr)
+			saved := saveEdit(ctx, m, path, edited, original, text, stdout, stderr)
+			if saved == identity.ExitOK {
+				for _, l := range missing {
+					fmt.Fprintln(stdout, "! "+l)
+				}
+			}
+			return saved
 		},
 	}
 }
@@ -279,11 +298,14 @@ func atomicRulesWrite(path string, text []byte, mode os.FileMode, check func() e
 }
 
 // checkRules compiles a rules file's text as the file at path, the way tego learn --save checks what it saves and
-// tego compile --offline checks a file, and prints its errors.
-func checkRules(ctx context.Context, m *config.Machine, path string, text []byte, stderr io.Writer, more ...agent.CompileOption) error {
+// tego compile --offline checks a file, and prints its errors. A program the rules name that isn't installed yet is
+// no error here, so rules can be saved and changed before it is: the returned lines name each such program, for the
+// caller to print. tego run and tego rules check still refuse until it is installed.
+func checkRules(ctx context.Context, m *config.Machine, path string, text []byte, stderr io.Writer, more ...agent.CompileOption) ([]string, error) {
 	c, ds, err := agent.LoadBytes(path, text, profileSources(m))
 	if err == nil {
-		_, ds, err = agent.Compile(c, m, append(append(learnCompileOptions(ctx, m), agent.Offline()), more...)...)
+		opts := append(learnCompileOptions(ctx, m), agent.Offline(), agent.DeferMissingPrograms())
+		_, ds, err = agent.Compile(c, m, append(opts, more...)...)
 	}
 	if err != nil {
 		if errs := slices.DeleteFunc(ds, func(d agent.Diagnostic) bool { return d.Severity != agent.SeverityError }); len(errs) > 0 {
@@ -291,8 +313,33 @@ func checkRules(ctx context.Context, m *config.Machine, path string, text []byte
 		} else {
 			message(stderr, path, 0, 0, err.Error(), agent.CodeSchema)
 		}
+		return nil, err
 	}
-	return err
+	return missingProgramLines(ds, c.Name), nil
+}
+
+// quotedWord is the first quoted word of a diagnostic's message: the program an exec-not-on-path line names.
+var quotedWord = regexp.MustCompile(`"([^"]+)"`)
+
+// missingProgramLines is one line per program the rules name that isn't installed, each once, in the order found.
+func missingProgramLines(ds []agent.Diagnostic, name string) []string {
+	var lines []string
+	seen := map[string]bool{}
+	for _, d := range ds {
+		if d.Code != agent.CodeExecNotOnPath {
+			continue
+		}
+		program := d.Message
+		if m := quotedWord.FindStringSubmatch(d.Message); m != nil {
+			program, _, _ = strings.Cut(m[1], " ") // "kubectl get" is the program kubectl
+		}
+		if seen[program] {
+			continue
+		}
+		seen[program] = true
+		lines = append(lines, program+" isn't installed: install it, then check with tego rules check "+name)
+	}
+	return lines
 }
 
 // editorFailure says why an editor did not finish, without its command line: it was not found, it could not be

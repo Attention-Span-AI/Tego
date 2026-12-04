@@ -1098,7 +1098,7 @@ failures. With no flags it is the same pass and counts as one. A removed run's l
 run> --verify` says its anchored ledger is missing rather than that it never ran. Without `gc_interval` nothing is
 removed unless you run `tego gc`, and with it nothing is removed while no run starts: an agent that runs for weeks
 without a restart makes no pass in that time.
-With `gc_interval` set, `tego start` and `tego dashboard` also make that timer for you when they start the dashboard (a transient user timer, `tego-gc`, `systemd-run --user`, running `tego gc` with the dashboard's `TEGO_CONFIG`); one that is already active, such as your own copy of the example, is left alone, and a machine with no systemd user manager has none. `examples/systemd/tego-gc.timer` runs the pass once a day whatever starts (its `tego-gc.service` is `tego gc` with no
+With `gc_interval` set, `tego setup` and `tego dashboard` also make that timer for you when they start the dashboard (a transient user timer, `tego-gc`, `systemd-run --user`, running `tego gc` with the dashboard's `TEGO_CONFIG`); one that is already active, such as your own copy of the example, is left alone, and a machine with no systemd user manager has none. `examples/systemd/tego-gc.timer` runs the pass once a day whatever starts (its `tego-gc.service` is `tego gc` with no
 flags, so it counts as the start's pass), and makes up a day missed while the user manager was not running
 (`Persistent=true`): give the service the agents' `TEGO_CONFIG` line, then `systemctl --user enable --now
 tego-gc.timer` (2026-11-02; checked on the user manager: the oneshot unit's pass removed an ended run older than

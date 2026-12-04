@@ -55,7 +55,7 @@ const (
 )
 
 // guideState is what this machine has for one agent, as far as it can be told without running the agent's own login:
-// its program is on PATH, and a login Tego can pass to it is set in this shell or saved by tego start.
+// its program is on PATH, and a login Tego can pass to it is set in this shell or saved by tego setup.
 type guideState struct{ installed, signedIn bool }
 
 func (s guideState) ready() bool { return s.installed && s.signedIn }

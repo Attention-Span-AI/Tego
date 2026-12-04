@@ -688,6 +688,7 @@ resum
 piped "$installer" && code=0 || code=$?
 check "a release with tego setup installs" 0 "$code"
 expect "the install of a tego with setup says tego setup is next" "^Next: tego setup$" "$tmp/out"
+if grep -q "Import them first" "$tmp/out"; then echo "FAIL a tego without rules import is told to import" >&2; fail=1; fi
 expect "the install of a tego with setup, while the prefix is off PATH, says how to run it here" "^    export PATH=\"$tmp/prefix:\$PATH\"$" "$tmp/out"
 # With the prefix on PATH the bare name works in this shell, and the line keeps it.
 run "$tmp/prefix" TEGO_VERIFY=sha256 && code=0 || code=$?
@@ -735,6 +736,17 @@ expect "the install of a tego with start, while the prefix is off PATH, says how
 run "$tmp/prefix" TEGO_VERIFY=sha256 && code=0 || code=$?
 check "an install of a tego with start into a prefix on PATH installs" 0 "$code"
 expect "with the prefix on PATH the start line is the bare name" "^Next: tego start$" "$tmp/out"
+
+# This release's tego names its guide in tego version (guide=setup) and has no start: the next command is tego setup,
+# and the closing lines about the user manager are still said (once, over SSH without a manager).
+# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+printf '#!/bin/sh\ncase "$1" in help) printf "commands:\\n   setup            set up\\n   run              run\\n" ;;\nversion) echo "tego %s"; echo "control_sha256=%s"; echo "guide=setup" ;;\n*) echo "tego %s"; echo "control_sha256=%s" ;; esac\n' \
+	"$version" "$pin" "$version" "$pin" >"$rel/$archive"
+resum
+piped "$installer" && code=0 || code=$?
+check "a release whose tego names its guide installs" 0 "$code"
+expect "the install of a tego with guide=setup says tego setup is next" "^Next: tego setup$" "$tmp/out"
+expect "a tego with rules import says to import own rules first" "^  Have your own rules? Import them first: tego rules import <file | https link>$" "$tmp/out"
 
 # Public issue 88: the closing lines about this login's user service manager. A tego that lists start enters a user
 # scope by itself (tego run, watch and test do; start, setup and doctor rehearse it), so no line tells a person to open
@@ -841,6 +853,20 @@ else
 	quiet_about_session "a tego with no start (no manager line) and no scope line over SSH"
 	run "$fake/apt" TEGO_VERIFY=sha256 TEGO_TEST_SYSROOT="$tmp/sysroot-debian" XDG_RUNTIME_DIR="$tmp/rt-nobus" SSH_CONNECTION="$ssh_env" && code=0 || code=$?
 	quiet_about_session "a tego with no start has no dashboard line either"
+	# This release's tego (guide=setup, no start) is still told about a login with no user manager, and ends with setup.
+	# shellcheck disable=SC2016 # $1 is the fake tego's own argument, expanded when it runs.
+	printf '#!/bin/sh\ncase "$1" in help) printf "commands:\\n   setup            set up\\n   run              run\\n" ;;\nversion) echo "tego %s"; echo "control_sha256=%s"; echo "guide=setup" ;;\n*) echo "tego %s"; echo "control_sha256=%s" ;; esac\n' \
+		"$version" "$pin" "$version" "$pin" >"$rel/$archive"
+	resum
+	run "$fake/apt" TEGO_VERIFY=sha256 TEGO_TEST_SYSROOT="$tmp/sysroot-debian" XDG_RUNTIME_DIR="$tmp/rt-absent" SSH_CONNECTION="$ssh_env" && code=0 || code=$?
+	check "a tego with guide=setup over SSH without a user manager installs" 0 "$code"
+	flat_of "$tmp/out"
+	if [ "$(grep -cF -- "this login has no user service manager" "$tmp/flat")" != 1 ]; then
+		echo "FAIL a tego with guide=setup: the user manager line is not printed once" >&2; sed 's/^/     /' "$tmp/out" >&2; fail=1
+	else
+		echo "ok   a tego with guide=setup still says the user manager line"
+	fi
+	expect "a tego with guide=setup over SSH ends with tego setup" "^Next: tego setup$" "$tmp/out"
 fi
 release
 

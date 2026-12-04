@@ -509,7 +509,7 @@ func (b *execBuilder) resolve(raw, source string, pos Pos) (string, bool) {
 		}
 		if _, err := os.Stat(p); err != nil {
 			k.namePredictionUnavailable(p, err) // a folder on the way this user may not search: root's walk finds it
-			k.ds.errorf(pos, CodePathMissing, "%s %q: %s does not exist", source, raw, p).
+			k.pathMissing(pos, "%s %q: %s does not exist", source, raw, p).
 				fix("fix the path or name the binary by basename to search PATH")
 			return "", false
 		}
@@ -530,7 +530,11 @@ func (b *execBuilder) resolve(raw, source string, pos Pos) (string, bool) {
 	if strings.HasPrefix(source, ExecSourceMCP+":") {
 		what = "mcp " + strconv.Quote(strings.TrimPrefix(source, ExecSourceMCP+":")) + " command " + strconv.Quote(raw)
 	}
-	d := k.ds.errorf(pos, CodeExecNotOnPath, "%s is not an executable on the run's PATH", what)
+	report := k.ds.errorf
+	if k.o.deferMissing {
+		report = k.ds.warnf // saved before the program is installed; tego run still refuses (DeferMissingPrograms)
+	}
+	d := report(pos, CodeExecNotOnPath, "%s is not an executable on the run's PATH", what)
 	switch {
 	case len(dirs) == 0 && !k.o.pathSet:
 		d.fix("no PATH was given to compile; tego compile passes the launcher's PATH")

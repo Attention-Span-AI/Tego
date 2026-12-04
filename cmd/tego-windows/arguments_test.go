@@ -100,9 +100,9 @@ func TestLauncherSaysKeepAttachedWhereItSpeaks(t *testing.T) {
 		return string(b)
 	}
 	main := read("main_windows.go")
-	start := strings.Index(main, `case len(args) == 1 && (args[0] == "start" || args[0] == "setup"):`)
+	start := strings.Index(main, `case len(args) == 1 && args[0] == "setup":`)
 	if start < 0 {
-		t.Fatal("the start case moved: update this test with it")
+		t.Fatal("the setup case moved: update this test with it")
 	}
 	arm := main[start:]
 	if end := strings.Index(arm, "\n\t}\n\treturn code"); end > 0 {
@@ -110,7 +110,7 @@ func TestLauncherSaysKeepAttachedWhereItSpeaks(t *testing.T) {
 	}
 	say, shell := strings.Index(arm, "fmt.Println(keepAttachedWords)"), strings.Index(arm, `linuxCommand([]string{"shell"}`)
 	if say < 0 || shell < 0 || say > shell {
-		t.Errorf("tego start must say keepAttachedWords before it opens the shell:\n%s", arm)
+		t.Errorf("tego setup must say keepAttachedWords before it opens the shell:\n%s", arm)
 	}
 	if dash := read("dashboard_windows.go"); !strings.Contains(dash, "fmt.Println(dashboardStopWords(ended, up, rel))") {
 		t.Error("tego dashboard --stop does not say dashboardStopWords after it ended the relay and asked Linux")

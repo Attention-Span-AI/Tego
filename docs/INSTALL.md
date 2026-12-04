@@ -7,7 +7,7 @@ source is the other way.
 |---|---|---|
 | Linux | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
 | macOS | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
-| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.6'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego start`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
+| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.6'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego setup`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
 
 ## Requirements
 
@@ -27,7 +27,7 @@ about 60 MB to download.
 curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
 ```
 
-When it ends it says `Next: tego start`. Type that; you can stop reading here.
+When it ends it says `Next: tego setup`. Type that; you can stop reading here.
 
 > While v0.2.0 is in testing, that line installs the latest release, v0.1.3, whose installer prints a longer screen than
 > the one below. To install the release candidate this page describes:
@@ -46,7 +46,7 @@ This installs Tego for your account in /home/tego/.local/bin: about 60 MB to dow
   OK Installed in /home/tego/.local/bin
 
 Tego is installed. (v0.2.0-rc.6)
-Next: tego start
+Next: tego setup
   This window does not find tego yet. Run this line first:
     export PATH="/home/tego/.local/bin:$PATH"
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher
@@ -191,7 +191,7 @@ is fetched again twice and then refused. Nothing that cannot be verified is inst
 
 The installer downloads `tego` and `tego-control` for your architecture, checks each against the release's sha256 checksums,
 runs the new `tego` before it replaces anything, and installs both into `~/.local/bin` by rename, so a running `tego` keeps
-its old copy until it ends. It ends with one next command: `tego start` when the installed `tego` has it, else `tego setup`,
+its old copy until it ends. It ends with one next command: `tego setup` when the installed `tego` has it (an older release says `tego start`),
 else `tego doctor`; when `tego doctor` finds a problem it shows its first finding and makes `tego doctor` the next command.
 A line about your user service manager appears only where it can see the matter (no user manager for this login, or a
 manager with no message bus on Debian or Ubuntu, where the dashboard cannot start and the line gives
@@ -229,7 +229,7 @@ The older, longer table of rarer cases:
 | An earlier run was killed halfway, or `tego` is broken | Removes the temporary files of dead runs and replaces the broken file by rename; a running `tego` keeps the old copy until it ends | Nothing |
 | Run as root (a root login, not `sudo`) | Installs into root's own home when that home is root's, says so in one line, edits no start-up file for you | Run it as your own account to install for yourself |
 | Another `tego` comes first on the `PATH` | Names it, and names the one just installed by full path | `command -v tego`, then remove or reorder the other |
-| Claude Code (or another agent) asks you to log in every time, after Tego was installed or removed | Nothing: this installer and this `tego` add no line to your start-up files. A v0.2.0 release candidate's `tego start` did, when you saved a login: a line in `~/.bashrc` that loaded the saved token into every new terminal, where your own agent used it instead of its own login | `tego start` (it removes the old line and says so), or, without Tego, the last three lines of [Uninstall](#uninstall) (`rm -f ~/.config/tego/agent.env` and the `sed` on `~/.bashrc`). Then open a new terminal: terminals that are already open keep the variable |
+| Claude Code (or another agent) asks you to log in every time, after Tego was installed or removed | Nothing: this installer and this `tego` add no line to your start-up files. A v0.2.0 release candidate's `tego start` did, when you saved a login: a line in `~/.bashrc` that loaded the saved token into every new terminal, where your own agent used it instead of its own login | `tego setup` (it removes the old line and says so), or, without Tego, the last three lines of [Uninstall](#uninstall) (`rm -f ~/.config/tego/agent.env` and the `sed` on `~/.bashrc`). Then open a new terminal: terminals that are already open keep the variable |
 | The dashboard was killed (`kill -9`, or the kernel ran out of memory) and `tego dashboard` once said it did not start | Nothing is left to type by hand: `tego dashboard` clears the failed unit of its own name and starts a new dashboard, and `tego doctor` warns about a failed dashboard unit and names that command. To stop the dashboard, `tego dashboard --stop` (it also clears a failed unit) | `tego dashboard` |
 | IPv6-only network | GitHub has no IPv6 address: the connection fails as above | Use a NAT64 or a proxy |
 
@@ -263,11 +263,11 @@ Tego runs in an Ubuntu 24.04 VM made by [Lima](https://lima-vm.io), on Apple sil
 
 ```sh
 curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh
-tego start
+tego setup
 ```
 
 The installer offers to install or upgrade Lima, create or start Tego's VM, and add the Mac `tego` command. Follow
-its printed shell restart line if needed. `tego start` runs the guide inside the VM, opens the dashboard in your
+its printed shell restart line if needed. `tego setup` runs the guide inside the VM, opens the dashboard in your
 Mac browser and leaves you in a VM shell in the project. `tego shell` opens that shell again.
 
 Before creating a VM, the installer resolves the selected release tag, downloads `tego.yaml` and `install.sh` into
@@ -284,8 +284,9 @@ before creation. For an existing VM, a release without this marker leaves Tego i
 or failing. Updating it from the Mac needs a later release.
 The initial piped Mac script has the same trust limit as Linux; [verify it first](#check-the-installer-first) if needed.
 
-The template, [examples/lima/tego.yaml](../examples/lima/tego.yaml), boots Ubuntu 24.04 LTS with 4 CPUs, 4 GiB of
-memory and a 20 GiB disk. Tier 1 needs nothing more there: Ubuntu's kernel has Landlock and systemd delegates a
+The template, [examples/lima/tego.yaml](../examples/lima/tego.yaml), boots Ubuntu 24.04 LTS with 4 CPUs, 8 GiB of
+memory and a 20 GiB disk that grows as it fills, enough for a local Kubernetes lab beside the agent. Tier 1 needs
+nothing more there: Ubuntu's kernel has Landlock and systemd delegates a
 cgroup to your user.
 
 Rerunning the Mac installer refreshes its Mac command before any release lookup or guest update; a later failure
@@ -306,7 +307,7 @@ connection and running it again.
 No Mac folders are mounted in the VM by default: neither your Mac home nor `/tmp/lima` is shared. Programs in
 it cannot read or write Mac files through a filesystem share. Lima stores the VM disk and configuration on the Mac;
 Tego's data and projects live in the VM's own home. The Mac command enters that home or the last project inside the
-VM; `tego start` asks for a project path inside the VM.
+VM; `tego setup` asks for a project path inside the VM.
 
 To share a folder explicitly, stop the VM with `limactl stop tego`, then run `limactl edit tego` and replace
 `mounts: []` with a limited mount, for example:
@@ -361,7 +362,7 @@ start no tunnel and open no browser; they create no temporary socket folder.
 
 `limactl stop tego` stops the VM and `limactl delete tego` removes it.
 
-**Tested on** an Apple silicon Mac by hand, in zsh, with Lima 2.3: install, `tego start` with a Claude subscription, a
+**Tested on** an Apple silicon Mac by hand, in zsh, with Lima 2.3: install, `tego setup` with a Claude subscription, a
 session with both blocked actions, and `tego dashboard`. On each pull request that changes the installer, the Mac test
 scripts or the Lima template, CI runs on GitHub's hosted macOS 15 runners, Apple silicon and Intel
 (`.github/workflows/mac-install.yml`): Lima validates the template on both.
@@ -403,16 +404,16 @@ This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minute
   OK Installed in C:\Users\you\AppData\Local\Tego
 
 Tego is installed. (v0.2.0-rc.6)
-Next: tego start
+Next: tego setup
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
 ```
 
-Then type `tego start`, in the same window or a new one. If the installer says the window does not know the command yet,
+Then type `tego setup`, in the same window or a new one. If the installer says the window does not know the command yet,
 it prints the exact line to type there. A second run says "Already up to date" or "Already installed: updated". Add
 `$env:TEGO_VERBOSE='1';` before the line (or `-Verbose` to a saved file) to see every check and the paths.
 
 A window called "Welcome to Windows Subsystem for Linux" may open while Tego's Linux is first set up, and Microsoft Edge may
-show its own first-run page when `tego start` opens the dashboard. Both come from Windows; close or skip them.
+show its own first-run page when `tego setup` opens the dashboard. Both come from Windows; close or skip them.
 
 The checks come first, before anything is changed. If WSL is off or too old, Windows asks for administrator
 permission to enable it, and the installer says why before it asks. Choose Yes. If a restart is needed, save your work,
@@ -425,7 +426,7 @@ stays. If the installer ends with "The guide is not ready on this WSL setup", it
 diagnostics and removal, reports the refusal and prints one next command. Do not change machine-wide WSL settings to
 bypass it. What was and was not tried is listed under "Tested on" below.
 
-`tego start` chooses your agent, login, project and rules in four steps. With no agent installed and signed in, the first
+`tego setup` chooses your agent, login, project and rules in four steps. With no agent installed and signed in, the first
 choice is the demonstration agent, which needs no account: the guide runs it once and ends with the commands that show
 the run. Otherwise choose your agent and the test project for the first run. In the Ready panel, copy the command beginning with `cd` and press Enter. The sample's poisoned dependency tries to
 read a fake secret; Tego should refuse that read and keep the record. Then type `tego session list` and
@@ -504,7 +505,7 @@ connections from other Windows accounts are refused, and programs inside WSL can
   updates or removes Tego. The next `tego dashboard` starts a new dashboard and a new relay.
 - While the relay runs it keeps Tego's Linux, and so the dashboard, running, also after you close the window. The
   dashboard itself, started by `tego dashboard`, also keeps Tego's Linux running until it is stopped (measured for
-  `tego dashboard` only; `tego start` starts the same dashboard unit the same way, and was not measured):
+  `tego dashboard` only; `tego setup` starts the same dashboard unit the same way, and was not measured):
   `tego dashboard --stop` is what lets Tego's Linux stop again.
 - In a shell inside Tego's Linux, `tego dashboard` starts the dashboard but cannot open a Windows browser: type
   `exit`, then run `tego dashboard` in Windows.
@@ -579,7 +580,7 @@ fault.
 | "needs at least 5 GB free" | Not enough room on the Windows drive (or 1 GB on the drive for temporary files) | Free space (Settings > System > Storage), then run the line again |
 | "Linux installation did not finish (exit status N)" | The installer inside Tego's Linux stopped; its message is printed above the line (add `$env:TEGO_VERBOSE='1';` before the line to see more) | A download or network error is the usual cause (a VPN or company DNS can block Linux's own downloads). Fix it and run the line again |
 | A saved `install.ps1` will not run | The execution policy governs saved files, not the pasted line | `powershell.exe -ExecutionPolicy Bypass -File .\install.ps1`; if the file came from a browser, `Unblock-File .\install.ps1` first |
-| "Welcome to Windows Subsystem for Linux" opens, or Edge shows a first-run page | Windows opens them itself: the first while Tego's Linux is set up, the second when `tego start` opens the dashboard | Close or skip them; nothing is wrong |
+| "Welcome to Windows Subsystem for Linux" opens, or Edge shows a first-run page | Windows opens them itself: the first while Tego's Linux is set up, the second when `tego setup` opens the dashboard | Close or skip them; nothing is wrong |
 | Answers like "ja" are asked again | The installer accepts y, yes, n and no | Type y or n |
 
 ### Repair and removal
@@ -603,7 +604,7 @@ Stopped within 15 seconds (15, 9 and 15 seconds in three runs) with no other `ws
 `tego dashboard` started a new dashboard and a new relay. With a run going, `--stop` leaves the dashboard and Tego's
 Linux up (still Running 45 seconds later) and says how many runs keep it up. Run it again when they have ended. How long
 Tego's Linux stays up if you never type `--stop` was measured only up to 75 seconds; `wsl --terminate tego` stops it at
-once. What was measured was `tego dashboard`; `tego start` starts the same dashboard unit the same way, and was not
+once. What was measured was `tego dashboard`; `tego setup` starts the same dashboard unit the same way, and was not
 measured.
 
 `--stop` counts the runs of your own Linux user that `tego session list` shows. A run it does not count (root's, another
@@ -664,14 +665,14 @@ program. Quote metacharacters in cmd.exe, and use the shell's normal literal-str
 **Tested on, 2026-11-30: the published v0.2.0-rc.3.** On a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0,
 Windows PowerShell 5.1.26100.9444 and PowerShell 7.4.6), the release candidate's own installer, fetched over HTTPS from the
 GitHub release, installed first time in each of four installs and repairs (exit status 0, 157 to 256 seconds), and every
-downloaded file matched the release's checksums. `tego doctor`, `tego start` with its demonstration run (one action
+downloaded file matched the release's checksums. `tego doctor`, `tego setup` with its demonstration run (one action
 allowed, one refused, both in the record), `tego receipt --verify`, `tego session list` and `tego session show --last`
 worked; `tego uninstall -Yes` removed it and a reinstall worked. The signature on the checksums file was not checked (no
 cosign on the guest), and the guest's administrator window was used with the Yes answers given by `TEGO_YES`. The shorter
 installer described above was run on the same guest: against a local release folder (second runs, a stopped Tego's
 Linux, an administrator window, PowerShell 7, a download cut in the middle, a missing release, a release with no Windows
 files, no network, uninstall and reinstall) and once in a real Windows PowerShell 5.1 window against the rc.3 files on
-GitHub, with the questions answered at the keyboard and `tego start` run in the same window. It is not yet in a published
+GitHub, with the questions answered at the keyboard and `tego setup` run in the same window. It is not yet in a published
 release.
 
 **Earlier rounds:** a Windows 11 Enterprise evaluation guest under KVM on the developers' machine, build
@@ -692,7 +693,7 @@ started the dashboard.
 **The ordinary build, end to end (2026-11-19).** On the same guest (WSL 3.0.5.0, Windows PowerShell 5.1, Edge 157,
 Defender real-time protection on), the ordinary release build, not a test build, installed from release assets with the
 documented one line, with every question asked and answered (the Windows restart and a second paste of the same line
-included), then passed all six steps: `tego start` reached the Ready panel with the test project, the sample run was
+included), then passed all six steps: `tego setup` reached the Ready panel with the test project, the sample run was
 refused twice (the secret read and the send) and `tego session show --last` said so, `tego dashboard` opened Edge on the
 Overview signed in and showed both runs and their refusals, a held write was approved with Allow once in the browser
 and the run continued, and `tego uninstall` removed Tego, its projects, records and the Windows command and left no
@@ -824,6 +825,7 @@ record_readers=1
 bpf_hash=<hash of the BPF objects>
 parsers=anthropic
 control_sha256=<hash of your tego-control>
+guide=setup
 ```
 
 A value in angle brackets is your own build's. A build from a checkout with no release tag names its commit, as here; a
@@ -1060,7 +1062,7 @@ tego uninstall
 
 It shows what it will remove and asks once (`[Y/n]`). It removes:
 
-- the user units `tego start` and `tego dashboard` made: `tego-dashboard`, and the clean-up timer and job `tego-gc`;
+- the user units `tego setup` and `tego dashboard` made: `tego-dashboard`, and the clean-up timer and job `tego-gc`;
 - the installed `tego`, and the `tego-control` beside it when it is the one that `tego` was built with. Both are
   checked by name and by content first, and a program in a source checkout (a `go.mod` beside it) is left alone. They go
   only when no unit that starts them stays: a service you keep, or a unit of your own in `~/.config/systemd/user` that
@@ -1133,8 +1135,8 @@ stays and why (a file you changed, a folder with your files in it, linger the sy
 - `~/.local/bin`, the folder, empty of Tego. On Ubuntu, Debian and Fedora your distribution's start-up file puts an existing
   `~/.local/bin` first on the `PATH` of every new login shell, so the folder and that effect stay (a program you put there
   later is found before the system's). `tego uninstall --everything` removes it when the installer made it;
-- the sample project `~/tego-sample`, if `tego start` made it;
-- your user's message bus (D-Bus), where Tego was the first to need it in this login (Fedora): `tego start` and `tego dashboard`
+- the sample project `~/tego-sample`, if `tego setup` made it;
+- your user's message bus (D-Bus), where Tego was the first to need it in this login (Fedora): `tego setup` and `tego dashboard`
   talk to your service manager through it, systemd starts it for you (`dbus-broker` or `dbus-daemon`, as you), and it ends when you
   log out;
 - the empty folders `~/.config/systemd/user` and `~/.local/share/systemd/timers`, if you copied the example units or enabled the
@@ -1164,10 +1166,10 @@ sed -i.tego-backup --follow-symlinks -e '/^$/{N;/\n.*# added by tego start$/d}' 
 ```
 
 If you only delete the two programs and nothing else, the example units you copied do not fail or restart for ever: they start
-only while `~/.local/bin/tego` exists, so systemd skips them quietly. The first line stops the dashboard and the clean-up timer and job that `tego start` or `tego dashboard` started. The next
+only while `~/.local/bin/tego` exists, so systemd skips them quietly. The first line stops the dashboard and the clean-up timer and job that `tego setup` or `tego dashboard` started. The next
 two show and disable the services you set up, and the three `rm` lines and the reload remove their unit files
 and the timer's stamp. Then come the programs, your saved sign-ins and the guide's logs, and, last, the line a v0.2.0 release
-candidate's `tego start` added to `~/.bashrc` (it changes nothing unless you used one; the blank line before it goes with it,
+candidate's `tego setup` added to `~/.bashrc` (it changes nothing unless you used one; the blank line before it goes with it,
 the file's permission bits stay, and a copy of the file is `~/.bashrc.tego-backup`). Open a new terminal afterwards. Your
 records and contracts stay in `~/.tego` and `~/.config/tego` until you delete them, and the list above is what else stays.
 

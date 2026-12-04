@@ -12,6 +12,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -44,6 +45,62 @@ func resolveContract(arg string, generated bool, m *config.Machine) (contractRef
 		return contractRef{}, re
 	}
 	return contractRef{arg: arg, entry: e}, nil
+}
+
+// enterProject changes into the project tego setup linked to the agent arg names, so a run, a check or an edit by name
+// works there from any folder: relative rules, ${TEGO_PROJECT_DIR}, the agent's folder and the run's record all
+// follow the working directory. PWD follows too, for the programs a run starts. A path argument, or a name with no
+// link, stays where it is. It returns the folder it moved to, "" when it stayed.
+func enterProject(arg string, m *config.Machine) (string, *registry.Error) {
+	if !registry.IsName(arg) {
+		return "", nil
+	}
+	places, rerr := registryPlaces(m)
+	if rerr != nil {
+		return "", rerr
+	}
+	dir, err := places.ProjectOf(arg)
+	if err != nil {
+		var re *registry.Error
+		if !errors.As(err, &re) {
+			re = &registry.Error{Code: registry.CodeEntry, What: err.Error(), Fix: "give the contract's path", Err: err}
+		}
+		return "", re
+	}
+	if dir == "" || sameDir(places.Dir, dir) {
+		return "", nil
+	}
+	if err := os.Chdir(dir); err != nil {
+		return "", &registry.Error{Code: codeIO, Path: dir, What: arg + "'s project " + dir + ": " + err.Error(),
+			Fix: "give the contract's path", Err: err}
+	}
+	_ = os.Setenv("PWD", dir) // only read by the programs the run starts; the directory itself is already changed
+	return dir, nil
+}
+
+// sameDir reports whether a and b name one folder, through links.
+func sameDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+// enterRunProject is enterProject for tego run, before it opens a user scope (which keeps the working directory): it
+// says once that the run is in the agent's project, and stops the run when the link is refused.
+func enterRunProject(arg string, stderr io.Writer) (int, bool) {
+	m, _, err := loadMachine(config.TrustWarn)
+	if err != nil {
+		return 0, false // the run loads the machine again and reports it
+	}
+	dir, rerr := enterProject(arg, m)
+	if rerr != nil {
+		printRefusedName(stderr, "tego run", rerr)
+		return identity.ExitError, true
+	}
+	if dir != "" {
+		fmt.Fprintf(stderr, "Running in %s (%s's project)\n", tildeHome(dir, m.Home), arg)
+	}
+	return 0, false
 }
 
 // registryPlaces are the registries a name resolves in: the working directory, the machine config's registry:, the

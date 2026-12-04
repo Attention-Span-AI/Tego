@@ -146,6 +146,10 @@ func dispatch(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds
 	}
 	cmd, ok := find(cmds, name)
 	if !ok {
+		if name == "start" { // retired; an older Mac shim or a habit still types it
+			message(stderr, "", 0, 0, "tego: tego start is now tego setup", codeUsage)
+			return identity.ExitUsage, false
+		}
 		message(stderr, "", 0, 0, fmt.Sprintf("tego: unknown command %q; run tego help for the list", name), codeUsage)
 		return identity.ExitUsage, false // R25: usage error
 	}

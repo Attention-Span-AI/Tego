@@ -62,7 +62,7 @@ func guidePTYRoutes() []guidePTYRoute {
 		{"subscription", []guidePTYStep{claude, {"How do you want to log in to Claude Code?", "\r"},
 			{"Paste the token Claude Code printed", "test-token\r"}}},
 		{"file", []guidePTYStep{agent, project, {rules.prompt, "\x1b[B\x1b[B\x1b[B\r"}, {"Path to the rules file", "~/own.yaml\r"}}},
-		{"replace", []guidePTYStep{agent, project, rules, {"Agent bot already exists. Replace its rules?", "\r"}}},
+		{"replace", []guidePTYStep{agent, project, rules, {"Overwrite it?", "\r"}}},
 	}
 }
 
@@ -526,7 +526,7 @@ func runGuidePTY(t *testing.T, route guidePTYRoute, target int, how string, ahea
 	}
 	outputDeadline := time.NewTimer(15 * time.Second)
 	defer outputDeadline.Stop()
-	for !strings.Contains(snapshot(), "Stopped. Run tego start") {
+	for !strings.Contains(snapshot(), "Stopped. Run tego setup") {
 		select {
 		case <-outputChanged:
 		case <-outputDeadline.C:

@@ -1,4 +1,5 @@
 usage: tego rules create [--name <agent>] [--agent <program>] [--preset <list>] [--write <dir>]... [<dir>]
+   or: tego rules import <file | https link> [--force]
    or: tego rules edit <agent | file>
    or: tego rules check <agent | file> [--json]
    or: tego rules learn <session> [--save <name> | --out <file>]
@@ -7,6 +8,7 @@ usage: tego rules create [--name <agent>] [--agent <program>] [--preset <list>] 
    or: tego rules <session> | --last [--json]
 
    create           Create a rules file in a project
+   import           Bring a rules file or an https link into your saved rules
    edit             Edit a rules file, then check it
    check            Check a rules file and show what it enforces
    learn            Create a rules file from what a session did

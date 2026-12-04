@@ -1088,10 +1088,14 @@ func sh5ExemptLine(rel, line string) bool {
 		allowed = []string{`limactl shell --workdir / "\$vm" sh -c 'cd "\$HOME" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "\$HOME/.local/bin/tego" dashboard' || exit \$?`}
 	case "scripts/install_mac_test.sh":
 		allowed = []string{
-			`check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego start"`,
+			`check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego setup"`,
 			// The generated Mac command's uninstall, run with env -i against stand-ins for limactl and ssh in a home of its own:
 			// the shell script it is never reaches a tego binary.
 			`sh "$ue_cmd" uninstall $un_args </dev/null >"$tmp/out" 2>&1 || code=$?`,
+			// The generated Mac command's rules import, the same way: its limactl is a stand-in, so no tego binary runs.
+			`env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?`,
+			`env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import https://example.com/sre-agent.yaml >"$tmp/out" 2>&1 || code=$?`,
+			`env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?`,
 		}
 	default:
 		return false

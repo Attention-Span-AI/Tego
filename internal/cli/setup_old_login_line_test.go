@@ -282,7 +282,7 @@ func TestRunNamesTheOldLine(t *testing.T) {
 		for _, l := range strings.Split(out.String(), "\n") {
 			if strings.Contains(l, "older Tego") {
 				lines++
-				if !strings.Contains(l, "tego start") {
+				if !strings.Contains(l, "tego setup") {
 					t.Errorf("the line does not name the command: %q", l)
 				}
 			}

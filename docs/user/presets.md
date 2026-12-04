@@ -9,7 +9,7 @@ its folders, its hosts, its model, the variables it needs. There are four:
 - `tego/ci` (From source): records refused read opens at tier landlock, removes named CI token variables,
   and blocks ordinary writes to the workspace's `.github/`. It needs the action's extra checks before signing.
 
-## The rules `tego start` offers
+## The rules `tego setup` offers
 
 | Choice | Presets | What the agent may do |
 |---|---|---|

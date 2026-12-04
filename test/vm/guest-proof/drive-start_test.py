@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""drive-start.py answers tego start's first question by reading the list, whatever order the guide draws it in.
+"""drive-start.py answers tego setup's first question by reading the list, whatever order the guide draws it in.
 
 No guest and no tego: the program under the pseudo-terminal is a stand-in that draws the first question and counts the
 arrow keys it is given before Enter."""

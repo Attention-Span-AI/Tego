@@ -62,7 +62,7 @@ func TestVersionText(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	wantKeys := []string{"tego", "commit", "date", "go", "contract_schema", "record_v", "record_readers", "bpf_hash", "parsers", "control_sha256"}
+	wantKeys := []string{"tego", "commit", "date", "go", "contract_schema", "record_v", "record_readers", "bpf_hash", "parsers", "control_sha256", "guide"}
 	if len(lines) != len(wantKeys) {
 		t.Fatalf("%d lines: %q", len(lines), lines)
 	}
@@ -74,7 +74,7 @@ func TestVersionText(t *testing.T) {
 	}
 	// parsers was asserted as "none" here while the binary linked the anthropic parser and stamped
 	// anthropic-2026-09-1 on every ssl_response: BuildInfo.Parsers was hard-coded empty (R30).
-	if lines[0] != "tego=v0.1.0" || lines[6] != "record_readers=1" || lines[8] != "parsers=anthropic,openai" || lines[9] != "control_sha256=none" {
+	if lines[0] != "tego=v0.1.0" || lines[6] != "record_readers=1" || lines[8] != "parsers=anthropic,openai" || lines[9] != "control_sha256=none" || lines[10] != "guide=setup" {
 		t.Fatalf("%q", lines)
 	}
 }
@@ -110,7 +110,7 @@ func TestVersionJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"tego", "commit", "date", "go", "contract_schema", "record_v", "record_readers", "bpf_hash", "parsers", "control_sha256"} {
+	for _, k := range []string{"tego", "commit", "date", "go", "contract_schema", "record_v", "record_readers", "bpf_hash", "parsers", "control_sha256", "guide"} {
 		if _, ok := got[k]; !ok {
 			t.Errorf("missing %s in %s", k, out)
 		}

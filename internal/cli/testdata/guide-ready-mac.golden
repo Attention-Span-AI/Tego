@@ -1,5 +1,6 @@
     Agent       tego-sample · python3
     Project     ~/tego-sample
     Rules       Base development
+    Rules file  ~/.config/tego/agents/tego-sample.yaml
     Dashboard   tego dashboard opens it
     Shell       Tego's Linux VM · type exit to return to your Mac

@@ -699,7 +699,7 @@ var stateFiles = []struct{ rel, what string }{
 	{".tego/dashboard.log", "the dashboard's log and sign-in link"},
 	{".tego/setup-install.log", "the setup guide's installer log"},
 	{".config/tego/agent.env", "your saved agent sign-ins"},
-	{".config/tego/last-project", "the project `tego start` set up last"},
+	{".config/tego/last-project", "the project `tego setup` set up last"},
 }
 
 func (e *uninstallEnv) scanState(p *uninstallPlan) {
@@ -768,7 +768,11 @@ func (e *uninstallEnv) scanRecords(ctx context.Context, p *uninstallPlan) {
 		dirs = append(dirs, contracts)
 		n := 0
 		if r, err := os.ReadDir(filepath.Join(contracts, "agents")); err == nil {
-			n = len(r)
+			for _, f := range r {
+				if strings.HasSuffix(f.Name(), ".yaml") { // the rules; an agent's project link (.project) is not one
+					n++
+				}
+			}
 		}
 		kept = append(kept, fmt.Sprintf("your contracts in %s (%d agent contract%s)", e.tilde(contracts), n, plural(n)))
 	}

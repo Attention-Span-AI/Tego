@@ -448,11 +448,18 @@ type installerTools struct {
 type capWriter struct {
 	buf bytes.Buffer
 	max int
+	// tooLong is the error's words past max; the installer's own by default. err is that error, once it happened.
+	tooLong string
+	err     error
 }
 
 func (w *capWriter) Write(p []byte) (int, error) {
 	if w.buf.Len()+len(p) > w.max {
-		return 0, errors.New("the script is longer than tego update takes in")
+		if w.tooLong == "" {
+			w.tooLong = "the script is longer than tego update takes in"
+		}
+		w.err = errors.New(w.tooLong)
+		return 0, w.err
 	}
 	return w.buf.Write(p)
 }

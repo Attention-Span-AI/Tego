@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Claude Code under Tego, working on a Kubernetes lab with kubectl. Run it from your lab folder: tego run sre-agent
+# Once, in the lab folder: install -d -m 700 .claude-state .claude-state/tmp, and a kubeconfig for Claude in
+# .agent-kube/config (for a kind cluster: kind get kubeconfig --name <cluster> > .agent-kube/config).
+version: 0
+name: sre-agent
+command: ["claude"]
+harness: claude-code
+capture: off
+record: full                               # the dashboard lists every file and command
+
+fs:
+  write: ["./.claude-state/", "/dev/null", "/dev/tty"]   # Claude's own state; the project and everything else is read-only
+
+exec:
+  allow:                                   # any program or kubectl command not listed is refused
+    - bash
+    - sh
+    - env
+    - git
+    - ls
+    - cat
+    - grep
+    - sed
+    - awk
+    - head
+    - tail
+    - sleep
+    - seq
+    - locale
+    - locale-check
+    - kubectl get
+    - kubectl describe
+    - kubectl logs
+    - kubectl top
+    - kubectl rollout status
+    - kubectl rollout history
+    - kubectl rollout undo
+    - kubectl set resources
+    - kubectl set env
+    - kubectl delete pod *
+
+net:
+  allow:                                   # Claude's API and your cluster only
+    - "tcp://api.anthropic.com:443"
+    - "udp://api.anthropic.com:443"
+    - "unix:/var/run/nscd/socket"
+    - "tcp://127.0.0.1:6443"         # CHANGE: your cluster's API port (grep server: .agent-kube/config)
+
+env:
+  pass: ["PATH", "HOME", "LANG", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
+  set:
+    KUBECONFIG: "${TEGO_PROJECT_DIR}/.agent-kube/config"
+    KUBECACHEDIR: "${TEGO_PROJECT_DIR}/.claude-state/kube-cache"
+    CLAUDE_CONFIG_DIR: "${TEGO_PROJECT_DIR}/.claude-state"
+    TMPDIR: "${TEGO_PROJECT_DIR}/.claude-state/tmp"
+    XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.claude-state/state"
+    XDG_RUNTIME_DIR: "%R"
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"

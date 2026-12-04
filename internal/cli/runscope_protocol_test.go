@@ -59,7 +59,7 @@ func TestScopeProtocolHelper(t *testing.T) {
 		return nil
 	}
 	commandTable = map[string]func() Command{}
-	for _, name := range []string{"run", "doctor", "setup", "start", "machine"} {
+	for _, name := range []string{"run", "doctor", "setup", "machine"} {
 		register(func() Command {
 			return Command{Name: name, Raw: func(context.Context, []string, io.Writer, io.Writer) int {
 				if err := os.WriteFile(marker, []byte("dispatched"), 0600); err != nil {
@@ -95,7 +95,6 @@ func TestScopeProtocolBeforeCommit(t *testing.T) {
 		{name: "machine check rehearsal", argv: []string{"tego", "machine", "check"}, rehearse: true, reason: 1},
 		{name: "doctor rehearsal", argv: []string{"tego", "doctor"}, rehearse: true, reason: 1},
 		{name: "setup rehearsal", argv: []string{"tego", "setup"}, rehearse: true, reason: 1},
-		{name: "start rehearsal", argv: []string{"tego", "start"}, rehearse: true, reason: 1},
 		{name: "doctor cannot relocate", argv: []string{"tego", "doctor"}, reason: 2},
 		{name: "machine other verb", argv: []string{"tego", "machine", "other"}, rehearse: true, reason: 2},
 	} {

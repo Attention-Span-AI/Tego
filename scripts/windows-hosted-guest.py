@@ -44,7 +44,7 @@ def terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
     env = dict(os.environ, TERM='dumb', NO_COLOR='1', HISTFILE='/dev/null')
-    child = subprocess.Popen([ENTRY, encoded(['start'])], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=session)
+    child = subprocess.Popen([ENTRY, encoded(['setup'])], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=session)
     os.close(slave)
     answers = [(b'Which agent do you want to supervise?', number_of(b'Another program')),
                (b'What command starts it?', b'python3 tests/test_notes.py\n'),

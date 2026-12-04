@@ -83,7 +83,7 @@ func loadRunSavedLogins(o runOptions, home string, h harness.Name, pass []string
 }
 
 // ownLogins is the environment variables of the agent whose harness is h, as the guide's table names them: the
-// sign-ins `tego start` saves for that agent. A harness the table does not list (generic, none, auto when the command
+// sign-ins `tego setup` saves for that agent. A harness the table does not list (generic, none, auto when the command
 // is neither agent's) has none. The harness is the one compile resolves (runHarness), not the program's name here.
 func ownLogins(h harness.Name) map[string]bool {
 	own := make(map[string]bool)

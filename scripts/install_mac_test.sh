@@ -68,7 +68,7 @@ case "$1" in
 		echo "limactl $*" >>"$FAKE_LOG"
 		case "$*" in
 			*'uninstall "$@"'*) [ "${FAKE_UNINSTALL_FAIL:-}" != 1 ] ;;
-			*' version') [ "${FAKE_GUEST_VERSION:-v0.1.3}" != broken ] || exit 126; printf 'tego=%s\n' "${FAKE_GUEST_VERSION:-v0.1.3}"; [ "${FAKE_GUEST_FAIL:-}" != 1 ] ;;
+			*' version') [ "${FAKE_GUEST_VERSION:-v0.1.3}" != broken ] || exit 126; printf 'tego=%s\n' "${FAKE_GUEST_VERSION:-v0.1.3}"; [ -z "${FAKE_GUEST_GUIDE:-}" ] || echo guide=setup; [ "${FAKE_GUEST_FAIL:-}" != 1 ] ;;
 			*'curl -fsSL'* )
 				[ "${FAKE_UPDATE_FAIL:-}" != 1 ] || exit 42
 				# Execute the update's fixed shell body locally, with downloads still stubbed.
@@ -76,7 +76,31 @@ case "$1" in
 				while [ "$1" != sh ]; do shift; done
 				# limactl does not export the Mac installer environment into the guest.
 				(unset TEGO_BASE_URL; PATH="$PATH:$FAKE_GUEST_TOOLS" FAKE_CORRUPT_INSTALLER=${FAKE_CORRUPT_GUEST_INSTALLER:-0} "$@") ;;
-			*'TEGO_ON_MAC=1'*' start'|*'TEGO_ON_MAC=1'*' setup') exit "${FAKE_GUIDE_STATUS:-0}" ;;
+			*'mac-copy'*|*'$HOME/projects'*)
+				# The copy helper's side in the VM runs here, in a stand-in VM home.
+				shift
+				while [ "$1" != sh ]; do shift; done
+				HOME="${FAKE_VM_HOME:-$HOME/vm}" "$@" ;;
+			*'mktemp -d'*|*'rm -rf "$1"'*)
+				# The import's private folder in the VM, made and removed here.
+				shift
+				while [ "$1" != sh ]; do shift; done
+				HOME="${FAKE_VM_HOME:-$HOME/vm}" "$@" ;;
+			*' rules import "$@"'*)
+				# The VM's tego rules import: the file it is given (the last argument) must be there, with its own name.
+				for last do :; done
+				if [ -f "$last" ]; then echo "imported in the VM: ${last##*/}" >>"$FAKE_LOG"; echo "$last" >"$FAKE_LOG.imported"; fi ;;
+			*'TEGO_MAC_COPY=1'*' setup')
+				# The guide, asking for a folder on the Mac when FAKE_MAC_COPY names one, as setup_guide_maccopy.go does.
+				if [ -n "${FAKE_MAC_COPY:-}" ]; then
+					d="${FAKE_VM_HOME:-$HOME/vm}/.config/tego/mac-copy"
+					{ printf '%s\n' "$FAKE_MAC_COPY"; [ -z "${FAKE_MAC_COPY_MODE:-}" ] || printf '%s\n' "$FAKE_MAC_COPY_MODE"; } >"$d/request"
+					i=0
+					while [ ! -f "$d/response" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done # 30 s: a CI runner can be slow
+					echo "guide got: $(cat "$d/response" 2>/dev/null)" >>"$FAKE_LOG"
+				fi
+				exit "${FAKE_GUIDE_STATUS:-0}" ;;
+			*'TEGO_ON_MAC=1'*' setup') exit "${FAKE_GUIDE_STATUS:-0}" ;;
 			*'grep -o'*) [ "${FAKE_NO_URL:-}" != 1 ] || exit 1; mkdir -p "$HOME/.tego"
 				printf '%s\n' "${FAKE_URL:-http://127.0.0.1:8484/?t=test}" >"$HOME/.tego/dashboard.log"
 				shift
@@ -99,6 +123,10 @@ case "$1" in
 			1) echo 'failed to download "https://cloud-images.ubuntu.com/releases/noble/pinned.img": unexpected HTTP status Not Found' >&2; exit 1 ;;
 			network|digest) echo "failed to download \"https://cloud-images.ubuntu.com/releases/noble/pinned.img\": $FAKE_IMAGE_FAIL failure" >&2; exit 1 ;;
 		esac ;;
+	copy)
+		echo "limactl $*" >>"$FAKE_LOG"
+		[ "${FAKE_COPY_FAIL:-}" != 1 ] || exit 1
+		if [ "$2" = -r ]; then cp -R "$3" "${FAKE_VM_HOME:-$HOME/vm}/projects/"; else cp "$2" "${3#tego:}"; fi ;;
 	*) echo "limactl $*" >>"$FAKE_LOG" ;;
 esac
 EOF
@@ -269,7 +297,7 @@ run fresh TEGO_YES=1
 umask "$login_umask"
 check "fresh Mac: installs Lima, sets up the VM, adds tego" 0 "Lima isn't installed. Tego uses this free program to run its Linux VM." "Install Lima now with Homebrew?" "brew install lima" \
 	"limactl start --tty=false --name=tego --mount-none --param=tego_version=v0.1.3" "--param=checksums_sha256=$(suite_sha256 "$tmp/fresh/bin/checksums" | awk '{print $1}')" "verified local template in private directory" "✓ Lima 2.3.0" "✓ Tego's VM is ready" "✓ tego command added" \
-	"Next steps" "Open a new Terminal window, then type tego start"
+	"Next steps" "Open a new Terminal window, then type tego setup"
 [ -x "$tmp/.local/bin/tego" ] || { echo "FAIL fresh Mac: no tego command in ~/.local/bin"; fails=$((fails + 1)); }
 grep -q 'added by the Tego installer' "$tmp/.zshrc" 2>/dev/null || { echo "FAIL fresh Mac: PATH line not added to ~/.zshrc"; fails=$((fails + 1)); }
 absent "fresh Mac: hides Lima's own output" "INFO["
@@ -283,7 +311,7 @@ mkdir -p "$tmp/bashhome" && echo '# mine' >"$tmp/bashhome/.profile"
 c=bashprofile; b2="$tmp/$c/bin"; stubs "$b2"; cp "$b2.lima/limactl" "$b2/limactl"; : >"$tmp/log"; code=0
 env -i HOME="$tmp/bashhome" TMPDIR="$tmp" SHELL=/bin/bash PATH="$b2:/usr/bin:/bin" FAKE_LOG="$tmp/log" FAKE_VM=Running TEGO_YES=1 \
 	sh "$script" >"$tmp/out" 2>&1 </dev/null || code=$?
-check "bash with only a .profile: the line goes there" 0 "Open a new Terminal window, then type tego start" "exec bash -l"
+check "bash with only a .profile: the line goes there" 0 "Open a new Terminal window, then type tego setup" "exec bash -l"
 grep -q 'added by the Tego installer' "$tmp/bashhome/.profile" || { echo "FAIL bash: PATH line not in .profile"; fails=$((fails + 1)); }
 [ ! -e "$tmp/bashhome/.bash_profile" ] || { echo "FAIL bash: a .bash_profile now hides .profile"; fails=$((fails + 1)); }
 
@@ -321,7 +349,10 @@ for linked in fish conf.d; do
 done
 
 run again LIMA=1 FAKE_VM=Running TEGO_YES=1
-check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego start"
+check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego setup"
+absent "a VM tego without rules import is not told to import" "Import them first"
+run again LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_GUIDE=1
+check "a VM tego with rules import is told to import first" 0 "Have your own rules? Import them first:" "rules import <file | https link>"
 [ "$(grep -c 'added by the Tego installer' "$tmp/.zshrc")" = 1 ] || { echo "FAIL second run: PATH line added twice"; fails=$((fails + 1)); }
 absent "second run: nothing to redo" "limactl start"
 absent "second run: nothing to redo" "brew "
@@ -452,6 +483,24 @@ check "M8 equal prerelease is up to date" 0 "inside the VM is up to date"
 absent "M8 equal prerelease never asks" "Update Tego inside"
 run explicitolder LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_VERSION=v0.2.0 TEGO_VERSION=v0.1.3
 check "M8 explicit yes replaces newer version" 0 "with older version v0.1.3? [y/N] yes" "guest installed v0.1.3"
+
+# A new VM on a terminal: the wait is said honestly, one fish swims through the silent release check and the VM's
+# creation, and it is gone once the VM is ready.
+run ttyfresh LIMA=1
+tty_run '' FAKE_VM= TEGO_YES=1 TERM=xterm-256color
+check "terminal new VM: says 5 minutes and the download, with the fish" 0 \
+	"Tego's VM isn't set up yet: about 5 minutes and a 600 MB download, the first time." "><(((º>" "Tego's VM is ready"
+# The screen in the order it was drawn: each \r starts a new frame.
+LC_ALL=C tr '\r' '\n' <"$tmp/out" | grep -v '^$' >"$tmp/frames"
+if ! grep -A1 'Set it up now' "$tmp/frames" | tail -n 1 | grep -qF 'º'; then
+	echo "FAIL terminal new VM: the fish is not the first thing after Set it up now?"; fails=$((fails + 1))
+elif sed -n '/º/,/VM is ready/p' "$tmp/frames" | grep -qF 'Checking who published'; then
+	echo "FAIL terminal new VM: a progress line draws over the fish"; fails=$((fails + 1))
+elif sed -n '/VM is ready/,$p' "$tmp/frames" | grep -qF 'º'; then
+	echo "FAIL terminal new VM: the fish swims on after the VM is ready"; fails=$((fails + 1))
+else
+	echo "ok   terminal new VM: the fish swims from Set it up now? until the VM is ready, alone"
+fi
 
 run mirrorupdate LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_VERSION=v0.1.2 TEGO_BASE_URL=https://mirror.example/tego/releases/download
 check "M9 guest receives Mac release base and verified checksums" 0 \
@@ -640,12 +689,12 @@ shim_run() {
 shim_run FAKE_LISTENER=none FAKE_SSH_FAIL=1
 check "failed SSH forwarding refuses browser" 1 "dashboard tunnel is not up"
 absent "failed SSH forwarding never opens browser" "open http"
-shim_run SHIM_COMMAND=start FAKE_LISTENER=none FAKE_SSH_FAIL=1
+shim_run SHIM_COMMAND=setup FAKE_LISTENER=none FAKE_SSH_FAIL=1
 check "start enters project shell after tunnel failure" 0 "could not open the dashboard at http://127.0.0.1:8484/?t=test. Run tego dashboard to try again." "last-project"
 [ "$(wc -l <"$tmp/out")" -eq 1 ] || { echo 'FAIL start tunnel failure: expected one line'; fails=$((fails + 1)); }
 shim_run SHIM_COMMAND=setup FAKE_OPEN_FAIL=1
 check "setup enters project shell after browser failure" 0 "Run tego dashboard to try again" "last-project"
-shim_run SHIM_COMMAND=start FAKE_NO_URL=1
+shim_run SHIM_COMMAND=setup FAKE_NO_URL=1
 check "M5 start without link says dashboard is not running" 0 "tego: the dashboard is not running. Run tego dashboard to start it." "last-project"
 if grep -qF 'http://' "$tmp/out"; then
 	echo 'FAIL M5 missing link names an address'; fails=$((fails + 1))
@@ -655,10 +704,72 @@ check "M5 setup without link says dashboard is not running" 0 "tego: the dashboa
 if grep -qF 'http://' "$tmp/out"; then
 	echo 'FAIL M5 setup names an address'; fails=$((fails + 1))
 fi
-shim_run SHIM_COMMAND=start FAKE_GUIDE_STATUS=37
+shim_run SHIM_COMMAND=setup FAKE_GUIDE_STATUS=37
 check "failed guide keeps its exit status" 37
 absent "failed guide opens no project shell" "last-project"
-shim_run SHIM_COMMAND=start FAKE_LISTENER=none FAKE_SSH_FAIL=1
+# tego setup's "A folder on my Mac": the helper copies the folder the guide asks for into the VM's ~/projects/, says
+# what is wrong with a path it cannot copy, and ends with the guide.
+vmhome="$tmp/vmhome"
+mkdir -p "$tmp/mac/my app/src" && echo x >"$tmp/mac/my app/src/a.txt"
+old_umask=$(umask); umask 0002
+shim_run SHIM_COMMAND=setup "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
+umask "$old_umask"
+check "start copies the Mac folder the guide asks for" 0 "TEGO_MAC_COPY=1" "guide got: ok projects/my app" "last-project"
+[ -f "$vmhome/projects/my app/src/a.txt" ] || { echo 'FAIL the Mac folder is not in the VM'; fails=$((fails + 1)); }
+# A new VM's umask is 0002: the folders the helper makes first must still be private, or tego run refuses the registry.
+for d in "$vmhome/.config" "$vmhome/.config/tego" "$vmhome/.config/tego/mac-copy"; do
+	# -perm 0700 matches that mode exactly: a group- or other-writable folder is not found
+	[ -n "$(find "$d" -maxdepth 0 -type d -perm 0700)" ] || { echo "FAIL the copy helper made $d without mode 700"; fails=$((fails + 1)); }
+done
+shim_run SHIM_COMMAND=setup "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome"
+check "a second copy never lands on the first unasked" 0 "guide got: exists projects/my app"
+absent_log "the second copy is not made" "limactl copy"
+echo stale >"$vmhome/projects/my app/only-in-vm.txt"
+shim_run SHIM_COMMAND=setup "FAKE_MAC_COPY=$tmp/mac/my app" FAKE_MAC_COPY_MODE=replace "FAKE_VM_HOME=$vmhome"
+check "replace overwrites the folder in the VM" 0 "guide got: ok projects/my app" "limactl copy -r"
+if [ -e "$vmhome/projects/my app/only-in-vm.txt" ] || [ ! -f "$vmhome/projects/my app/src/a.txt" ]; then
+	echo 'FAIL replace left the old VM folder in place'; fails=$((fails + 1))
+fi
+shim_run SHIM_COMMAND=setup FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
+check "a missing Mac folder is said, not copied" 0 "guide got: error /nonexistent isn't a folder on this Mac"
+shim_run SHIM_COMMAND=setup "FAKE_MAC_COPY=~" "FAKE_VM_HOME=$vmhome"
+check "the whole Mac home is refused" 0 "guide got: error pick a project folder, not your whole home folder"
+# A helper left from an earlier run, still polling under its own session, never takes the next run's request.
+mc="$vmhome/.config/tego/mac-copy"
+echo old-session >"$mc/session"
+(while [ ! -s "$mc/request" ]; do [ "$(cat "$mc/session" 2>/dev/null)" = old-session ] || exit 0; sleep 0.05; done; rm -f "$mc/request") &
+stale=$!
+shim_run SHIM_COMMAND=setup FAKE_MAC_COPY=/nonexistent "FAKE_VM_HOME=$vmhome"
+wait "$stale" 2>/dev/null
+check "an earlier run's helper leaves the next request alone" 0 "guide got: error /nonexistent isn't a folder on this Mac"
+absent_log "the Mac home is never copied" "limactl copy"
+rm -rf "$vmhome/projects"
+shim_run SHIM_COMMAND=setup "FAKE_MAC_COPY=$tmp/mac/my app" "FAKE_VM_HOME=$vmhome" FAKE_COPY_FAIL=1
+check "a failed copy is said" 0 "guide got: error could not copy $tmp/mac/my app into Tego's VM"
+# tego rules import <a Mac file>: the file is copied, under its own name, into a fresh private folder in the VM and
+# imported from there, then the folder goes; a VM file of the same name in the home is never touched. A link goes to
+# the VM as it is.
+mkdir -p "$tmp/mac" "$vmhome"
+printf 'version: 0\n' >"$tmp/mac/sre-agent.yaml"
+echo keep >"$vmhome/sre-agent.yaml"
+: >"$tmp/log"
+code=0
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?
+check "a Mac file is imported in the VM under its own name" 0 "imported in the VM: sre-agent.yaml"
+imported=$(cat "$tmp/log.imported" 2>/dev/null)
+if [ -z "$imported" ] || [ -e "$imported" ]; then
+	echo "FAIL the import's folder in the VM was not removed: $imported"; fails=$((fails + 1))
+fi
+[ "$(cat "$vmhome/sre-agent.yaml")" = keep ] || { echo 'FAIL the import touched a file of the same name in the VM home'; fails=$((fails + 1)); }
+: >"$tmp/log"
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import https://example.com/sre-agent.yaml >"$tmp/out" 2>&1 || code=$?
+check "a link goes to the VM as it is" 0 "rules import https://example.com/sre-agent.yaml"
+absent_log "a link is not copied" "limactl copy"
+: >"$tmp/log"
+code=0
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?
+absent_log "two files go to the VM as typed, uncopied" "limactl copy"
+shim_run SHIM_COMMAND=setup FAKE_LISTENER=none FAKE_SSH_FAIL=1
 absent "start never opens browser on tunnel failure" "open http"
 shim_run FAKE_VM_DIR_FAIL=1 FAKE_LISTENER=none
 check "missing VM SSH metadata fails clearly" 1 "dashboard tunnel is not up"

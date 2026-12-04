@@ -608,7 +608,7 @@ func scopeCommand(argv []string, rehearse bool) bool {
 		return len(argv) >= 3 && ((rehearse && argv[2] == "check") || (!rehearse && argv[2] == "test"))
 	}
 	if rehearse {
-		return argv[1] == "doctor" || argv[1] == "setup" || argv[1] == "start"
+		return argv[1] == "doctor" || argv[1] == "setup"
 	}
 	return argv[1] == "run" || argv[1] == "watch" || argv[1] == "test"
 }

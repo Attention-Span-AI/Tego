@@ -96,7 +96,7 @@ class DriverTests(unittest.TestCase):
                 driver.terminal()
 
     def test_the_first_answer_is_read_from_the_list_the_guide_drew(self):
-        # What tego start asks first follows the machine: with no agent installed and signed in, the demonstration
+        # What tego setup asks first follows the machine: with no agent installed and signed in, the demonstration
         # agent is first and "Another program" is fourth; with one ready, it is third.
         pick = driver.number_of(b'Another program')
         self.assertEqual(pick(MENU_DEMO_FIRST), b'4\n')

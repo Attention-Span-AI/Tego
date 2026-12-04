@@ -40,30 +40,55 @@ func (g *walk) rules(ctx context.Context, m *config.Machine, name string, a guid
 	if host == "" {
 		host = "the hosts you name"
 	}
-	pick, err := g.chooseOne("Which rules should "+name+" follow?", []choice{
+	choices := []choice{
 		{name: "Base development", desc: "Changes files in the project · never reads secrets", recommended: true},
 		{name: "Read-only review", desc: "Project content stays read-only · agent state and temporary files stay writable"},
 		{name: "Choose each rule", desc: "Pick the rules one by one"},
-		{name: "Use my own rules file", desc: "A rules file you wrote"},
-	})
+	}
+	saved := savedRulesFor(m, a)
+	if len(saved) > 0 {
+		choices = append(choices, choice{name: "Use saved rules", desc: "Rules you imported, used as they are"})
+	}
+	choices = append(choices, choice{name: "Use my own rules file", desc: "A rules file you wrote"})
+	pick, err := g.chooseOne("Which rules should "+name+" follow?", choices)
 	if err != nil {
 		return rulesChoice{}, err
 	}
-	switch pick {
-	case 0:
+	switch choices[pick].name {
+	case "Base development":
 		return rulesChoice{label: "Base development", presets: all, writeProject: true,
 			summary: "Changes files in the project · never reads secrets · reaches only " + host}, nil
-	case 1:
+	case "Read-only review":
 		return rulesChoice{label: "Read-only review", presets: all, summary: "Project content stays read-only · writes state and temporary files only in " + reviewState(a) + " · file attributes can change · reaches only " + host}, nil
-	case 3:
+	case "Use saved rules":
+		items := make([]choice, len(saved))
+		for i, n := range saved {
+			items[i] = choice{name: n}
+		}
+		which, err := g.chooseOne("Which rules?", items)
+		if err != nil {
+			return rulesChoice{}, err
+		}
+		file, ferr := agentFile(m, saved[which])
+		if ferr != nil {
+			return rulesChoice{}, ferr
+		}
+		// Checked in the chosen project, where tego run will use them. A program not installed yet is not mentioned:
+		// tools come after setup, and tego run names a program still missing.
+		p, _, err := rulesFile(ctx, m, file, abs)
+		if err != nil {
+			return rulesChoice{}, err
+		}
+		return rulesChoice{label: "Saved rules: " + saved[which], file: p}, nil
+	case "Use my own rules file":
 		file, err := g.typeText("Path to the rules file", "~/code/my-app/agent.yaml", false, func(s string) error {
-			_, err := rulesFile(ctx, m, s, abs)
+			_, _, err := rulesFile(ctx, m, s, abs)
 			return err
 		})
 		if err != nil {
 			return rulesChoice{}, err
 		}
-		p, _ := rulesFile(ctx, m, file, abs)
+		p, _, _ := rulesFile(ctx, m, file, abs)
 		return rulesChoice{label: "Your own file", file: p}, nil
 	}
 	items := []choice{
@@ -105,34 +130,77 @@ func reviewState(a guideAgent) string {
 	return ".tego/review/"
 }
 
-// rulesFile is a typed rules file's absolute path, once it reads and checks as tego run will compile it; otherwise the
-// first thing wrong with it, in one line.
-func rulesFile(ctx context.Context, m *config.Machine, s, cwd string) (string, error) {
+// savedRulesFor are the names of the rules in the user registry that are for agent a: their harness is a's, or, with
+// none written, their command is a's program. Sorted; rules that don't load are left out.
+func savedRulesFor(m *config.Machine, a guideAgent) []string {
+	dir := filepath.Join(m.Registry.Value, registry.AgentsDir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range ents {
+		n, ok := strings.CutSuffix(e.Name(), ".yaml")
+		if !ok || !registry.IsName(n) || !e.Type().IsRegular() {
+			continue
+		}
+		text, err := readRulesPath(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		c, _, err := agent.LoadBytes(filepath.Join(dir, e.Name()), text, profileSources(m))
+		if err != nil || c == nil {
+			continue
+		}
+		switch {
+		case c.Harness != "" && string(c.Harness) == a.harness:
+		case c.Harness == "" && len(c.Command) > 0 && filepath.Base(c.Command[0]) == a.command:
+		default:
+			continue
+		}
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// sameFile reports whether a and b are one file, through links.
+func sameFile(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
+}
+
+// rulesFile is a typed rules file's absolute path, once it reads and checks as tego run will compile it, with a line
+// for each program it names that isn't installed yet (not an error until the run); otherwise the first thing wrong
+// with it, in one line.
+func rulesFile(ctx context.Context, m *config.Machine, s, cwd string) (string, []string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "", errors.New("type the rules file's path, for example ~/code/my-app/agent.yaml")
+		return "", nil, errors.New("type the rules file's path, for example ~/code/my-app/agent.yaml")
 	}
 	p, err := filepath.Abs(expandHome(s, m.Home))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	text, err := readRulesPath(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("%s doesn't exist", s)
+		return "", nil, fmt.Errorf("%s doesn't exist", s)
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s cannot be read: %w", s, err)
+		return "", nil, fmt.Errorf("%s cannot be read: %w", s, err)
 	}
 	var diag bytes.Buffer
 	// Relative entries resolve against the chosen project, where tego run will read this file.
-	if err := checkRules(ctx, m, p, text, &diag, agent.WithCwd(cwd)); err != nil {
+	missing, err := checkRules(ctx, m, p, text, &diag, agent.WithCwd(cwd))
+	if err != nil {
 		first, _, _ := strings.Cut(strings.TrimSpace(diag.String()), "\n")
 		if m := diagLine.FindStringSubmatch(first); m != nil {
-			return "", fmt.Errorf("%s line %s: %s", s, m[1], m[2])
+			return "", nil, fmt.Errorf("%s line %s: %s", s, m[1], m[2])
 		}
-		return "", fmt.Errorf("%s has an error: %s", s, first)
+		return "", nil, fmt.Errorf("%s has an error: %s", s, first)
 	}
-	return p, nil
+	return p, missing, nil
 }
 
 // diagLine is a compile diagnostic as checkRules prints it: "error: <file>:<line>:<col>: <what> [<code>]".
@@ -166,7 +234,7 @@ func withRulesLine(text []byte, rc rulesChoice) []byte {
 }
 
 // rulesLinePrefix opens the line withRulesLine writes; quietRun reads it back.
-const rulesLinePrefix = "# Chosen in tego start: "
+const rulesLinePrefix = "# Chosen in tego setup: "
 
 // rulesNameLine is a rules file's top-level name: line.
 var rulesNameLine = regexp.MustCompile(`(?m)^name:.*$`)
@@ -188,14 +256,19 @@ func splitList(s string) []string {
 // saveAgent writes the agent's rules file. An agent of that name already there is kept unless the person replaces it.
 func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, command, name, abs string, rc *rulesChoice, test bool, stderr io.Writer) (int, error) {
 	replace := false
+	if file, err := agentFile(m, name); err == nil && rc.file != "" && sameFile(rc.file, file) {
+		// Rules picked from the saved ones: they are the agent's rules already, used as they are, never copied.
+		g.ok("Using " + name + " as it is")
+		g.detail("Rules: " + tildeHome(file, m.Home))
+		return identity.ExitOK, nil
+	}
 	if file, err := agentFile(m, name); err == nil {
 		if _, err := os.Stat(file); err == nil {
-			items := yesNoItems("Writes the new rules over them", "Keeps the rules it has", false)
-			pick, err := g.chooseOne("Agent "+name+" already exists. Replace its rules?", items)
+			yes, err := g.overwrite(tildeHome(file, m.Home) + " already exists")
 			if err != nil {
 				return 0, err
 			}
-			if items[pick].name == "No" {
+			if !yes {
 				rc.label = "Kept file: " + tildeHome(file, m.Home)
 				rc.file = file
 				g.ok("Kept agent " + name)
@@ -229,7 +302,7 @@ func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, c
 func saveOwnRules(m *config.Machine, name, abs, file string, replace bool, stderr io.Writer) (string, int) {
 	text, err := readRulesPath(file)
 	if err != nil {
-		message(stderr, file, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, file, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	if rulesNameLine.Match(text) {
@@ -240,7 +313,7 @@ func saveOwnRules(m *config.Machine, name, abs, file string, replace bool, stder
 	sv := registry.Save{Places: registry.Places{User: m.Registry.Value}, Name: name, Text: text, Writes: []string{abs}}
 	path, err := saveGuideRules(sv, replace)
 	if err != nil {
-		message(stderr, path, 0, 0, "tego start: saving the rules file: "+err.Error(), codeIO)
+		message(stderr, path, 0, 0, "tego setup: saving the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	return path, identity.ExitOK
@@ -280,7 +353,7 @@ func composeOptions(a guideAgent, command, name, dir, home string, rc rulesChoic
 func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, command, name, abs string, rc rulesChoice, test, replace bool, stderr io.Writer) (string, int) {
 	dir, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		message(stderr, abs, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, abs, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	po := composeOptions(a, command, name, dir, m.Home, rc)
@@ -290,7 +363,7 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 	}
 	composed, err := setup.Compose(po)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	composed.Contract = withRulesLine(composed.Contract, rc)
@@ -298,14 +371,14 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 		Writes: []string{dir}}
 	file, err := sv.Path()
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: where to save the rules file: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: where to save the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	// The rules file lives in the user registry, outside the project, so it is checked as that file, run from the
 	// project, once the folders it names exist.
 	made, err := setup.CreateContext(ctx, composed, dir)
 	if err != nil {
-		message(stderr, dir, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, dir, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	check := func() ([]agent.Diagnostic, bool) { return setup.CheckFile(composed.Contract, file, dir, env) }
@@ -321,7 +394,7 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 	}
 	path, err := saveGuideRules(sv, replace)
 	if err != nil {
-		message(stderr, path, 0, 0, "tego start: saving the rules file: "+err.Error(), codeIO)
+		message(stderr, path, 0, 0, "tego setup: saving the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	return path, identity.ExitOK

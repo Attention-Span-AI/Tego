@@ -40,6 +40,9 @@ type BuildInfo struct {
 	// ControlSHA256 is the SHA-256 of the tego-control this build hands off to (ADR 0100 (1b)), or "none" for an
 	// unpinned build; tego-control version prints the same hash of itself.
 	ControlSHA256 string `json:"control_sha256"`
+	// Guide is the command that runs the first-run guide, "setup" since tego start was retired. The installer reads it to
+	// name the next command instead of searching the help page.
+	Guide string `json:"guide"`
 }
 
 // buildInfo assembles the version from the ldflags values, falling back to debug.ReadBuildInfo (read is
@@ -61,6 +64,7 @@ func buildInfo(read func() (*debug.BuildInfo, bool)) BuildInfo {
 		// run_start stamped parsers:{} — the one question that field exists to answer.
 		Parsers:       parserNames(),
 		ControlSHA256: controlPin(),
+		Guide:         "setup",
 	}
 }
 
@@ -97,8 +101,8 @@ func (b BuildInfo) WriteText(w io.Writer) error {
 	if parsers == "" {
 		parsers = none
 	}
-	_, err := fmt.Fprintf(w, "tego=%s\ncommit=%s\ndate=%s\ngo=%s\ncontract_schema=%d\nrecord_v=%d\nrecord_readers=%s\nbpf_hash=%s\nparsers=%s\ncontrol_sha256=%s\n",
-		b.Tego, b.Commit, b.Date, b.Go, b.ContractSchema, b.RecordV, strings.Join(readers, ","), b.BPFHash, parsers, b.ControlSHA256)
+	_, err := fmt.Fprintf(w, "tego=%s\ncommit=%s\ndate=%s\ngo=%s\ncontract_schema=%d\nrecord_v=%d\nrecord_readers=%s\nbpf_hash=%s\nparsers=%s\ncontrol_sha256=%s\nguide=%s\n",
+		b.Tego, b.Commit, b.Date, b.Go, b.ContractSchema, b.RecordV, strings.Join(readers, ","), b.BPFHash, parsers, b.ControlSHA256, b.Guide)
 	if err != nil {
 		return fmt.Errorf("write version: %w", err)
 	}

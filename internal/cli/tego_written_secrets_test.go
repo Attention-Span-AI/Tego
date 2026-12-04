@@ -60,6 +60,7 @@ var tegoModeSites = map[string][2]string{
 	"internal/cli/rules_edit.go:cmdRulesEdit":                {"-", "the rejected edit of a rules file (rules text), beside it"},
 	"internal/cli/rules_edit.go:editCopy":                    {"-", "a temporary copy of a rules file (rules text)"},
 	"internal/cli/runstatus.go:Write":                        {"-", "the run's status document, at the path the person gave"},
+	"internal/cli/setup_guide_maccopy.go:copyFromMac":        {"-", "a folder path typed on the Mac, handed to the Mac's tego command to copy"},
 	"internal/cli/setup_guide_process.go:guideSetupToken":    {".tego/sign-in-capture.log", ""},
 	"internal/cli/setup_guide_install.go:installAgent":       {"-", "~/.tego/setup-install.log: an agent installer's output"},
 	"internal/cli/setup_guide_dashboard.go:openDashboardLog": {".tego/dashboard.log", ""},

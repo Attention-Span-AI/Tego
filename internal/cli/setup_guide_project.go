@@ -15,33 +15,51 @@ import (
 	"github.com/attention-span-ai/tego/internal/setup"
 )
 
-// project asks which project the agent works in: the test project, this folder (when tego start runs inside one), or
+// project asks which project the agent works in: the test project, this folder (when tego setup runs inside one), or
 // another folder by its path. It reports the folder and whether it is the test project.
 func (g *walk) project(name, home string, host guideHost) (string, bool, error) {
 	wd, _ := os.Getwd()
 	inProject := wd != "" && wd != home && wd != "/" && !strings.HasPrefix(home, wd+"/") && unixWritable(wd) &&
 		filepath.Base(wd) != guideSample
-	items := []choice{{name: "Tego test project", desc: "A small app whose test dependency tries to steal a fake secret", recommended: true}}
-	if inProject {
-		items = append(items, choice{name: "This folder", desc: tildeHome(wd, home)})
-	}
-	items = append(items, choice{name: "My own project", desc: "A folder on this machine"})
-	pick, err := g.chooseOne("Which project should "+name+" work in?", items)
-	if err != nil {
-		return "", false, err
-	}
-	switch items[pick].name {
-	case "Tego test project":
-		dir, err := g.sampleProject(home)
+	offerMac := macCopyOffered(host)
+	for {
+		items := []choice{{name: "Tego test project", desc: "A small app whose test dependency tries to steal a fake secret", recommended: true}}
+		if inProject {
+			items = append(items, choice{name: "This folder", desc: tildeHome(wd, home)})
+		}
+		own := choice{name: "My own project", desc: "A folder on this machine"}
+		if offerMac {
+			items = append(items, choice{name: "A folder on my Mac", desc: "Copied into Tego's VM. Later changes on the Mac don't sync"})
+			own.desc = "A folder in Tego's VM"
+		}
+		items = append(items, own)
+		pick, err := g.chooseOne("Which project should "+name+" work in?", items)
 		if err != nil {
 			return "", false, err
 		}
-		g.detail("A small app whose test dependency tries to steal a fake secret.")
-		g.detail("Files: " + sampleURL)
-		return dir, true, nil
-	case "This folder":
-		g.ok("Using " + tildeHome(wd, home))
-		return wd, false, nil
+		switch items[pick].name {
+		case "Tego test project":
+			dir, err := g.sampleProject(home)
+			if err != nil {
+				return "", false, err
+			}
+			g.detail("A small app whose test dependency tries to steal a fake secret.")
+			g.detail("Files: " + sampleURL)
+			return dir, true, nil
+		case "This folder":
+			g.ok("Using " + tildeHome(wd, home))
+			return wd, false, nil
+		case "A folder on my Mac":
+			dir, err := g.projectFromMac(home)
+			if errors.Is(err, errMacCopyGone) {
+				// The Mac's command stopped answering: say so, and ask again without the choice it serves.
+				g.bad(upperFirst(err.Error()))
+				offerMac = false
+				continue
+			}
+			return dir, false, err
+		}
+		break
 	}
 	placeholder := "~/code/my-app"
 	if host == hostWindows {
@@ -136,7 +154,7 @@ func tildeHome(p, home string) string {
 	return p
 }
 
-// lastProjectRel is where tego start keeps the project it set up last, under home: the Mac's tego shell opens there.
+// lastProjectRel is where tego setup keeps the project it set up last, under home: the Mac's tego shell opens there.
 const lastProjectRel = ".config/tego/last-project"
 
 // rememberProject records dir as the last project; a failure only means tego shell opens in home.

@@ -11,7 +11,7 @@ Contract schema / Kernel minimums. Versions: [Semantic Versioning](https://semve
 date in the heading is the day this section was first cut for testing, not a release day. The latest release is v0.1.3.
 This notice goes when v0.2.0 is published.
 
-This release adds a guided first run (`tego start`), a way to remove Tego (`tego uninstall`), a basic scan for agents
+This release adds a guided first run (`tego setup`), a way to remove Tego (`tego uninstall`), a basic scan for agents
 (`tego scan`), a Windows installer, a rebuilt dashboard and a receipt for CI runs. It also closes a set of security
 problems found since v0.1.3 and adds two guards where no problem was shown. If you use v0.1.3 or an earlier release,
 read Security and Upgrading from v0.1.3 below, then update and restart your runs: a run keeps the rules of the build
@@ -24,13 +24,13 @@ treat them as affected too. Two entries, the new namespaces and the approval-soc
 been affected. Where an entry names a virtual-machine run, it says what that run showed. Where it says unit-tested,
 no virtual-machine run has shown it. An entry that says neither makes no claim about a virtual-machine run.
 
-- A run could read the sign-ins you saved with `tego start`, and a run of one agent was given the others' sign-ins.
+- A run could read the sign-ins you saved with `tego setup`, and a run of one agent was given the others' sign-ins.
   This is in the v0.2.0 release candidates only, up to and including v0.2.0-rc.4; v0.1.3 and earlier have no
-  `tego start` and are not affected. `tego start` saves each sign-in you give it (a Claude Code token or API key, a
+  `tego setup` and are not affected. `tego setup` saves each sign-in you give it (a Claude Code token or API key, a
   Codex API key) in `~/.config/tego/agent.env`. A run's rules refused the agents' own login files but not that one, so
   an agent, or any program it started, could read every saved sign-in and send it anywhere the run's network rules
   allowed, and a run whose rules had no `env:` section was also handed all of them in its environment. That file is now
-  refused to every run at every tier, and the copy `tego start` writes it from is made in `~/.tego`, which every run
+  refused to every run at every tier, and the copy `tego setup` writes it from is made in `~/.tego`, which every run
   already refuses, so no second copy sits beside it. A run is handed a saved sign-in only when it starts that
   sign-in's agent (Claude Code or Codex) or when its rules name the variable in `env.pass`; a run of any other program
   whose rules name none gets none. Its first lines name the saved sign-ins it did not pass and say how to pass one on
@@ -40,7 +40,7 @@ no virtual-machine run has shown it. An entry that says neither makes no claim a
   refused and recorded as refused, and each stand-in holds only its own. What to do: update (run the install line again)
   and start your runs again. If you ran an agent, or code you do not fully trust, while a sign-in was saved, assume it
   could have read the saved sign-ins: make new ones (`claude setup-token` for a Claude Code token, or a new API key
-  from the Anthropic console or from OpenAI), save them with `tego start`, and revoke the old ones with the vendor.
+  from the Anthropic console or from OpenAI), save them with `tego setup`, and revoke the old ones with the vendor.
 - The program that holds your secrets could be read by other programs of your user. `tego run`, `watch`, `adopt`,
   `start` and `setup` held your environment, your saved logins and the keys they unseal in a process that another
   program of the same user, an agent included, could read through `/proc/<pid>/environ`, `/proc/<pid>/mem`, `ptrace`
@@ -115,7 +115,7 @@ no virtual-machine run has shown it. An entry that says neither makes no claim a
 - A timed live block was dropped early when the wall clock was stepped forward by more than a day. Its deadline is now
   kept against the boot clock.
 - Rules files on a file system that anything outside Linux can edit are refused. `tego run`, `tego rules edit`,
-  `tego start` and the general policy layers now refuse a rules file, or a file it extends, on WSL's Windows drive
+  `tego setup` and the general policy layers now refuse a rules file, or a file it extends, on WSL's Windows drive
   (`/mnt/c`), a 9p or virtiofs share, FAT, exFAT, NTFS or an SMB share, because any Windows program could change it.
   A FUSE file system Tego cannot look up is refused too.
 - The filter every run's processes carry already refused a new mount or user namespace; it now refuses a new cgroup
@@ -126,6 +126,27 @@ no virtual-machine run has shown it. An entry that says neither makes no claim a
   earlier runs. A group or other bit is never touched, and another user's directory is left alone.
 
 ### Added
+
+On a Mac:
+
+- `tego setup` copies a project from the Mac into Tego's VM: the project step offers "A folder on my Mac", asks for
+  its path, copies it to `~/projects/<name>` and says the copy does not follow later changes on the Mac. The guide in
+  the VM asks the Mac's `tego` command, which waits beside it, to make the copy.
+- `tego setup` ends by naming the rules file, so you know where to read and edit the contract.
+- `tego rules import <file | https link>` saves rules to your saved rules, where `tego setup` offers them; on a Mac
+  the file can be on the Mac.
+- [examples/agents/sre-agent.yaml](../examples/agents/sre-agent.yaml): Claude Code working on a Kubernetes cluster
+  with `kubectl`: reads and four fixes allowed, every other command refused.
+
+Setup:
+
+- `tego rules import <file | https link>` saves a rules file, or one downloaded over https, to your saved rules
+  (`~/.config/tego/agents/`). Its name is the file's `name:`, else the file's base name.
+- `tego setup` offers "Use saved rules": rules already saved for the agent you picked are used as they are, with no
+  copy.
+- `tego setup` links the agent to its project (`~/.config/tego/agents/<name>.project`).
+- One question wherever something would be replaced (saved rules, a folder copied into the VM, a project link):
+  `Overwrite it?`, No by default. Without a terminal nothing is replaced; `tego rules import --force` replaces.
 
 Model budgets:
 
@@ -144,15 +165,15 @@ Model budgets:
 
 First run and everyday commands:
 
-- `tego start` takes a first-time user through four steps: the agent (Claude Code, Codex, a small demonstration agent
+- `tego setup` takes a first-time user through four steps: the agent (Claude Code, Codex, a small demonstration agent
   that needs no account, or another program), its login, a project (a test project with a harmlessly poisoned dependency, or your own) and its rules. It shows an
   agent's own install command and where it comes from before it asks to run it. As root it does not run an agent's
   installer: it shows the line to run. It asks before it uses a saved login ("Use your saved Claude Code login?"), and
   logging in again replaces it. Read-only review keeps the project's content read-only: the agent can write only its
   own state folder under `.tego/`, and a project in which that folder is a link is refused.
-- A first run needs no account. `tego start` looks at what is on the machine before it asks which agent to supervise:
+- A first run needs no account. `tego setup` looks at what is on the machine before it asks which agent to supervise:
   for Claude Code and Codex it notes whether the program is installed and whether a login Tego can pass to it is set in
-  your shell or saved by `tego start`; it starts nothing and contacts nothing to find out. An agent that is installed
+  your shell or saved by `tego setup`; it starts nothing and contacts nothing to find out. An agent that is installed
   and signed in comes first. When there is none, the demonstration agent comes first, with a line that says why. It is
   a short script of Tego's own that tries one write its rules allow (in a folder named `demo-out`) and one they refuse,
   in the test project, with no login, no network and no secrets: the guide asks nothing more about it, saves it as
@@ -165,10 +186,10 @@ First run and everyday commands:
   installer and the dashboard it was starting included), puts the terminal back as it was and says `Stopped` instead
   of `Ready`. A terminal with `TERM=dumb` gets numbered questions that end the same way. The Next
   steps list a `PATH` line when the agent was installed to `~/.local/bin` and your shell does not search it.
-- `tego run` uses the login that `tego start` saved (`~/.config/tego/agent.env`) for each variable that is not already
+- `tego run` uses the login that `tego setup` saved (`~/.config/tego/agent.env`) for each variable that is not already
   set in its environment, so the first session works in the terminal the guide ran in. An exported variable wins. A
   saved file that is not your own private file is ignored, with one line that says why. Only the agents' own login
-  variables are read from it, as plain text. `tego start` writes the saved login to that file and to no shell
+  variables are read from it, as plain text. `tego setup` writes the saved login to that file and to no shell
   start-up file, so a saved login reaches the agent Tego starts and no other program.
 - Commands now have a git-style shape over the existing ones: `tego rules create|edit|check|learn`,
   `tego session list|show|stop|pause|resume`, `tego machine check|test` and `tego dashboard`. The older names still
@@ -188,7 +209,7 @@ First run and everyday commands:
   stops an agent. A system-wide install is never touched: the command prints the exact `sudo` lines.
 - `tego uninstall --everything` takes away what Tego itself made on your machine, so that it is as it was before Tego (public
   issue 62). Tego now keeps a small list of what it makes outside its own folders, written when it makes each thing: the sample
-  project `tego start` creates (with a fingerprint of every file it wrote), the copies it makes of your start-up files, a
+  project `tego setup` creates (with a fingerprint of every file it wrote), the copies it makes of your start-up files, a
   folder it had to create, a project's `.tego` folder made by `tego init`, and whether linger was off when you installed. With
   `--everything` (and `--yes` in a script), or with a yes to one more question at the end of `tego uninstall` (default no), it removes
   your records, contracts and services as well, then: the sample project while its files are as Tego wrote them (a file you
@@ -210,7 +231,7 @@ First run and everyday commands:
   update it names the runs still going on the old build, which keep it until restarted. From a release candidate it runs
   nothing until you name the version (`tego update --version vX.Y.Z`), because the latest release can be older than the
   candidate; a version older than the Tego you have needs a typed yes.
-- One dashboard per configuration. `tego dashboard` and `tego start` reuse a running dashboard only after it proves
+- One dashboard per configuration. `tego dashboard` and `tego setup` reuse a running dashboard only after it proves
   that it holds its sign-in link and serves the same ledger and machine configuration. Its log and a saved agent
   login are private files (mode 0600) from the moment they exist.
 
@@ -322,7 +343,7 @@ Settings and platforms:
   the list either, it says why; the fix is the settings of `examples/container/compose.yaml` (`SYS_ADMIN` and
   `apparmor=unconfined`), a host kernel 6.8 or later with a seccomp profile that allows `lsm_list_modules`, or a
   contract that holds no opens.
-- A machine with `gc_interval` set gets the retention pass without a `tego run` start: `tego start` and
+- A machine with `gc_interval` set gets the retention pass without a `tego run` start: `tego setup` and
   `tego dashboard`, when they start the dashboard, also make a daily user timer, `tego-gc`. A timer that is already
   active, including your own copy of `examples/systemd/tego-gc.timer`, is left alone.
 - The machine setting `tomoyo.facts_dir` in `/etc/tego/config.yaml` (the administrator's file only) names a read-only
@@ -405,6 +426,22 @@ The dashboard:
 
 ### Changed
 
+- The installers end with `Next: tego setup` (an older pinned release still gets `tego start`), and `tego version`
+  prints `guide=setup`, the name of the guide this build has. Under it they say to import your own rules first:
+  `Have your own rules? Import them first: tego rules import <file | https link>`.
+- In a terminal, `tego run` says its rules' warnings in one line with their count (`! 2 notes on how exactly this
+  protection level enforces these rules: run with -v to see them`); `-v` and piped output print each in full.
+- By an agent's name, `tego run`, `tego rules check` and `tego rules edit` work in the project `tego setup` linked,
+  from any folder; `tego run` says `Running in <project> (<name>'s project)` when started elsewhere.
+- `tego rules import` and `tego setup`'s rules step check only the rules themselves, not this machine: a program
+  they name may be installed later. `tego rules edit` saves an edit naming a program not installed yet and says
+  `! <program> isn't installed: install it, then check with tego rules check <name>`. `tego rules check <name>` and
+  `tego run` still refuse until it is there.
+- On a Mac, Tego's VM has 8 GiB of memory (was 4 GiB), enough for a local Kubernetes lab beside the agent. Its disk
+  stays 20 GiB and takes up only what is used.
+- The Mac installer says the first VM takes about 5 minutes and a 600 MB download (it said 2 minutes, without the
+  download), and its fish swims from "Set it up now?" until the VM is ready, through the release check that was
+  silent. `tego setup` shows the fish while an agent's installer runs and while a folder is copied from the Mac.
 - `tego doctor` answers in at most five lines: whether Tego is ready and at which protection level (Basic, Plus or Max,
   the names the dashboard uses), what to know first, one next step and where the rest is. `tego doctor --verbose` prints
   everything it printed before, on both streams; `--json`, `--require` and the exit statuses are unchanged, and so is
@@ -463,7 +500,7 @@ The dashboard:
 - Compilation applies baseline refusals once, keeps the contract hash, and adds `tego rules check --effective`.
   Contradictory compiled grants, including home and relative spellings, protected sockets and launch environment
   entries, refuse compilation.
-- The Linux installer's last line is `tego start` when the installed `tego` has it. The README's quickstart is four steps
+- The Linux installer's last line is `tego setup` when the installed `tego` has it. The README's quickstart is four steps
   (install, set up, run, see what happened) and a table of everyday commands.
 - `tego run` in a terminal keeps its full summary for accepted risks, failed checks, coverage gaps, incomplete or
   unverified records, record-off runs and abnormal endings, and shows a short success line only when none applies.
@@ -595,7 +632,7 @@ The dashboard:
 - A real Claude Code was refused five actions of its own housekeeping on every run, before it did anything it was asked
   for (public issue 146): it keeps the lock files of its installed version under `~/.local/state`, where an agent may
   not write, and every receipt of a healthy run opened with "Refused 5 actions". `tego init --agent claude-code` and
-  the agent `tego start` makes now set `XDG_STATE_HOME` to a folder inside Claude Code's own folder in the project
+  the agent `tego setup` makes now set `XDG_STATE_HOME` to a folder inside Claude Code's own folder in the project
   (`./.tego/claude/xdg-state`), and the example contracts do the same; a run that touches nothing forbidden then
   refuses nothing. An agent file written by an earlier Tego keeps working and keeps the refusals: add the line
   `XDG_STATE_HOME: "${TEGO_PROJECT_DIR}/.tego/claude/xdg-state"` under `env.set`, or make the agent again.
@@ -636,7 +673,7 @@ The dashboard:
 - `tego uninstall` removed your saved sign-ins (`~/.config/tego/agent.env`) while a service of yours that logs in with them stayed
   (public issue 62). They now stay with that service, and the last screen says so; `tego uninstall --stop-agents` removes both.
 - Deleting the two programs by hand left your `tego-agent@` service and `tego-gc` job failing, or restarting, for ever after the
-  next reboot (public issue 62). The example units, and the daily clean-up timer `tego start` makes, now start only while
+  next reboot (public issue 62). The example units, and the daily clean-up timer `tego setup` makes, now start only while
   `~/.local/bin/tego` exists: with the program gone systemd skips them quietly and nothing is marked failed. Copy the example
   units again to give an existing copy the line.
 - Installing Tego again over records you kept now says so in one line ("Found the records of 3 earlier runs and your saved contracts: kept,
@@ -649,7 +686,7 @@ The dashboard:
   line and the blank line before it (only while that blank line is still directly before it), every other byte and the
   file's permission bits stay, and a file that held only Tego's lines is removed. The copy Tego keeps beside it is named once,
   and `tego uninstall` offers to delete the copies Tego made earlier (`<file>.tego-backup`) with your records. If your
-  `~/.bashrc` is owner-only (mode 600) because a release candidate made it so, `tego start` and `tego uninstall` say that they
+  `~/.bashrc` is owner-only (mode 600) because a release candidate made it so, `tego setup` and `tego uninstall` say that they
   left the mode as they found it and that `chmod 644 ~/.bashrc` is the usual setting.
 - After the dashboard was killed (by `kill -9`, or by the kernel when memory ran out), `tego dashboard` stopped working
   (public issue 130). The unit stayed in the failed state and `tego dashboard` exited 125 until you ran
@@ -663,14 +700,14 @@ The dashboard:
   lists the others and exits as they say (`--json` carries it under `root_runs`); a command that names that run exits 125
   with `[root-run]` and the same sentence, which also names `sudo "$(command -v tego)" gc`, the command that ends a run lost in a power cut and
   hands its folder back to you. A folder that is not yours is still never read or written by your own `tego`.
-- `tego start` asked you to paste the Claude Code token without saying why on a machine with no `script` command (public issue
+- `tego setup` asked you to paste the Claude Code token without saying why on a machine with no `script` command (public issue
   134). It now says in one clause that Tego reads the token through `script`, which the machine does not have.
 - Your own Claude Code (or another agent) asked you to log in every time after Tego was installed or removed (public
   issue 121). In the release candidates, saying yes to "Save the login for later sessions?" in `tego start` also added a
   line to `~/.bashrc` that loaded the saved login into every new terminal. Programs you started yourself, Claude Code
   among them, then used that saved token instead of their own login, and removing `tego` by hand left the line and the
-  file behind. `tego start` now writes the login only to `~/.config/tego/agent.env`, which `tego run` reads itself, and
-  touches no start-up file. If you used a release candidate, run `tego start`: it removes the old line, keeps a copy of
+  file behind. `tego setup` now writes the login only to `~/.config/tego/agent.env`, which `tego run` reads itself, and
+  touches no start-up file. If you used a release candidate, run `tego setup`: it removes the old line, keeps a copy of
   `~/.bashrc` beside it (`~/.bashrc.tego-backup`) and says so. Without Tego, run
   `sed -i.tego-backup --follow-symlinks '/# added by tego start$/d' ~/.bashrc` and `rm -f ~/.config/tego/agent.env`.
   Then open a new terminal, because terminals that are already open keep the variable. `tego run` and `tego doctor`
@@ -692,7 +729,7 @@ The dashboard:
   dashboard's log said a scan of your processes would count it among the programs it cannot read because the state folder is
   read-only, which the example makes so on purpose; in a container the line now says nothing needs fixing and what the scan does. `tego rules
   create` printed two overlay-filesystem notes before its result and now prints none unless you named a `--write` folder.
-  `tego start`'s recap marked a dashboard that could not start (a Debian with no user session package) with the red cross that
+  `tego setup`'s recap marked a dashboard that could not start (a Debian with no user session package) with the red cross that
   reads as a failed run; the mark is now the "something to do" one, with the same cure line.
 - At a root tier the agent was given no MCP client file (public issue 98). A run started with `sudo "$(command -v tego)" run` (tier cgroup
   or bpflsm, or tier landlock under sudo) with an MCP server under `mcp:` gave the agent `TEGO_MCP_RELAY` and no
@@ -843,7 +880,7 @@ The dashboard:
   one uid counts as uncertainty, not absence.
 - `tego receipt` no longer prints the reader's home as `~` for a run recorded by another user or on another machine. It
   folds `~` only under the home the run recorded and otherwise prints every path whole.
-- `tego dashboard` and `tego start` reuse a running dashboard. They used to restart it on every call, which signed out
+- `tego dashboard` and `tego setup` reuse a running dashboard. They used to restart it on every call, which signed out
   open tabs.
 - The dashboard's live refresh no longer takes away what a person is using: an open "More choices" no longer closes, and
   a click on "Allow for this run" or "Deny for this run" no longer lands on the wrong block when a late note or another
@@ -864,13 +901,13 @@ The dashboard:
 - `tego compile` refuses a `net.ask` entry for a `unix:` socket that a built-in refusal always refuses, as it already
   refused the same entry under `net.allow`.
 - `tego learn` over one recording gives the same warnings and counts every time.
-- `tego start` accepts executable absolute program paths. Relative program paths ask for a program name or full path.
+- `tego setup` accepts executable absolute program paths. Relative program paths ask for a program name or full path.
 - The container guide quotes the refusal `tego run` prints on Docker's default settings (`no enforcement tier available on
   this machine [tier-unavailable] ...`, exit 125), and the install guide's container section ends with the check of the
   record: `tego events <run> --verify` from a fresh container on the same two volumes.
 - The Linux installer's last line names `tego` by its full path while the install folder is not on the `PATH` of the
   shell the installer ran in. The Windows installer's closing hint works in PowerShell and in cmd. A cold
-  `tego start` on Windows that does not confirm Linux's user scope in time says to type the same command again.
+  `tego setup` on Windows that does not confirm Linux's user scope in time says to type the same command again.
 - Mac installer messages explain Lima and Homebrew and give the retry command. The installer restores saved terminal
   settings on failures and interrupts. The VM template has only digest-pinned images for Apple silicon and Intel.
   `tego shell` reports usage when given extra arguments. A dashboard tunnel or browser failure after the guide prints a
@@ -986,7 +1023,7 @@ The dashboard:
   ends the run at once, with the same line and exit status as a double Ctrl-C. No record field is new. Ctrl-\ is
   still passed to the agent as before, so an agent that dumps core on it still does. A Ctrl-\ that lands after the run
   has subscribed to its signals and before the agent starts now refuses the start as a Ctrl-C does ("interrupted before
-  the agent started; nothing was run"); earlier, and in `tego start` and the dashboard, it keeps the terminal's default
+  the agent started; nothing was run"); earlier, and in `tego setup` and the dashboard, it keeps the terminal's default
   (a dump of Go's goroutines, exit status 2). When the first Ctrl-C or Ctrl-\ of a stop arrives while the agent runs
   and standard error is a terminal, `tego run` also prints one line, such as "tego run: stopping: the agent has 10s to
   finish; press Ctrl-C or Ctrl-\ again to end it at once"; it is not printed into a pipe or a log, and not for SIGTERM
@@ -1002,7 +1039,7 @@ The dashboard:
   fell from about 48 MB to about 38 MB. On kernel 6.17 both builds fit, and the saving (40 to 60 MB of about 1.45 GB) is
   within the spread between runs, so we claim none. At 2,560 MB neither build fits on any of the three kernels. See Known
   limits for the sizes.
-- `tego start` as root in a container now says what works there (issue 109). In a plain container root is the default user
+- `tego setup` as root in a container now says what works there (issue 109). In a plain container root is the default user
   and there is no `sudo`, yet the refusal was the one written for WSL and `sudo` ("run tego as your own user, without sudo")
   and named no page. In a container it now says that Tego does not judge root there and that an ordinary user inside the
   container is what works, as the example image does (its entrypoint starts as root and becomes the `tego` user;
@@ -1034,6 +1071,8 @@ The dashboard:
 
 ### Removed
 
+- `tego start` is retired: `tego setup` is the guide, with the same questions. Scripts that typed `tego start` now
+  type `tego setup`.
 - The inactive business-rules pieces that the release candidates carried (a rule evaluator, its test vectors and its
   design notes) are not part of the open-source release. A contract that names `business_rules` is refused, as it was:
   the run does not start (exit 125) and Tego says that business rules are not part of this build.
@@ -1139,12 +1178,12 @@ What this release does not do, or has not proved, in plain words.
   Windows changes made after v0.2.0-rc.1 were checked in a Windows guest once, not walked again in full.
   Windows is unsigned and not fully qualified; the Mac was walked through by hand on Apple silicon only.
 - On Windows, until you type `tego dashboard --stop`, the dashboard started by `tego dashboard` keeps Tego's Linux
-  running (measured for 75 seconds, no longer; `tego start` starts the same unit the same way and was not measured).
+  running (measured for 75 seconds, no longer; `tego setup` starts the same unit the same way and was not measured).
   `--stop` was measured in one guest, with the dashboard and with one detached run. It counts the runs of your own
   Linux user that `tego session list` shows: a run it does not count (root's, another account's, one with its own
   `--ledger`, a scheduled agent between two of its runs) no longer keeps Tego's Linux up after `--stop`, so Windows can
   stop it, which ends such a run; keep a `tego` command or a Linux shell open while such work runs, as the sentence at
-  the start of `tego start` says. `--stop` refuses and leaves everything up when `TEGO_CONFIG` is set in Tego's Linux.
+  the start of `tego setup` says. `--stop` refuses and leaves everything up when `TEGO_CONFIG` is set in Tego's Linux.
   The message of a dashboard that did not start, with the log's last lines, is unit-tested and not yet seen on Windows. A rules path given as `/mnt/c/...` was found in the guest to print the bare refusal, because
   Tego's distribution has an empty `/mnt/c` folder; that is fixed and unit-tested, and its guest check is owed (the
   other Windows path forms were run in the guest).

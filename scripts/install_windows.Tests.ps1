@@ -178,13 +178,13 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         $exe=Join-Path $script:Root 'bin/tego.exe'
         $text=$script:Messages -join "`n"
         $text | Should -Match '(?m)^Tego is installed\. \(v0\.2\.0\)$'
-        $text | Should -Match '(?m)^Next: tego start$'
-        $lines=@($script:Messages | Where-Object { $_ -match 'tego\.exe' -and $_ -match ' start$' })
+        $text | Should -Match '(?m)^Next: tego setup$'
+        $lines=@($script:Messages | Where-Object { $_ -match 'tego\.exe' -and $_ -match ' setup$' })
         if ($Keeps) { $lines.Count | Should -Be 0 }
         else {
             $lines.Count | Should -Be 1
-            if ($FromCmd) { $lines[0] | Should -Be ('  "'+$exe+'" start') }
-            else { $lines[0] | Should -Be ('  & "'+$exe+'" start') }
+            if ($FromCmd) { $lines[0] | Should -Be ('  "'+$exe+'" setup') }
+            else { $lines[0] | Should -Be ('  & "'+$exe+'" setup') }
             $text | Should -Match 'does not know the command yet'
         }
     }
@@ -193,7 +193,7 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         Mock Write-Host { $script:Messages.Add([string]$Object) }
         Mock Confirm-TegoStep { return $Question -notmatch 'so you can type tego' }
         Invoke-TegoInstall | Should -Be 0
-        ($script:Messages -join "`n") | Should -Not -Match 'tego.exe" start|Open a new window'
+        ($script:Messages -join "`n") | Should -Not -Match 'tego.exe" setup|Open a new window'
     }
     It 'places a diagnostic command without claiming ready when Linux checks refuse' -ForEach @(
         @{Readiness=211;Diagnostic='doctor'}, @{Readiness=212;Diagnostic='setup --json'}
@@ -1691,7 +1691,7 @@ Describe 'the first-install screen: short, plain, in one order' {
         $head = [Array]::IndexOf($m, 'Tego is installed. (v0.2.0)')
         $head | Should -BeGreaterThan 0
         $m[$head - 1] | Should -Be ''
-        $m[$head + 1] | Should -Be 'Next: tego start'
+        $m[$head + 1] | Should -Be 'Next: tego setup'
         $m[$head + 2] | Should -Be 'Optional extra check of who published it: https://github.com/attention-span-ai/tego/blob/main/docs/INSTALL.md#check-the-publisher-windows'
         $m.Count | Should -Be ($head + 3)
         # Question lines are the only others, and none is longer than 90 columns or uses a specialist word.

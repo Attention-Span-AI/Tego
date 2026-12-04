@@ -14,7 +14,7 @@ import (
 )
 
 // The retention pass runs at a `tego run` start (retainBeforeRun), so a machine with no start for days, or an agent that
-// runs for weeks, made none (a documented gap). Where tego already starts a user unit, `tego start` and `tego dashboard`
+// runs for weeks, made none (a documented gap). Where tego already starts a user unit, `tego setup` and `tego dashboard`
 // (guideDashboard starts tego-dashboard with systemd-run --user) also start a transient user timer, tego-gc, that
 // runs `tego gc` once a day (OnCalendar=daily, Persistent=true makes up a day missed while the user manager was off):
 // examples/systemd/tego-gc.timer without the hand installation. `tego gc` with no flags is the start's pass, with

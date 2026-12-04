@@ -772,10 +772,10 @@ function Test-TegoWindowKeepsPath([bool]$FromFile) {
 # Get-TegoNextSteps is what the installer's closing lines say to type. PowerShell takes & before a quoted path and cmd does
 # not know it (& was unexpected at this time), so the line for this window is the one for the shell the installer came from.
 function Get-TegoNextSteps([string]$Exe, [bool]$FromCmd, [bool]$KeepsPath = $false) {
-    $lines = @('Next: tego start')
+    $lines = @('Next: tego setup')
     if ($KeepsPath) { return $lines }
-    $line = '  & "' + $Exe + '" start'
-    if ($FromCmd) { $line = '  "' + $Exe + '" start' }
+    $line = '  & "' + $Exe + '" setup'
+    if ($FromCmd) { $line = '  "' + $Exe + '" setup' }
     return $lines + @('  This window does not know the command yet. Open a new window, or type:', $line)
 }
 

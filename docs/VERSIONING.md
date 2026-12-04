@@ -7,7 +7,8 @@
   doctor` says what a machine gives). PATCH = fixes; MINOR = features or a new supported record/contract version; a MAJOR
   bump is required to drop a ledger reader or a contract reader.
 - `tego version` prints `tego`, `commit`, `date`, `go`, `contract_schema`, `record_v`, `record_readers`, `bpf_hash`,
-  `parsers`, `control_sha256`, one `key=value` per line and `--json`. It is the first line of every bug report and of
+  `parsers`, `control_sha256`, `guide`, one `key=value` per line and `--json`. `guide` is the name of the guide
+  command this build has (`setup`); the installers read it to name the next command. It is the first line of every bug report and of
   `tego doctor`. `control_sha256` (*added 2026-10-24*, ADR 0100 (1b)) is the SHA-256 of the `tego-control` the build
   pinned, `none` for an unpinned build. `tego-control version` prints `tego-control`, `commit`, `date`, `go` and
   `sha256`, the hash of the image it runs; a matched pair prints the same version, commit and date, and that hash
