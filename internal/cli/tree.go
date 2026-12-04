@@ -33,6 +33,7 @@ func trees() []noun {
 	return []noun{
 		{"rules", []verb{
 			{"create", "Create a rules file in a project", "init", nil, "[--name <agent>] [--agent <program>] [--preset <list>] [--write <dir>]... [<dir>]"},
+			{"import", "Bring a rules file or an https link into your saved rules", "", cmdRulesImport, "<file | https link> [--force]"},
 			{"edit", "Edit a rules file, then check it", "", cmdRulesEdit, "<agent | file>"},
 			{"check", "Check a rules file and show what it enforces", "compile", nil, "<agent | file> [--json]"},
 			{"learn", "Create a rules file from what a session did", "learn", nil, "<session> [--save <name> | --out <file>]"},
