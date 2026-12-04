@@ -15,7 +15,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/setup"
 )
 
-// project asks which project the agent works in: the test project, this folder (when tego start runs inside one), or
+// project asks which project the agent works in: the test project, this folder (when tego setup runs inside one), or
 // another folder by its path. It reports the folder and whether it is the test project.
 func (g *walk) project(name, home string, host guideHost) (string, bool, error) {
 	wd, _ := os.Getwd()
@@ -154,7 +154,7 @@ func tildeHome(p, home string) string {
 	return p
 }
 
-// lastProjectRel is where tego start keeps the project it set up last, under home: the Mac's tego shell opens there.
+// lastProjectRel is where tego setup keeps the project it set up last, under home: the Mac's tego shell opens there.
 const lastProjectRel = ".config/tego/last-project"
 
 // rememberProject records dir as the last project; a failure only means tego shell opens in home.

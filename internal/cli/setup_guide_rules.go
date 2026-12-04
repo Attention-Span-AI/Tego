@@ -239,7 +239,7 @@ func withRulesLine(text []byte, rc rulesChoice) []byte {
 }
 
 // rulesLinePrefix opens the line withRulesLine writes; quietRun reads it back.
-const rulesLinePrefix = "# Chosen in tego start: "
+const rulesLinePrefix = "# Chosen in tego setup: "
 
 // rulesNameLine is a rules file's top-level name: line.
 var rulesNameLine = regexp.MustCompile(`(?m)^name:.*$`)
@@ -307,7 +307,7 @@ func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, c
 func saveOwnRules(m *config.Machine, name, abs, file string, replace bool, stderr io.Writer) (string, int) {
 	text, err := readRulesPath(file)
 	if err != nil {
-		message(stderr, file, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, file, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	if rulesNameLine.Match(text) {
@@ -318,7 +318,7 @@ func saveOwnRules(m *config.Machine, name, abs, file string, replace bool, stder
 	sv := registry.Save{Places: registry.Places{User: m.Registry.Value}, Name: name, Text: text, Writes: []string{abs}}
 	path, err := saveGuideRules(sv, replace)
 	if err != nil {
-		message(stderr, path, 0, 0, "tego start: saving the rules file: "+err.Error(), codeIO)
+		message(stderr, path, 0, 0, "tego setup: saving the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	return path, identity.ExitOK
@@ -358,7 +358,7 @@ func composeOptions(a guideAgent, command, name, dir, home string, rc rulesChoic
 func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, command, name, abs string, rc rulesChoice, test, replace bool, stderr io.Writer) (string, int) {
 	dir, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		message(stderr, abs, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, abs, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	po := composeOptions(a, command, name, dir, m.Home, rc)
@@ -368,7 +368,7 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 	}
 	composed, err := setup.Compose(po)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	composed.Contract = withRulesLine(composed.Contract, rc)
@@ -376,14 +376,14 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 		Writes: []string{dir}}
 	file, err := sv.Path()
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: where to save the rules file: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: where to save the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	// The rules file lives in the user registry, outside the project, so it is checked as that file, run from the
 	// project, once the folders it names exist.
 	made, err := setup.CreateContext(ctx, composed, dir)
 	if err != nil {
-		message(stderr, dir, 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, dir, 0, 0, "tego setup: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	check := func() ([]agent.Diagnostic, bool) { return setup.CheckFile(composed.Contract, file, dir, env) }
@@ -399,7 +399,7 @@ func guideSaveRules(ctx context.Context, m *config.Machine, a guideAgent, comman
 	}
 	path, err := saveGuideRules(sv, replace)
 	if err != nil {
-		message(stderr, path, 0, 0, "tego start: saving the rules file: "+err.Error(), codeIO)
+		message(stderr, path, 0, 0, "tego setup: saving the rules file: "+err.Error(), codeIO)
 		return "", identity.ExitError
 	}
 	return path, identity.ExitOK

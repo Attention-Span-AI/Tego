@@ -24,7 +24,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// tego start's guide: four steps (agent, login, project, rules), then a recap with the dashboard and what to type next.
+// tego setup's guide: four steps (agent, login, project, rules), then a recap with the dashboard and what to type next.
 // This file is the flow. The pieces are beside it: setup_guide_agents.go (the agents it knows), _screen.go and
 // _questions.go (what it prints and asks), _install.go and _signin.go (steps 1 and 2), _project.go and _rules.go
 // (steps 3 and 4), _dashboard.go (the Ready panel), _process.go (every program it starts) and _files.go (how it reads
@@ -36,7 +36,7 @@ const (
 	sampleURL     = "https://github.com/Attention-Span-AI/Tego/tree/main/internal/setup/sample"
 )
 
-// guideInteractive reports whether tego start talks to a person: both its input and its output are a terminal.
+// guideInteractive reports whether tego setup talks to a person: both its input and its output are a terminal.
 func guideInteractive(stdout io.Writer) bool {
 	if o, ok := stdout.(*outputWriter); ok {
 		stdout = o.dst
@@ -66,14 +66,14 @@ func holdSignalsToExit() {
 	guideSignalsOnce.Do(func() { signal.Notify(guideSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) })
 }
 
-// runSetupGuideCommand is how tego start and tego setup run the guide: the guide, then the process's exit with its own
+// runSetupGuideCommand is how tego setup and tego setup run the guide: the guide, then the process's exit with its own
 // status whatever signal comes between them.
 func runSetupGuideCommand(ctx context.Context, stdout, stderr io.Writer) int {
 	holdSignalsToExit()
 	return runSetupGuide(ctx, os.Stdin, stdout, stderr, true)
 }
 
-// runSetupGuide is tego start: it connects the agent the person wants to supervise, logs it in, picks its project and
+// runSetupGuide is tego setup: it connects the agent the person wants to supervise, logs it in, picks its project and
 // its rules, saves it as an agent, opens the dashboard, and shows how to start the first session. It asks before it
 // changes anything and never starts the agent itself.
 func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, tty bool) int {
@@ -87,7 +87,7 @@ func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, 
 	g.ctx = ctx
 	term, err := openGuideTerminal(in, stop)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
 	g.terminal = term
@@ -101,22 +101,22 @@ func runSetupGuide(ctx context.Context, in io.Reader, stdout, stderr io.Writer, 
 	switch {
 	case errors.Is(err, errStopped):
 		g.line("")
-		g.line("%s%s✗%s Stopped. Run tego start to pick up again.", colTop, g.red, g.offEsc)
+		g.line("%s%s✗%s Stopped. Run tego setup to pick up again.", colTop, g.red, g.offEsc)
 		return identity.ExitFinding
 	case err != nil:
-		message(stderr, "", 0, 0, "tego start: "+err.Error(), codeIO)
+		message(stderr, "", 0, 0, "tego setup: "+err.Error(), codeIO)
 		return identity.ExitError
 	}
 	return code
 }
 
-// guide is the four steps of tego start: the agent, its login, its project and its rules. Each step asks before it
+// guide is the four steps of tego setup: the agent, its login, its project and its rules. Each step asks before it
 // changes anything. A step the person leaves is errStopped; a finding or an error ends with its exit code.
 func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 	m, cds, err := loadMachine(config.TrustWarn)
 	writeConfigDiagnostics(stderr, cds)
 	if err != nil {
-		message(stderr, "", 0, 0, "tego start: machine config: "+err.Error(), config.CodeUntrusted)
+		message(stderr, "", 0, 0, "tego setup: machine config: "+err.Error(), config.CodeUntrusted)
 		return identity.ExitError, nil
 	}
 	home := m.Home
@@ -202,7 +202,7 @@ func (g *walk) welcome(ctx context.Context, m *config.Machine, home string) (int
 				colTop, record.Printable(pa.scopeError))
 		}
 		if o := scopeOpener(); o.Command != "" {
-			g.line("%s  Open one where it can, then run tego start again: %s%s%s", colTop, g.bold, o.Command, g.offEsc)
+			g.line("%s  Open one where it can, then run tego setup again: %s%s%s", colTop, g.bold, o.Command, g.offEsc)
 		}
 		return identity.ExitFinding, nil
 	case pa.tier == "":
@@ -407,7 +407,7 @@ func (g *walk) nextSteps(host guideHost, o guideOutcome) {
 		next("Show what the run did", "tego receipt")
 		next("Run it again", "cd "+shellword.Quote(o.abs)+" && tego run "+o.agentName)
 		next("Edit the rules", "tego rules edit "+o.agentName)
-		next("Supervise an agent of your own", "tego start")
+		next("Supervise an agent of your own", "tego setup")
 		g.line("")
 		return
 	}

@@ -526,7 +526,7 @@ func runGuidePTY(t *testing.T, route guidePTYRoute, target int, how string, ahea
 	}
 	outputDeadline := time.NewTimer(15 * time.Second)
 	defer outputDeadline.Stop()
-	for !strings.Contains(snapshot(), "Stopped. Run tego start") {
+	for !strings.Contains(snapshot(), "Stopped. Run tego setup") {
 		select {
 		case <-outputChanged:
 		case <-outputDeadline.C:

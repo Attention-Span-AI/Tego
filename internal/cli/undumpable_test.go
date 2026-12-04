@@ -23,7 +23,6 @@ var secretCommands = map[string]string{
 	"run":   "the caller's environment, the saved logins added to it, the vault's private key and the values the forwarder unseals",
 	"watch": "the same as run: it is run, with the command held to no contract",
 	"adopt": "the environment of the adopter and what its run's forwarder unseals",
-	"start": "the token or key a person types or `claude setup-token` prints, and the saved logins",
 	"setup": "the same as start, on the guided path",
 }
 

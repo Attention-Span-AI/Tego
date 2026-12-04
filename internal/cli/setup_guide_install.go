@@ -31,11 +31,11 @@ func (g *walk) installed(ctx context.Context, a guideAgent, name, program, home 
 		return identity.ExitFinding, nil
 	}
 	if a.install == "" {
-		g.bad(program + " isn't installed. Install it, then run tego start again.")
+		g.bad(program + " isn't installed. Install it, then run tego setup again.")
 		return identity.ExitFinding, nil
 	}
 	if learnEUID() == 0 {
-		g.bad("Tego doesn't run an agent's installer as root. Install " + name + " with this line, then run tego start again:")
+		g.bad("Tego doesn't run an agent's installer as root. Install " + name + " with this line, then run tego setup again:")
 		g.cmd(a.install)
 		return identity.ExitFinding, nil
 	}
@@ -56,7 +56,7 @@ func (g *walk) askAndInstall(ctx context.Context, a guideAgent, name, home strin
 			return 0, err
 		}
 		if pick != 0 {
-			g.todo("Install " + name + " with this line, then run tego start again:")
+			g.todo("Install " + name + " with this line, then run tego setup again:")
 			g.cmd(a.install)
 			return identity.ExitFinding, nil
 		}

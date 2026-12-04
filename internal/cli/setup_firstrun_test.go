@@ -129,9 +129,9 @@ func TestGuideFirstRunWithNoAccount(t *testing.T) {
 		"3/4  Project", "✓ Created ~/tego-sample", "4/4  Rules", "✓ Created agent tego-demo", "Writes only in demo-out/ · never reads secrets · reaches no host",
 		"Ready", "Agent       tego-demo · Demonstration agent", "Rules       Demonstration rules",
 		"First run", `A "Permission denied" message beside "refused" is the refusal working: it is not an error.`, "The demonstration run finished. What it did is in its record: tego receipt.",
-		"Next steps", "tego receipt", "cd "+sample+" && tego run tego-demo", "tego rules edit tego-demo", "tego start")
+		"Next steps", "tego receipt", "cd "+sample+" && tego run tego-demo", "tego rules edit tego-demo", "tego setup")
 	// The longest Next steps label used to fill its column exactly, so its command ran into it ("...of your owntego start").
-	if !strings.Contains(out, "Supervise an agent of your own  tego start") {
+	if !strings.Contains(out, "Supervise an agent of your own  tego setup") {
 		t.Errorf("the last Next steps row has no gap before its command:\n%s", out)
 	}
 	for _, no := range []string{"How do you want to log in", "Which project", "Which rules", "Install "} {
@@ -320,7 +320,7 @@ func guideStateRoutes() map[string]struct {
 	}{
 		// Nothing installed: the first choice is the demonstration agent, and the first run follows.
 		"nothing": {[]guidePTYStep{{"Which agent do you want to supervise?", "\r"}},
-			[]string{"[demo-ran tego-sample tego-demo]", "The demonstration run finished", "Next steps", "tego start"}},
+			[]string{"[demo-ran tego-sample tego-demo]", "The demonstration run finished", "Next steps", "tego setup"}},
 		// Installed, not signed in: Claude Code's sign-in is left with one key, the login question comes back, the way
 		// back leads to the first question, and the demonstration ends the walk in a first run.
 		"unsigned": {[]guidePTYStep{
@@ -553,7 +553,7 @@ func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []str
 			t.Errorf("the walk's output lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "Stopped. Run tego start") {
+	if strings.Contains(out, "Stopped. Run tego setup") {
 		t.Errorf("the walk ended at a stop:\n%s", out)
 	}
 	if b, err := os.ReadFile(childPID); err == nil {

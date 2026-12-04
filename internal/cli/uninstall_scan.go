@@ -699,7 +699,7 @@ var stateFiles = []struct{ rel, what string }{
 	{".tego/dashboard.log", "the dashboard's log and sign-in link"},
 	{".tego/setup-install.log", "the setup guide's installer log"},
 	{".config/tego/agent.env", "your saved agent sign-ins"},
-	{".config/tego/last-project", "the project `tego start` set up last"},
+	{".config/tego/last-project", "the project `tego setup` set up last"},
 }
 
 func (e *uninstallEnv) scanState(p *uninstallPlan) {

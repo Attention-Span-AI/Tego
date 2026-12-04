@@ -28,7 +28,7 @@ import (
 
 func init() { register(cmdDashboard) }
 
-// cmdDashboard is `tego dashboard`: the one dashboard, a user unit that tego start starts too. One already running is
+// cmdDashboard is `tego dashboard`: the one dashboard, a user unit that tego setup starts too. One already running is
 // offered first (open it, or start a new one, which signs out its tabs); with no terminal it is reused. On a Mac
 // (including legacy TEGO_ON_MAC), the host command opens its link. On Windows the link is never printed: from
 // Windows its 127.0.0.1 address reaches WSL's own forwarding, which the dashboard refuses; the Windows tego command
@@ -223,10 +223,10 @@ var logToken = regexp.MustCompile(`(^|[?&#\s,;])t=[0-9A-Za-z._~-]+`)
 // dashboardLink is the sign-in link tego serve prints when it starts.
 var dashboardLink = regexp.MustCompile(`http://(127\.0\.0\.1:[0-9]+)/\?t=[0-9a-f]+`)
 
-// dashboardLog is where tego start's dashboard writes what tego serve prints.
+// dashboardLog is where tego setup's dashboard writes what tego serve prints.
 func dashboardLog(home string) string { return filepath.Join(home, ".tego", "dashboard.log") }
 
-// runningDashboard is the link of the dashboard tego start left running, when it runs this tego; "" otherwise.
+// runningDashboard is the link of the dashboard tego setup left running, when it runs this tego; "" otherwise.
 func runningDashboard(home string) string {
 	if u, current := dashboardAt(home); current {
 		return u
@@ -234,7 +234,7 @@ func runningDashboard(home string) string {
 	return ""
 }
 
-// dashboardAt is the link of the dashboard tego start left running, "" when none answers at its address, and whether
+// dashboardAt is the link of the dashboard tego setup left running, "" when none answers at its address, and whether
 // it runs the program a dashboard started now would run. That is decided by content: the log carries the SHA-256 of
 // the bytes the dashboard runs (written by the dashboard itself from /proc/self/exe, handoff.ProgramLine), and the
 // program tego would start is tego-control with the hash this build pinned. The same bytes are the same program

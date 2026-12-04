@@ -27,7 +27,7 @@ import (
 
 // Kinds of thing in the list.
 const (
-	createdSample   = "sample"        // the test project `tego start` made: Path, MadeDir, Dirs, Files
+	createdSample   = "sample"        // the test project `tego setup` made: Path, MadeDir, Dirs, Files
 	createdBackup   = "backup"        // a copy of a start-up file: Path, Digest
 	createdFolder   = "folder"        // a folder Tego had to make: Path
 	createdProject  = "project-state" // the .tego folder `tego init` made in a project: Path

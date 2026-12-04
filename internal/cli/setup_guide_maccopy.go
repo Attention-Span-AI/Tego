@@ -30,7 +30,7 @@ var (
 	macCopyPoll   = 200 * time.Millisecond
 )
 
-// macCopyOffered reports whether this tego start can copy a folder from the Mac.
+// macCopyOffered reports whether this tego setup can copy a folder from the Mac.
 func macCopyOffered(host guideHost) bool {
 	return host == hostMac && os.Getenv("TEGO_MAC_COPY") == "1"
 }
@@ -40,7 +40,7 @@ type macCopyExists struct{ Rel string }
 
 func (e macCopyExists) Error() string { return "~/" + e.Rel + " already exists in Tego's VM" }
 
-// errMacCopyGone is the Mac command not answering: tego start was not started by it, or it stopped. The project step
+// errMacCopyGone is the Mac command not answering: tego setup was not started by it, or it stopped. The project step
 // then offers the other choices again, without the Mac's.
 var errMacCopyGone = errors.New("the tego command on your Mac didn't answer, so nothing was copied. Choose another project")
 

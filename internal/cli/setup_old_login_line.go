@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 )
 
-// oldBashrcLine is the line the v0.2.0 release candidates of tego start added to ~/.bashrc. It loaded the saved sign-ins
+// oldBashrcLine is the line the v0.2.0 release candidates of tego setup added to ~/.bashrc. It loaded the saved sign-ins
 // into every new shell, so a variable such as CLAUDE_CODE_OAUTH_TOKEN reached every program the person started, their
 // own Claude Code included, which then used it instead of its own login, and kept doing so after Tego was removed.
 // Tego does not write it, and tego run reads the saved sign-ins itself (loadRunSavedLogins). This copy exists to find
-// the line a person still has, in tego start (which removes it), in tego run and tego doctor (which name the command)
+// the line a person still has, in tego setup (which removes it), in tego run and tego doctor (which name the command)
 // and in tego uninstall.
 const oldBashrcLine = `[ -f "$HOME/.config/tego/agent.env" ] && { set -a; . "$HOME/.config/tego/agent.env"; set +a; } # added by tego start`
 
@@ -21,7 +21,7 @@ const oldBashrcLine = `[ -f "$HOME/.config/tego/agent.env" ] && { set -a; . "$HO
 const oldLineFile = ".bashrc"
 
 // oldLineCommand is what removes the old line, as the notices name it.
-const oldLineCommand = "tego start"
+const oldLineCommand = "tego setup"
 
 // resolveStartupFile is the folder and name a start-up file really lives under, following a link the way the guide's
 // own writes do: a ~/.bashrc that links into a dotfiles folder stays a link, and the edit lands in the file it names.
@@ -52,7 +52,7 @@ func hasOldLoginLine(home string) bool {
 
 // removeOldLoginLine takes the old line out of ~/.bashrc: the line and the blank line Tego put before it, every other byte
 // stays, the file keeps the permission bits it has, and a copy of the file stays beside it. It reports whether it
-// removed one and what the edit did. Only a person in front of tego start reaches it.
+// removed one and what the edit did. Only a person in front of tego setup reaches it.
 func removeOldLoginLine(home string) (res shellEdit, removed bool, err error) {
 	rcHome, rcRel, ok := resolveStartupFile(home, oldLineFile)
 	if !ok || !hasOldLoginLine(home) {
@@ -82,7 +82,7 @@ func noteOldLoginLine(home string, out io.Writer) {
 	}
 }
 
-// startRemovesOldLoginLine is tego start's first act on the old line: it removes it and says so in one sentence that
+// startRemovesOldLoginLine is tego setup's first act on the old line: it removes it and says so in one sentence that
 // names the copy it made (once), or says in one line why it could not.
 func (g *walk) startRemovesOldLoginLine(home string) {
 	res, removed, err := removeOldLoginLine(home)

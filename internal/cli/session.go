@@ -184,8 +184,9 @@ func quietRun(o runOptions, m *config.Machine, src *record.ContractSource, stder
 	return q
 }
 
-// chosenRulesLine is the line tego start writes into the rules files it makes (withRulesLine).
-var chosenRulesLine = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(rulesLinePrefix) + `(.+)$`)
+// chosenRulesLine is the line tego setup writes into the rules files it makes (withRulesLine).
+// The marker of rules files written before tego start was retired is read too: those files keep their line.
+var chosenRulesLine = regexp.MustCompile(`(?m)^# Chosen in tego (?:start|setup): (.+)$`)
 
 // ended is a run's closing lines in a terminal. An ordinary run that ended well says so in three plain lines: that it
 // finished and under which protection level, what Tego did (refused, asked, wrote, and that the record checks out),

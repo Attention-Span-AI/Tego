@@ -20,7 +20,7 @@ func init() { register(cmdUninstall) }
 
 // cmdUninstall is `tego uninstall [--yes] [--stop-agents] [--delete-records]` on Linux (and inside the Mac's VM): it
 // shows what it will remove, asks once, and removes what Tego put on this machine for this user: the user units
-// `tego start` and `tego dashboard` made (tego-dashboard, tego-gc), the installed tego and tego-control, the lines Tego
+// `tego setup` and `tego dashboard` made (tego-dashboard, tego-gc), the installed tego and tego-control, the lines Tego
 // added to the shell's start-up files (each with a backup), and the dashboard's own state. It keeps what is the
 // person's: the records (~/.tego: runs, chain, logs) and the saved contracts (~/.config/tego) unless a second,
 // separate answer says to delete them (default no), and every service the person set up (tego-agent@<name>) unless a
@@ -610,7 +610,7 @@ func realUninstallEnv(stdout, stderr io.Writer) (*uninstallEnv, error) {
 // symbolic names of the files and units Tego makes, in one place.
 const (
 	unitDashboard = "tego-dashboard.service"
-	// the transient timer `tego start` makes (retain_timer.go) is systemd-run --unit=<retentionTimerUnit>: systemd
+	// the transient timer `tego setup` makes (retain_timer.go) is systemd-run --unit=<retentionTimerUnit>: systemd
 	// names its two units from that one name, so uninstall derives them from it and cannot drift from the maker.
 	unitGCService = retentionTimerUnit + ".service"
 	unitGCTimer   = retentionTimerUnit + ".timer"

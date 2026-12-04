@@ -192,7 +192,7 @@ func TestGuideMissingProgramMessages(t *testing.T) {
 	}
 	missing := dir + "/./missing"
 	for _, tt := range []struct{ program, message string }{
-		{"missing", "missing isn't installed. Install it, then run tego start again."},
+		{"missing", "missing isn't installed. Install it, then run tego setup again."},
 		{missing, missing + " was not found."},
 		{data, data + " is not a program that can be run."},
 		{dir, dir + " is not a program that can be run."},
@@ -439,10 +439,10 @@ func TestStartInstallsTheAgent(t *testing.T) {
 	wantAll(t, "yes", out, "Installing Claude Code…", "✓ Installed Claude Code", "✓ Created agent tego-sample")
 }
 
-// TestStartNeedsATerminal: tego start asks questions, so outside a terminal it says what to use instead.
-func TestStartNeedsATerminal(t *testing.T) {
+// TestStartIsRetired: tego setup is the guide; tego start is no command any more.
+func TestStartIsRetired(t *testing.T) {
 	code, _, errs := run(t, "start")
-	if code != identity.ExitUsage || !strings.Contains(errs, "runs in a terminal") {
+	if code != identity.ExitUsage || !strings.Contains(errs, "unknown command") {
 		t.Fatalf("exit %d\n%s", code, errs)
 	}
 }

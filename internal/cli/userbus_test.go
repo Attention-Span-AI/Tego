@@ -281,8 +281,8 @@ func TestInstallerSpeaksOfTheBusAsTegoStartDoes(t *testing.T) {
 	if !strings.Contains(installer, strings.Replace(head, "/run/user/1000", "${rundir}", 1)) {
 		t.Errorf("scripts/install.sh does not name a login with no user manager as %q", head)
 	}
-	code, out, _ := run(t, "help", "-a")
-	if code != identity.ExitOK || !regexp.MustCompile(`(?m)^ {2,3}start `).MatchString(out) {
-		t.Errorf("tego help -a exited %d and has no line starting \"   start \" on stdout: the installer would say nothing of the dashboard:\n%s", code, out)
+	code, out, _ := run(t, "version")
+	if code != identity.ExitOK || !regexp.MustCompile(`(?m)^guide=setup$`).MatchString(out) {
+		t.Errorf("tego version exited %d and has no guide=setup line: the installer would say nothing of the dashboard:\n%s", code, out)
 	}
 }

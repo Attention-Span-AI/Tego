@@ -15,7 +15,7 @@ import (
 // that call reaches the manager through the user's message bus (D-Bus). A stock Debian 12 or 13 cloud image has the
 // manager but not the package that gives it a bus (dbus-user-session), so /run/user/<uid>/bus does not exist and the
 // call answers "Failed to connect to user scope bus" while the dashboard's log holds only that line. tego dashboard,
-// tego start and tego doctor look for the state themselves and say what to do.
+// tego setup and tego doctor look for the state themselves and say what to do.
 
 // userBusFacts is what the check reads of the machine: gathered by realUserBusFacts, handed in by a test.
 type userBusFacts struct {
@@ -146,7 +146,7 @@ func parseOSReleaseFamily(text string) (debian bool, id string) {
 
 // writeUserBusProblem prints the problem as the guide does: what is wrong, the lines to type, and the foreground way.
 // failed is whether the dashboard is what the person asked for (tego dashboard: it did not start, the exit says so, and
-// the mark is the red cross); in tego start's recap the run works and the dashboard is one step among them, so the
+// the mark is the red cross); in tego setup's recap the run works and the dashboard is one step among them, so the
 // mark is the "something for you to do" one, never the cross that reads as "the run failed".
 func writeUserBusProblem(g *walk, p userBusProblem, failed bool) {
 	say := g.todo

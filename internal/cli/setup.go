@@ -37,7 +37,7 @@ func cmdSetup() Command {
 	return Command{
 		Name:         "setup",
 		HoldsSecrets: true,
-		Summary:      "where this machine is, step by step, and the one command to type next",
+		Summary:      "set up Tego and connect your first agent (without a terminal: where this machine is, step by step)",
 		Usage:        "[--json] [-v] [--no-scope]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&asJSON, "json", false, "one JSON object (schema tego.setup/1)")
