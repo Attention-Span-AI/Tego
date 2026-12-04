@@ -68,7 +68,7 @@ case "$1" in
 		echo "limactl $*" >>"$FAKE_LOG"
 		case "$*" in
 			*'uninstall "$@"'*) [ "${FAKE_UNINSTALL_FAIL:-}" != 1 ] ;;
-			*' version') [ "${FAKE_GUEST_VERSION:-v0.1.3}" != broken ] || exit 126; printf 'tego=%s\n' "${FAKE_GUEST_VERSION:-v0.1.3}"; [ "${FAKE_GUEST_FAIL:-}" != 1 ] ;;
+			*' version') [ "${FAKE_GUEST_VERSION:-v0.1.3}" != broken ] || exit 126; printf 'tego=%s\n' "${FAKE_GUEST_VERSION:-v0.1.3}"; [ -z "${FAKE_GUEST_GUIDE:-}" ] || echo guide=setup; [ "${FAKE_GUEST_FAIL:-}" != 1 ] ;;
 			*'curl -fsSL'* )
 				[ "${FAKE_UPDATE_FAIL:-}" != 1 ] || exit 42
 				# Execute the update's fixed shell body locally, with downloads still stubbed.
@@ -350,6 +350,9 @@ done
 
 run again LIMA=1 FAKE_VM=Running TEGO_YES=1
 check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego setup"
+absent "a VM tego without rules import is not told to import" "Import them first"
+run again LIMA=1 FAKE_VM=Running TEGO_YES=1 FAKE_GUEST_GUIDE=1
+check "a VM tego with rules import is told to import first" 0 "Have your own rules? Import them first:" "rules import <file | https link>"
 [ "$(grep -c 'added by the Tego installer' "$tmp/.zshrc")" = 1 ] || { echo "FAIL second run: PATH line added twice"; fails=$((fails + 1)); }
 absent "second run: nothing to redo" "limactl start"
 absent "second run: nothing to redo" "brew "

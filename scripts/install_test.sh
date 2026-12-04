@@ -688,6 +688,7 @@ resum
 piped "$installer" && code=0 || code=$?
 check "a release with tego setup installs" 0 "$code"
 expect "the install of a tego with setup says tego setup is next" "^Next: tego setup$" "$tmp/out"
+if grep -q "Import them first" "$tmp/out"; then echo "FAIL a tego without rules import is told to import" >&2; fail=1; fi
 expect "the install of a tego with setup, while the prefix is off PATH, says how to run it here" "^    export PATH=\"$tmp/prefix:\$PATH\"$" "$tmp/out"
 # With the prefix on PATH the bare name works in this shell, and the line keeps it.
 run "$tmp/prefix" TEGO_VERIFY=sha256 && code=0 || code=$?
@@ -745,6 +746,7 @@ resum
 piped "$installer" && code=0 || code=$?
 check "a release whose tego names its guide installs" 0 "$code"
 expect "the install of a tego with guide=setup says tego setup is next" "^Next: tego setup$" "$tmp/out"
+expect "a tego with rules import says to import own rules first" "^  Have your own rules? Import them first: tego rules import <file | https link>$" "$tmp/out"
 
 # Public issue 88: the closing lines about this login's user service manager. A tego that lists start enters a user
 # scope by itself (tego run, watch and test do; start, setup and doctor rehearse it), so no line tells a person to open

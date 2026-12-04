@@ -860,6 +860,11 @@ TEGO_VERSION="$1" TEGO_BASE_URL="$2" TEGO_CHECKSUMS_SHA256="$4" sh "$work/instal
 	else
 		printf '    Run   %stego setup%s\n' "$bold" "$off"
 	fi
+	# Rules of your own go in before setup, which offers them; only a tego that has the command names it.
+	# shellcheck disable=SC2016 # expanded by the guest shell
+	if limactl shell --workdir / "$vm" sh -c 'exec "$HOME/.local/bin/tego" version' 2>/dev/null </dev/null | grep -qx 'guide=setup'; then
+		printf '    %sHave your own rules? Import them first: tego rules import <file | https link>%s\n' "$dim" "$off"
+	fi
 	echo ""
 	exit 0
 }
@@ -2742,6 +2747,9 @@ except Exception:
 		next_words="doctor"
 	fi
 	say "Next: ${tego_cmd} ${next_words}"
+	if [ "$next_words" = setup ] && [ "$has_guide" = 1 ]; then
+		say "  Have your own rules? Import them first: ${tego_cmd} rules import <file | https link>"
+	fi
 	if [ "$path_here" = 0 ] && [ "$other_first" = 0 ]; then
 		# the folder as it goes between double quotes: the four characters that stay special there are escaped
 		prefix_quoted=$(printf '%s' "$prefix" | sed 's/[\\"$`]/\\&/g')
