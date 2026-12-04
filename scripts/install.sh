@@ -716,7 +716,7 @@ if [ "${1:-}" = rules ] && [ "${2:-}" = import ]; then
 		tmpdir=$(mac_copy_vm 'mktemp -d') || exit 125
 		status=0
 		if limactl copy "$mac_src" "$vm:$tmpdir/${mac_src##*/}" >/dev/null 2>&1; then
-			limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet "$(command -v tego)" rules import "$@"' tego $force "$tmpdir/${mac_src##*/}" || status=$?
+			limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" rules import "$@"' tego $force "$tmpdir/${mac_src##*/}" || status=$?
 		else
 			echo "tego: could not copy $src into Tego's VM. Check the VM has space, then try again" >&2
 			status=1
@@ -724,6 +724,8 @@ if [ "${1:-}" = rules ] && [ "${2:-}" = import ]; then
 		limactl shell --workdir / "$vm" sh -c 'rm -rf "$1"' sh "$tmpdir" 2>/dev/null
 		exit "$status"
 	fi
+	# A link, or a path in the VM: imported there as typed; TEGO_ON_MAC lets it say the rules went into the VM.
+	exec limactl shell --workdir / "$vm" sh -c 'cd "$HOME" && test -x "$HOME/.local/bin/tego" && export PATH="$HOME/.local/bin:$PATH" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "$(command -v tego)" "$@"' tego "$@"
 fi
 if [ "${1:-}" = setup ] && [ $# -eq 1 ]; then
 	sub=setup

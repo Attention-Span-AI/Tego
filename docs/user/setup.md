@@ -51,7 +51,7 @@ to link the agent to another folder.
 
 ```sh
 tego rules import <file | https link>   # on a Mac, a Mac file works too
-tego setup                              # pick Use saved rules, then the name
+tego setup                              # pick Use saved rules
 tego rules check <name>                 # any time, from any folder
 tego rules edit <name>                  # change them (on a Mac, inside the VM: tego shell)
 ```

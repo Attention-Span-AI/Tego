@@ -172,3 +172,14 @@ func TestRulesImportNameForms(t *testing.T) {
 		t.Errorf("saved rules:\n%s", got)
 	}
 }
+
+// TestRulesImportSaysTheVM: from a Mac the rules land in Tego's VM, and the line says so.
+func TestRulesImportSaysTheVM(t *testing.T) {
+	_, src := importWorld(t, "lab.yaml", importRules)
+	t.Setenv("TEGO_HOST_KIND", "")
+	t.Setenv("TEGO_ON_MAC", "1")
+	code, out, errs := run(t, "rules", "import", src)
+	if code != identity.ExitOK || !strings.Contains(out, "✓ Imported lab into Tego's VM: ") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+}

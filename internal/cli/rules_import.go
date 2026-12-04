@@ -105,8 +105,12 @@ func cmdRulesImport() Command {
 				message(stderr, dest, 0, 0, "tego rules import: "+err.Error()+": nothing was written", codeIO)
 				return identity.ExitError
 			}
-			fmt.Fprintf(stdout, "✓ Imported %s into %s\n", name, tildeHome(dest, m.Home))
-			writeHint(stderr, "set your agent up with these rules: in tego setup, pick Use saved rules, then "+name, "tego setup")
+			where := ""
+			if setupHost() == hostMac {
+				where = "Tego's VM: "
+			}
+			fmt.Fprintf(stdout, "✓ Imported %s into %s%s\n", name, where, tildeHome(dest, m.Home))
+			writeHint(stderr, "use these rules for your agent (Use saved rules)", "tego setup")
 			return identity.ExitOK
 		},
 	}
