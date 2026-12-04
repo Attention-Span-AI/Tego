@@ -32,7 +32,7 @@ connect to.
 | `tego rules create [flags]` | Creates a rules file (`agent.yaml`) in a project, from presets. See [presets.md](presets.md). |
 | `tego rules edit <agent \| file>` | Opens the rules file in `$EDITOR`, checks your edit, and saves it only when it passes. A saved edit is a change-history entry (the old text is kept as `<file>.bak`), so `tego rules undo` can give it back; a file the history cannot keep is saved and the output says it cannot be undone. |
 | `tego rules check <agent \| file>` | Checks a rules file and shows what it enforces. By agent name it checks in the project `tego setup` linked, from any folder; `tego rules edit` does the same. |
-| `tego rules import <file \| https link>` | Saves a rules file, or one downloaded over https, to your saved rules, where `tego setup` offers it ("Use saved rules") and `tego run <name>` finds it. A program it names that isn't installed yet is a warning. Rules of the same name are replaced only when you answer yes, or with `--force`. On a Mac a Mac file is copied into the VM for you. |
+| `tego rules import <file \| https link>` | Saves a rules file, or one downloaded over https, to your saved rules, where `tego setup` offers it ("Use saved rules") and `tego run <name>` finds it. It checks the rules' form, not this machine: `tego rules check <name>` does that once your tools are installed. Rules of the same name are replaced only when you answer yes, or with `--force`. On a Mac a Mac file is copied into the VM for you. |
 | `tego rules learn <session>` | Proposes a rules file from what a session did; `--save <name>` saves it as an agent. |
 
 ## Check this machine

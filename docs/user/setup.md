@@ -56,10 +56,9 @@ tego rules check <name>                 # any time, from any folder
 tego rules edit <name>                  # change them (on a Mac, inside the VM: tego shell)
 ```
 
-Import checks what needs no project (form, names, commands, hosts). A program the rules name that isn't installed
-yet is a warning (`! kubectl isn't installed: install it, then check with tego rules check <name>`), so you can
-import first and install your tools later; `tego run` still refuses until it is installed. The folders the rules
-name are checked in the project `tego setup` links. Wherever something would be replaced (saved rules of the same
+Import only saves the rules (on a Mac, into Tego's VM) and prints where; it checks their form, not this machine, so
+you can import before your tools exist. Once the tools and the project are in place, `tego rules check <name>`
+checks everything the rules name: programs, folders and hosts; `tego run` refuses until they are there. Wherever something would be replaced (saved rules of the same
 name, a folder already copied into the VM, an agent already linked to another folder), Tego asks
 `Overwrite it?`, No by default; without a terminal it never replaces, and `tego rules import --force` does.
 

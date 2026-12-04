@@ -430,8 +430,10 @@ The dashboard:
   prints `guide=setup`, the name of the guide this build has.
 - By an agent's name, `tego run`, `tego rules check` and `tego rules edit` work in the project `tego setup` linked,
   from any folder; `tego run` says `Running in <project> (<name>'s project)` when started elsewhere.
-- A program the rules name that isn't installed yet is a warning, not an error, when you import, choose or edit
-  rules: `! <program> isn't installed: install it, then check with tego rules check <name>`. `tego run` still refuses.
+- `tego rules import` and `tego setup`'s rules step check only the rules themselves, not this machine: a program
+  they name may be installed later. `tego rules edit` saves an edit naming a program not installed yet and says
+  `! <program> isn't installed: install it, then check with tego rules check <name>`. `tego rules check <name>` and
+  `tego run` still refuse until it is there.
 - On a Mac, Tego's VM has 8 GiB of memory (was 4 GiB), enough for a local Kubernetes lab beside the agent. Its disk
   stays 20 GiB and takes up only what is used.
 - The Mac installer says the first VM takes about 5 minutes and a 600 MB download (it said 2 minutes, without the
