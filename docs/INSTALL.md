@@ -7,7 +7,7 @@ source is the other way.
 |---|---|---|
 | Linux | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | The published v0.2.0-rc.3 as an ordinary user on Ubuntu 24.04, Debian 12 and Debian 13 guests and in eight base images (2026-11-30); the installer of the next release with the same files, on Ubuntu 24.04 and in the same eight images (2026-12-01) ([details](#linux)). Enforcement tiers per distribution: [TIERS.md](TIERS.md#platforms-checked-for-v020) |
 | macOS | `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh \| sh` | By hand on an Apple silicon Mac, through to a Claude Code session; in CI on GitHub's hosted macOS 15 runners when a pull request changes the installer or the Mac setup ([details](#macos)) |
-| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.6'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego setup`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
+| Windows (in testing) | `$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 \| iex` (the plain `releases/latest` line works once v0.2.0 is released; [details](#windows)) | The published v0.2.0-rc.3, installed over HTTPS from GitHub on a Windows 11 Enterprise evaluation guest (build 26300, WSL 3.0.5.0) on 2026-11-30: first install, repairs, `tego setup`, a supervised run and uninstall ([details](#windows)). Earlier rounds on the same guest: the six beginner steps and the browser dashboard, from a local mirror |
 
 ## Requirements
 
@@ -32,7 +32,7 @@ When it ends it says `Next: tego setup`. Type that; you can stop reading here.
 > While v0.2.0 is in testing, that line installs the latest release, v0.1.3, whose installer prints a longer screen than
 > the one below. To install the release candidate this page describes:
 >
-> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.sh | TEGO_VERSION=v0.2.0-rc.6 sh`
+> `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.sh | TEGO_VERSION=v0.2.0-rc.7 sh`
 
 **What you will see** (a first install on Ubuntu 24.04, copied from the terminal; while it downloads, a percent line is
 rewritten in place and is gone when the step ends):
@@ -41,11 +41,11 @@ rewritten in place and is gone when the step ends):
 Tego keeps AI agents inside rules and records what they do.
 This installs Tego for your account in /home/tego/.local/bin: about 60 MB to download.
   OK This system can run Tego (Linux, 64-bit Intel or AMD)
-  OK Downloaded Tego v0.2.0-rc.6 (60 MB)
+  OK Downloaded Tego v0.2.0-rc.7 (60 MB)
   OK The download matches the release's checksums
   OK Installed in /home/tego/.local/bin
 
-Tego is installed. (v0.2.0-rc.6)
+Tego is installed. (v0.2.0-rc.7)
 Next: tego setup
   This window does not find tego yet. Run this line first:
     export PATH="/home/tego/.local/bin:$PATH"
@@ -307,7 +307,10 @@ connection and running it again.
 No Mac folders are mounted in the VM by default: neither your Mac home nor `/tmp/lima` is shared. Programs in
 it cannot read or write Mac files through a filesystem share. Lima stores the VM disk and configuration on the Mac;
 Tego's data and projects live in the VM's own home. The Mac command enters that home or the last project inside the
-VM; `tego setup` asks for a project path inside the VM.
+VM; `tego setup` asks for a project path inside the VM, or copies a folder you name from the Mac into `~/projects/`
+there. While `tego setup` runs, the Mac's `tego` command makes that copy for the guide in the VM and does not ask again
+on the Mac, so a program running under your account in the VM at that moment could ask it for a Mac folder too: run
+`tego setup` before you start a program you do not trust in the VM, not beside one.
 
 To share a folder explicitly, stop the VM with `limactl stop tego`, then run `limactl edit tego` and replace
 `mounts: []` with a limited mount, for example:
@@ -377,7 +380,7 @@ with stand-ins for Homebrew, Lima, SSH and the browser.
 PowerShell 5.1 or PowerShell 7, from Start). It installs the newest release candidate, and it works today:
 
 ```powershell
-$env:TEGO_VERSION='v0.2.0-rc.6'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.ps1 | iex
+$env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
 ```
 
 When v0.2.0 is released, this changes to the plain line `irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 | iex`.
@@ -403,7 +406,7 @@ This sets up Tego inside Windows, in its own Linux: about 600 MB, about 5 minute
   Add the tego command to Windows, so you can type tego? [Y/n]:
   OK Installed in C:\Users\you\AppData\Local\Tego
 
-Tego is installed. (v0.2.0-rc.6)
+Tego is installed. (v0.2.0-rc.7)
 Next: tego setup
 Optional extra check of who published it: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#check-the-publisher-windows
 ```
@@ -446,7 +449,7 @@ the release lists; it does not show who published the release. To check who did,
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then run the line with `TEGO_VERIFY` set:
 
 ```powershell
-$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.6'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.6/install.ps1 | iex
+$env:TEGO_VERIFY='cosign'; $env:TEGO_VERSION='v0.2.0-rc.7'; irm https://github.com/Attention-Span-AI/Tego/releases/download/v0.2.0-rc.7/install.ps1 | iex
 ```
 
 The installer then checks the signature on the checksums file against the release workflow of this repository, and stops
@@ -1169,7 +1172,7 @@ If you only delete the two programs and nothing else, the example units you copi
 only while `~/.local/bin/tego` exists, so systemd skips them quietly. The first line stops the dashboard and the clean-up timer and job that `tego setup` or `tego dashboard` started. The next
 two show and disable the services you set up, and the three `rm` lines and the reload remove their unit files
 and the timer's stamp. Then come the programs, your saved sign-ins and the guide's logs, and, last, the line a v0.2.0 release
-candidate's `tego setup` added to `~/.bashrc` (it changes nothing unless you used one; the blank line before it goes with it,
+candidate's `tego start` added to `~/.bashrc` (it changes nothing unless you used one; the blank line before it goes with it,
 the file's permission bits stay, and a copy of the file is `~/.bashrc.tego-backup`). Open a new terminal afterwards. Your
 records and contracts stay in `~/.tego` and `~/.config/tego` until you delete them, and the list above is what else stays.
 
