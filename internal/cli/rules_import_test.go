@@ -183,3 +183,12 @@ func TestRulesImportSaysTheVM(t *testing.T) {
 		t.Fatalf("exit %d:\n%s%s", code, out, errs)
 	}
 }
+
+func TestCurlWhy(t *testing.T) {
+	if got := curlWhy(22); !strings.Contains(got, "no such file") {
+		t.Errorf("22: %q", got)
+	}
+	if got := curlWhy(99); got != "curl stopped with status 99" {
+		t.Errorf("99: %q", got)
+	}
+}

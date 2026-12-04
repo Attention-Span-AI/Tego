@@ -159,7 +159,7 @@ var importFetch = func(ctx context.Context, url string) ([]byte, error) {
 			return nil, got.err
 		}
 		if c.ProcessState != nil {
-			return nil, fmt.Errorf("curl stopped with status %d", c.ProcessState.ExitCode())
+			return nil, errors.New(curlWhy(c.ProcessState.ExitCode()))
 		}
 		return nil, err
 	}
@@ -193,4 +193,25 @@ func importName(src string, text []byte) (string, []byte, error) {
 		return n, append(append([]byte("---\n"), line...), rest...), nil
 	}
 	return n, append(line, text...), nil
+}
+
+// curlWhy says in words why curl did not fetch a link, from its exit status (curl(1), EXIT CODES).
+func curlWhy(status int) string {
+	switch status {
+	case 6:
+		return "its host name does not resolve; check the link and your network"
+	case 7:
+		return "its server cannot be reached; check your network"
+	case 22:
+		return "the server answered that it has no such file (or gives no access to it); check the link"
+	case 28:
+		return "it took longer than 30 seconds"
+	case 35, 60:
+		return "its https certificate could not be checked"
+	case 47:
+		return "it redirects more than 5 times"
+	case 1:
+		return "it is not an https link, or it redirects to one that is not"
+	}
+	return fmt.Sprintf("curl stopped with status %d", status)
 }
