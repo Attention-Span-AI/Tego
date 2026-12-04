@@ -40,22 +40,49 @@ func (g *walk) rules(ctx context.Context, m *config.Machine, name string, a guid
 	if host == "" {
 		host = "the hosts you name"
 	}
-	pick, err := g.chooseOne("Which rules should "+name+" follow?", []choice{
+	choices := []choice{
 		{name: "Base development", desc: "Changes files in the project · never reads secrets", recommended: true},
 		{name: "Read-only review", desc: "Project content stays read-only · agent state and temporary files stay writable"},
 		{name: "Choose each rule", desc: "Pick the rules one by one"},
-		{name: "Use my own rules file", desc: "A rules file you wrote"},
-	})
+	}
+	saved := savedRulesFor(m, a)
+	if len(saved) > 0 {
+		choices = append(choices, choice{name: "Use saved rules", desc: "Rules you imported, used as they are"})
+	}
+	choices = append(choices, choice{name: "Use my own rules file", desc: "A rules file you wrote"})
+	pick, err := g.chooseOne("Which rules should "+name+" follow?", choices)
 	if err != nil {
 		return rulesChoice{}, err
 	}
-	switch pick {
-	case 0:
+	switch choices[pick].name {
+	case "Base development":
 		return rulesChoice{label: "Base development", presets: all, writeProject: true,
 			summary: "Changes files in the project · never reads secrets · reaches only " + host}, nil
-	case 1:
+	case "Read-only review":
 		return rulesChoice{label: "Read-only review", presets: all, summary: "Project content stays read-only · writes state and temporary files only in " + reviewState(a) + " · file attributes can change · reaches only " + host}, nil
-	case 3:
+	case "Use saved rules":
+		items := make([]choice, len(saved))
+		for i, n := range saved {
+			items[i] = choice{name: n}
+		}
+		which, err := g.chooseOne("Which rules?", items)
+		if err != nil {
+			return rulesChoice{}, err
+		}
+		file, ferr := agentFile(m, saved[which])
+		if ferr != nil {
+			return rulesChoice{}, ferr
+		}
+		// Checked in the chosen project, where tego run will use them; a missing program is a line, not a refusal.
+		p, missing, err := rulesFile(ctx, m, file, abs)
+		if err != nil {
+			return rulesChoice{}, err
+		}
+		for _, l := range missing {
+			g.todo(l)
+		}
+		return rulesChoice{label: "Saved rules: " + saved[which], file: p}, nil
+	case "Use my own rules file":
 		file, err := g.typeText("Path to the rules file", "~/code/my-app/agent.yaml", false, func(s string) error {
 			_, _, err := rulesFile(ctx, m, s, abs)
 			return err
@@ -106,6 +133,47 @@ func reviewState(a guideAgent) string {
 		return ".tego/codex/"
 	}
 	return ".tego/review/"
+}
+
+// savedRulesFor are the names of the rules in the user registry that are for agent a: their harness is a's, or, with
+// none written, their command is a's program. Sorted; rules that don't load are left out.
+func savedRulesFor(m *config.Machine, a guideAgent) []string {
+	dir := filepath.Join(m.Registry.Value, registry.AgentsDir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range ents {
+		n, ok := strings.CutSuffix(e.Name(), ".yaml")
+		if !ok || !registry.IsName(n) || !e.Type().IsRegular() {
+			continue
+		}
+		text, err := readRulesPath(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		c, _, err := agent.LoadBytes(filepath.Join(dir, e.Name()), text, profileSources(m))
+		if err != nil || c == nil {
+			continue
+		}
+		switch {
+		case c.Harness != "" && string(c.Harness) == a.harness:
+		case c.Harness == "" && len(c.Command) > 0 && filepath.Base(c.Command[0]) == a.command:
+		default:
+			continue
+		}
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// sameFile reports whether a and b are one file, through links.
+func sameFile(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // rulesFile is a typed rules file's absolute path, once it reads and checks as tego run will compile it, with a line
@@ -193,6 +261,12 @@ func splitList(s string) []string {
 // saveAgent writes the agent's rules file. An agent of that name already there is kept unless the person replaces it.
 func (g *walk) saveAgent(ctx context.Context, m *config.Machine, a guideAgent, command, name, abs string, rc *rulesChoice, test bool, stderr io.Writer) (int, error) {
 	replace := false
+	if file, err := agentFile(m, name); err == nil && rc.file != "" && sameFile(rc.file, file) {
+		// Rules picked from the saved ones: they are the agent's rules already, used as they are, never copied.
+		g.ok("Using " + name + " as it is")
+		g.detail("Rules: " + tildeHome(file, m.Home))
+		return identity.ExitOK, nil
+	}
 	if file, err := agentFile(m, name); err == nil {
 		if _, err := os.Stat(file); err == nil {
 			yes, err := g.overwrite(tildeHome(file, m.Home) + " already exists")
