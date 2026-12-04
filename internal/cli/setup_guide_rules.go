@@ -57,13 +57,16 @@ func (g *walk) rules(ctx context.Context, m *config.Machine, name string, a guid
 		return rulesChoice{label: "Read-only review", presets: all, summary: "Project content stays read-only · writes state and temporary files only in " + reviewState(a) + " · file attributes can change · reaches only " + host}, nil
 	case 3:
 		file, err := g.typeText("Path to the rules file", "~/code/my-app/agent.yaml", false, func(s string) error {
-			_, err := rulesFile(ctx, m, s, abs)
+			_, _, err := rulesFile(ctx, m, s, abs)
 			return err
 		})
 		if err != nil {
 			return rulesChoice{}, err
 		}
-		p, _ := rulesFile(ctx, m, file, abs)
+		p, missing, _ := rulesFile(ctx, m, file, abs)
+		for _, l := range missing {
+			g.todo(l)
+		}
 		return rulesChoice{label: "Your own file", file: p}, nil
 	}
 	items := []choice{
@@ -105,34 +108,36 @@ func reviewState(a guideAgent) string {
 	return ".tego/review/"
 }
 
-// rulesFile is a typed rules file's absolute path, once it reads and checks as tego run will compile it; otherwise the
-// first thing wrong with it, in one line.
-func rulesFile(ctx context.Context, m *config.Machine, s, cwd string) (string, error) {
+// rulesFile is a typed rules file's absolute path, once it reads and checks as tego run will compile it, with a line
+// for each program it names that isn't installed yet (not an error until the run); otherwise the first thing wrong
+// with it, in one line.
+func rulesFile(ctx context.Context, m *config.Machine, s, cwd string) (string, []string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "", errors.New("type the rules file's path, for example ~/code/my-app/agent.yaml")
+		return "", nil, errors.New("type the rules file's path, for example ~/code/my-app/agent.yaml")
 	}
 	p, err := filepath.Abs(expandHome(s, m.Home))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	text, err := readRulesPath(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("%s doesn't exist", s)
+		return "", nil, fmt.Errorf("%s doesn't exist", s)
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s cannot be read: %w", s, err)
+		return "", nil, fmt.Errorf("%s cannot be read: %w", s, err)
 	}
 	var diag bytes.Buffer
 	// Relative entries resolve against the chosen project, where tego run will read this file.
-	if err := checkRules(ctx, m, p, text, &diag, agent.WithCwd(cwd)); err != nil {
+	missing, err := checkRules(ctx, m, p, text, &diag, agent.WithCwd(cwd))
+	if err != nil {
 		first, _, _ := strings.Cut(strings.TrimSpace(diag.String()), "\n")
 		if m := diagLine.FindStringSubmatch(first); m != nil {
-			return "", fmt.Errorf("%s line %s: %s", s, m[1], m[2])
+			return "", nil, fmt.Errorf("%s line %s: %s", s, m[1], m[2])
 		}
-		return "", fmt.Errorf("%s has an error: %s", s, first)
+		return "", nil, fmt.Errorf("%s has an error: %s", s, first)
 	}
-	return p, nil
+	return p, missing, nil
 }
 
 // diagLine is a compile diagnostic as checkRules prints it: "error: <file>:<line>:<col>: <what> [<code>]".

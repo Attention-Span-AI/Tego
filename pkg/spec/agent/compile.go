@@ -54,6 +54,7 @@ type compileOptions struct {
 	ctx                context.Context
 	plannedDirectories []string
 	offline            bool
+	deferMissing       bool
 	resolver           Resolver
 	path               string
 	pathSet            bool
@@ -180,6 +181,11 @@ func WithRunArgv(argv []string) CompileOption {
 // Offline makes an unresolvable host a warning instead of an error; the
 // launcher resolves at run start (E18, §7).
 func Offline() CompileOption { return func(o *compileOptions) { o.offline = true } }
+
+// DeferMissingPrograms makes a program not on the run's PATH (exec-not-on-path) a warning instead of an error, so
+// rules can be saved before the program they name is installed: tego rules import, tego setup's rules step and tego
+// rules edit pass it. tego run and tego rules check never do, so a run still refuses until the program is there.
+func DeferMissingPrograms() CompileOption { return func(o *compileOptions) { o.deferMissing = true } }
 
 // WithResolver injects the DNS resolver (tests use a zero-latency fake).
 func WithResolver(r Resolver) CompileOption { return func(o *compileOptions) { o.resolver = r } }

@@ -530,7 +530,11 @@ func (b *execBuilder) resolve(raw, source string, pos Pos) (string, bool) {
 	if strings.HasPrefix(source, ExecSourceMCP+":") {
 		what = "mcp " + strconv.Quote(strings.TrimPrefix(source, ExecSourceMCP+":")) + " command " + strconv.Quote(raw)
 	}
-	d := k.ds.errorf(pos, CodeExecNotOnPath, "%s is not an executable on the run's PATH", what)
+	report := k.ds.errorf
+	if k.o.deferMissing {
+		report = k.ds.warnf // saved before the program is installed; tego run still refuses (DeferMissingPrograms)
+	}
+	d := report(pos, CodeExecNotOnPath, "%s is not an executable on the run's PATH", what)
 	switch {
 	case len(dirs) == 0 && !k.o.pathSet:
 		d.fix("no PATH was given to compile; tego compile passes the launcher's PATH")
