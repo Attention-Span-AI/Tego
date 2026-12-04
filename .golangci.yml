@@ -1133,6 +1133,9 @@ linters:
       - path: ^internal/cli/update\.go$
         linters: [forbidigo]
         text: reviewed process-start site
+      - path: ^internal/cli/rules_import\.go$
+        linters: [forbidigo]
+        text: reviewed process-start site
       - path: ^internal/cli/setup_guide_process\.go$
         linters: [forbidigo]
         text: reviewed process-start site

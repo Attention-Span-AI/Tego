@@ -19,6 +19,9 @@ import (
 // read the way an entry is (entryIn): through agents/ as an os.Root, the file and both directories trusted, so only
 // the person (or root) can point an agent's runs at another folder.
 
+// ErrProjectGone is a link to a folder that no longer exists.
+var ErrProjectGone = errors.New("project gone")
+
 // ProjectExt is the link file's extension beside <name>.yaml.
 const ProjectExt = ".project"
 
@@ -79,7 +82,7 @@ func (p Places) ProjectOf(name string) (string, error) {
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return "", &Error{Code: CodeEntry, Path: path, What: fmt.Sprintf("%s's project %s is gone", name, dir),
-			Fix: "run tego setup again to link " + name + " to its project, or give the contract's path", Err: errors.New("project gone")}
+			Fix: "run tego setup again to link " + name + " to its project, or give the contract's path", Err: ErrProjectGone}
 	}
 	return dir, nil
 }

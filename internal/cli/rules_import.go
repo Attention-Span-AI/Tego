@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -61,7 +62,7 @@ func cmdRulesImport() Command {
 				return identity.ExitError
 			}
 			defer func() { _ = os.RemoveAll(neutral) }()
-			missing, err := checkRules(ctx, m, src, text, stderr, agent.WithCwd(neutral))
+			_, err = checkRules(ctx, m, src, text, stderr, agent.WithCwd(neutral), agent.DeferMissingPaths())
 			if err != nil {
 				fmt.Fprintln(stdout, "✗ Not imported: the rules have errors (above); fix them and import again")
 				return identity.ExitFinding
@@ -105,9 +106,6 @@ func cmdRulesImport() Command {
 				return identity.ExitError
 			}
 			fmt.Fprintf(stdout, "✓ Imported %s into %s\n", name, tildeHome(dest, m.Home))
-			for _, l := range missing {
-				fmt.Fprintln(stdout, "! "+l)
-			}
 			writeHint(stderr, "set your agent up with these rules: in tego setup, pick Use saved rules, then "+name, "tego setup")
 			return identity.ExitOK
 		},
@@ -171,7 +169,8 @@ var importFetch = func(ctx context.Context, url string) ([]byte, error) {
 // .yml, then written into the rules as their name:.
 func importName(src string, text []byte) (string, []byte, error) {
 	if l := rulesNameLine.Find(text); l != nil {
-		n := strings.Trim(strings.TrimSpace(strings.TrimPrefix(string(l), "name:")), `"'`)
+		v, _, _ := strings.Cut(strings.TrimPrefix(string(l), "name:"), " #") // a YAML comment after the value
+		n := strings.Trim(strings.TrimSpace(v), `"'`)
 		if !registry.IsName(n) {
 			return "", nil, fmt.Errorf("%s names its rules %q; a name is lowercase letters, digits and -, at most 40", src, n)
 		}
@@ -185,5 +184,9 @@ func importName(src string, text []byte) (string, []byte, error) {
 	if !registry.IsName(n) {
 		return "", nil, fmt.Errorf("%s has no name: line; add one, for example name: my-agent", src)
 	}
-	return n, append([]byte("name: "+n+"\n"), text...), nil
+	line := []byte("name: " + n + "\n")
+	if rest, ok := bytes.CutPrefix(text, []byte("---\n")); ok { // keep the document marker first: one document
+		return n, append(append([]byte("---\n"), line...), rest...), nil
+	}
+	return n, append(line, text...), nil
 }

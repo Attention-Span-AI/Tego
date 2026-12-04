@@ -55,3 +55,19 @@ func TestDeferMissingProgramsTheSREExample(t *testing.T) {
 		t.Errorf("the missing programs are not named:\n%s", render(ds))
 	}
 }
+
+// TestDeferMissingPaths: a path the rules name that does not exist is an error unless DeferMissingPaths is passed.
+func TestDeferMissingPaths(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		f := newFixture(t)
+		contract := f.load("version: 0\nname: t\ncommand: [\"./bin/agent\"]\nfs:\n  write: [\"./src/gen\"]\n")
+		var opts []CompileOption
+		if deferred {
+			opts = append(opts, DeferMissingPaths())
+		}
+		_, ds, err := Compile(contract, f.machine, f.opts(opts...)...)
+		if (err == nil) != deferred {
+			t.Fatalf("deferred %v: err %v\n%s", deferred, err, render(ds))
+		}
+	}
+}

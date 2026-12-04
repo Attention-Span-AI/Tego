@@ -743,8 +743,7 @@ printf 'version: 0\n' >"$tmp/mac/sre-agent.yaml"
 echo keep >"$vmhome/sre-agent.yaml"
 : >"$tmp/log"
 code=0
-env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" \
-	sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?
 check "a Mac file is imported in the VM under its own name" 0 "imported in the VM: sre-agent.yaml"
 imported=$(cat "$tmp/log.imported" 2>/dev/null)
 if [ -z "$imported" ] || [ -e "$imported" ]; then
@@ -752,10 +751,13 @@ if [ -z "$imported" ] || [ -e "$imported" ]; then
 fi
 [ "$(cat "$vmhome/sre-agent.yaml")" = keep ] || { echo 'FAIL the import touched a file of the same name in the VM home'; fails=$((fails + 1)); }
 : >"$tmp/log"
-env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" \
-	sh "$tmp/.local/bin/tego" rules import https://example.com/sre-agent.yaml >"$tmp/out" 2>&1 || code=$?
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import https://example.com/sre-agent.yaml >"$tmp/out" 2>&1 || code=$?
 check "a link goes to the VM as it is" 0 "rules import https://example.com/sre-agent.yaml"
 absent_log "a link is not copied" "limactl copy"
+: >"$tmp/log"
+code=0
+env -i HOME="$tmp" TMPDIR="$tmp/shim-tmp" PATH="$bin:/usr/bin:/bin" FAKE_VM=Running FAKE_LOG="$tmp/log" "FAKE_VM_HOME=$vmhome" sh "$tmp/.local/bin/tego" rules import "$tmp/mac/sre-agent.yaml" "$tmp/mac/sre-agent.yaml" >"$tmp/out" 2>&1 || code=$?
+absent_log "two files go to the VM as typed, uncopied" "limactl copy"
 shim_run SHIM_COMMAND=setup FAKE_LISTENER=none FAKE_SSH_FAIL=1
 absent "start never opens browser on tunnel failure" "open http"
 shim_run FAKE_VM_DIR_FAIL=1 FAKE_LISTENER=none

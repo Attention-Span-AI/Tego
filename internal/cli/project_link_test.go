@@ -80,7 +80,7 @@ func TestEnterRunProjectSaysItOnce(t *testing.T) {
 }
 
 // TestSetupLinksTheProject: setup links an agent to its project without asking; set up again in the same folder it
-// asks nothing; in another folder it asks Overwrite, and No keeps the first link.
+// asks nothing; in another folder it asks Overwrite, and No keeps the agent, its rules and its link in the first one.
 func TestSetupLinksTheProject(t *testing.T) {
 	w := newRegistryWorld(t)
 	if err := os.MkdirAll(filepath.Join(w.user, registry.AgentsDir), 0o700); err != nil {
@@ -103,14 +103,44 @@ func TestSetupLinksTheProject(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		g := newWalk(strings.NewReader(c.answers), &out, false)
-		if err := g.linkProject(m, "lab", c.dir); err != nil {
+		abs, err := g.projectFor(m, "lab", c.dir)
+		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
+		if abs != c.want {
+			t.Errorf("%s: set up in %q, want %q", c.name, abs, c.want)
+		}
+		g.linkProject(m, "lab", abs)
 		if got, err := places.ProjectOf("lab"); err != nil || got != c.want {
 			t.Errorf("%s: linked to %q, %v; want %q", c.name, got, err, c.want)
 		}
 		if asked := strings.Contains(out.String(), "Overwrite it?"); asked != c.asked {
 			t.Errorf("%s: asked %v, want %v:\n%s", c.name, asked, c.asked, &out)
 		}
+	}
+}
+
+// TestRulesEditWithTheProjectGone: the linked folder was deleted; the rules are still edited, with one line saying
+// their paths were not checked, while a check by name refuses and names tego setup.
+func TestRulesEditWithTheProjectGone(t *testing.T) {
+	w := newRegistryWorld(t)
+	project := linkedAgent(t, w)
+	if err := os.RemoveAll(project); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\nprintf '# edited\\n' >> \"$1\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VISUAL", editor)
+	code, out, errs := run(t, "rules", "edit", "lab")
+	if code != identity.ExitOK || !strings.Contains(out, "its paths are not checked") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.user, registry.AgentsDir, "lab.yaml")); !strings.Contains(string(b), "# edited") {
+		t.Errorf("not saved:\n%s", b)
+	}
+	if code, _, errs := run(t, "rules", "check", "lab", "--offline"); code == identity.ExitOK || !strings.Contains(errs, "tego setup") {
+		t.Errorf("check with the project gone: exit %d %s", code, errs)
 	}
 }

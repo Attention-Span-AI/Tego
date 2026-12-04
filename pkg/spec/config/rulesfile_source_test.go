@@ -37,10 +37,12 @@ var rulesLoadSites = map[string]rulesSource{
 	// A run's recorded copy of its contract.
 	"internal/cli/contractcopy.go:loadContractCopy": {readers: []string{"internal/cli/contractcopy.go:readCopy"}},
 	"internal/cli/mcp.go:mcpRunContract":            {readers: []string{"internal/cli/contractcopy.go:readCopy"}},
-	// tego rules edit and tego start check the text a person's rules file holds, or their edit of it, read by
+	// tego rules edit, tego rules import and tego setup check the text a person's rules file holds, or their edit of it, read by
 	// readRulesPath.
 	"internal/cli/rules_edit.go:checkRules": {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
-	"internal/cli/learn.go:saveProposal":    {notAFile: "the proposal tego learn made, in memory, before it is saved"},
+	// tego setup's "Use saved rules": the user registry's rules, listed by harness, read by readRulesPath.
+	"internal/cli/setup_guide_rules.go:savedRulesFor": {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
+	"internal/cli/learn.go:saveProposal":              {notAFile: "the proposal tego learn made, in memory, before it is saved"},
 	// The dashboard's contract list: a file the catalog opens through rulefile.Read, or a registry entry.
 	"internal/contracts/catalog.go:(*Catalog).loadContract": {readers: []string{"internal/rulefile/guard.go:(*pinned).read",
 		"internal/registry/registry.go:readEntry"}},
@@ -52,8 +54,8 @@ var rulesLoadSites = map[string]rulesSource{
 	"internal/control/rulesview/inforce.go:checkSource":  {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
 	"internal/control/rulesview/rulesview.go:loadCopy":   {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
 	"internal/control/draftcompile/compile.go:compile":   {notAFile: "the draft text of a dashboard request"},
-	"internal/setup/check.go:CheckFile":                  {notAFile: "the contract tego start composes, in memory"},
-	"internal/setup/compose.go:CheckReviewFile":          {notAFile: "the review contract tego start composes, in memory"},
+	"internal/setup/check.go:CheckFile":                  {notAFile: "the contract tego setup composes, in memory"},
+	"internal/setup/compose.go:CheckReviewFile":          {notAFile: "the review contract tego setup composes, in memory"},
 	"internal/testutil/contracttest/contract.go:BuildAt": {readers: []string{"pkg/spec/agent/load.go:readCapped"}},
 	"test/vm/cmd/adoptprobe/main.go:table":               {notAFile: "a contract literal the guest probe writes"},
 	"test/vm/cmd/adoptprobe/main.go:phasePlane":          {notAFile: "a contract literal the guest probe writes"},

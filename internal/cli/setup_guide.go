@@ -152,34 +152,47 @@ func (g *walk) guide(ctx context.Context, stderr io.Writer) (int, error) {
 			agentName = n
 		}
 	}
+	abs, err = g.projectFor(m, agentName, abs)
+	if err != nil {
+		return 0, err
+	}
 	if code, err := g.saveAgent(ctx, m, c.agent, c.command, agentName, abs, &rc, test, stderr); code != identity.ExitOK || err != nil {
 		return code, err
 	}
-	if err := g.linkProject(m, agentName, abs); err != nil {
-		return 0, err
-	}
+	g.linkProject(m, agentName, abs)
 	rememberProject(home, abs)
 	recordSampleGenerated(home, abs)
 	return g.guideRecap(ctx, home, host, guideOutcome{name: c.name, agentName: agentName, abs: abs, rc: rc, home: home,
 		rulesFile: savedRulesFile(m, agentName)})
 }
 
-// linkProject links the agent to the project it was set up with, so tego run, tego rules check and tego rules edit by
-// its name work in that project from any folder (registry.ProjectOf). A link to another folder is replaced only when
-// the person says so; a link that cannot be written is said in one line, and the agent still works from its project.
-func (g *walk) linkProject(m *config.Machine, name, abs string) error {
+// projectFor is the project the agent is set up in: abs, or, when the agent is already linked to another folder and
+// the person answers No to moving it, that folder, so the rules, the link and the recap all name the same one.
+func (g *walk) projectFor(m *config.Machine, name, abs string) (string, error) {
 	uid, _ := config.InvokingUID()
 	places := registry.Places{User: m.Registry.Value, UID: uid}
-	if old, err := places.ProjectOf(name); err == nil && old != "" && !sameDir(old, abs) {
-		yes, err := g.overwrite(name + "'s project is already " + tildeHome(old, m.Home))
-		if err != nil || !yes {
-			return err
-		}
+	old, err := places.ProjectOf(name)
+	if err != nil || old == "" || sameDir(old, abs) {
+		return abs, nil
 	}
+	yes, err := g.overwrite(name + "'s project is already " + tildeHome(old, m.Home))
+	if err != nil {
+		return "", err
+	}
+	if !yes {
+		g.ok("Kept " + name + " in " + tildeHome(old, m.Home))
+		return old, nil
+	}
+	return abs, nil
+}
+
+// linkProject links the agent to the project it was set up with, so tego run, tego rules check and tego rules edit by
+// its name work in that project from any folder (registry.ProjectOf). A link that cannot be written is said in one
+// line, and the agent still works from its project.
+func (g *walk) linkProject(m *config.Machine, name, abs string) {
 	if err := registry.WriteProject(m.Registry.Value, name, abs); err != nil {
 		g.bad("Couldn't link " + name + " to " + tildeHome(abs, m.Home) + ": " + err.Error() + ". Run it from that folder.")
 	}
-	return nil
 }
 
 // welcome greets, then checks that this machine can supervise an agent started from this shell. Anything but

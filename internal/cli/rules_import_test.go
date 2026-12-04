@@ -94,7 +94,7 @@ func TestRulesImportRefusesBrokenRules(t *testing.T) {
 func TestRulesImportBeforeTheProgramIsInstalled(t *testing.T) {
 	_, src := importWorld(t, "lab.yaml", "version: 0\nname: lab\ncommand: [\"nosuchprogram\"]\n")
 	code, out, errs := run(t, "rules", "import", src)
-	if code != identity.ExitOK || !strings.Contains(out, "! nosuchprogram isn't installed: install it, then check with tego rules check lab") {
+	if code != identity.ExitOK || strings.Contains(out, "isn't installed") {
 		t.Errorf("exit %d:\n%s%s", code, out, errs)
 	}
 }
@@ -142,5 +142,33 @@ func TestImportFetchUsesCurlSafely(t *testing.T) {
 	t.Setenv("BIG", "1")
 	if _, err := importFetch(context.Background(), "https://example.com/x.yaml"); err == nil || !strings.Contains(err.Error(), "larger than rules may be") {
 		t.Errorf("a too large answer: %v", err)
+	}
+}
+
+// TestRulesImportNamesProjectPaths: rules naming folders and programs inside their project import away from it; the
+// paths are checked where tego setup links them.
+func TestRulesImportNamesProjectPaths(t *testing.T) {
+	body := "version: 0\nname: lab\ncommand: [\"./bin/agent\"]\nfs:\n  write: [\"./src/gen\"]\n"
+	w, src := importWorld(t, "lab.yaml", body)
+	if code, out, errs := run(t, "rules", "import", src); code != identity.ExitOK {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+	if saved(t, w, "lab") != body {
+		t.Errorf("saved rules:\n%s", saved(t, w, "lab"))
+	}
+}
+
+// TestRulesImportNameForms: a comment after the name, and a file that starts with the document marker.
+func TestRulesImportNameForms(t *testing.T) {
+	w, src := importWorld(t, "x.yaml", "version: 0\nname: lab # the lab\ncommand: [\"/bin/sh\"]\n")
+	if code, out, errs := run(t, "rules", "import", src); code != identity.ExitOK || saved(t, w, "lab") == "" {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+	w, src = importWorld(t, "lab2.yaml", "---\nversion: 0\ncommand: [\"/bin/sh\"]\n")
+	if code, out, errs := run(t, "rules", "import", src); code != identity.ExitOK {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+	if got := saved(t, w, "lab2"); !strings.HasPrefix(got, "---\nname: lab2\n") {
+		t.Errorf("saved rules:\n%s", got)
 	}
 }

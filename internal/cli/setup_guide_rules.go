@@ -73,13 +73,11 @@ func (g *walk) rules(ctx context.Context, m *config.Machine, name string, a guid
 		if ferr != nil {
 			return rulesChoice{}, ferr
 		}
-		// Checked in the chosen project, where tego run will use them; a missing program is a line, not a refusal.
-		p, missing, err := rulesFile(ctx, m, file, abs)
+		// Checked in the chosen project, where tego run will use them. A program not installed yet is not mentioned:
+		// tools come after setup, and tego run names a program still missing.
+		p, _, err := rulesFile(ctx, m, file, abs)
 		if err != nil {
 			return rulesChoice{}, err
-		}
-		for _, l := range missing {
-			g.todo(l)
 		}
 		return rulesChoice{label: "Saved rules: " + saved[which], file: p}, nil
 	case "Use my own rules file":
@@ -90,10 +88,7 @@ func (g *walk) rules(ctx context.Context, m *config.Machine, name string, a guid
 		if err != nil {
 			return rulesChoice{}, err
 		}
-		p, missing, _ := rulesFile(ctx, m, file, abs)
-		for _, l := range missing {
-			g.todo(l)
-		}
+		p, _, _ := rulesFile(ctx, m, file, abs)
 		return rulesChoice{label: "Your own file", file: p}, nil
 	}
 	items := []choice{

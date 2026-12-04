@@ -509,7 +509,7 @@ func (b *execBuilder) resolve(raw, source string, pos Pos) (string, bool) {
 		}
 		if _, err := os.Stat(p); err != nil {
 			k.namePredictionUnavailable(p, err) // a folder on the way this user may not search: root's walk finds it
-			k.ds.errorf(pos, CodePathMissing, "%s %q: %s does not exist", source, raw, p).
+			k.pathMissing(pos, "%s %q: %s does not exist", source, raw, p).
 				fix("fix the path or name the binary by basename to search PATH")
 			return "", false
 		}

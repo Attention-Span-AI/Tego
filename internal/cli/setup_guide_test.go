@@ -442,7 +442,7 @@ func TestStartInstallsTheAgent(t *testing.T) {
 // TestStartIsRetired: tego setup is the guide; tego start is no command any more.
 func TestStartIsRetired(t *testing.T) {
 	code, _, errs := run(t, "start")
-	if code != identity.ExitUsage || !strings.Contains(errs, "unknown command") {
+	if code != identity.ExitUsage || !strings.Contains(errs, "tego start is now tego setup") {
 		t.Fatalf("exit %d\n%s", code, errs)
 	}
 }

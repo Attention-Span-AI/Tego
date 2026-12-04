@@ -440,6 +440,14 @@ var startSites = []startSite{
 		when: "the run's reaper as one of tego's helpers: its callers' rows say when they call it, startDNSReaper's and startReaper's",
 	},
 	{
+		file: "internal/cli/rules_import.go", fn: "importFetch", call: "proc.Start", n: 1, rel: guarded,
+		when: "curl, found by an absolute lookup, fetches an https rules link into memory for tego rules import, a command that starts no run and holds no fanotify group (only enforce/cgroup's listener in a launcher calls proc.Arm)",
+	},
+	{
+		file: "internal/cli/rules_import.go", fn: "importSource", call: "cli.importFetch", n: 1, rel: beforeArm,
+		when: "tego rules import of an https link, a command that starts no run (importFetch's own row says why its start is before any mark)",
+	},
+	{
 		file: "internal/cli/update.go", fn: "installerTools.fetchInstaller", call: "proc.Start", n: 1, rel: guarded,
 		when: "curl, found by an absolute lookup, fetches the installer script into memory: tego update's own steps, in a command that starts no run and holds no fanotify group (only enforce/cgroup's listener in a launcher calls proc.Arm), on the person's terminal after a yes",
 	},

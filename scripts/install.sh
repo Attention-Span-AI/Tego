@@ -703,12 +703,14 @@ mac_copy_helper() {
 # terminal attached (so the Overwrite question can be asked), and the folder is removed. A link, or a path that is no
 # file on the Mac (one in the VM), goes on to the VM as it is.
 if [ "${1:-}" = rules ] && [ "${2:-}" = import ]; then
-	src="" force="" n=0
+	src="" force="" n=0 files=0 odd=""
 	for a in "$@"; do
 		n=$((n + 1))
 		[ "$n" -gt 2 ] || continue
-		case "$a" in --force | -force) force=--force ;; *) src=$a ;; esac
+		case "$a" in --force | -force) force=--force ;; -*) odd=1 ;; *) src=$a files=$((files + 1)) ;; esac
 	done
+	# Anything but one file and --force goes on as typed, so the VM's tego says what is wrong with it.
+	if [ -n "$odd" ] || [ "$files" -ne 1 ]; then src=""; fi
 	case "$src" in "~/"*) mac_src="$HOME/${src#\~/}" ;; *) mac_src=$src ;; esac
 	if [ -n "$src" ] && [ -f "$mac_src" ]; then
 		tmpdir=$(mac_copy_vm 'mktemp -d') || exit 125

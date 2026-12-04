@@ -20,6 +20,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/rule"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -44,9 +45,15 @@ func cmdRulesEdit() Command {
 			if m == nil {
 				return identity.ExitError
 			}
+			// Editing needs no project: with the linked folder gone the rules are still edited, their paths unchecked.
+			var deferPaths []agent.CompileOption
 			if _, rerr := enterProject(fs.Arg(0), m); rerr != nil {
-				printRefusedName(stderr, "tego rules edit", rerr)
-				return identity.ExitUsage
+				if !errors.Is(rerr, registry.ErrProjectGone) {
+					printRefusedName(stderr, "tego rules edit", rerr)
+					return identity.ExitUsage
+				}
+				fmt.Fprintln(stdout, "! "+rerr.What+": its paths are not checked; run tego setup to link it again")
+				deferPaths = append(deferPaths, agent.DeferMissingPaths())
 			}
 			ref, rerr := resolveContract(fs.Arg(0), false, m)
 			if rerr != nil {
@@ -74,7 +81,7 @@ func cmdRulesEdit() Command {
 				fmt.Fprintf(stdout, "✓ No changes to %s\n", path)
 				return identity.ExitOK
 			}
-			missing, err := checkRules(ctx, m, path, edited, stderr)
+			missing, err := checkRules(ctx, m, path, edited, stderr, deferPaths...)
 			if err != nil {
 				keep := path + ".rejected"
 				if err := atomicRulesWrite(keep, edited, 0o600, nil); err != nil {
