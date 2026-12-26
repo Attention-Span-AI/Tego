@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // recorder collects the events a broker emits, so a test reads the ledger lines a run would write.
@@ -51,15 +53,9 @@ func requestAsync(b *Broker, req Request) <-chan Decision {
 	return ch
 }
 
-func decisionWithin(t *testing.T, ch <-chan Decision, d time.Duration) Decision {
+func decisionWithin(t *testing.T, ch <-chan Decision) Decision {
 	t.Helper()
-	select {
-	case got := <-ch:
-		return got
-	case <-time.After(d):
-		t.Fatal("no decision in time")
-		return Decision{}
-	}
+	return testutil.Await(t, ch, "the request's decision")
 }
 
 func pendingCount(t *testing.T, dir string) int {
@@ -82,7 +78,7 @@ func TestAlwaysAllowAnswersLaterIdenticalRequestsWithoutHolding(t *testing.T) {
 	if err != nil || !answer.Approved || !answer.Always || !strings.HasSuffix(answer.By, " always") {
 		t.Fatalf("the always answer = %+v, %v", answer, err)
 	}
-	if got := decisionWithin(t, first, 2*time.Second); !got.Approved {
+	if got := decisionWithin(t, first); !got.Approved {
 		t.Fatalf("the held request was not approved: %+v", got)
 	}
 
@@ -114,7 +110,7 @@ func TestAlwaysDenyRefusesLaterIdenticalRequests(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), id, false, true); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, first, 2*time.Second); got.Approved {
+	if got := decisionWithin(t, first); got.Approved {
 		t.Fatalf("the held request was approved: %+v", got)
 	}
 	for i := 0; i < 3; i++ {
@@ -139,7 +135,7 @@ func TestStandingMatchesExactlyTheOperationRuleAndTarget(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, 2*time.Second)
+	decisionWithin(t, first)
 
 	for name, mutate := range map[string]func(*Request){
 		"another target":    func(r *Request) { r.Target = "127.0.0.1:444" },
@@ -157,7 +153,7 @@ func TestStandingMatchesExactlyTheOperationRuleAndTarget(t *testing.T) {
 		if _, err := AnswerFor(context.Background(), dir, os.Getpid(), held.AskID, false, false); err != nil {
 			t.Fatal(err)
 		}
-		if got := decisionWithin(t, ch, 2*time.Second); got.Approved || got.Always {
+		if got := decisionWithin(t, ch); got.Approved || got.Always {
 			t.Fatalf("%s: %+v", name, got)
 		}
 	}
@@ -192,7 +188,7 @@ func TestContentBoundAndScoredHoldsAreNeverRemembered(t *testing.T) {
 			if _, err := AnswerFor(context.Background(), dir, os.Getpid(), id, true, false); err != nil {
 				t.Fatalf("the plain answer failed: %v", err)
 			}
-			if got := decisionWithin(t, ch, 2*time.Second); !got.Approved || got.Always {
+			if got := decisionWithin(t, ch); !got.Approved || got.Always {
 				t.Fatalf("%+v", got)
 			}
 			// And the next identical request is held again.
@@ -204,7 +200,7 @@ func TestContentBoundAndScoredHoldsAreNeverRemembered(t *testing.T) {
 			if _, err := AnswerFor(context.Background(), dir, os.Getpid(), next.AskID, false, false); err != nil {
 				t.Fatal(err)
 			}
-			decisionWithin(t, again, 2*time.Second)
+			decisionWithin(t, again)
 		})
 	}
 }
@@ -234,7 +230,7 @@ func TestAlwaysAnswersIdenticalRequestsAlreadyHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ch := range []<-chan Decision{one, two} {
-		if got := decisionWithin(t, ch, 2*time.Second); got.Approved || got.Reason != ReasonDenied {
+		if got := decisionWithin(t, ch); got.Approved || got.Reason != ReasonDenied {
 			t.Fatalf("a held duplicate = %+v", got)
 		}
 	}
@@ -260,7 +256,7 @@ func TestStandingDecisionsAreBounded(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), id, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, ch, 2*time.Second); !got.Approved || got.Always {
+	if got := decisionWithin(t, ch); !got.Approved || got.Always {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -274,7 +270,7 @@ func TestStandingDecisionFailsClosedWhenTheLedgerRefuses(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, 2*time.Second)
+	decisionWithin(t, first)
 
 	for _, kind := range []string{"ask", "answer"} {
 		rec.mu.Lock()
@@ -299,7 +295,7 @@ func TestStandingDecisionsDieWithTheBroker(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, 2*time.Second)
+	decisionWithin(t, first)
 	b.shutdown()
 	if d, err := b.Request(context.Background(), testRequest()); err == nil || d.Approved {
 		t.Fatalf("a closed broker answered from memory: %+v, %v", d, err)
@@ -375,8 +371,8 @@ func TestAlwaysAnswersARequestRegisteredButNotYetPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	decisionWithin(t, first, 2*time.Second)
-	got := decisionWithin(t, second, 2*time.Second) // held for 30 s without the fix
+	decisionWithin(t, first)
+	got := decisionWithin(t, second) // held for 30 s without the fix
 	if !got.Approved || !got.Always || got.By != "standing:"+id {
 		t.Fatalf("the unpublished request = %+v, want the standing allow", got)
 	}
@@ -407,7 +403,7 @@ func TestAnAlwaysAnswerThatIsCancelledAfterItsLineStillStands(t *testing.T) {
 	if err != nil || got.Approved || !got.Always || got.Reason != ReasonUnavailable {
 		t.Fatalf("a cancelled always answer = %+v, %v; want the cancellation, and the answer standing", got, err)
 	}
-	if d := decisionWithin(t, first, 2*time.Second); d.Approved {
+	if d := decisionWithin(t, first); d.Approved {
 		t.Fatalf("the cancelled request was approved: %+v", d)
 	}
 	// The next identical request is answered from the recorded line, without a person.
@@ -441,7 +437,7 @@ func TestStandingAnswersCountAgainstTheOpenAskCap(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, 2*time.Second)
+	decisionWithin(t, first)
 
 	var held []<-chan Decision
 	for i := 0; i < cap; i++ {
@@ -524,8 +520,8 @@ func TestAStandingAnswerLineFollowsTheHumanLineItCites(t *testing.T) {
 	b.mu.Unlock()
 	close(release)
 	<-done
-	decisionWithin(t, one, 2*time.Second)
-	decisionWithin(t, two, 2*time.Second)
+	decisionWithin(t, one)
+	decisionWithin(t, two)
 	mu.Lock()
 	defer mu.Unlock()
 	if len(order) != 2 || !strings.HasSuffix(order[0], " always") || !strings.HasPrefix(order[1], "standing:") {
@@ -571,7 +567,7 @@ func TestAStandingAnswerIsRefusedWhenTheBrokerClosesWhileItsLineIsWritten(t *tes
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, 2*time.Second)
+	decisionWithin(t, first)
 	armed.Store(true)
 	if d, _ := b.Request(context.Background(), testRequest()); d.Approved {
 		t.Fatalf("a standing answer survived the broker closing: %+v", d)
@@ -606,7 +602,7 @@ func TestAStandingAnswerInFlightCountsAgainstTheOpenAskCap(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, first, time.Second)
+	decisionWithin(t, first)
 
 	for i := 0; i < cap-1; i++ { // the cap less one, held
 		r := testRequest()
@@ -639,7 +635,7 @@ func TestAStandingAnswerInFlightCountsAgainstTheOpenAskCap(t *testing.T) {
 		t.Fatalf("a request arriving with the cap held and a standing answer in flight = %+v, %v; want it refused", d, err)
 	}
 	close(release)
-	if got := decisionWithin(t, inflight, time.Second); !got.Approved || !got.Always {
+	if got := decisionWithin(t, inflight); !got.Approved || !got.Always {
 		t.Fatalf("the standing answer in flight = %+v", got)
 	}
 	mu.Lock()
@@ -679,11 +675,11 @@ func TestTwoAlwaysAnswersForOneKeyCannotBothStand(t *testing.T) {
 		t.Fatalf("%d requests pending after the refused always, want the one still held", n)
 	}
 	close(release)
-	if got := decisionWithin(t, first, 2*time.Second); !got.Approved || !got.Always {
+	if got := decisionWithin(t, first); !got.Approved || !got.Always {
 		t.Fatalf("the first always = %+v", got)
 	}
 	for _, ch := range []<-chan Decision{one, two} {
-		if got := decisionWithin(t, ch, 2*time.Second); !got.Approved || !got.Always {
+		if got := decisionWithin(t, ch); !got.Approved || !got.Always {
 			t.Fatalf("a request for the key = %+v, want the approval that stands", got)
 		}
 	}
@@ -712,7 +708,7 @@ func TestAStandingAnswerRefusesWhenItsOwnerCancelsWhileItsLinesAreWritten(t *tes
 			if _, err := AnswerFor(context.Background(), dir, os.Getpid(), waitAsk(t, dir).AskID, true, true); err != nil {
 				t.Fatal(err)
 			}
-			decisionWithin(t, first, 2*time.Second)
+			decisionWithin(t, first)
 			armed.Store(true)
 			d, _ := b.Request(ctx, testRequest())
 			if d.Approved || d.Always {
@@ -745,7 +741,7 @@ func TestALedgerThatRefusesTheHumansAlwaysLineLeavesNothingStanding(t *testing.T
 	go func() { d, _ := b.Request(context.Background(), testRequest()); first <- d }()
 	id := waitAsk(t, dir).AskID
 	_, _ = AnswerFor(context.Background(), dir, os.Getpid(), id, true, true)
-	if d := decisionWithin(t, first, 2*time.Second); d.Approved || d.Always {
+	if d := decisionWithin(t, first); d.Approved || d.Always {
 		t.Fatalf("an always whose line the ledger refused = %+v", d)
 	}
 	rec.mu.Lock()
@@ -759,7 +755,7 @@ func TestALedgerThatRefusesTheHumansAlwaysLineLeavesNothingStanding(t *testing.T
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), held.AskID, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionWithin(t, second, 2*time.Second); d.Approved {
+	if d := decisionWithin(t, second); d.Approved {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -815,12 +811,12 @@ func TestConcurrentAlwaysAnswersCannotExceedTheStandingBound(t *testing.T) {
 		t.Fatalf("the second, answered once = %+v, %v", gotB, err)
 	}
 	close(release)
-	gotA := decisionWithin(t, firstDone, 2*time.Second)
+	gotA := decisionWithin(t, firstDone)
 	if !gotA.Approved || !gotA.Always {
 		t.Fatalf("the first always = %+v; want it to stand as the 256th", gotA)
 	}
-	decisionWithin(t, chA, 2*time.Second)
-	decisionWithin(t, chB, 2*time.Second)
+	decisionWithin(t, chA)
+	decisionWithin(t, chB)
 	b.mu.Lock()
 	n := len(b.standing)
 	b.mu.Unlock()

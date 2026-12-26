@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package livestatus
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -101,6 +102,9 @@ type Facts struct {
 	Adjustable bool
 	// Fence is an Adjustable run's fence as its run_start lists it; nil on a Locked run.
 	Fence []record.LiveFenceEntry
+	// Derived are the programs the run admits because a store wrapper an entry resolves to starts them (run_start's
+	// derived_execs); a fence entry's lift lets those run with it (AlsoRuns).
+	Derived []record.DerivedExec
 	// Started is a run whose run_start line was read: the facts above are its own. False is a run whose launcher has not
 	// written that line yet (it holds the run's lock a few seconds before), or one whose
 	// first line cannot be read (StartUnreadable): no fact is known, and a writer refuses what depends on one as not
@@ -204,6 +208,7 @@ func FromStart(p *record.RunStartPayload) Facts {
 	f.RecordMinor = p.RecordMinor
 	f.RunCommandGrant = p.RunCommandGrant
 	f.live(p.LiveMode, p.LiveFence)
+	f.Derived = p.DerivedExecs
 	f.Started = true
 	return f
 }
@@ -217,6 +222,28 @@ func (f *Facts) live(mode string, fence *record.LiveFence) {
 		f.Adjustable = true
 		f.Fence = fence.Entries
 	}
+}
+
+// AlsoRuns are the programs a lift of the exec fence entry on value lets run besides the entry's own file: the files a
+// store wrapper's walk derived from it (their chain starts at the entry's file), which the run holds refused with the
+// entry. Only entries of this run's table whose chain starts at value count.
+func (f Facts) AlsoRuns(value string) []string {
+	var out []string
+	for _, d := range f.Derived {
+		if len(d.Chain) > 0 && d.Chain[0] == value && !slices.Contains(out, d.Path) {
+			out = append(out, d.Path)
+		}
+	}
+	return out
+}
+
+// FenceKeys are the run's fence entries as a live block names them, kind:value, in the contract's order.
+func (f Facts) FenceKeys() []string {
+	keys := make([]string, 0, len(f.Fence))
+	for _, e := range f.Fence {
+		keys = append(keys, e.Kind+":"+e.Value)
+	}
+	return keys
 }
 
 // InFence is the fence entry of kind on value (normalized as a live block's), if the run's fence lists one.
@@ -241,6 +268,7 @@ func FromStartJSON(raw []byte) Facts {
 		DecisionPlane string                `json:"decision_plane"`
 		LiveMode      string                `json:"live_mode"`
 		LiveFence     *record.LiveFence     `json:"live_fence"`
+		DerivedExecs  []record.DerivedExec  `json:"derived_execs"`
 
 		RunCommandGrant string `json:"run_command_grant"`
 	}
@@ -251,6 +279,7 @@ func FromStartJSON(raw []byte) Facts {
 	f.RecordMinor = p.RecordMinor
 	f.RunCommandGrant = p.RunCommandGrant
 	f.live(p.LiveMode, p.LiveFence)
+	f.Derived = p.DerivedExecs
 	f.Started = true
 	return f
 }

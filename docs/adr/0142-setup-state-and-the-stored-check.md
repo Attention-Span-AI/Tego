@@ -22,7 +22,7 @@ Slice 1
 
 1. **One package, `internal/guide`, and its import rule.** It reads the invoking user's home, the ledger root, the
    chain anchor, the registries and the machine config, and returns one object, schema `tego.setup/1`
-   (`docs/user/setup.md` lists every field). Six machine-level steps: install, check, find, record, contract, enforce.
+   (`docs/user/setup-details.md` lists every field). Six machine-level steps: install, check, find, record, contract, enforce.
    Each has a state (`done`, `todo`, `waiting`, `blocked`, `skipped`, `not-known`), the fact that decided it, where
    that fact was read and, under `-v`, why that run or contract was taken. A fixed list of eighteen rules (thirteen
    before the amendments below), checked in order, gives the one next step (`internal/guide/next.go`); there is no score and no model. "Rules for every agent"
@@ -114,7 +114,7 @@ and the kernel lets this process move none there (runtime-launch case 41). What 
    delegated, writable subtree also matches `cgroup.ErrBesideSubtree`. `doctor.Report.OutsideUserManager` is true
    when that refusal is the whole of tier landlock's missing list and the ceiling allows tier landlock: a shell inside
    the cgroup gets the tier. `tego setup` stores it in the shell entry of `check.json` as `"cause":
-   "outside-user-manager"` (or, since acceptance 2B, `"no-user-manager"`), a key the decoder accepts only there, only beside no tier, and reads as absent when an
+   "outside-user-manager"` (or, since 2026-11-11, `"no-user-manager"`), a key the decoder accepts only there, only beside no tier, and reads as absent when an
    older build left it out (`TestCheckCauseRoundTrips`).
 2. **Four rules, seventeen in all.** `check-outside` (no place can enforce and the deciding check has that cause),
    `here-outside`, `here-root-only` and `here-elsewhere` (the next step starts a run, `guide.StartsRun` over
@@ -150,13 +150,14 @@ and the kernel lets this process move none there (runtime-launch case 41). What 
    by the same run.
 5. **Steps 5 and the learn step.** With several contracts, step 5 names the one the newest ended run under a contract
    ran (its record checks out), else the one named after the recorded run's folder, else the first in name order.
+   (Since 2026-12-26 the sentence names `--allow-host NAME` and the command runs as printed: a shell reads `<host>`.)
    The learn step names `--allow-host <host>` only when learn's proposal from that run still allows addresses and its
    leak rule found no destination a secret may have gone to (`learn.Proposal.SuggestHosts`, read by `tego watch`,
    `tego learn` and the guide alike); `tego learn`'s refusal of a name ends with the command without it.
    The guide's read of the run for this (`guide.SuggestHosts`) is bounded by 5 s, as `tego watch`'s is, since the
    dashboard's Overview makes it on each load; past it the step is the plain form.
 
-## Amendment, 2026-11-11 (acceptance 2B): the side paths
+## Amendment, 2026-11-11: the side paths
 
 The second guest acceptance (Ubuntu 24.04, AlmaLinux 9.8, Fedora 44) walked the new user's path with no deviation and
 found two side paths where the `next:` lines still pointed back, plus three wrong sentences. What changed:
@@ -363,6 +364,10 @@ with runs it sits under the headline, folded to one line once every step is done
 - **The build it passes.** tego-control runs from a sealed copy after a handoff, which names no file, so it names the
   build of the tego a person types: the first `tego` in an absolute folder of its PATH, else the one beside its own
   file, with its own release's version and commit (`guide.BuildIDOf`, the rule `BuildID` keeps for `/proc/self/exe`).
+  (Amended 2026-12-26: "its own file" is the one its sealed copy was made from, which the handoff names in
+  `TEGO_HANDOFF_FROM` (`handoff.Environ`). Before, the fallback looked beside `/memfd:tego-control` and found none, so
+  a dashboard whose service's PATH lacked tego's folder, as one started by the installer's guide does, named no build
+  and the check step said "not checked since this machine started" whatever check was stored.)
   A tego of another release or another file gives another build, and the check step then says "not checked since this
   machine started", with `tego setup` next: never a check of another build. It passes that path as `Exe` to the compile
   too, as `tego setup` passes its own. A same-user process that controls the dashboard's PATH can choose which stored
@@ -516,6 +521,16 @@ The earlier decision to leave scope entry to the person is superseded for `tego 
    ADRs 0070 and 0113: the pre-move membership guard prevents this convenience from becoming a bus escape inside a
    governed run. The three distributions' actual manager, terminal, signal and cleanup behavior is owed in guests;
    unit stand-ins establish only the invocation, guard, handshake, timeout and exit plumbing.
+
+   Amendment, 2026-12-08 (NixOS): the fixed list of item 2 has a third entry, `/run/current-system/sw/bin/systemd-run`,
+   after the other two; on NixOS neither of those exists, and a login over SSH or on a console, whose shell is outside
+   the user manager, was refused at the first run command. PATH is still never consulted. Every entry now passes one
+   check: the file its path resolves to is a regular executable file owned by root and not writable by group or others
+   (a file that fails is skipped, and the error names it when no other entry is usable). Why a root-owned chain of
+   links under `/run/current-system` is as trustworthy as `/usr/bin`: the chain is `/run/current-system` (a link only
+   root replaces, in a directory only root writes), then `sw/bin`, then links into `/nix/store`, whose files are
+   root-owned and read-only; a person without root can replace none of those links, just as such a person cannot
+   replace a file of `/usr/bin`. The check reads the end of the chain, as the kernel does when it starts it.
 
 
 ## Amendment 2026-11-12 (B3-3): finish the sudo command audit
@@ -697,6 +712,8 @@ document is needed to read it):
 | the guide's same-user commands | a command the person runs as themselves | SAME USER (returns before `Named`) |
 | automatic scope entry | an immediate re-entry of the running program | SAME USER (`Path`, the identity checks only) |
 | the setup guide's dashboard start | the transient user unit `tego-dashboard` in the person's own service manager, started with the running program's path | SAME USER (unchecked by decision; the site says why) |
+| the questions to the person's own service manager (`dashboard_unit.go`: `systemctl --user`), for the dashboard, `tego uninstall` and `tego doctor` | nothing: they ask about, stop or start a unit that is already there | makes nothing |
+| `tego refused-rules` (`refused_services.go`), which an installer asks before an update | nothing: it reads the person's own user units and what adds to them, to name the services whose saved rules this version refuses | makes nothing (reads) |
 | the retention timer (`retain_timer.go`: `systemd-run --user --unit=tego-gc`, `systemctl --user is-active`) | the transient user timer `tego-gc`, which runs `<program> gc` daily in the person's own service manager | SAME USER (unchecked, as the dashboard's unit; the site says why) |
 | `tego uninstall` (`uninstall.go`, `uninstall_scan.go`) | nothing: it names Tego's user units, shell start-up lines and `/etc/systemd/system/tego*` files to find and remove them; `systemctl --user` stops units in the person's own manager | makes nothing (reads and removes) |
 | the sudo lines `tego uninstall` prints for a system-wide install (`sudo rm`, `sudo rm -r`, `sudo systemctl disable --now <unit>`, `sudo systemctl daemon-reload`) | text the person types; it runs none, and a unit name outside systemd's alphabet is quoted | no path to check: system tools, and `rm` only deletes the program's file |
@@ -1078,3 +1095,148 @@ and TERM only, because the plane harness relies on `tego doctor` dumping its gor
 itself from the moment it subscribes (`quitWatch`, `internal/cli/run.go`) and refuses the start as for INT. The first key
 of a stop prints one line on a terminal standard error (`SignalPolicy.OnStop`); it is not printed for SIGTERM or
 SIGHUP, where "press again" would not be true, nor into a pipe.
+
+## Amendment, 2026-12-25: from the install line to a running agent
+
+A new person typed four lines on Linux: the install line, a PATH line, `tego setup`, and `cd ... && tego run ...`. The
+last three are now questions that Enter answers, or a line the guide prints only when it is needed.
+
+Old behaviour. The installer ended with its next steps and `tego setup` was typed by hand. The guide never started an
+agent of the person's; only the demonstration agent ran. Its next steps named `tego` commands even in a window where
+the shell could not find `tego`.
+
+New behaviour.
+
+1. **The installer offers to go on** (`scripts/install.sh`, `scripts/install.ps1`): `Set up your first agent now?`, Enter
+   means yes. It is asked only when a person is at the terminal and the installer's own output goes there, `TEGO_YES`
+   and `-Yes` are not set, `CI` is not set (nobody sits at a CI job's terminal), the install is not root's and not into a
+   folder chosen with `TEGO_PREFIX` (which is how `tego update` starts the installer), the check of the computer found
+   no problem, no other `tego` comes first on the PATH, the installed program has the guide (`guide=setup`), and no
+   agent's rules are saved yet. Before every question of the installer, what was typed earlier and waits on the terminal
+   is thrown away, so that an Enter pressed during a download answers nothing. A yes hands the
+   terminal to `setup` of the program just installed, by its full path; on Linux and macOS by `exec`, so no installer
+   shell stays between the person and the guide, and the line's exit status is then the guide's. A no prints the
+   closing lines as before. What the person must still know is printed before the question.
+2. **The guide offers the first session**: `Start <agent> now?`, with `Yes, in <project>` and `Not now`. It is asked only
+   with a terminal for input and output, and not where the guide ends at a stop; keys typed before the question is on
+   the screen are thrown away (a Ctrl-C among them still stops the guide). A yes runs `tego run <agent>` from the
+   project as the demonstration run does, with what the next steps would have had the person type into the shell put
+   into the run instead: the agent's folder on its PATH, and none of the login variables that would win over the saved
+   login. Not now, or Esc, leaves the next steps as they were. The setup is complete and saved by then, so the guide's
+   exit status is 0 however the run ends, on every system: on a Mac and on Windows another status would close the way
+   into Tego's Linux, where the next steps are typed. A run that never started (status 125, 126 or 127, or `tego run`
+   itself could not be started) is said, and the next steps are those of an agent not yet run. Any other end says the
+   status when it is not 0. Tego still starts no agent without being told.
+3. **A window that does not find `tego`** (`internal/cli/setup_guide_start.go`): when typing `tego` in the shell that
+   started the guide would not find that program, the first next step is the line that repairs it in that window, the
+   installer's own words, and one sentence on where that line belongs for new windows (NixOS: the system option; fish
+   keeps it).
+
+What a user of the older behaviour must change. A script that runs the installer on a terminal and does not want the
+question sets `TEGO_YES=1` (`-Yes`); so does a job on a terminal where nobody sits and `CI` is not set (`docker run
+-t`). A script that types its answers before the installer asks them now waits at the question: it types after the
+question is on the screen. A script that answers `tego setup` on a pseudo-terminal has one more question;
+input from a pipe is asked nothing new.
+
+Proof: `scripts/install_test.sh`, `scripts/install_mac_test.sh`, `scripts/install_windows.Tests.ps1` (each answer and
+each condition), `TestGuideStartQuestion`, `TestAgentEnv`, `TestWindowPathLine`, `TestWindowStepsNameBothFolders`. A
+real install on each supported system is owed in guests.
+
+## Amendment, 2026-12-25: a folder on the Mac is picked on the Mac
+
+Public issues 192, 193 and 194.
+
+Old behaviour. The guide in the VM asked for the Mac folder's path, and the Mac's `tego` command copied that path with
+`limactl copy -r`, showing nothing on the Mac. A copy that stopped halfway stayed in `~/projects/`, a replacement
+removed the old folder first, and a copy longer than the guide's fixed wait was reported as a Mac that does not answer.
+A new VM got 8 GiB of memory on every Mac.
+
+New behaviour.
+
+1. **The folder is picked in a window on the Mac.** The guide writes `choose` and the Mac command opens its own folder
+   window, whose script is a fixed text. The VM names no path: it gets back `projects/<name>`. `replace` acts only on the
+   folder last picked. Refused after the path is resolved: `/`, the home folder, a folder that holds it, `Library` and
+   dot folders in it, a name with control characters and a name of the form Tego's own copies have. An SSH login, or no
+   window, is said, and the guide asks again without the choice.
+2. **The copy is `tar` on both ends** (`scripts/install.sh`): links stay links, nothing is writable by group or others,
+   it lands as `.<name>.copying-<session>` and takes its name only when both ends were successful, a replacement keeps
+   the old folder until the new one is in place, and the free space in the VM is checked first. The Mac command writes a
+   sign of life with the size so far; the guide waits as long as signs come and gives up after 60 seconds without one.
+3. **Memory.** A new VM gets the smaller of 8 GiB and half of the Mac's memory (`sysctl -n hw.memsize`); when that
+   cannot be read, the template's value. An existing VM is not changed.
+
+What a user of the older behaviour must change. Run the install line again on the Mac: the guide offers the window only
+with the new Mac command (`TEGO_MAC_COPY=2`) and says so otherwise. A guide from an older release does not offer the
+choice with the new command; `tego update` brings the guide. A person who typed a path now picks the folder; over SSH
+they clone the project in the VM.
+
+Proof: `scripts/install_mac_test.sh` with stand-ins for the window and Lima and the real `tar`, and the tests of
+`internal/cli/setup_guide_maccopy.go`. The window, the Mac's `tar` and the memory line on a real Mac are owed.
+
+### The way back: `tego copy`
+
+Old behaviour. Nothing brought a project back to the Mac.
+
+New behaviour. `tego copy [<project> [<new folder>]]` on the Mac copies one folder of `~/projects` into a folder that
+does not exist. The files were written by an agent and arrive where no rule of Tego holds, so: `.git` is left out in the
+VM and looked for again on the Mac; a folder git would take for a repository loses its `HEAD`; a link stays only when
+every step of its way is inside the copy; what is no file, folder or link is removed; a file with two names gets its own
+bytes under each; set-user-ID bits are dropped; and the copy is made and checked in a private folder beside the
+destination, which takes its name only then. The guide's next steps on a Mac, and `tego uninstall` before it asks about
+the VM, name the command. Typed in the VM, `tego copy` says to type it on the Mac.
+
+What a user of the older behaviour must change: nothing.
+
+## Amendment, 2026-12-25: `tego` in front of the agent's own command
+
+Old behaviour. A first session took `tego setup` and its questions (agent, login, "save it?", project, rules, start),
+and each later one the name Tego gave the rules: `tego run <name>`. The rules allowed no package registry, so
+`npm install` was refused. A refused host was fixed with `tego rules edit`.
+
+New behaviour.
+
+1. **`tego claude`, `tego codex`, `tego pi`** start the agent under the rules of this folder, or of the closest folder
+   above it inside the home. A project below that folder is one of its own when it has a `.git`, or, below a folder that
+   is no project itself, a package file. Every word after the name is the agent's. They go on as `tego run` in the same
+   process. Only the person's registry is asked for rules: a rules file or a link that a project brings, and a program
+   that lies in the project, are never used, and in the linked folder the rules' name means the person's rules. The
+   agent's version is asked, and its installer runs, outside the project. `tego run claude` does the same where no rules
+   are named `claude`. A host of the rules that is not found is named, and the agent starts as with `--offline`; `tego run
+   <name>` still ends there.
+2. **One screen** (`internal/cli/setup_screen.go`) stands before the first start in a folder, and at the end of
+   `tego setup`. Its rows are read from the compiled rules, so they say no less than the run allows. Enter does
+   what they say; a key typed before the screen is there is dropped; nothing is written before Enter but
+   the test project, for a person who picks it: the rules are made for the folder that is there. Every earlier
+   question is behind `c`. The guide no longer asks "Use your saved login?", "Save the login for later sessions?" or
+   "Start the agent now?".
+   A home, a hidden folder of it and a folder of logins are no project: the question comes first there, and on a Mac,
+   where the folder in the VM was not the person's choice. Saved rules that do not compile are named in one line, and
+   the menu of `c` follows. What the screen showed is what is saved, a rules file of the person's own too, and the
+   terminal marks pastes while the screen waits, so that only a key answers it.
+3. **A login** made here is saved and the file named. `TEGO_SAVE_LOGIN=0` leaves it unsaved, except Codex's own file. When
+   the saved rules hand the agent a login and there is none, a start at a terminal shows the screen of those rules, and
+   Enter signs in.
+4. **Rules that fit.** Base development allows the registry behind each package file in the project folder. The hosts come
+   from a table in Tego. No file of the project is opened. What the package managers of that table keep in the home goes
+   inside the project, whatever files are there, for an agent may start the project itself. `.tego/.gitignore` keeps
+   these folders and the agents' own out of git; a run makes it again where it is missing.
+5. **`TEGO_YES=1`** takes the screen's rules without a terminal. It picks no project, installs nothing, signs nobody in
+   and replaces no rules.
+6. **`tego allow <host>`** adds one host to the rules of this folder, through the writer of `tego rules edit`. The end of
+   a run that refused hosts names it. The record holds the addresses the agent asked for, not the names, and Tego looks
+   up no name an agent chose. So the line names a registry the project's files call for, or GitHub, and otherwise the
+   addresses with a placeholder for the name, which nobody takes for a host to copy.
+7. **`tego` alone** at a terminal prints what can be typed here, exit 0. Without a terminal it stays the usage error, exit 2.
+8. **The installer** on Linux names `tego claude`, `codex` or `pi` as the next command when that agent is there.
+
+The rehearsal of a user scope accepts `run` and the agents' names besides `setup`, since these commands may be the first
+one typed in an SSH window.
+
+What a user of the older behaviour must change. A script that types answers into `tego setup` on a pseudo-terminal needs
+the new order: the agent, the project when the folder is none, Enter at the screen, then the sign-in. A script that ran
+`tego run claude` to be told which rules there are now gets exit 125 with one more line. A script that relied on `tego`
+alone failing must have no terminal. Rules saved before keep their hosts: `tego allow @npm` adds a registry.
+
+Proof: `setup_agent_test.go`, `setup_agent_first_test.go`, `setup_rows_test.go`, `setup_page_test.go` and
+`setup_allow_test.go` in `internal/cli`, `internal/setup/registries_test.go` and `scripts/install_test.sh`. A session
+with real `npm`, from the install line to the second start, is owed in guests.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests kill test 5 (test/e2e/kt5-ask.sh) against stand-ins, with no root, kernel, network or real tego:
 #
@@ -20,6 +20,10 @@
 # declares the ask entries) and writes the ledger lines kill test 5 reads; a 20-step agent and a pip workload that
 # succeed at once; a model stand-in that only reports a port; an openssl that makes the two files; and a timeout
 # that returns 400 ms after its command, as uutils' does late.
+#
+# The clock is virtual, as in kill test 4's test: `date` is a stand-in whose reading only the other stand-ins move, each by
+# the time it stands for (the run's delay, the timeout's late notice), so every figure here is exact and the host's own
+# speed is in none of them. On a wall clock a busy host read a base run of 100 ms as 457.
 #
 # Run it as a user, or as root under sudo; as root with no sudo user kill test 5 is a named skip, so it refuses.
 #
@@ -109,9 +113,22 @@ while [ $# -gt 0 ]; do
 	esac
 done
 EOF
+# The virtual clock: nanoseconds in $STUB_CLOCK, moved only by advance.
+echo 1000000000000 >"$tmp/clock"
+cat >"$tmp/bin/advance" <<'EOF'
+#!/usr/bin/env bash
+# advance MS: moves the virtual clock forward by MS milliseconds.
+echo $(($(cat "$STUB_CLOCK") + $1 * 1000000)) >"$STUB_CLOCK"
+EOF
+cat >"$tmp/bin/date" <<EOF
+#!/usr/bin/env bash
+# date +%s%N reads the virtual clock; anything else is the host's date.
+if [ "\$*" = "+%s%N" ]; then cat "\$STUB_CLOCK"; else exec "$(command -v date)" "\$@"; fi
+EOF
 cat >"$tmp/bin/timeout" <<'EOF'
 #!/usr/bin/env bash
-# timeout [-k N] BOUND COMMAND...: runs COMMAND and returns its status STUB_TIMEOUT_LATE seconds after it exits.
+# timeout [-k N] BOUND COMMAND...: runs COMMAND and returns its status STUB_TIMEOUT_LATE_MS (of the virtual clock) after
+# it exits.
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-k) shift 2 ;;
@@ -122,7 +139,7 @@ done
 shift
 "$@"
 rc=$?
-sleep "${STUB_TIMEOUT_LATE:-0}"
+advance "${STUB_TIMEOUT_LATE_MS:-0}"
 exit "$rc"
 EOF
 # The tego stand-in. doctor: every tier is available but $STUB_NO_TIER. run: the contract's variant is whether it
@@ -154,7 +171,7 @@ echo "$variant $tier ${TEGO_TEST_PLANE:-auto}" >>"$STUB_LOG/runs"
 [ -e "$STUB_LOG/contract.$variant" ] || cp "$contract" "$STUB_LOG/contract.$variant"
 ms=${STUB_BASE_MS:-100}
 [ "$variant" = base ] || ms=$((ms + ${STUB_ASK_MS:-0}))
-sleep "$(awk -v m="$ms" 'BEGIN { printf "%.3f", m / 1000 }')"
+advance "$ms"
 root="$(sed -n 's/^ledger_root: //p' "$TEGO_CONFIG")"
 run="$root/r-kt5-test"
 mkdir -p "$run"
@@ -177,13 +194,13 @@ notif=3 held=0 askcap="${STUB_BASE_CAP:-false}"
 } >"$run/events.jsonl"
 "$@"
 EOF
-chmod +x "$tmp/bin/openssl" "$tmp/bin/timeout" "$tmp/bin/tego"
+chmod +x "$tmp/bin/openssl" "$tmp/bin/advance" "$tmp/bin/date" "$tmp/bin/timeout" "$tmp/bin/tego"
 
 # run_kt5 runs kill test 5 with the stand-ins first on PATH and the variables given, its output in $tmp/out and its
 # exit status in $rc. Every run of the stand-in tego is logged in $tmp/log/runs.
 run_kt5() {
 	rm -f "$tmp/log/runs" "$tmp/log/contract.base" "$tmp/log/contract.ask" "$tmp/log/stubs"
-	env PATH="$tmp/bin:$PATH" TMPDIR="$tmp" HOME="$tmp" STUB_LOG="$tmp/log" STUB_PYDEPS="$tmp/pydeps" \
+	env PATH="$tmp/bin:$PATH" TMPDIR="$tmp" HOME="$tmp" STUB_LOG="$tmp/log" STUB_PYDEPS="$tmp/pydeps" STUB_CLOCK="$tmp/clock" \
 		TEGO_BIN="$tmp/bin/tego" "$@" bash "$repo/test/e2e/kt5-ask.sh" >"$tmp/out" 2>&1
 	rc=$?
 }
@@ -192,7 +209,7 @@ half() { grep "^KT-HALF kt5 $1 " "$tmp/out"; }
 # 2. Within the budget: the ask contract costs 60 ms over the base one's 100. Both kinds pass, at tier landlock; each
 # cell ran its warm-up of each variant and then KT5_RUNS of each, and the line carries the medians, the supervisor
 # block's, and the number of runs.
-run_kt5 KT5_RUNS=4 KT5_TIERS=landlock STUB_BASE_MS=100 STUB_ASK_MS=60 STUB_TIMEOUT_LATE=0.4
+run_kt5 KT5_RUNS=4 KT5_TIERS=landlock STUB_BASE_MS=100 STUB_ASK_MS=60 STUB_TIMEOUT_LATE_MS=400
 [ "$rc" = 0 ] || fail "kill test 5 exited $rc for an ask entry that costs 60 ms: $(grep -E '^(KT-HALF|FAIL|SKIP)' "$tmp/out" | head -4)"
 for cell in agent20-landlock pip-landlock; do
 	line="$(half "$cell")"
@@ -205,12 +222,12 @@ done
 base_med="$(half agent20-landlock | sed -n 's/.*base \([0-9]*\) ms.*/\1/p')"
 ask_med="$(half agent20-landlock | sed -n 's/.* ask \([0-9]*\) ms.*/\1/p')"
 [ -n "$base_med" ] && [ -n "$ask_med" ] || fail "no medians in: $(half agent20-landlock)"
-[ "$base_med" -lt 400 ] || fail "the base median is ${base_med} ms, which holds the stand-in timeout's 400 ms: $(half agent20-landlock)"
-[ "$ask_med" -gt "$base_med" ] || fail "the ask median ${ask_med} ms is not over the base median ${base_med} ms the stand-in made it 60 ms slower than"
-# 2a'. The figure carries its share of the run, and a run 60 ms slower than one of about 120 ms is over 1% of it, passes
+[ "$base_med" = 100 ] || fail "the base median is ${base_med} ms, want the 100 the stand-in took: a longer one holds the timeout's late notice of 400 ms: $(half agent20-landlock)"
+[ "$ask_med" = 160 ] || fail "the ask median is ${ask_med} ms, want the 160 the stand-in took: $(half agent20-landlock)"
+# 2a'. The figure carries its share of the run, and a run 60 ms slower than one of 100 ms is over 1% of it, passes
 # by the 1 s half only, and says so.
 case "$(half agent20-landlock)" in
-*" PASS +"*" ms (+"*"%), over 1% of the run and inside the allowance by its 1 s: "*) ;;
+*" PASS +60 ms (+60.0%), over 1% of the run and inside the allowance by its 1 s: "*) ;;
 *) fail "the PASS line does not give the share of the run and the half it passed by: $(half agent20-landlock)" ;;
 esac
 # 2b. The supervisor block of each variant is reported.
@@ -244,12 +261,9 @@ run_kt5 KT5_RUNS=2 KT5_TIERS=landlock KT5_KINDS=pip STUB_BASE_MS=100 STUB_ASK_MS
 [ "$rc" = 1 ] || fail "kill test 5 exited $rc for an ask entry that costs 1300 ms, want 1"
 line="$(half pip-landlock)"
 case "$line" in
-*" FAIL TARGET-MISS +"*" ms (+"*"%) is not under the budget of 1000 ms"*) ;;
-*) fail "want FAIL TARGET-MISS with the figure, its share of the run and the budget of 1000 ms: ${line:-no KT-HALF line}" ;;
+*" FAIL TARGET-MISS +1300 ms (+1300.0%) is not under the budget of 1000 ms"*"base 100 ms, ask 1400 ms"*) ;;
+*) fail "want FAIL TARGET-MISS with the figure of 1300 ms, its share of the run and the budget of 1000 ms: ${line:-no KT-HALF line}" ;;
 esac
-over="$(sed -n 's/.* FAIL TARGET-MISS +\([0-9]*\) ms .*/\1/p' <<<"$line")"
-{ [ -n "$over" ] && [ "$over" -ge 1200 ] && [ "$over" -le 1500 ]; } ||
-	fail "the figure in the TARGET-MISS line is \"$over\" ms, want about the 1300 ms the stand-in added: $line"
 
 # 6. What a cell rests on. Each of these is a FAIL that no median of times can make up for.
 run_kt5 KT5_RUNS=2 KT5_TIERS=landlock KT5_KINDS=pip STUB_SUPERVISOR=none

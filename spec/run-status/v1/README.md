@@ -33,14 +33,14 @@ The independent expectation/checksum inputs to `tego receipt --verify-ci` also
 refuse any symlinked parent, including a symlinked `/home`, with exit 125. Supply
 their real paths. This input rule does not authenticate the checksums file.
 
-## Guest lifecycle checks owed
+## Lifecycle checks to run in a virtual machine
 
-All checks below are **owed in a guest**. None was run in this fix round. Use one
+**None of the checks below has been run yet.** Use one
 guest with a delegated cgroup v2 subtree and a kernel supporting Landlock and the
 cgroup backend. Follow test/vm/README.md and use the required VM slot wrapper;
 retain the guest console and qemu exit status. Execute the five endings at
 `--tier landlock` as the guest user, then `--tier cgroup` with a root launcher and
-an unprivileged agent. Ten cells are required; a skipped tier is owed, not a pass.
+an unprivileged agent. Ten cells are required; a skipped tier stays open and is not a pass.
 
 Use the same exact release/build identity to produce and check receipts. Give each
 cell a fresh config/ledger root, chain anchor, own log directory, contract and
@@ -80,7 +80,7 @@ after the sweep. Never select a process by a command-line pattern.
 A separate complete-match extension may use a valid forwarder capture setup
 with no recorded gaps. First require `coverage.complete:true` in the produced
 receipt, then require exit 0, `match` and `complete:true` for the first three
-endings. This extension is also owed in a guest; capture off cannot establish it.
+endings. This extension has not been run either; capture off cannot establish it.
 
 The held-Stop cell needs a guest integration adapter; there is no CLI flag that
 creates it. Adapt `TestRunStatusDeferredHasNoBackgroundSuccessRewrite` and
@@ -92,8 +92,8 @@ blocks on a test-owned channel, and `Gaps` returns no synthetic gaps. Run
 check the deferred status and present scope, then release the channel and wait
 with a bounded deadline for absence. Capture status through the same atomic
 writer or retain `RunStatus` output as the copied status; check that its exact
-bytes never change after return. The real kernel matrix adapter and its runs
-remain owed; the existing fake fixtures do not establish this result.
+bytes never change after return. The adapter for a real
+kernel does not exist yet; the existing fake fixtures do not establish this result.
 
 For every cell, require nonempty `scope` and `cgroup_id`, status `run` equal to
 `run_start.run`, and the status decimal `cgroup_id` equal to the `run_start` line's

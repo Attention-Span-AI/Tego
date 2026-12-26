@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/platform/hostaddr"
@@ -76,6 +78,59 @@ func (c *compiled) admitResolved(ap netip.AddrPort, proto string, m *NetMatch) v
 		return verdictOf{rule: r.RuleName(), host: r.Host, allowed: true}
 	}
 	return verdictOf{rule: agent.DeniedResolvedRule(m.Raw), host: m.Host}
+}
+
+// strangerNames is how many names strangerWhat spells out: a contract can allow hundreds on port 443.
+const strangerNames = 2
+
+// aboutRefused is what a refused line says of an IP destination no entry admits, from the names the entries allow. It
+// decides nothing.
+//
+// It says that an entry allows a name on this port, but none of Tego's own lookups of such a name returned the address: a
+// service may answer each lookup with other addresses, and without this the refusal looks like a rule that does not work.
+// look says whether those lookups had ended. It says nothing of a loopback, link-local or multicast address, which no
+// lookup explains. asks is the resolver of the net.ask entries, whose names count too: nobody is asked about an address no
+// lookup of such a name returned. nil without them.
+func (c *compiled) aboutRefused(ap netip.AddrPort, proto string, asks Resolver, look lookState) string {
+	addr := ap.Addr().Unmap().WithZone("")
+	if addr.IsUnspecified() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
+		return ""
+	}
+	var names []string
+	for _, r := range slices.Concat(liveOf(c.pol.Resolver, c.pol.Rules.Net), liveOf(asks, c.pol.Rules.NetAsk)) {
+		if r.FiltersResolved() && r.Port == int(ap.Port()) && agent.ProtocolMatches(r.Proto, proto) &&
+			!slices.Contains(r.IPs, addr) && !slices.Contains(names, r.Host) {
+			names = append(names, r.Host)
+		}
+	}
+	return strangerWhat(names, look)
+}
+
+// liveOf is rules with the addresses their resolver holds now, rules as they are when it cannot say or there are none.
+func liveOf(r Resolver, rules []agent.NetRule) []agent.NetRule {
+	if live, ok := r.(liveRules); ok && len(rules) > 0 {
+		return live.Refreshed(rules)
+	}
+	return rules
+}
+
+// strangerWhat is the words for an address none of the lookups of names has returned, "" for no name.
+func strangerWhat(names []string, look lookState) string {
+	if len(names) == 0 {
+		return ""
+	}
+	list := strings.Join(names, " and ")
+	if more := len(names) - strangerNames; more > 0 {
+		list = strings.Join(names[:strangerNames], ", ") + " and " + strconv.Itoa(more) + " more"
+	}
+	switch look {
+	case lookOpen:
+		return "an address Tego did not know for " + list + " yet: Tego's own lookup had not ended"
+	case lookSpent:
+		return "an address Tego did not know for " + list + " yet: Tego had just made as many lookups as it makes in a minute"
+	case lookedUp:
+	}
+	return "an address Tego's own lookups of " + list + " did not return"
 }
 
 // resolvedDenied is RuleTable.ResolvedDenied for a host entry r and a destination a it resolved to, with

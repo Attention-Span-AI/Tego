@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package launch
 
@@ -47,6 +47,7 @@ func (s *stage) spawnDeputy() {
 	if err == nil {
 		err = s.startDeputy(control)
 	}
+	s.deputyUp = err == nil
 	if err != nil {
 		var errno syscall.Errno
 		if !errors.As(err, &errno) {
@@ -93,7 +94,10 @@ func (s *stage) startDeputy(control *os.File) error {
 	cmd.Env = deputyEnv
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.devNull, s.devNull, s.devNull
 	cmd.ExtraFiles = []*os.File{control, readyW} // deputy.ControlFD, deputy.ReadyFD
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_PARENT}
+	// Its own process group (ADR 0161): a signal to the agent's process group or a terminal's interrupt must not reach it,
+	// and the supervisor, which refuses the agent's signals to the deputy, can then tell a group of the agent's from one
+	// that holds the deputy.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_PARENT, Setpgid: true}
 	if s.spec.Privileged {
 		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid: uint32(s.spec.UID), Gid: uint32(s.spec.GID), Groups: []uint32{uint32(s.spec.GID)},

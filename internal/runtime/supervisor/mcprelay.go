@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -39,11 +39,29 @@ func (l *Loop) mcpStageGrant(c *compiled, n *notif, r *reader, cmd execCommand, 
 	return cmd, rule
 }
 
-// mcpRelayGate is ADR 0126 §4's gate: an exec this loop would continue that starts a declared MCP server
-// (mcpServerOf) is asked of the relay (Options.MCPRelayed), and refused unless the relay vouches for it, rule
-// mcp[<name>].relay, reason exec-not-allowed: the agent started the server around its relay. It reads the exec's
-// argv only for an image that is some server's command[0], so every other exec costs one map lookup. A nil gate or
-// an exec already refused leaves the decision as it was.
+// mcpGate is what the relay's gate found of an exec.
+type mcpGate struct {
+	refused bool
+	// relayed says the relay took the start and its image is the declared file, so the exec's line can name it by img.link.
+	relayed bool
+	// own says the exec is one of a relayed server's own processes starting it again: allowed, and no start to record.
+	own bool
+	// read is the vector the gate judged when it read it whole, which a pin must hold too (heldRead): a start judged no
+	// server's could otherwise become one after the read.
+	read heldRead
+}
+
+// mcpRelayGate is ADR 0126 §4's gate: an exec this loop would continue that starts a declared MCP server, by its
+// exact command (mcpServerOf) or another spelling of it (startsOf), is asked of the relay (Options.MCPRelayed), and
+// refused unless the relay vouches for it, rule mcp[<name>].relay, reason exec-not-allowed: the agent started the
+// server around its relay. It reads the exec's argv only for a program that can start one (mayStartMCP,
+// mayStartServer), so every other exec costs a look in a map. A nil gate or an exec already refused leaves the
+// decision as it was.
+//
+// The relay vouches for one start, its shim's child running the declared file. A server that starts itself again, as a
+// worker or through a wrapper that execs the real interpreter, goes round no relay: an exec by one of its own processes
+// (Options.MCPOwns) is allowed in every form. Where that cannot be told, only the exact command is refused, as it always
+// was.
 //
 // A vector not read whole names no server, and the exec may still be the declared start: a faulting string or pointer
 // array stops this loop's read, not the kernel's copy. So each server the part read could be (mcpMaybeServers) is asked
@@ -55,38 +73,91 @@ func (l *Loop) mcpStageGrant(c *compiled, n *notif, r *reader, cmd execCommand, 
 // line's path and argv when the image was not reached in this view, so a guard on the walk would have the ledger
 // record a relayed server's start the gate never judged (fail-open on an unwalked image).
 // An exec whose lookup failed is never continued (d.answer.cont), so it needs no case of its own.
-func (l *Loop) mcpRelayGate(c *compiled, n *notif, r *reader, d execDecision, name string, img execImage, argvAddr uint64) (execDecision, bool) {
-	if l.mcpRelayed == nil || !d.answer.cont || d.verdict != record.VerdictAllow || !c.mayStartMCP(name, img) {
-		return d, false
+//
+// The relay is also told whether the image is the server's declared file (mcpDeclaredFile). The match above takes a
+// file that lies at the command's name too, so that a start around the relay is refused whatever file it runs; a
+// relay must not vouch for such a file, since a run that writes a folder on the name's way can put one there.
+func (l *Loop) mcpRelayGate(c *compiled, n *notif, r *reader, d execDecision, name string, img execImage, argvAddr uint64) (execDecision, mcpGate) {
+	if l.mcpRelayed == nil || !d.answer.cont || d.verdict != record.VerdictAllow || !c.mayStartMCP(name, img) && !l.mayStartServer(c, name, img) {
+		return d, mcpGate{}
 	}
 	argv, truncated := r.argv(argvAddr, c.argvMax)
 	if n.gone || !l.valid(n) {
-		return d, false
+		return d, mcpGate{}
 	}
-	var servers []string
-	if truncated || len(argv) == 0 && argvAddr != 0 {
+	var g mcpGate
+	if !truncated && len(argv) > 0 {
+		g.read = heldRead{argv: argv, complete: true}
+	}
+	unread := truncated || len(argv) == 0 && argvAddr != 0
+	var servers []string // whose exact command this is, or may be
+	if unread {
 		servers = c.mcpMaybeServers(name, img, argv)
 	} else if server := c.mcpServerOf(name, img, argv); server != "" {
 		servers = []string{server}
 	}
+	exact := len(servers) > 0
+	if !exact {
+		servers = l.startsOf(c, l.readMCPExec(n, name, img, argv, unread))
+	}
 	if len(servers) == 0 {
-		return d, false
+		return d, g
 	}
 	pid := n.pid
 	if tgid, err := l.k.Tgid(n.pid); err == nil && tgid > 0 {
 		pid = tgid
 	}
-	for _, server := range servers {
-		if !l.valid(n) || l.mcpRelayed(server, pid) {
-			return d, false
+	if exact {
+		for _, server := range servers {
+			if !l.valid(n) {
+				return d, g
+			}
+			declared := c.mcpDeclaredFile(img, server)
+			if l.mcpRelayed(server, pid, declared) {
+				g.relayed = declared
+				return d, g
+			}
 		}
+	}
+	for _, server := range servers {
+		if l.mcpOwns == nil {
+			break
+		}
+		if own, known := l.mcpOwns(server, pid); own || !known && !exact {
+			g.own = true
+			return d, g
+		}
+	}
+	if !l.valid(n) {
+		return d, g
 	}
 	rule := ruleArgsUnreadable
 	if len(servers) == 1 {
 		rule = "mcp[" + servers[0] + "].relay"
 	}
+	g.refused = true
 	return execDecision{rule: rule, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed,
-		answer: respErrno(refusalErrno)}, true
+		answer: respErrno(refusalErrno)}, g
+}
+
+// mcpDeclaredFile reports whether the exec's image is the file the run found for server's command[0] at launch: the
+// same inode at the same symlink-resolved path (mcpIDs), reached in this view. A file that only lies at the command's
+// name, or an image this view does not reach, is not.
+func (c *compiled) mcpDeclaredFile(img execImage, server string) bool {
+	if !img.here {
+		return false
+	}
+	for _, f := range c.mcpIDs[img.id] {
+		if f.path != img.link {
+			continue
+		}
+		for _, s := range f.servers {
+			if s.name == server {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mcpMaybeServers names the declared servers of this image whose vector an argv not read whole could still be. Every

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -28,9 +28,9 @@ var bareMDRe = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_-]*\.md`)
 // bareMDAllowed are the bare names that are not Tego's files and are allowed to be absent in any file, each with why.
 var bareMDAllowed = map[string]string{
 	// Agent instruction files: the files an agent such as Claude Code or Codex reads from a project or a home
-	// directory. Tego's docs name them as the agent's files; this repository has none.
-	"AGENTS.md": "an agent's instruction file in the user's project, not a file of this repository",
-	"CLAUDE.md": "an agent's instruction file in the user's project or home, not a file of this repository",
+	// directory. Tego's docs name them as the agent's files in the user's project, whether or not a tree has its own.
+	"AGENTS.md": "an agent's instruction file in the user's project",
+	"CLAUDE.md": "an agent's instruction file in the user's project or home",
 }
 
 // bareMDAllowedAt are the bare names allowed to be absent only in the files listed for them (paths from the
@@ -44,7 +44,12 @@ var bareMDAllowedAt = map[string]struct {
 	"report.md": {"the file tools/deadcodereport writes into its -dir, and the stock example of a file an agent writes " +
 		"in the contract test table", []string{"tools/deadcodereport/main.go", "tools/deadcodereport/main_test.go",
 		"pkg/spec/agent/testtable.go", "pkg/spec/agent/testtable_paths_test.go"}},
+	"SYSTEM.md":        {"the file in Pi's own folder that replaces its system prompt", piPages},
+	"APPEND_SYSTEM.md": {"the file in Pi's own folder that adds to its system prompt", piPages},
 }
+
+// piPages are the documents that list what Pi reads from its own folder.
+var piPages = []string{"docs/CHANGELOG.md", "docs/GAPS.md", "docs/adr/0181-pi-is-a-provisioned-harness.md", "docs/user/pi.md"}
 
 // bareMDAllowedIn reports whether name may be absent in the file at path.
 func bareMDAllowedIn(name, path string) bool {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -10,11 +10,47 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
+
+// TestIntegrationAReadOfAMissingFileSaysSo: under record: full a program that looks for a .env file that is not there has a
+// line that says so, and the file it does read, made later under the same name, has one that does not.
+func TestIntegrationAReadOfAMissingFileSaysSo(t *testing.T) {
+	f := newFixture(t, strings.Replace(contractFor("iabsent", []string{"/bin/sh"}, []string{"/bin/sh"}), "record: summary\n", "record: full\n", 1))
+	script := "cd out; true < .env; true < .env; echo x > .env; read x < .env; [ \"$x\" = x ]"
+	res, err := Run(context.Background(), f.rt, []string{"/bin/sh", "-c", script}, f.deps(t, nil))
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Run: %+v, %v", res, err)
+	}
+	dirs := runDirs(t, f.root)
+	if len(dirs) != 1 {
+		t.Fatalf("run directories %v, want one", dirs)
+	}
+	var got []string
+	for _, e := range events(t, dirs[0]) {
+		var p record.FSPayload
+		if e.Kind != record.KindFS || e.DecodePayload(&p) != nil || p.Op != record.FSOpen || !strings.HasSuffix(p.Path, "/out/.env") {
+			continue
+		}
+		switch {
+		case p.Flags&unix.O_ACCMODE != unix.O_RDONLY:
+			got = append(got, "written")
+		case p.Absent:
+			got = append(got, "not there")
+		default:
+			got = append(got, "read")
+		}
+	}
+	if want := []string{"not there", "not there", "written", "read"}; !slices.Equal(got, want) {
+		t.Errorf("the lines of out/.env say %q, want %q", got, want)
+	}
+}
 
 // TestIntegrationDotDotLineNamesTheFileItsVerdictWasTakenOn: an agent flips out/lk between out/a/sub and ../b/sub
 // while it

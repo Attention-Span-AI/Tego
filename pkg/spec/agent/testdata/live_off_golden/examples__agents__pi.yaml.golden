@@ -1,0 +1,7 @@
+load:
+compile:
+error: $REPO/examples/agents/pi.yaml:58:7: fs.write "./" contains the contract file $REPO/examples/agents/pi.yaml; Landlock cannot deny beneath an allow [contradiction]
+  fix: save the rules where the agent cannot write them, then start them by name: tego rules import <file>, tego run <name>; or narrow the entry
+error: $REPO/examples/agents/pi.yaml:71:59: exec.allow "~/.pi/agent/install/": $HOME/.pi/agent/install does not exist [path-missing]
+  fix: fix the path or name the binary by basename to search PATH
+error: invalid contract: write entry contains the run directory or the contract file: $REPO/examples/agents/pi.yaml:58:7: fs.write "./" contains the contract file $REPO/examples/agents/pi.yaml; Landlock cannot deny beneath an allow [contradiction]

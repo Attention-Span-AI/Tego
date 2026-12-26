@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -405,18 +405,22 @@ func AdvisoryFS(rt *agent.RuleTable, rules *AdvisoryList, p, op string, flags in
 
 // DirectoryReadThrough reports whether tier landlock lets a read-open of the directory at p through although AdvisoryFS
 // refuses the read there read-denied: the nearest entry deciding a read is a deny_read the ruleset enforces (no exec
-// grant reopens p), and the run does not hold its reads. Every enumerated ancestor of the target holds READ_DIR, which
-// Landlock inherits down the tree and which is all it asks of a read-open of a directory (R3), so the open goes through
-// and lists the directory's names; its files stay unreadable. It answers what happened to that open, for its record
+// grant reopens p), or p is at an absent built-in row's place (AbsentListing), and the run does not hold its reads. Every
+// enumerated ancestor of the target holds READ_DIR, which Landlock inherits down the tree and which is all it asks of a
+// read-open of a directory (R3), so the open goes through and lists the directory's names; its files stay unreadable. dir
+// says that p is a directory; of a file the answer is no. It answers what happened to that open, for its record
 // (record.DirNamesSuffix, public issue 161), and nothing else: AdvisoryFS keeps answering whether the run withholds a read
 // at p, which a watch of p (supervisor R36) and every other check asks. A run that holds its reads refuses the open in
 // its deputy (ADR 0069 D3 (a)), and the root tiers' plane decides it on the inode, so neither lets it through here.
-func DirectoryReadThrough(rt *agent.RuleTable, rules *AdvisoryList, p string) bool {
-	if rt == nil || rt.Tier != backend.TierLandlock || rt.ReadsHeldAt(rt.Tier) {
+func DirectoryReadThrough(rt *agent.RuleTable, rules *AdvisoryList, p string, dir bool) bool {
+	if !dir || rt == nil || rt.Tier != backend.TierLandlock || rt.ReadsHeldAt(rt.Tier) {
 		return false
 	}
 	d := nearestReadIn(rules, p)
-	if d == nil || !d.DenyRead || d.Unenforced {
+	if d == nil || !d.DenyRead {
+		return AbsentListing(rt, rt.Tier, p, dir)
+	}
+	if d.Unenforced {
 		return false
 	}
 	_, reopened := rules.execReadGrant(rt, p)

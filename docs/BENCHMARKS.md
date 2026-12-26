@@ -224,7 +224,7 @@ path in `off`" stays ruled out as the mechanism; the discarded run's backwards o
 
 A run with a `stall_after` has each allowed open, file operation and connect under `record: off` stamp its slot of
 `tego_activity`. The record-off plan's budget for it is +25 ns an open on 6.17 and
-+40 ns on 6.1. `TestActivityStampCost` (`internal/bpf`, root, KVM) measures what it adds to `tego_file_open`
++40 ns on 6.1. TestActivityStampCost (`internal/bpf`, root, KVM) measures what it adds to `tego_file_open`
 itself, from the kernel's BPF run-time statistics (`kernel.bpf_stats_enabled`): a record: off run's row with the
 flag against the same row without it, the two alternated over 9 rounds of 200,000 opens by a process of the run,
 each read as its best round. The program's run time is where the stamp is, and the trampoline around it is the same
@@ -637,7 +637,7 @@ seconds) with margins of five to ten times. The busy-loop runs found load-depend
 fixed in its own commit with the same assertions: `TestHTTP2RefusalPreservesOneConnectionAndMeteredSiblings` counted
 the upstream's calls as soon as the client had its 504 for a handed-off upload, before the upstream handler's read of
 it had returned (19 runs of 20 failed); `TestPidfdOwnerForms` opened its own thread's id where an emulated pre-6.9
-kernel opens only the leader's; `TestDenyWriteFixedPassCut`'s first entry spent its own 2 s on 15 walks of a symlink
+kernel opens only the leader's; the first entry of `TestDenyWriteFixedPassCut` (a test removed on 2026-12-18 with the clock it held) spent its own 2 s on 15 walks of a symlink
 chain that a loaded machine slows past it; `TestRunSetLiveKeepsARowWhoseCgroupIsNotVisibleYet` made its cgroup appear
 from a goroutine that a loaded guest woke after the scrub's second listing, 50 ms later (it now appears right after
 the first listing, through the scrub's own listing function, and the test holds the gap between the listings to at

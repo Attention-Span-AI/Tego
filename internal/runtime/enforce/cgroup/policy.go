@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -34,6 +34,9 @@ import (
 type policy struct {
 	// runCgroup is the run's own cgroup path; the run is that path and everything nested under it.
 	runCgroup string
+	// keptOut maps a file a derived or package: grant left out because of a deny or ask entry to that entry's rule
+	// (agent.RuleTable.ExecKeptOut): its refused exec is recorded under that rule, not unmatched.
+	keptOut map[string]string
 	// denyRead holds the deny_read entries, indexed so the most specific one covering a path is found without
 	// walking the others (pathSet).
 	denyRead pathSet
@@ -189,6 +192,10 @@ func newPolicyAt(rt *agent.RuleTable, runCgroup string, view mountView, mountOf 
 	}
 	p.aliasErr = errors.Join(aliasDiagnostics...)
 	p.execOpen = rt.ExecUnrestricted()
+	p.keptOut = make(map[string]string, len(rt.ExecKeptOut))
+	for _, o := range rt.ExecKeptOut {
+		p.keptOut[o.Path] = o.Rule
+	}
 	// Under execOpen no exec decision can refuse, so no exec entry needs a matcher row or a mark.
 	for i := range rt.Exec {
 		r := &rt.Exec[i]
@@ -542,7 +549,11 @@ func (p *policy) decideExec(path string) verdict {
 	}
 	// No entry covered the binary, so no entry can name the event: the schema's one non-entry value is
 	// "unmatched" (spec/record/v1/README.md). "exec.allow" named a section, which is neither.
-	return verdict{path: path, rule: agent.UnmatchedRule, reason: record.ReasonExecNotAllowed}
+	rule := agent.UnmatchedRule
+	if r := p.keptOut[path]; r != "" {
+		rule = r // the deny or ask entry that kept this file out of a derived or package: grant (ADR 0174)
+	}
+	return verdict{path: path, rule: rule, reason: record.ReasonExecNotAllowed}
 }
 
 // canRefuse reports whether any path could be refused for an event of this kind: an exec under a contract with

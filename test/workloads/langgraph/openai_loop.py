@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A LangGraph graph that asks a LangChain OpenAI chat model for the LangGraph example's check of OpenAI-style model calls
 under a token budget (examples/agents/langgraph.yaml with an `openai` model entry and `limits.tokens`).
 

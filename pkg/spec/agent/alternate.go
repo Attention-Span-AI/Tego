@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -43,6 +43,7 @@ func (b *fsBuilder) denyReadGlob(p, raw string) {
 // alternate can name one created later (a ~/.netrc written during the run), and a typo must not hand the agent a
 // credential (ADR 0057 D2).
 func (k *compiler) builtInDenyReadPatterns() {
+	k.systemRowPatterns()
 	home := k.o.home
 	if home == "" || !filepath.IsAbs(home) {
 		return
@@ -60,8 +61,21 @@ func (k *compiler) builtInDenyReadPatterns() {
 		}
 		// A row that is a symlink leading nowhere yet: the file a login writing through it makes is where it leads, which
 		// resolve names as the link itself.
-		if d, ok := danglingPlace(p); ok {
+		if d, ok := k.danglingPlace(p); ok {
 			k.addDenyReadPattern(escapeGlob(d), rule)
+		}
+	}
+}
+
+// systemRowPatterns is builtInDenyReadPatterns for the rows outside the home (builtInDenySystem): the ones that exist,
+// by the place and by where it resolves. A row that does not exist adds nothing here either: its later files are not
+// held to a name that no run has ever read.
+func (k *compiler) systemRowPatterns() {
+	for _, p := range k.existingSystemRows() {
+		rule := "fs." + string(FSDenyRead) + "[" + p + "]"
+		k.addDenyReadPattern(escapeGlob(p), rule)
+		if r := k.resolve(p); r != "" && r != p {
+			k.addDenyReadPattern(escapeGlob(r), rule)
 		}
 	}
 }
@@ -115,7 +129,8 @@ func (rt *RuleTable) DenyReadPatternOf(p string) (DenyReadPattern, bool) {
 // WriteAlternateClass names the built-in deny_write class a file falls in by its path's names alone, wherever it
 // lies: a git hook or a git config (a file beneath a hooks/ beneath a .git, a config or config.worktree beneath a
 // .git, a .git file itself, a file beneath a .husky or .githooks directory), harness or editor settings
-// (a .claude, .mcp.json, .cursor, .codex, .gemini or .vscode anywhere on its path), a shell startup file (its name
+// (a .claude, .mcp.json, .cursor, .codex, .gemini, .pi, .agents, AGENTS.override.md or .vscode anywhere on its path), a
+// shell startup file (its name
 // one of the startup names, or fish's config.fish) or a per-user git config (.gitconfig, git/config). The built-in
 // deny_write set (R20) holds only the targets compile found beneath a write entry or an fs.ask scope; a person's
 // alternate for a held write can name one anywhere, created later or in a repository no entry covers, and the
@@ -156,6 +171,16 @@ func WriteAlternateClass(p string) (string, bool) {
 		// .config/fish/config.fish and .config/git/config: by their last two names, wherever ~/.config resolves.
 		if len(dp) > 1 && n >= len(dp)-1 && slices.Equal(parts[n-len(dp)+1:], dp[1:]) {
 			return d.what, true
+		}
+	}
+	// A folder the user's systemd manager starts programs from, or its settings and environment files: the folder or
+	// anything beneath it, at any depth of the path, by the names it has under ~/.config and ~/.local.
+	for _, d := range denyWriteHomePlaces {
+		dp := strings.Split(d.name, "/")
+		for i := 0; i+len(dp) <= n; i++ {
+			if slices.Equal(parts[i:i+len(dp)], dp) {
+				return d.what, true
+			}
 		}
 	}
 	return "", false

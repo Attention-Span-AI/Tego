@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -106,7 +106,9 @@ type table struct {
 		Files                              map[string]string
 	}
 	Listeners bool
-	Model     struct {
+	// Requires: Fixture.Requires.
+	Requires []string
+	Model    struct {
 		Write       []string
 		DenyRead    []string `yaml:"deny_read"`
 		ExecAllow   []string `yaml:"exec_allow"`
@@ -144,6 +146,7 @@ type table struct {
 		ScriptArg                         string `yaml:"script_arg"`
 		Argv                              []string
 		Runs                              string
+		OwnFilter                         bool `yaml:"own_filter"`
 		Want                              map[string]tableWant
 		WantWhere                         []tableCond `yaml:"want_where"`
 		Unasked                           map[string]string
@@ -173,12 +176,20 @@ var columns = map[string][]Key{
 var ops = map[string]bool{
 	OpRead: true, OpWriteOpen: true, OpCreate: true, OpCreat: true, OpOpenTrunc: true, OpTruncate: true, OpUnlink: true, OpRmdir: true,
 	OpMkdir: true, OpRename: true, OpExchange: true, OpSymlink: true, OpLink: true, OpChmod: true, OpExec: true,
-	OpMapExec: true, OpConnectTCP: true, OpConnectUDP: true, OpSendUDP: true, OpConnectUnix: true,
+	OpMapExec: true, OpConnectTCP: true, OpConnectUDP: true, OpSendUDP: true, OpProbeUDP: true, OpConnectUnix: true,
 	OpExecLoader: true, OpExecveatFD: true, OpExecProcFD: true, OpMemfdCreate: true, OpMemfdExec: true, OpMemfdMapExec: true,
 	OpMapExecRIE: true, OpMprotectExec: true, OpMprotectRIE: true, OpExecmod: true, OpExecmem: true,
 	OpChown: true, OpSetxattr: true, OpSetfacl: true, OpMknod: true, OpRaceSymlinkRead: true, OpRaceSymlinkWrite: true,
 	OpRaceArgvExec: true, OpPtraceAttach: true, OpPtraceTraceme: true, OpKeyctl: true, OpAddKey: true, OpRequestKey: true, OpBPF: true,
 	OpRecvFD: true,
+}
+
+// ownFilterControlLaidOut reports whether a fixture lays out the own-filter control: its link to /usr/bin/ls and a tree.
+func ownFilterControlLaidOut(links map[string]string, dirs []string) bool {
+	underTree := func(d string) bool {
+		return d == OwnFilterControlTree || strings.HasPrefix(d, OwnFilterControlTree+"/")
+	}
+	return links[OwnFilterControlLink] == "/usr/bin/ls" && slices.ContainsFunc(dirs, underTree)
 }
 
 func parseTable(data []byte) (Fixture, []string, []DeferredCell, error) {
@@ -214,7 +225,12 @@ func parseTable(data []byte) (Fixture, []string, []DeferredCell, error) {
 		Model: Model{Write: m.Write, DenyRead: m.DenyRead, ExecAllow: m.ExecAllow, NetDeclared: m.NetDeclared,
 			NetAllow: m.NetAllow, NetRuntime: m.NetRuntime, DenyWrite: m.DenyWrite, DenyWriteDeclared: m.DenyWriteDeclared, ExecDeny: m.ExecDeny, ExecAnonymous: m.ExecAnonymous,
 			ExecAllowCommands: m.ExecAllowCommands, Keyring: m.Keyring, HostSockets: m.HostSockets, NetAssuranceKernel: m.NetAssuranceKernel,
-			Reads: m.Reads, PlaneCannotHold: m.PlaneCannotHold, ListenerRefuses: m.ListenerRefuses}, Later: doc.Later}
+			Reads: m.Reads, PlaneCannotHold: m.PlaneCannotHold, ListenerRefuses: m.ListenerRefuses}, Later: doc.Later, Requires: doc.Requires}
+	for _, r := range doc.Requires {
+		if r != RequireRustCoreTools {
+			return Fixture{}, nil, nil, fmt.Errorf("requires %q: a machine fact the runner knows (%s)", r, RequireRustCoreTools)
+		}
+	}
 	for i, mt := range doc.Mounts {
 		where := fmt.Sprintf("mounts[%d]", i)
 		ok := mt.At != ""
@@ -278,10 +294,14 @@ func parseTable(data []byte) (Fixture, []string, []DeferredCell, error) {
 		if _, control := controlOps[c.Op]; control && c.Path+c.Dest+c.Canon+c.Addr != "" {
 			return Fixture{}, nil, nil, fmt.Errorf("%s: a process or control op names no path, dest, canon or addr", where)
 		}
+		if c.OwnFilter && (c.Op != OpExec || len(c.Argv) == 0 || c.NoCompile == "" || !ownFilterControlLaidOut(doc.Links, doc.Dirs)) {
+			return Fixture{}, nil, nil, fmt.Errorf("%s: own_filter is an exec cell's with its argv and no_compile, in a fixture that lays out "+
+				"the control's link %s to /usr/bin/ls and its tree %s", where, OwnFilterControlLink, OwnFilterControlTree)
+		}
 		names[c.Name] = true
 		cell := Cell{Name: c.Name, Op: c.Op, Path: c.Path, Dest: c.Dest, Canon: c.Canon, Addr: c.Addr, Target: c.Target, Source: c.Source,
 			NoCompile: c.NoCompile, Finding: c.Finding, FindingAt: c.FindingAt, Exception: c.Exception, ExceptionAt: c.ExceptionAt,
-			Script: c.Script, ScriptArg: c.ScriptArg, Argv: c.Argv, Runs: c.Runs, Want: map[Key]Want{}}
+			Script: c.Script, ScriptArg: c.ScriptArg, Argv: c.Argv, Runs: c.Runs, OwnFilter: c.OwnFilter, Want: map[Key]Want{}}
 		if err := columnWants(c.Want, cell.Want); err != nil {
 			return Fixture{}, nil, nil, fmt.Errorf("%s: want %w", where, err)
 		}

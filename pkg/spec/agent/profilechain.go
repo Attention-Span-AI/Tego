@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -153,10 +153,10 @@ type resolvedProfile struct {
 }
 
 func (c *ProfileChain) resolve(name string) resolvedProfile {
-	return c.resolveBounded(context.Background(), name, -1)
+	return c.resolveBounded(context.Background(), name, -1, Asker{})
 }
 
-func (c *ProfileChain) resolveBounded(ctx context.Context, name string, max int64) resolvedProfile {
+func (c *ProfileChain) resolveBounded(ctx context.Context, name string, max int64, who Asker) resolvedProfile {
 	sources, kind := c.dir, ProfileDir
 	r := resolvedProfile{}
 	if IsBuiltinName(name) {
@@ -175,14 +175,7 @@ func (c *ProfileChain) resolveBounded(ctx context.Context, name string, max int6
 			r.err = err
 			return r
 		}
-		var path string
-		var data []byte
-		var err error
-		if bounded, ok := s.(BoundedProfileSource); ok && max >= 0 {
-			path, data, err = bounded.ResolveBounded(ctx, name, max)
-		} else {
-			path, data, err = s.Resolve(name)
-		}
+		path, data, err := serve(ctx, s, who, name, max)
 		if max >= 0 && err == nil && int64(len(data)) > max {
 			err = fmt.Errorf("%w: %s: source bytes; reduce the profile graph", ErrLoadBudget, path)
 		}
@@ -201,21 +194,17 @@ func (c *ProfileChain) resolveBounded(ctx context.Context, name string, max int6
 
 // resolveProfile resolves name through src. A source that is no ProfileChain is a profiles directory and serves no
 // built-in name, so the reserved namespace stays closed whatever a caller passes.
-func resolveProfile(src ProfileSource, name string) resolvedProfile {
-	return resolveProfileBounded(context.Background(), src, name, -1)
+func resolveProfile(ctx context.Context, src ProfileSource, name string, max int64, who Asker) resolvedProfile {
+	if c, ok := src.(*ProfileChain); ok {
+		return c.resolveBounded(ctx, name, max, who)
+	}
+	return (&ProfileChain{dir: []ProfileSource{src}}).resolveBounded(ctx, name, max, who)
 }
 
 // BoundedProfileSource optionally bounds resolution before bytes are read.
 // Graph readers use it for request cancellation and the remaining byte budget.
 type BoundedProfileSource interface {
 	ResolveBounded(context.Context, string, int64) (string, []byte, error)
-}
-
-func resolveProfileBounded(ctx context.Context, src ProfileSource, name string, max int64) resolvedProfile {
-	if c, ok := src.(*ProfileChain); ok {
-		return c.resolveBounded(ctx, name, max)
-	}
-	return (&ProfileChain{dir: []ProfileSource{src}}).resolveBounded(ctx, name, max)
 }
 
 // profileUse is the record of a profile read for a merge.

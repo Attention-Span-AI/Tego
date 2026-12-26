@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // flatKeys is every leaf key of the JSON object line, nested non-empty objects as dotted paths, the envelope left
@@ -326,9 +329,9 @@ func TestAskDecisionNamesThePersonAndTheRule(t *testing.T) {
 	seqs["denied"] = x.add(410, `"kind":"fs","source":"seccomp","rule":"fs.deny_read[~/.ssh/]","verdict":"refused","authority":"rule","reason":"read-denied","op":"open","flags":0,"path":"/home/u/.ssh/id_rsa","errno":13`)
 	r := x.write(t)
 	for _, tc := range []struct{ name, decision, by string }{
-		{"then2", "Refused: a person said no", "alice, asked by fs.ask_read[./confidential/]"},
-		{"mirror2", "Refused: a person said no", "alice, asked by fs.ask_read[./confidential/]"},
-		{"then3", "Refused: nobody answered in time", "the time limit, asked by fs.ask_read[./confidential/]"},
+		{"then2", "Refused: a person said no", "alice, asked by fs.ask_read \"./confidential/\""},
+		{"mirror2", "Refused: a person said no", "alice, asked by fs.ask_read \"./confidential/\""},
+		{"then3", "Refused: nobody answered in time", "the time limit, asked by fs.ask_read \"./confidential/\""},
 		{"then", "", ""},
 		{"denied", "", ""},
 		{"answer2", "", ""},
@@ -437,5 +440,83 @@ func TestExplainSaysWhatIsKnownOfAnExecWhoseDecisionWasLost(t *testing.T) {
 	}
 	if !strings.Contains(pv.Sentence, "recorded only, nothing was decided") {
 		t.Errorf("the failure without a loss says %q", pv.Sentence)
+	}
+}
+
+// A refused connect to a socket the built-in list names says, in the line's sentence and beside its fields, what the
+// socket gives; the line's `what` is labelled for a socket, not as a gap's. A refused net line with no `what` says what
+// it said.
+func TestExplainNamesWhatARefusedHostSocketGives(t *testing.T) {
+	x, _ := codexShaped(t)
+	named := x.add(400, `"kind":"net","source":"supervisor","rule":"host-sockets","reason":"net-not-allowed","verdict":"refused","authority":"rule","dst":"unix:/nix/var/nix/daemon-socket/socket","proto":"unix","what":"the Nix daemon (the system service that builds as root)"`)
+	plain := x.add(400, `"kind":"net","source":"supervisor","rule":"host-sockets","reason":"net-not-allowed","verdict":"refused","authority":"rule","dst":"unix:/run/user/1000/other.sock","proto":"unix"`)
+	r := x.write(t)
+	lv, err := Explain(x.root, r, named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lv.Sentence, "; that socket is the Nix daemon (the system service that builds as root)") {
+		t.Errorf("sentence %q does not name the socket", lv.Sentence)
+	}
+	var shown string
+	for _, f := range lv.Fields {
+		if f.Key == "what" {
+			shown = f.Label + ": " + f.Value
+		}
+	}
+	if shown != "What the socket is: the Nix daemon (the system service that builds as root)" {
+		t.Errorf("what shown as %q", shown)
+	}
+	pv, err := Explain(x.root, r, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(pv.Sentence, "that socket is") {
+		t.Errorf("a line with no what says %q", pv.Sentence)
+	}
+}
+
+// TestExplainSaysWhosePortItIs: a connect refused because a program outside the run listens there says so, and a server
+// the run asked to open on every address says where it was opened.
+func TestExplainSaysWhosePortItIs(t *testing.T) {
+	x, _ := codexShaped(t)
+	outside := x.add(400, `"kind":"net","source":"supervisor","rule":"unmatched","reason":"net-not-allowed","verdict":"refused","authority":"rule","dst":"127.0.0.1:5432","proto":"tcp","what":"`+record.WhatOutsidePort+`"`)
+	server := x.add(400, `"kind":"net","source":"supervisor","rule":"own_servers","verdict":"allow","authority":"rule","op":"bind","dst":"0.0.0.0:3000","bound":"127.0.0.1:3000","proto":"tcp"`)
+	r := x.write(t)
+	for seq, want := range map[uint64][2]string{
+		outside: {"; that is a port that a program outside this run listens on", "What is at that address: a port that a program outside this run listens on"},
+		server:  {"; allowed by own_servers", "Address it got: 127.0.0.1:3000"},
+	} {
+		lv, err := Explain(x.root, r, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shown []string
+		for _, f := range lv.Fields {
+			shown = append(shown, f.Label+": "+f.Value)
+		}
+		if !strings.Contains(lv.Sentence, want[0]) || !slices.Contains(shown, want[1]) {
+			t.Errorf("sentence %q, fields %q: want %q and %q", lv.Sentence, shown, want[0], want[1])
+		}
+	}
+}
+
+// TestRuleShortIsTheListAndTheEntry: a rule key of the form list[entry] reads as the list and the entry a person wrote,
+// exec.deny "rm"; a key of another shape (unmatched, a built-in, a live block) is kept whole.
+func TestRuleShortIsTheListAndTheEntry(t *testing.T) {
+	for in, want := range map[string]string{
+		"exec.deny[rm]":            `exec.deny "rm"`,
+		"fs.ask_read[./vault/]":    `fs.ask_read "./vault/"`,
+		"net.allow[tcp://h:443]":   `net.allow "tcp://h:443"`,
+		"unmatched":                "unmatched",
+		"builtin.tego_surface":     "builtin.tego_surface",
+		"live.block[exec:/bin/ls]": `live.block "exec:/bin/ls"`,
+		"[x]":                      "[x]",
+		"exec.deny[rm":             "exec.deny[rm",
+		"":                         "",
+	} {
+		if got := RuleShort(in); got != want {
+			t.Errorf("RuleShort(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

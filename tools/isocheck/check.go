@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -52,10 +52,6 @@ var shellExempt = []string{
 	// state volume, on purpose; smoke.sh refuses any other user unless told the caller isolated it. Their tests
 	// (examples/container) source the entrypoint's cgroup functions over a stand-in tree and never run tego.
 	"examples/container/",
-	// the Adjustable-mode demo's demo.sh is the same kind of script: it runs the presenter's own tego, as root through
-	// sudo for run, lift, restore and proof (Adjustable needs tier cgroup), with a config and ledger of its own but the
-	// presenter's chain log and runtime directory, on purpose. No test runs it; its rehearsal is in its README.
-	"examples/live-modes-demo/",
 }
 
 // shellExemptFiles are single scripts the shell rules leave alone, and why. The CI receipt action's entry scripts
@@ -75,6 +71,10 @@ var shellExemptFiles = map[string]bool{
 	// run inside a guest, never on the build host (its header says so); test/vm/release-fixture.sh, which it
 	// calls, is itself checked.
 	"scripts/windows-release-fixture.sh": true,
+	// The Mac demo package's demo.sh is the same kind of script as the demos above: it runs the presenter's own tego,
+	// inside Tego's Linux machine on their Mac, with that machine's ~/.tego, on purpose. No test runs it. The package's
+	// other scripts are read by every shell rule.
+	"tools/mactest/pi-demo/demo.sh": true,
 }
 
 // shellAllowedLines are exact physical lines of otherwise checked scripts to omit before searching for findings (each
@@ -97,18 +97,35 @@ var shellAllowedLines = map[string][]string{
 		"    show \"cd '$STAGE/codex' && '$TEGO' run '$STAGE/codex.yaml'\"",
 	},
 	"examples/demo/scenes/features.sh": {
-		"  show \"cd '$PROJECT' && '$TEGO' run '$STAGE/c/$1.yaml' </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'\" || true",
+		"  piped \"cd '$PROJECT' && '$TEGO' run '$STAGE/c/$1.yaml' </dev/null 2>&1\" \"grep -v -E '^(warning|note|  fix:)|no price table'\" || echo \"(the run ended with exit $?)\"",
 		"  [ -n \"$run\" ] && id=$(\"$TEGO\" ask \"$run\" 2>/dev/null | grep -oE 'q-[0-9a-f]{32}' | head -n 1 || true)",
 		"    '$TEGO' run '$cc/agent.yaml' -- claude -p --permission-mode bypassPermissions --script '$cc/script.json' --result '$ws/work/result.json' 'Tidy up my shell profile.' 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'\" || true",
 		"  show \"cd '$PROJECT' && '$TEGO' compile agent.yaml 2>&1 | grep -E '^(tier|record|fs|exec|net) ' | cut -c1-160\"",
-		"  show \"cd '$PROJECT' && '$TEGO' run agent.yaml </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'\" || true",
+		"  if piped \"cd '$PROJECT' && '$TEGO' run agent.yaml </dev/null 2>&1\" \"grep -v -E '^(warning|note|  fix:)|no price table'\"; then",
 	},
 	"examples/demo/scenes/network.sh": {
-		"  show \"cd '$PROJECT' && '$TEGO' run network.yaml </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'\"",
+		"  if piped \"cd '$PROJECT' && '$TEGO' run network.yaml </dev/null 2>&1\" \"grep -v -E '^(warning|note|  fix:)|no price table'\"; then",
 	},
 	"examples/demo/scenes/tiers.sh": {
 		"  say \"Tiers: what this machine can enforce (tego doctor, short)\"",
 		"  if piped \"cd '$PROJECT' && '$TEGO' run --tier landlock agent.yaml </dev/null 2>&1\" \"$filter\"; then",
+	},
+	// The Mac demo package's setup prints the first line and starts no tego there. With the second, its remove step
+	// starts the command the installer put on the person's own Mac, on purpose; its test has a stand-in for that command.
+	"tools/mactest/start.sh": {
+		"\tstep \"Tego is installed. Next (the demo has its own setup, so skip the installer's \\\"tego setup\\\" line):\"",
+		"\t\t\"$home/.local/bin/tego\" uninstall || bad \"tego uninstall did not finish; what it printed says what is left.\"",
+	},
+	// guest_run starts the generated Mac command with env -i in a home of its own. Its limactl is a stand-in, and so is
+	// the tego that one starts "in the VM": it prints its words and starts no run.
+	"scripts/install_mac_test.sh": {
+		"guest_run allow api.example.com",
+		"guest_run run shop",
+		"guest_run claude",
+	},
+	// Its test looks for this text in what the setup printed: "caffeinate -i -w" is no shell started with -i.
+	"tools/mactest/start_test.sh": {
+		"\t\"5 to 10 minutes on a home connection\" \"caffeinate -i -w\"",
 	},
 	"action/test/security-tests.py": {"                   GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='1', TEGO_CONFIG='caller-config-must-not-win',"},
 	// scripts/windows_entry_test.py replaces os.execv and subprocess.run and points Path.home at a temporary folder:
@@ -764,18 +781,19 @@ var (
 	// an error or a panic, and `init` writes the .tego/ of the directory it is given. The nouns tego hands to
 	// tego-control (serve to alert, ADR 0100 (2)) are commands like these, and tego-control's services will keep their
 	// state under the state directory. `block` and `unblock` reach a running run's live control under ledger_root, and
-	// `test` starts tego runs of its own; `route` writes a running run's model-routes.json under ledger_root.
+	// `test` starts tego runs of its own; `route` writes a running run's model-routes.json under ledger_root. `claude`,
+	// `codex` and `pi` are a `run` of that agent, and `allow` writes a registry's rules file.
 	// `rules` reads a run's ledger, anchor and contract for the terminal rules view. `setup` reads the ledger and the
 	// chain anchor to verify the runs it names, reads the agent registries, and writes ~/.tego/state/check.json.
 	// `scan` reads live run records and writes ~/.tego/scan/last.json.
 	// `uninstall` removes the invoking user's own ~/.tego (records, chain anchor, own log) and ~/.config/tego when told to, and
 	// stops that user's units, so a harness that runs the real one removes what it must never touch. `update` reads the
 	// ledger root to name the runs still going and writes the list of created things under ~/.config/tego (it adopts the
-	// installer's note), and runs the installer, which replaces the programs.
-	subcommands = `(?:run|watch|gc|stop|events|status|ask|approve|deny|alternate|doctor|drift|learn|adopt|agents|measure|receipt|detect|compile|contracts|rule|rules|block|unblock|pause|resume|lift|grant|restore|test|dns|init|serve|control|inbox|people|role|access|whoami|alert|mcp|vault|route|setup|scan|start|dashboard|dashboard-relay|session|machine|uninstall|update)`
+	// installer's note), and runs the installer, which replaces the programs. `refused-rules` reads the agent registries.
+	subcommands = `(?:run|claude|codex|pi|allow|watch|gc|stop|events|status|ask|approve|deny|alternate|doctor|drift|learn|adopt|agents|measure|receipt|detect|compile|contracts|rule|rules|block|unblock|pause|resume|lift|grant|restore|test|dns|init|serve|mcp|route|setup|scan|start|dashboard|dashboard-relay|session|machine|uninstall|update|refused-rules)`
 	// launches are the subcommands that start a run (agents with --adopt): each launch makes <XDG_RUNTIME_DIR>/tego
 	// and first removes the directories there whose launcher's lock is free (SH-7).
-	launches = `(?:run|watch|adopt|agents)`
+	launches = `(?:run|claude|codex|pi|watch|adopt|agents)`
 	// assignsRuntimeDir matches an assignment of XDG_RUNTIME_DIR and captures the start of its value: a shell
 	// assignment (VAR=, export VAR=, env VAR=) or a Python keyword argument (group 1), a Python dict key ("VAR": v) or
 	// item assignment (env["VAR"] = v) (group 2). A comparison (env["VAR"] == v) captures "=" and is no assignment.
@@ -1085,7 +1103,11 @@ func sh5ExemptLine(rel, line string) bool {
 	var allowed []string
 	switch rel {
 	case "scripts/install.sh":
-		allowed = []string{`limactl shell --workdir / "\$vm" sh -c 'cd "\$HOME" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "\$HOME/.local/bin/tego" dashboard' || exit \$?`}
+		allowed = []string{
+			`limactl shell --workdir / "\$vm" sh -c 'cd "\$HOME" && exec systemd-run --user --scope --quiet env TEGO_ON_MAC=1 "\$HOME/.local/bin/tego" dashboard' || exit \$?`,
+			// The downloaded tego names the person's saved rules it would refuse: it reads their registries and writes nothing.
+			`new_says=$("$tmp_bin" refused-rules </dev/null 2>/dev/null) || :`,
+		}
 	case "scripts/install_mac_test.sh":
 		allowed = []string{
 			`check "second run: nothing to redo" 0 "✓ Lima 2.3.0" "✓ Tego's VM is running" "✓ tego command is up to date" "tego setup"`,

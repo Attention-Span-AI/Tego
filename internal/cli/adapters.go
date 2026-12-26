@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -35,6 +35,22 @@ const compileRunDir = "$XDG_RUNTIME_DIR/tego/<run id>"
 // the forwarder (writeCodexHome), which compile cannot know, so compile asks the provisioner as for a run that has one,
 // and its CODEX_HOME files' lines say when a run makes them.
 const compileCodexHome = compileRunDir + "/codex"
+
+// compileListener is how compile spells a forwarder listener's URL: its port is chosen when the run binds it.
+const compileListener = "http://127.0.0.1:<port>"
+
+// compileModelListeners are the listeners a run of the table's forwarder binds (harness.Run.Models), one for each
+// models[] entry, with compileListener for the URL. Nil for a table with no forwarder.
+func compileModelListeners(rt *agent.RuleTable) []harness.ModelListener {
+	if rt.Capture != agent.CaptureForwarder || rt.Contract == nil {
+		return nil
+	}
+	var out []harness.ModelListener
+	for _, m := range rt.Contract.Models {
+		out = append(out, harness.ModelListener{Provider: m.Provider, Host: m.Host, Port: m.Port, URL: compileListener})
+	}
+	return out
+}
 
 // compileUserFile is compile's answer to a provisioner's Run.ReadUserFile for a path the run's checks admit: compile
 // reads none of the user's files, so the provisioner merges an empty settings object, and compile says that a run
@@ -115,9 +131,9 @@ func writeEscapedLines(w io.Writer, text string) error {
 
 // printHarnessProvision prints, after the rule table, what the harness's provisioner would make for a run of the
 // contract's own command, and warns harness-hook-refused, naming the rule, when the table's exec rules would not admit
-// its hook (the run then provisions nothing). It prints nothing for none, for auto (a contract with no command), or for
-// a harness with no provisioner. A provisioner's error, or a provision CheckProvision refuses, is printed, never the
-// compile's: the run would refuse it.
+// its hook (the run then provisions nothing); otherwise harness-model-unrouted for each sentence of the provision's
+// Unrouted. It prints nothing for none, for auto (a contract with no command), or for a harness with no provisioner. A
+// provisioner's error, or a provision CheckProvision refuses, is printed, never the compile's: the run would refuse it.
 func printHarnessProvision(stdout, stderr io.Writer, label string, rt *agent.RuleTable) error {
 	name := rt.Harness
 	if name == harness.Auto || name == harness.None || name == "" || rt.Contract == nil || len(rt.Contract.Command) == 0 {
@@ -138,7 +154,7 @@ func printHarnessProvision(stdout, stderr io.Writer, label string, rt *agent.Rul
 	run := harness.Run{
 		RunID: "<run id>", Tier: string(rt.Tier), RuntimeDir: compileRunDir,
 		ReasonFile: compileRunDir + "/last-refusal.json", StateDir: compileRunDir + "/hook-state", CodexHome: compileCodexHome, TegoExe: exe,
-		Argv: rt.Contract.Command, Env: compileAgentEnv(rt), AllowList: !rt.ExecUnrestricted(),
+		Argv: rt.Contract.Command, Env: compileAgentEnv(rt), AllowList: !rt.ExecUnrestricted(), Models: compileModelListeners(rt),
 		ReadUserFile: func(path string) ([]byte, error) {
 			if err := tegoruntime.CheckUserFile(rt, path); err != nil {
 				return nil, err
@@ -159,13 +175,17 @@ func printHarnessProvision(stdout, stderr io.Writer, label string, rt *agent.Rul
 	if err := writeEscapedLines(stdout, provisionText(name, rt, prov, unread, run.StateDir, d)); err != nil {
 		return err
 	}
-	if d.Why != "" {
+	if d.Why == "" {
+		for _, s := range prov.Unrouted {
+			message(stderr, label, 0, 0, "warning: "+s, tegoruntime.WarnHarnessModelUnrouted)
+		}
+	} else {
 		detail := ""
 		if d.Detail != "" {
 			detail = ": " + d.Detail
 		}
-		message(stderr, label, 0, 0, fmt.Sprintf("warning: harness %s is not provisioned: its hook is not admitted by the exec rules (%s, rule %s%s); "+
-			"a run gives the agent TEGO_REASON only", name, d.Why, d.Rule, detail), tegoruntime.WarnHarnessHookRefused)
+		message(stderr, label, 0, 0, fmt.Sprintf("warning: harness %s is not provisioned: its hook is not admitted by the exec rules (%s, %s%s); "+
+			"a run gives the agent TEGO_REASON only%s", name, d.Why, d.RuleWords(), detail, tegoruntime.RoutesDropped(prov)), tegoruntime.WarnHarnessHookRefused)
 	}
 	return nil
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -66,6 +66,52 @@ func TestHeldReadRefusal(t *testing.T) {
 				t.Errorf("%s (list %v): refused %v rule %q, want %q", tc.path, l != nil, refused, rule, tc.rule)
 			}
 		}
+	}
+}
+
+// TestHeldMoveRefused holds the question of a move of a hidden file (ADR 0069, 2026-12-25) to the reason of the
+// operation, to a climb no walk decides (path-unresolved), and to a table the index cannot key, whose folder with any
+// entry beneath it is refused. The moves themselves are one table with the supervisor's (TestAHiddenFileKeepsItsName).
+func TestHeldMoveRefused(t *testing.T) {
+	deep := "/p/sub"
+	for range agent.MaxWalk {
+		deep += "/d"
+	}
+	unclean := func(rt *agent.RuleTable) { rt.FS[2].Path = "/p/secrets/" }
+	web := func(rt *agent.RuleTable) {
+		rt.FS = append(rt.FS, agent.FSRule{Path: "/p/web/.env", Resolved: "/p/web/.env", Kind: agent.FSDenyRead, BuiltIn: true, Unenforced: true})
+	}
+	for _, tc := range []struct {
+		name     string
+		change   func(*agent.RuleTable)
+		kind     agent.ActionKind
+		src, dst string
+		dir      bool
+		rule     string // "" not refused
+		reason   record.Reason
+	}{
+		{"a rename", nil, agent.ActionFSRename, "/p/.env", "/p/x", false, "fs.deny_read[/p/.env]", record.ReasonRenameOutsideContract},
+		{"a link", nil, agent.ActionFSLink, "/p/.env", "/p/x", false, "fs.deny_read[/p/.env]", agent.FSReason(agent.ActionFSLink)},
+		{"onto itself", nil, agent.ActionFSRename, "/p/.env", "/p/.env", false, "", ""},
+		{"a folder with a .env", web, agent.ActionFSRename, "/p/web", "/p/site", true, "", ""},
+		{"a folder with a .env, out of the names' reach", web, agent.ActionFSRename, "/p/web", "/p/vendor/web", true, "fs.deny_read[/p/**/.env]", record.ReasonRenameOutsideContract},
+		{"a folder with a .env, too deep to tell", web, agent.ActionFSRename, "/p/web", deep, true, agent.UnmatchedRule, record.ReasonPathUnresolved},
+		{"an unclean table, a file", unclean, agent.ActionFSRename, "/p/secrets/a", "/p/a", false, "fs.deny_read[secrets/]", record.ReasonRenameOutsideContract},
+		{"an unclean table, a plain folder", unclean, agent.ActionFSRename, "/p/src", "/p/lib", true, "", ""},
+		{"an unclean table, the folder above", unclean, agent.ActionFSRename, "/p", "/q", true, "fs.deny_read[/p/.env]", record.ReasonRenameOutsideContract},
+	} {
+		rt := heldTable(agent.ReadsAuto)
+		if tc.change != nil {
+			tc.change(rt)
+		}
+		rule, reason, refused := NewFSIndex(rt).HeldMoveRefused(NewHeldReadIndex(rt), nil, tc.src, tc.dst, tc.dir, agent.FSReason(tc.kind))
+		if refused != (tc.rule != "") || rule != tc.rule || reason != tc.reason {
+			t.Errorf("%s: refused %v rule %q reason %q, want %q %q", tc.name, refused, rule, reason, tc.rule, tc.reason)
+		}
+	}
+	direct := heldTable(agent.ReadsDirect)
+	if rule, _, refused := NewFSIndex(direct).HeldMoveRefused(NewHeldReadIndex(direct), nil, "/p/.env", "/p/x", false, record.ReasonRenameOutsideContract); refused {
+		t.Errorf("a table that reads direct refuses the move by %s", rule)
 	}
 }
 

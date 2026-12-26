@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package drift
 
@@ -48,7 +48,8 @@ func (t *runTally) take(e *record.Event) error {
 	if t.rep.Run == "" {
 		t.rep.Run, t.rep.Agent = e.Run, e.Agent
 	}
-	mirrored := t.pairs.Take(e)
+	l := t.pairs.TakeLine(e)
+	mirrored := l.Mirror
 	t.gapTally.Add(e)
 	t.rep.Ended = t.rep.Ended || e.Kind == record.KindRunEnd
 	switch e.Kind {
@@ -63,6 +64,9 @@ func (t *runTally) take(e *record.Event) error {
 		return nil
 	case record.KindExec:
 		t.exec(e)
+	}
+	if l.Tries >= 2 && e.Kind == record.KindExec && e.Verdict == record.VerdictRefused {
+		return nil // another folder of a program search: its first folder's refusal counts it
 	}
 	t.count(e, mirrored)
 	return nil

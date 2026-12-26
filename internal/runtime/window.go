@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -66,8 +66,7 @@ func (r *runner) openWindow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	lock, err := budgetwindow.Acquire(root, id)
-	if err != nil {
+	if err := r.holdAgent(root, id); err != nil {
 		return windowErr(err)
 	}
 	anchor := ledger.NewFileChainAnchor(r.deps.AnchorPath)
@@ -77,10 +76,9 @@ func (r *runner) openWindow(ctx context.Context) error {
 	res, err := budgetwindow.Read(ctx, budgetwindow.Request{Root: root, Anchor: anchor, Self: string(r.id), Identity: id,
 		Now: r.deps.Clock.Now(), Window: span, Foreign: foreignRun})
 	if err != nil {
-		_ = lock.Close()
 		return windowErr(err)
 	}
-	r.windowLock, r.windowRuns, r.windowUnanchored, r.windowUnattributed = lock, res.Runs, len(res.Unanchored), len(res.Unattributed)
+	r.windowRuns, r.windowUnanchored, r.windowUnattributed = res.Runs, len(res.Unanchored), len(res.Unattributed)
 	r.window = &limits.Window{Span: span, Carry: res.Carry}
 	if len(res.Unanchored) > 0 {
 		r.log.Warn("run: earlier runs of this agent ended with no line in chain.log; their spend is counted from the record as it stands, "+
@@ -118,11 +116,25 @@ func windowErr(err error) error {
 	return err
 }
 
-// closeWindow releases the agent's window. It is the run's last step: the ledger is closed and anchored by then, so
-// the next run of the agent reads it ended.
-func (r *runner) closeWindow() {
-	_ = r.windowLock.Close()
-	r.windowLock = nil
+// holdAgent takes the agent's lock for the run's life, once: a run whose contract sets both limits.window and ask.remember
+// holds it for the two, and a second Acquire would find the first's flock held and refuse the run as a live sibling.
+func (r *runner) holdAgent(root string, id budgetwindow.Identity) error {
+	if r.agentLock != nil {
+		return nil
+	}
+	lock, err := budgetwindow.Acquire(root, id)
+	if err != nil {
+		return err
+	}
+	r.agentLock = lock
+	return nil
+}
+
+// closeAgent releases the agent's lock. It is the run's last step: the ledger is closed and anchored by then, so the next
+// run of the agent reads it ended.
+func (r *runner) closeAgent() {
+	_ = r.agentLock.Close()
+	r.agentLock = nil
 }
 
 // emitWindowGap says, right after run_start, that this run's budget counted earlier runs.

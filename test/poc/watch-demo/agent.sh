@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # agent.sh — a stand-in for ANY agent, for the 'tego watch' demo (README.md). It is not an AI: it is a script that
 # tries, in order, the things a boundary should allow, hold for a person, or refuse, and prints what each attempt

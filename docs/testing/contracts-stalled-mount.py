@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Real stopped-FUSE acceptance, owed in a guest; see contracts-stuck-mount.md."""
 
 import atexit

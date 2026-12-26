@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -37,6 +37,7 @@ func regionAsk(t *testing.T, s *Server, c *http.Cookie, page string, have map[st
 // launcher's pause mark, a rule change, a new ask, its clock while it runs and a page showing other hashes each get
 // the handler's answer. Other pages are always answered by their handler.
 func TestRegionUnchanged204(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	now := time.Date(2026, 10, 25, 12, 5, 0, 0, time.UTC)
 	s := newServer(t, root)

@@ -234,6 +234,17 @@ detail. A multi pair the run cannot prove is still refused whoever holds it
 (`TestProbesNotTheBuildsAreRefusedWhileAnotherRunHoldsTheLibrary`,
 `TestProbesNotTheBuildsArePlacedAgainWhenNoOtherRunHoldsThem`, `TestIntegrationProbesOverRecreatedMapsArePlacedAgain`).
 
+*Amended 2026-12-24 ((7)):* a multi pair the run cannot prove now follows the same rule as a set of individual probes.
+**Before**, the library was refused whoever held it, so a pair nobody used cost the run that library's capture, a gap,
+until a later sweep removed the pair. **Now**, when no other run holds the library, the pair is unpinned and the run
+places its own; while another run holds it, or when the lock gives no answer, the library is refused with the reason in
+its gap's detail. A pair whose links the kernel does not describe asks the lock too
+(`TestAMultiPairNotProvedIsReplacedOnlyWhenNoOtherRunHoldsIt`, `TestAPairStaysPinnedWhenTheLibraryLockDoesNotTell`,
+`TestIntegrationTLSMultiDispatchAndFallback/separate`). And a build's removal that cannot unpin a capture probe stops
+there: the build's links, programs and maps stay pinned with the probe, the error says what is left, and the next
+removal finishes it. Before, it went on to the programs and maps, one way a probe ended up over maps the next launcher
+re-created (`TestARemovalKeepsTheBuildUnderAProbeItCannotUnpin`). No contract has anything to change.
+
 ### Object-load test floors for io_uring result hooks, 2026-11-12
 
 The object-load test requires `io_bind` and `io_listen` in kernel BTF from Linux

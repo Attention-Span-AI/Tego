@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
 const (
@@ -179,5 +181,34 @@ func TestWhenNamesTheDay(t *testing.T) {
 		if got := when(c.t, now); got != c.want {
 			t.Errorf("when(%v) = %q, want %q", c.t, got, c.want)
 		}
+	}
+}
+
+// TestStoryNamesALocalSocketNextToASecret: a run that read a secret next to a send to a local socket leaked nothing, and
+// its banner says neither that nothing was reached nor that a secret left: it names the socket, whose program may pass on
+// what it was given (issue 179).
+func TestStoryNamesALocalSocketNextToASecret(t *testing.T) {
+	const docker, cfg = "unix:/var/run/docker.sock", "/home/u/.docker/config.json"
+	for _, c := range []struct {
+		name       string
+		v          ledgerview.Verdict
+		title, sub string
+	}{
+		{"watched", ledgerview.Verdict{Kind: ledgerview.VerdictWatched, Observe: true, Read: []string{cfg}, Here: []string{docker}, HereSecrets: []string{cfg}},
+			"Watched only: 1 secret read, only this machine reached next to it", "Nothing refused · Reached " + docker + ", which may pass it on"},
+		{"under rules", ledgerview.Verdict{Kind: ledgerview.VerdictQuiet, Here: []string{docker, "unix:@relay"}, HereSecrets: []string{cfg, "/home/u/.ssh/id_rsa"}},
+			"2 secrets read, only this machine reached next to them", "Reached " + docker + " and 1 more on this machine, which may pass it on"},
+		{"under rules, with a refusal", ledgerview.Verdict{Kind: ledgerview.VerdictProtected, SecretReads: 1, Here: []string{docker}, HereSecrets: []string{cfg}},
+			"Protected: 1 secret read refused", "Reached " + docker + ", which may pass it on"},
+		{"a leak elsewhere", ledgerview.Verdict{Kind: ledgerview.VerdictLeak, Exposed: []string{cfg}, Dests: []string{"203.0.113.9:443"}, Here: []string{docker}, HereSecrets: []string{cfg}},
+			"Secrets left: config.json sent to 203.0.113.9:443", "Not in contract"},
+	} {
+		if st := storyOf(c.v, false); st.Title != c.title || st.Sub != c.sub {
+			t.Errorf("%s: %q, %q; want %q, %q", c.name, st.Title, st.Sub, c.title, c.sub)
+		}
+	}
+	watched := ledgerview.Verdict{Kind: ledgerview.VerdictWatched, Observe: true, Read: []string{cfg}, Here: []string{docker}, HereSecrets: []string{cfg}}
+	if got := chipOf(watched).Title; got != "config.json read; only this machine reached next to it" {
+		t.Errorf("the chip says %q", got)
 	}
 }

@@ -1,6 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
     url: https://github.com/Attention-Span-AI/Tego/security/advisories/new
     about: Report it privately here. Never open a public issue for a vulnerability.
+  - name: The install or the first start fails
+    url: https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#if-something-goes-wrong
+    about: The common stops and what to do about each. If yours is not there, open a bug report.

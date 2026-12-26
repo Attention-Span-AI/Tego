@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -8,6 +8,7 @@ import (
 )
 
 func TestBuilderPreviewOnlyNeverTouchesReviewStore(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := ChangeReq{Session: "same", Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "cat"}}}

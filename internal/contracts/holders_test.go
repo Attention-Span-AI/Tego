@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -21,7 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 )
 
-// A full pool whose holders are all older than any check can live is stuck by definition (fix29): the request is
+// A full pool whose holders are all older than any check can live frees no slot by waiting (fix29): the request is
 // refused at once. Anything less certain keeps the wait. The tests inject the holders' start times and the clock.
 
 // holderFixture swaps the holder reader and the clock for a test and gives back how many times the reader was asked,
@@ -64,15 +64,18 @@ func waitForSlot(t *testing.T, within time.Duration) (time.Duration, error) {
 	return time.Since(begin), err
 }
 
+// wantStuckAtOnce is the at-once refusal of a pool whose holders are all older than any check can live. It says how many
+// slots they hold and that they are that old, and names no location: a program that holds a slot's name is as old.
 func wantStuckAtOnce(t *testing.T, took time.Duration, err error, budget time.Duration, count int) {
 	t.Helper()
 	if took > budget/2 {
 		t.Fatalf("the refusal came after %v, want it at once (the wait was %v): %v", took, budget, err)
 	}
-	want := fmt.Sprintf("%d earlier checks are still stuck on a location that does not answer", count)
-	if !IsHelpersStuck(err) || !IsLocationUnavailable(err) || !strings.Contains(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) ||
-		strings.Contains(err.Error(), "very busy") || strings.Contains(err.Error(), "cannot tell whether they are busy") {
-		t.Fatalf("the refusal does not say that %d checks are stuck: %v", count, err)
+	want := fmt.Sprintf("%d filesystem helper slots are held by processes older than any check can live", count)
+	if !IsSlotsHeld(err) || !IsStartFailure(err) || !strings.Contains(err.Error(), want) || IsHelpersStuck(err) || IsLocationUnavailable(err) ||
+		errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "does not answer") || strings.Contains(err.Error(), "very busy") ||
+		strings.Contains(err.Error(), "cannot tell whether they are busy") {
+		t.Fatalf("the refusal does not say that %d slots are held by processes that old, or says more: %v", count, err)
 	}
 }
 

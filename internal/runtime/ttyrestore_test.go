@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -11,7 +11,21 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
+
+// What is written after the reset stands below what is on the screen, whichever screen the agent died on.
+func TestTheResetKeepsTheCursorsPlace(t *testing.T) {
+	const three = "one\r\ntwo\r\nthree\r\n"
+	for name, before := range map[string]string{
+		"a program on the main screen":      three,
+		"a program on the alternate screen": three + "\x1b[?1049hfull\r\nscreen",
+	} {
+		if line, column := testutil.CursorAfter(before + terminalReset); line != 3 || column != 0 {
+			t.Errorf("%s: the cursor is at line %d, column %d after the reset; want line 3, column 0", name, line, column)
+		}
+	}
+}
 
 // A terminal program on the pty: it sets raw mode and the alternate screen, says so, and is SIGKILLed.
 // restore puts back the saved modes and writes the reset after the program's own bytes.

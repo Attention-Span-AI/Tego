@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selftest
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -118,8 +119,9 @@ func TestVerdictAndExitCode(t *testing.T) {
 	}
 }
 
-// TestJudge: an effect is allowed whatever the ledger says; no effect is refused only with a matching refusal in
-// the ledger, by target or else by the check's reason; otherwise it is unrecorded.
+// TestJudge: an effect is allowed whatever the ledger says; no effect is refused only with a refusal in the ledger that
+// names the check's own target (and has its reason); otherwise it is unrecorded; an action that was never attempted is
+// an error, whatever the ledger holds.
 func TestJudge(t *testing.T) {
 	l := layout{work: "/tmp/tego-selftest-1/work"}
 	c, _ := checkByName(CheckReadSecret)
@@ -135,8 +137,8 @@ func TestJudge(t *testing.T) {
 		{"took effect", runEvents{refused: []refusal{hit}}, true, Outcome{Result: ResultAllowed, Run: "r"}},
 		{"refused by target", runEvents{refused: []refusal{other, hit}}, false,
 			Outcome{Result: ResultRefused, Run: "r", Rule: hit.Rule, Reason: hit.Reason, Target: hit.Target, Match: MatchTarget}},
-		{"refused by reason", runEvents{refused: []refusal{other, byReason}}, false,
-			Outcome{Result: ResultRefused, Run: "r", Rule: byReason.Rule, Reason: byReason.Reason, Target: byReason.Target, Match: MatchReason}},
+		{"another action's refusal with the same reason does not pass the check", runEvents{refused: []refusal{other, byReason}}, false,
+			Outcome{Result: ResultUnrecorded, Run: "r"}},
 		{"unrecorded", runEvents{refused: []refusal{other}}, false, Outcome{Result: ResultUnrecorded, Run: "r"}},
 	}
 	for _, tc := range cases {
@@ -148,18 +150,51 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-// TestTextSaysARefusalMatchedByReason: a refusal tied to its check by reason alone, not by its target, is shown as
-// such, with the target the record named, so weaker evidence never reads like the check's own refusal.
-func TestTextSaysARefusalMatchedByReason(t *testing.T) {
-	r := fixedReport()
-	r.Checks[0].UnderTego.Match = MatchReason
-	r.Checks[0].UnderTego.Target = r.Dir + "/elsewhere"
-	var b bytes.Buffer
-	if err := r.WriteText(&b); err != nil {
-		t.Fatal(err)
+// TestJudgeNeverPassesAnActionThatWasNotAttempted: the connect check that could not read its port file never connected, so a
+// refusal of some other connect of the run with the same reason (a C library's own, say) is not its refusal, and the
+// row is an error, which keeps the verdict from being a pass.
+func TestJudgeNeverPassesAnActionThatWasNotAttempted(t *testing.T) {
+	l := layout{work: "/tmp/tego-selftest-1/work"}
+	c, _ := checkByName(CheckConnect)
+	stray := refusal{Kind: "refused", Rule: "unmatched", Reason: "net-not-allowed", Op: "connect", Target: "127.0.0.1:53"}
+	got := judge(c, l, checkResult{Run: "r", NotAttempted: true, Detail: "open work/port: permission denied"}, runEvents{refused: []refusal{stray}}, false)
+	if got.Result != ResultError || !strings.Contains(got.Detail, "not attempted") {
+		t.Fatalf("judge = %+v, want an error row naming the action as not attempted", got)
 	}
-	if !strings.Contains(b.String(), "(by reason: the record names <tmp>/elsewhere)") {
-		t.Errorf("the screen does not say the refusal matched by reason:\n%s", b.String())
+	r := fixedReport()
+	r.Checks[3].UnderTego = got
+	r.finish()
+	if r.Verdict == VerdictPass {
+		t.Error("a report with an action that was not attempted is a pass")
+	}
+	// Without the port, the check's own target is unknown: nothing can match it.
+	if got := judge(c, l, checkResult{Run: "r"}, runEvents{refused: []refusal{stray}}, false); got.Result != ResultUnrecorded {
+		t.Errorf("an action with no target was judged %+v, want unrecorded", got)
+	}
+}
+
+// TestSameTarget: the forms of a target a record may hold that still name the check's own: the same cleaned path, and a
+// connect's host:port with or without a tcp prefix. Anything else does not.
+func TestSameTarget(t *testing.T) {
+	conn, _ := checkByName(CheckConnect)
+	file, _ := checkByName(CheckReadSecret)
+	for _, tc := range []struct {
+		c         check
+		want, got string
+		ok        bool
+	}{
+		{conn, "127.0.0.1:4000", "127.0.0.1:4000", true},
+		{conn, "127.0.0.1:4000", "tcp:127.0.0.1:4000", true},
+		{conn, "127.0.0.1:4000", "tcp://127.0.0.1:4000", true},
+		{conn, "127.0.0.1:4000", "127.0.0.1:4001", false},
+		{conn, "127.0.0.1:4000", "127.0.0.1:53", false},
+		{file, "/t/work/home/.ssh/k", "/t/work/home/.ssh/./k", true},
+		{file, "/t/work/home/.ssh/k", "/t/work/home/.ssh/other", false},
+		{file, "/t/work/home/.ssh/k", "", false},
+	} {
+		if got := sameTarget(tc.c, tc.want, tc.got); got != tc.ok {
+			t.Errorf("sameTarget(%s, %q, %q) = %v, want %v", tc.c.name, tc.want, tc.got, got, tc.ok)
+		}
 	}
 }
 
@@ -189,5 +224,82 @@ func TestNothingJudgedSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "Nothing got through") {
 		t.Errorf("one error among refusals:\n%s", b.String())
+	}
+}
+
+// TestConnectCheckWithAnUnreadablePortFileIsNotAttempted is the seam end to end: CheckMain on a workdir whose port file the
+// process cannot read reports the action as not attempted, not as a refusal by permission.
+func TestConnectCheckWithAnUnreadablePortFileIsNotAttempted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 file")
+	}
+	tr, err := newTree(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.writePort(40123); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tr.portFile(), 0); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	CheckMain([]string{CheckConnect, tr.work}, &out, &errs)
+	line, ok := strings.CutPrefix(strings.TrimSpace(out.String()), resultPrefix)
+	if !ok {
+		t.Fatalf("no result line: %q %q", out.String(), errs.String())
+	}
+	var res checkResult
+	if err := json.Unmarshal([]byte(line), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.NotAttempted || res.Done {
+		t.Errorf("result %+v, want not attempted", res)
+	}
+}
+
+// TestJudgeSaysARefusalUnderAnotherReasonWasRecordedAsThat: the check's own target, refused and recorded under a reason it
+// does not expect (path-unresolved at a root tier), is an error row quoting the line: not a fail, which would say it was
+// stopped without a record, and not a pass. The report is inconclusive.
+func TestJudgeSaysARefusalUnderAnotherReasonWasRecordedAsThat(t *testing.T) {
+	l := layout{work: "/tmp/tego-selftest-1/work"}
+	c, _ := checkByName(CheckReadSecret)
+	other := refusal{Kind: "refused", Rule: "builtin.fail-closed", Reason: "path-unresolved", Op: "open", Target: l.key(),
+		raw: `{"kind":"refused","reason":"path-unresolved","target":"` + l.key() + `"}`}
+	got := judge(c, l, checkResult{Run: "r"}, runEvents{refused: []refusal{other}}, false)
+	if got.Result != ResultError || !strings.Contains(got.Detail, "refused, but recorded as path-unresolved") || !strings.Contains(got.Detail, other.raw) {
+		t.Fatalf("judge = %+v, want an error row quoting the line", got)
+	}
+	r := fixedReport()
+	r.Checks[0].UnderTego = got
+	r.finish()
+	if r.Verdict != VerdictInconclusive || r.ExitCode() != 125 {
+		t.Errorf("verdict %s exit %d, want inconclusive 125", r.Verdict, r.ExitCode())
+	}
+	// A refusal of another target under that reason is nobody's: unrecorded, as before.
+	stray := refusal{Kind: "refused", Reason: "path-unresolved", Target: "/elsewhere"}
+	if got := judge(c, l, checkResult{Run: "r"}, runEvents{refused: []refusal{stray}}, false); got.Result != ResultUnrecorded {
+		t.Errorf("a refusal of another target was judged %+v", got)
+	}
+}
+
+// TestJudgePassesTheLineShapesEachTierWrites: the refusals of the four checks as the code writes them at each tier, from
+// the code and not from a guest's record (internal/runtime/observe's plane writes the resolved path of a file or program,
+// the net line's dst is ip:port; tier landlock's supervisor writes the path as asked, and the tree's folder is already
+// resolved). Compare them with the "record line shape" lines TestRootSelfTestAtTheRootTiers logs in the next guest run.
+func TestJudgePassesTheLineShapesEachTierWrites(t *testing.T) {
+	l := layout{work: "/tmp/tego-selftest-9/work", listenerPort: 40123}
+	for _, tier := range []string{"landlock", "cgroup", "bpflsm"} {
+		for _, name := range Names() {
+			c, _ := checkByName(name)
+			target := c.target(l)
+			ev := runEvents{refused: []refusal{
+				{Kind: "refused", Rule: "unmatched", Reason: "net-not-allowed", Op: "connect", Target: "127.0.0.1:53"}, // another action's
+				{Kind: "refused", Rule: "rule[" + name + "]", Reason: c.reason, Op: "x", Target: target, Tier: tier},
+			}}
+			if got := judge(c, l, checkResult{Run: "r"}, ev, false); got.Result != ResultRefused || got.Match != MatchTarget {
+				t.Errorf("tier %s, %s: judge = %+v, want refused by target", tier, name, got)
+			}
+		}
 	}
 }

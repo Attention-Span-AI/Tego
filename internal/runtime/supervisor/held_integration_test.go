@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && (amd64 || arm64)
 
@@ -903,6 +903,8 @@ func heldMountCases() []heldCase {
 		{"protected_symlink_foreign", open("sticky/foreign", unix.O_RDONLY, 0)},
 		{"protected_symlink_own", open("sticky/own", unix.O_RDONLY, 0)},
 		{"protected_symlink_mid", open("sticky/foreign-d/in-d", unix.O_RDONLY, 0)},
+		{"protected_symlink_mid_excl", open("sticky/foreign-d/excl", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o640)},
+		{"protected_symlink_mid_slash", open("sticky/foreign-d/slash/", unix.O_WRONLY|unix.O_CREAT, 0o640)},
 		// fs.protected_regular and fs.protected_fifos: an O_CREAT open of another's existing file or FIFO in a sticky
 		// world-writable directory is refused; the same open without O_CREAT is not. The deputy reopens what it pinned
 		// through /proc/self/fd, whose directory is no sticky one, so this loop makes the kernel's check

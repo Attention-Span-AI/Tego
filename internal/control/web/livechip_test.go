@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -123,6 +123,7 @@ func TestRunPageUnreadableLiveBlocks(t *testing.T) {
 // force since line #N"; the change arrives as a fresh r-run-live region (what live.js swaps in over /events), and the
 // Rules page says the same states.
 func TestRunLiveEnforcing(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	t0 := time.Date(2026, 10, 25, 12, 1, 10, 0, time.UTC)
 	addOverlay(t, root, harmRun, [2]string{"exec", "curl"}, [2]string{"path", "/p/secret"})

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -14,6 +14,7 @@ import (
 // governed cgroup. A grant must not expose migration controls under any name.
 // These are compiler tests over synthetic mounts, not kernel qualification.
 func TestLocalRolesCgroupAliasesRefuseGrants(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fs, root, grant string
 	}{

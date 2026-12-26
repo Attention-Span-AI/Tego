@@ -1,8 +1,14 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Claude Code under Tego, working on a Kubernetes lab with kubectl. Run it from your lab folder: tego run sre-agent
-# Once, in the lab folder: install -d -m 700 .claude-state .claude-state/tmp, and a kubeconfig for Claude in
-# .agent-kube/config (for a kind cluster: kind get kubeconfig --name <cluster> > .agent-kube/config).
+# The run makes .claude-state and .claude-state/tmp itself, unless something is already at that name. Once, in the lab
+# folder, give Claude a kubeconfig that holds ONE cluster, the lab's, in .agent-kube/config:
+#   kind get kubeconfig --name <cluster> > .agent-kube/config
+#   or: kubectl config view --minify --flatten --context <context> > .agent-kube/config
+# In a lab this is an admin login. The rules below decide which kubectl commands start; they do not decide what the
+# login may do in the cluster. For a real cluster, give Claude a login whose own Kubernetes role is read-only.
+# What a command prints goes to the model: "kubectl get" also reads the cluster's Secrets. "kubectl delete pod *" also
+# takes --all and -A. Which Secrets and namespaces the login may touch is for its Kubernetes role to say.
 version: 0
 name: sre-agent
 command: ["claude"]

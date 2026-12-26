@@ -9,15 +9,17 @@
 # signing is in the workflow rather than in a `signs:` section here because goreleaser has no way to skip
 # one for a snapshot, and a snapshot build would then ask for a browser sign-in.
 #
-# The tier-2 (BPF) objects are embedded: `-tags tegobpf` below, as `make build` passes it. The bpf2go output,
-# objects included, is committed and CI's bpf-gen job fails on any difference from a regeneration with the
-# pinned clang (bpf/README.md), so a release build needs no clang and no `make gen`. Without the tag the
-# published binary could only ever run tier 1, reporting tier cgroup as not built with the fix line. The
-# uprobe object is compiled for both architectures below (internal/bpf/gen.go), the other three once per byte
-# order, and amd64 and arm64 are both little-endian.
+# This edition runs rules at Basic (tier landlock) and holds no kernel programs, so its build has no tag for them
+# (docs/TIERS.md).
 version: 2
 
 project_name: tego
+
+before:
+  hooks:
+    # The installers the release publishes, each with this tag as its own release; checksum.extra_files and
+    # release.extra_files below take these copies. The script refuses a tag that does not have a release's shape.
+    - ./scripts/stamp-installers.sh {{ .Tag }} release-stamped
 
 builds:
   - id: tego
@@ -31,7 +33,6 @@ builds:
       - CGO_ENABLED=0
     flags:
       - -trimpath
-      - -tags=tegobpf
       # Not PIE, for the same portability: -buildmode=pie links even a cgo-free binary against the loader, and a
       # GOFLAGS in the release environment could ask for it; a command-line -buildmode overrides GOFLAGS.
       - -buildmode=exe
@@ -130,11 +131,11 @@ checksum:
   # verifies and then runs them (docs/INSTALL.md). That does nothing for `curl … | sh`, where nothing reads a checksum
   # before the script runs (docs/GAPS.md B11).
   extra_files:
-    - glob: ./scripts/install.sh
-    - glob: ./scripts/install.ps1
+    - glob: ./release-stamped/install.sh
+    - glob: ./release-stamped/install.ps1
     - glob: ./scripts/windows-provision.sh
     - glob: ./scripts/windows-entry.py
-    - glob: ./examples/lima/tego.yaml
+    - glob: ./release-stamped/tego.yaml
 
 # docs/CHANGELOG.md is the hand-maintained record (VERSIONING.md §5); no second, commit-log-derived one. release.yml
 # passes the tag's section as --release-notes, which bypasses commit-log generation. This pipe must stay enabled:
@@ -154,10 +155,11 @@ release:
   # The installer is a release asset, so `curl …/releases/latest/download/install.sh | sh` (tego, scripts/install.sh)
   # works, and so is the macOS Lima template, so `limactl start
   # …/releases/latest/download/tego.yaml` does; the template fetches install.sh from the same place. The one-line
-  # installs docs/INSTALL.md gives take these assets, never a branch's copy.
+  # installs docs/INSTALL.md gives take these assets, never a branch's copy. The three installers are the stamped copies
+  # the before hook wrote; scripts/release_test.sh holds each to its source but for the one line.
   extra_files:
-    - glob: ./scripts/install.sh
-    - glob: ./scripts/install.ps1
+    - glob: ./release-stamped/install.sh
+    - glob: ./release-stamped/install.ps1
     - glob: ./scripts/windows-provision.sh
     - glob: ./scripts/windows-entry.py
-    - glob: ./examples/lima/tego.yaml
+    - glob: ./release-stamped/tego.yaml

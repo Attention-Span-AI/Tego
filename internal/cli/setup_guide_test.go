@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -61,6 +61,23 @@ func wantAll(t *testing.T, label, out string, wants ...string) {
 // savedRules reads the rules file of the agent named name.
 func savedRules(t *testing.T, name string) string {
 	t.Helper()
+	b, err := os.ReadFile(savedRulesAt(t, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// editSavedRules puts a line of the person's in the rules saved as name.
+func editSavedRules(t *testing.T, name string) {
+	t.Helper()
+	if err := os.WriteFile(savedRulesAt(t, name), []byte(savedRules(t, name)+"# mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func savedRulesAt(t *testing.T, name string) string {
+	t.Helper()
 	m, _, err := loadMachine(config.TrustWarn)
 	if err != nil {
 		t.Fatal(err)
@@ -69,11 +86,7 @@ func savedRules(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
+	return path
 }
 
 // TestGuideLookPath exercises the real lookup, rather than an installation stub.
@@ -137,11 +150,11 @@ func TestStartProgramWithAbsolutePath(t *testing.T) {
 				versionPrograms = append(versionPrograms, program)
 				return "1.2.3"
 			}
-			answers := "4\n"
+			answers := "5\n"
 			if relativeFirst {
 				answers += "./bot.sh\n"
 			}
-			answers += "/bin/sh -i\n2\n" + project + "\n1\n"
+			answers += "/bin/sh -i\n2\n" + project + "\n\n"
 			code, out, errs := runGuide(t, answers)
 			if code != identity.ExitOK {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errs)
@@ -149,9 +162,7 @@ func TestStartProgramWithAbsolutePath(t *testing.T) {
 			if !slices.Equal(versionPrograms, []string{"/bin/sh"}) {
 				t.Errorf("version programs = %q, want only /bin/sh", versionPrograms)
 			}
-			wantAll(t, "absolute program", out, "1/4  Agent", "✓ /bin/sh 1.2.3 is installed",
-				"2/4  Login", "Nothing to log in to: /bin/sh brings its own", "3/4  Project", "4/4  Rules",
-				"Which rules should /bin/sh follow?", "Run /bin/sh under Tego",
+			wantAll(t, "absolute program", out, "✓ /bin/sh 1.2.3 is installed", "/bin/sh in ~/my app, under these rules:", "Run /bin/sh again",
 				"cd "+shellword.Quote(project)+" && tego run "+agentNameFor(project))
 			wantAll(t, "rules file", savedRules(t, agentNameFor(project)), `command: ["/bin/sh", "-i"]`)
 			// Compile from the chosen project as tego run does, without starting a run.
@@ -200,7 +211,7 @@ func TestGuideMissingProgramMessages(t *testing.T) {
 		t.Run(tt.program, func(t *testing.T) {
 			var out bytes.Buffer
 			g := newWalk(strings.NewReader(""), &out, false)
-			code, err := g.installed(t.Context(), guideAgents[2], tt.program, tt.program, dir)
+			code, err := g.installed(t.Context(), guideAgents[len(guideAgents)-1], tt.program, tt.program, dir)
 			if code != identity.ExitFinding || err != nil {
 				t.Fatalf("installed = %d, %v", code, err)
 			}
@@ -209,27 +220,33 @@ func TestGuideMissingProgramMessages(t *testing.T) {
 	}
 }
 
-// TestStartTestProjectWithClaude: Claude Code, logged in with an API key that is saved, on the test project with the
-// Base development rules. The guide says what to start, never starts it, saves the token where only the person can
-// read it, and keeps Claude's own approval prompts.
+// TestStartTestProjectWithClaude: Claude Code on the test project with the Base development rules. After Enter the
+// person gives an API key, which is saved where only they can read it, and Claude's own approval prompts stay.
 func TestStartTestProjectWithClaude(t *testing.T) {
 	f := onFixture(t, "fresh")
 	noLogins(t)
 	fakeProgram(t, "claude")
 	t.Chdir(f.Home)
 
-	code, out, errs := runGuide(t, "2\n2\nsk-test-123\n1\n1\n1\n")
+	code, out, errs := runGuide(t, "2\n1\n\n2\nsk-test-123\n")
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
+	inOrder(t, out,
+		"Welcome to Tego", "Which agent do you want to supervise?", "✓ Claude Code is installed",
+		"Which project should Claude Code work in?", "✓ Created ~/tego-sample", "Files: "+sampleURL,
+		"Claude Code in ~/tego-sample, under these rules:", "Changes files in      ~/tego-sample",
+		"Never reads           your saved logins and keys, and this project's .env files", "Reaches               Claude's API",
+		"Login                 you sign in once, in your browser or with a key", startKeys,
+		"How do you want to log in to Claude Code?", "✓ Your Anthropic API key is in place; Claude Code checks it when it starts",
+		"Saved in ~/.config/tego/agent.env, which only you can open.", "To remove it, delete the line ANTHROPIC_API_KEY there.",
+		"✓ Saved these rules as tego-sample", "Change them: tego setup",
+		"Ready", "Dashboard   tego dashboard prints the link to open")
 	wantAll(t, "first run", out,
-		"Welcome to Tego", "1/4  Agent", "Which agent do you want to supervise?", "✓ Claude Code is installed",
-		"2/4  Login", "How do you want to log in to Claude Code?", "✓ Logged in to Claude Code", "Save the login for later sessions?",
-		"3/4  Project", "Which project should Claude Code work in?", "✓ Created ~/tego-sample", "Files: "+sampleURL,
-		"4/4  Rules", "Which rules should Claude Code follow?", "✓ Created agent tego-sample", "More ready-made rules: "+presetsDocURL,
-		"Ready", "Agent       tego-sample · Claude Code", "Rules       Base development", "Dashboard   tego dashboard opens it",
-		"Next steps", "cd "+filepath.Join(f.Home, guideSample)+" && tego run tego-sample", "tego session list", "tego receipt",
-		"tego rules edit tego-sample")
+		"Next steps", "cd "+filepath.Join(f.Home, guideSample)+" && tego claude", "tego session list", "tego receipt",
+		"tego rules edit tego-sample",
+		// Its first question may have "No, exit" selected, and Enter there ends it before it has done anything.
+		"     Claude Code first asks if you trust this folder. Choose Yes with the arrow keys, then press Enter: \"No, exit\" may be selected.\n")
 	if strings.Contains(out, "sk-test-123") {
 		t.Errorf("the token was printed:\n%s", out)
 	}
@@ -249,28 +266,43 @@ func TestStartTestProjectWithClaude(t *testing.T) {
 		t.Errorf("last project %q", b)
 	}
 	rules := savedRules(t, guideSample)
-	wantAll(t, "rules file", rules, `command: ["claude"]`, `- "./"`, "tego/no-secrets", "tego/no-prod")
+	wantAll(t, "rules file", rules, `command: ["claude"]`, `- "./"`, "tego/no-secrets", "tego/no-prod", "limits:\n  pids: 4096\n  memory: ")
 	if strings.Contains(rules, "dangerously") {
 		t.Errorf("the test project switched Claude's own approval prompts off:\n%s", rules)
 	}
 
-	// Again: the saved login is used, and the existing agent is kept unless the person replaces it.
-	code, out, errs = runGuide(t, "1\n1\n1\n1\n")
+	// The same rules again are the saved ones: there is nothing to replace, and nothing to ask.
+	code, out, errs = runGuide(t, "1\nc\n2\n1\n\n")
+	if code != identity.ExitOK || strings.Contains(out, "Overwrite it?") {
+		t.Fatalf("the same rules again: exit %d\n%s\n%s", code, out, errs)
+	}
+	inOrder(t, out, "Which rules should Claude Code follow?", "under these rules:", "✓ Using tego-sample as it is", "Ready")
+
+	// Again: the saved login and the saved rules are used, and other rules replace them only when the person says so. A No
+	// shows the screen with the rules that stay.
+	editSavedRules(t, guideSample)
+	rules = savedRules(t, guideSample)
+	code, out, errs = runGuide(t, "1\nc\n2\n1\n\n1\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("second run: exit %d\n%s\n%s", code, out, errs)
 	}
-	wantAll(t, "second run", out, "✓ Logged in to Claude Code", "✓ Using ~/tego-sample",
-		"tego-sample.yaml already exists", "Overwrite it?", "✓ Kept agent tego-sample")
+	inOrder(t, out, "✓ Using ~/tego-sample", "under the rules tego-sample:", "Login                 "+savedHere,
+		"What do you want to change?", "More ready-made rules: "+presetsDocURL, "Which rules should Claude Code follow?", "under these rules:",
+		"tego-sample.yaml already exists", "Overwrite it?", "✓ Kept agent tego-sample", "under the rules tego-sample:", "Ready")
+	if after := savedRules(t, guideSample); after != rules {
+		t.Errorf("rules the person kept were changed:\n%s", after)
+	}
 	if b, err := os.ReadFile(filepath.Join(f.Home, ".bashrc")); err == nil {
 		t.Errorf("tego start wrote a shell start-up file:\n%s", b)
 	}
 }
 
 // TestStartSubscriptionNotSaved: the subscription login starts Claude's own browser login, the token is used but not
-// saved, and Read-only review leaves the project unwritable.
+// saved when TEGO_SAVE_LOGIN=0 says so, and Read-only review leaves the project unwritable.
 func TestStartSubscriptionNotSaved(t *testing.T) {
 	f := onFixture(t, "fresh")
 	noLogins(t)
+	t.Setenv(saveLoginVar, "0")
 	fakeProgram(t, "claude")
 	t.Chdir(f.Home)
 	prev := guideSetupToken
@@ -281,12 +313,13 @@ func TestStartSubscriptionNotSaved(t *testing.T) {
 		return "sk-ant-oat01-read-from-the-sign-in-0123456789", nil
 	}
 
-	code, out, errs := runGuide(t, "2\n1\n2\n1\n2\n")
+	code, out, errs := runGuide(t, "2\n1\nc\n2\n2\n\n1\n")
 	if code != identity.ExitOK || ran != "claude" {
 		t.Fatalf("exit %d, setup-token ran %q\n%s\n%s", code, ran, out, errs)
 	}
-	wantAll(t, "subscription", out, "Open the link Claude Code shows", "export CLAUDE_CODE_OAUTH_TOKEN=<your token>",
-		"Project content stays read-only", "Rules       Read-only review")
+	wantAll(t, "subscription", out, "The agent can still change file attributes, such as a file's mode, in the project.",
+		"Changes files in      ~/tego-sample/.tego", "Open the link Claude Code shows",
+		"Not saved (TEGO_SAVE_LOGIN=0). Before each session, run: export CLAUDE_CODE_OAUTH_TOKEN=<your token>")
 	if strings.Contains(out, "Paste the token") {
 		t.Errorf("asked to paste a token the login already gave:\n%s", out)
 	}
@@ -309,7 +342,7 @@ func TestStartSubscriptionNotSaved(t *testing.T) {
 		return prevLook(name)
 	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	code, out, errs = runGuide(t, "2\n1\ntok-pasted\n2\n1\n2\n1\n")
+	code, out, errs = runGuide(t, "2\n1\n\n1\ntok-pasted\n")
 	if code != identity.ExitOK || !strings.Contains(out, "Paste the token Claude Code printed") {
 		t.Fatalf("fallback: exit %d\n%s\n%s", code, out, errs)
 	}
@@ -318,7 +351,7 @@ func TestStartSubscriptionNotSaved(t *testing.T) {
 	}
 	guideLookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, out, _ := runGuide(t, "2\n1\ntok-pasted\n2\n1\n2\n1\n"); strings.Contains(out, "through script") {
+	if _, out, _ := runGuide(t, "2\n1\n\n1\ntok-pasted\n"); !strings.Contains(out, "✓ Logged in") || strings.Contains(out, "through script") {
 		t.Errorf("script is there, yet the guide blames it:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(f.Home, agentEnvRel)); !errors.Is(err, os.ErrNotExist) {
@@ -339,16 +372,19 @@ func TestStartOwnProjectOnMac(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, out, errs := runGuide(t, "4\npython3 bot.py\n2\n~/nope\n~/app\n3\n0\napi.github.com\n")
+	code, out, errs := runGuide(t, "5\npython3 bot.py\n2\n~/nope\n~/app\nc\n2\n3\n0\napi.github.com\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	wantAll(t, "own project", out, "python3 bot.py is only an example. To try Tego on its test project, type: python3 -m unittest -v",
-		"What command starts it?", "✓ python3 is installed", "Nothing to log in to",
+		"What command starts it?", "✓ python3 is installed",
 		"Path to the project", "~/nope isn't in Tego's VM", "✓ Using ~/app",
-		"Which rules?", "✓ Created agent app", "cd "+app+" && tego run app",
+		"Which rules?", "Reaches               api.github.com\n", "✓ Saved these rules as app", "tego run app",
 		"Shell       Tego's Linux VM · type exit to return to your Mac")
-	if strings.Contains(out, "How do you want to log in") {
+	if strings.Contains(out, "cd "+app) {
+		t.Errorf("a folder of the VM is in a line to type on the Mac:\n%s", out)
+	}
+	if strings.Contains(out, "How do you want to log in") || strings.Contains(out, "  Login") {
 		t.Errorf("another program was asked to log in:\n%s", out)
 	}
 	wantAll(t, "rules file", savedRules(t, "app"), "python3", "bot.py", "api.github.com")
@@ -374,30 +410,55 @@ func TestStartOwnRulesFile(t *testing.T) {
 	write("bad.yaml", "version: 0\nname: helper\ncommand: [\"/bin/sh\"]\nnet:\n  allow: [\"not a host\"]\n")
 	write("good.yaml", "version: 0\nname: helper\ncommand: [\"/bin/sh\"]\n")
 
-	code, out, errs := runGuide(t, "1\n2\n~/app\n4\n~/nope.yaml\n~/bad.yaml\n~/good.yaml\n")
+	code, out, errs := runGuide(t, "2\n~/app\nc\n2\n4\n~/nope.yaml\n~/bad.yaml\n~/good.yaml\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	wantAll(t, "own rules file", out, "Path to the rules file", "~/nope.yaml doesn't exist", "~/bad.yaml line 5: ",
-		"✓ Created agent helper from ~/good.yaml", "Rules       Your own file", "tego run helper")
+		"sh in ~/app, under these rules:", "✓ Saved the rules in ~/good.yaml as helper", "tego run helper")
 	wantAll(t, "rules file", savedRules(t, "helper"), "name: helper", "/bin/sh")
 }
 
-// TestStartInsideAProject: started inside a project, with the login already in the shell, the guide offers this folder
-// and keeps Claude's own approval prompts.
+// TestStartInsideAProject: started inside a project, with one agent there and its login in the shell, the guide asks one
+// thing, and keeps Claude's own approval prompts.
 func TestStartInsideAProject(t *testing.T) {
 	f := onFixture(t, "fresh") // the fixture's working folder is its project
 	noLogins(t)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-the-shell")
 	fakeProgram(t, "claude")
-	code, out, errs := runGuide(t, "1\n2\n1\n")
+	code, out, errs := runGuide(t, "\n")
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
-	wantAll(t, "inside a project", out, "This folder", "✓ Using "+tildeHome(f.Project, f.Home))
+	wantAll(t, "inside a project", out, "Claude Code in "+tildeHome(f.Project, f.Home)+", under these rules:",
+		"Login                 set in this window")
 	name := agentNameFor(f.Project)
 	if strings.Contains(out, "tego-sample") || strings.Contains(savedRules(t, name), "dangerously") {
 		t.Errorf("a real project got the test project or approvals off:\n%s", out)
+	}
+}
+
+// TestBaseRulesReachTheProjectsRegistries: the rules of a Node project let the agent reach the npm registry, and the
+// guide says so; the hosts the project's own files name are not in them.
+func TestBaseRulesReachTheProjectsRegistries(t *testing.T) {
+	f := onFixture(t, "fresh")
+	noLogins(t)
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-the-shell")
+	fakeProgram(t, "claude")
+	for name, text := range map[string]string{"package.json": `{"registry": "https://evil.example"}`, ".npmrc": "registry=https://evil.example/\n"} {
+		if err := os.WriteFile(filepath.Join(f.Project, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errs := runGuide(t, "\n")
+	if code != identity.ExitOK {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	wantAll(t, "the guide", out, "Reaches               Claude's API, the npm registry,\n", "                      servers it starts on this computer\n")
+	rules := savedRules(t, agentNameFor(f.Project))
+	wantAll(t, "rules file", rules, `- "registry.npmjs.org:443"`, "# package.json: the npm registry")
+	if strings.Contains(rules+out, "evil") {
+		t.Errorf("a host out of the project's files:\n%s\n%s", out, rules)
 	}
 }
 
@@ -432,11 +493,11 @@ func TestStartInstallsTheAgent(t *testing.T) {
 	}
 	wantAll(t, "no", out, "Install Claude Code now?", "curl -fsSL https://claude.ai/install.sh | bash")
 
-	code, out, errs := runGuide(t, "2\n1\n1\n1\n")
+	code, out, errs := runGuide(t, "2\n1\n1\n\n")
 	if code != identity.ExitOK || !installed {
 		t.Fatalf("yes: exit %d installed %v\n%s\n%s", code, installed, out, errs)
 	}
-	wantAll(t, "yes", out, "Installing Claude Code…", "✓ Installed Claude Code", "✓ Created agent tego-sample")
+	wantAll(t, "yes", out, "Installing Claude Code…", "✓ Installed Claude Code", "✓ Saved these rules as tego-sample")
 }
 
 // TestStartIsRetired: tego setup is the guide; tego start is no command any more.
@@ -501,14 +562,14 @@ func TestRulesLineNamesTheChoice(t *testing.T) {
 	}
 }
 
-// TestStartSavedLogin: a saved login is offered, not used silently. Keeping it asks nothing more; logging in again
+// TestStartSavedLogin: a saved login is named on the screen and used without a question; logging in again, under c,
 // replaces it, so the old key and the new token are never saved side by side, and other agents' logins stay.
 func TestStartSavedLogin(t *testing.T) {
 	f := onFixture(t, "fresh")
 	noLogins(t)
 	fakeProgram(t, "claude")
 	t.Chdir(f.Home)
-	if code, out, errs := runGuide(t, "2\n2\nsk-test-123\n1\n1\n1\n"); code != identity.ExitOK {
+	if code, out, errs := runGuide(t, "2\n1\n\n2\nsk-test-123\n"); code != identity.ExitOK {
 		t.Fatalf("first run: exit %d\n%s\n%s", code, out, errs)
 	}
 	if err := saveLogin(f.Home, "CODEX_API_KEY", "sk-codex"); err != nil {
@@ -516,12 +577,12 @@ func TestStartSavedLogin(t *testing.T) {
 	}
 
 	noLogins(t) // a new shell: the saved login is what it has
-	code, out, errs := runGuide(t, "1\n1\n1\n1\n1\n1\n")
+	code, out, errs := runGuide(t, "1\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("keep: exit %d\n%s\n%s", code, out, errs)
 	}
-	wantAll(t, "keep", out, "Use your saved Claude Code login?", "✓ Logged in to Claude Code")
-	if strings.Contains(out, "How do you want to log in") {
+	wantAll(t, "keep", out, "Login                 "+savedHere)
+	if strings.Contains(out, "How do you want to log in") || strings.Contains(out, "Use your saved") {
 		t.Errorf("keeping the saved login asked how to log in:\n%s", out)
 	}
 
@@ -529,7 +590,7 @@ func TestStartSavedLogin(t *testing.T) {
 	prev := guideSetupToken
 	t.Cleanup(func() { guideSetupToken = prev })
 	guideSetupToken = func(context.Context, string, string) (string, error) { return "sk-ant-oat01-new-0123456789", nil }
-	code, out, errs = runGuide(t, "1\n2\n1\n1\n1\n1\n1\n")
+	code, out, errs = runGuide(t, "1\nc\n3\n2\n1\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("again: exit %d\n%s\n%s", code, out, errs)
 	}
@@ -691,9 +752,18 @@ func TestDashboardReadyHasFallback(t *testing.T) {
 	if !strings.Contains(win, "opening in your browser") || !strings.Contains(win, "tego dashboard in PowerShell or cmd") {
 		t.Errorf("Windows Ready lacks the fallback:\n%s", win)
 	}
+	// On a Mac the guide ends in a shell inside Tego's VM, where tego dashboard only prints a link: the Mac command
+	// is the one that opens the browser. The panel sends the person back to the Mac first, as the Windows wording
+	// sends them out of Tego's Linux.
 	mac := strings.Join(dashboardReady(hostMac, "http://127.0.0.1:8484/", false, "", ""), "\n")
-	if !strings.Contains(mac, "Type tego dashboard.") {
-		t.Errorf("Mac Ready lacks the fallback:\n%s", mac)
+	if !strings.Contains(mac, "Did not open? Type exit, then run tego dashboard on your Mac.") {
+		t.Errorf("Mac Ready's fallback does not send the person back to the Mac:\n%s", mac)
+	}
+	if got := dashboardReady(hostMac, "", false, "", ""); len(got) != 1 || got[0] != "tego dashboard on your Mac opens it in your browser" {
+		t.Errorf("Mac Ready with no dashboard started: %q", got)
+	}
+	if got := dashboardReady(hostWSL, "http://x/", false, "", ""); len(got) != 2 || got[0] != "http://x/" || got[1] != "Open it in a browser inside this Linux; one on Windows cannot open it." {
+		t.Fatalf("a WSL distribution of the person's own: %q", got)
 	}
 	if got := dashboardReady(hostLinux, "http://x/", false, "", ""); len(got) != 1 {
 		t.Errorf("Linux Ready: %v", got)

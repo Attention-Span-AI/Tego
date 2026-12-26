@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -41,6 +41,30 @@ type BuiltinRefusals struct {
 	OwnRuntime         string
 	OwnRuntimeResolved string
 }
+
+// The ports a dashboard of Tego's listens on: DashboardPort, its usual one, and when another account of the machine
+// holds that, the first free port after it up to DashboardPortLast (internal/cli). builtin.tego_surface covers the whole
+// range, so a dashboard on a fallback port keeps the refusal of a run's connections to it.
+const (
+	DashboardPort     = 8484
+	DashboardPortLast = 8499
+)
+
+// SurfacePort reports whether a TCP port on this host is one of Tego's own listeners: serve.port or a dashboard's.
+func (b *BuiltinRefusals) SurfacePort(port int) bool {
+	return port == int(b.ServePort) || port >= DashboardPort && port <= DashboardPortLast
+}
+
+// The helper slots of Tego's own checks (internal/contracts, ADR 0144), HelperSlots in all. A check takes one of the
+// shared slots by binding the abstract unix name "<HelperSlotPool>.<euid>.<slot>"; the last KeptHelperSlots, kept for
+// a person's checks, are pathname sockets "/run/user/<euid>/<RuntimeDirName>/<KeptHelperFolder>/<slot>", in Tego's
+// runtime directory, which no write entry may reach (R10).
+const (
+	HelperSlotPool   = "tego.contracts-check"
+	HelperSlots      = 32
+	KeptHelperSlots  = 4
+	KeptHelperFolder = "slots"
+)
 
 // UnixRule names the immutable refusal at a cleaned absolute socket path.
 // Container sockets have the ADR's sole explicit-contract exception. SSH

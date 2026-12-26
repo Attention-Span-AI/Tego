@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -26,7 +26,9 @@ func RootLaunched(root, id string, err error) bool {
 // owner and what a sudo run does, and no cause.
 func RootLaunchedWords(id string) string {
 	return "run " + id + ": its folder is owned by root (a run launched with sudo does this), so this dashboard cannot show or " +
-		"change it live; run the command with sudo, or open the dashboard as root"
+		"change it live. Its requests are answered in a terminal, as root: write sudo, then the full path that command -v tego " +
+		"prints, then ask (lists them), approve <ask id> or deny <ask id>. A run at the Basic level needs no sudo: started without " +
+		"it, the run is shown here live"
 }
 
 // SetRootRunSeams replaces how the owner of a run's folder and the effective uid are read, and returns what puts them

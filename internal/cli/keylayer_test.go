@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -15,8 +15,5 @@ func TestKeyLayerFilesAgree(t *testing.T) {
 	_, err := os.Stat(filepath.Join("..", "..", "pkg", "spec", "agent", "credentials_vault.go"))
 	if compiles := err == nil; compiles != (credentialLayer != nil) {
 		t.Fatalf("credentials: compiles %t, key layer registered %t: a manifest left out one half of the layer", compiles, credentialLayer != nil)
-	}
-	if (credentialLayer != nil) != (routeKeyNote != "") {
-		t.Fatalf("key layer registered %t, its sentence for a route's y/N %q: the layer and its promise come together", credentialLayer != nil, routeKeyNote)
 	}
 }

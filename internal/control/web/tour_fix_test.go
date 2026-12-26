@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -36,6 +36,7 @@ func tourNode(t *testing.T, body, selector string) *html.Node {
 }
 
 func TestTourEntryAlwaysUsesFacts(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{guidetest.Fresh, guidetest.HalfDone, guidetest.Finished} {
 		t.Run(name, func(t *testing.T) {
 			f := guidetest.Make(t, name)
@@ -60,6 +61,7 @@ func TestTourEntryAlwaysUsesFacts(t *testing.T) {
 }
 
 func TestTourAccessibilityContracts(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.HalfDone)
 	s := guideServer(t, f)
 	c := login(t, s)
@@ -126,6 +128,7 @@ func TestTourAccessibilityContracts(t *testing.T) {
 }
 
 func TestTourHiddenKeepsUncertainFactsAndCanBeRestored(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{guidetest.Fresh, guidetest.NotReady, guidetest.Finished, "unknown-record"} {
 		t.Run(name, func(t *testing.T) {
 			kind := name
@@ -184,6 +187,7 @@ func TestTourHiddenKeepsUncertainFactsAndCanBeRestored(t *testing.T) {
 }
 
 func TestTourFinishedOverviewHasNoStartOffer(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.Finished)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -196,6 +200,7 @@ func TestTourFinishedOverviewHasNoStartOffer(t *testing.T) {
 }
 
 func TestTourInstructionsDescribeRealActions(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.Fresh)
 	s := guideServer(t, f)
 	c := login(t, s)
@@ -238,6 +243,7 @@ func TestTourInstructionsDescribeRealActions(t *testing.T) {
 }
 
 func TestTourRecordedAndReviewLeadWithActions(t *testing.T) {
+	t.Parallel()
 	f := tourValues(t, "recorded-values")
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -290,6 +296,7 @@ func expectedTourTitle(id string) string {
 }
 
 func TestTourLongCommandHasBoundedSummaryAndFullEvidence(t *testing.T) {
+	t.Parallel()
 	command := append([]string{"sh"}, strings.Fields(strings.Repeat("many short arguments ", 30))...)
 	f := tourValues(t, "recorded-values", command...)
 	s := guideServer(t, f)
@@ -306,6 +313,7 @@ func TestTourLongCommandHasBoundedSummaryAndFullEvidence(t *testing.T) {
 }
 
 func TestTourReviewInstructionMatchesRenderedAction(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, fixture, rule, instruction, action, command string }{
 		{"unchecked", guidetest.HalfDone, guide.RuleCheckTodo, "Check this machine first, then return to review its rules.", "Check this machine first", ""},
 		{"create", guidetest.HalfDone, guide.RuleRecordDone, "Review What the run recorded. Create contract and the terminal learn command each make a contract from this run.", "Create contract", "tego rules learn "},
@@ -366,6 +374,7 @@ func tourBuilderMode(t *testing.T, body, label string) string {
 }
 
 func TestTourReviewBuilderKeepsContextThroughPreviewAndSave(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.HalfDone)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -481,6 +490,7 @@ func TestTourOfferFollowsItsLiveRegion(t *testing.T) {
 }
 
 func TestTourSavedBuilderKeepsRequestPriority(t *testing.T) {
+	t.Parallel()
 	f := tourValues(t, "pending")
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -495,6 +505,7 @@ func TestTourSavedBuilderKeepsRequestPriority(t *testing.T) {
 }
 
 func TestTourRecordedProgramsLeadTheFacts(t *testing.T) {
+	t.Parallel()
 	f := tourValues(t, "recorded-programs")
 	s := guideServer(t, f)
 	g := s.setupGuide(t.Context(), mustTourSnapshot(t, f))
@@ -515,6 +526,7 @@ func TestTourRecordedProgramsLeadTheFacts(t *testing.T) {
 }
 
 func TestTourNativeWatchDoesNotPromiseAutomaticMove(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.HalfDone)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -529,6 +541,7 @@ func TestTourNativeWatchDoesNotPromiseAutomaticMove(t *testing.T) {
 }
 
 func TestTourEarlyWatchKeepsTheMachineCheckFirst(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.HalfDone)
 	s := guideServer(t, f)
 	g := s.setupGuide(t.Context(), mustTourSnapshot(t, f))
@@ -543,6 +556,7 @@ func TestTourEarlyWatchKeepsTheMachineCheckFirst(t *testing.T) {
 }
 
 func TestTourEntrySkipsOnlyCompletedOrSkippedFacts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
 		{guidetest.Fresh, "pick"}, {guidetest.Recording, "watch"}, {guidetest.HalfDone, "review"}, {guidetest.ContractMade, "enforce"}, {guidetest.Finished, "enforce"}, {guidetest.NotReady, "check"}, {guidetest.Outside, "check"}, {guidetest.Tampered, "enforce"}, {guidetest.HandWritten, "enforce"},
 	} {
@@ -582,6 +596,7 @@ func TestTourEntrySkipsOnlyCompletedOrSkippedFacts(t *testing.T) {
 }
 
 func TestTourSavedContractNeedsNoPlaceholderRecording(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.ContractMade)
 	if err := os.RemoveAll(f.Ledger); err != nil {
 		t.Fatal(err)

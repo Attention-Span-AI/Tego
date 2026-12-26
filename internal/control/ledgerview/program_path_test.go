@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -30,8 +30,8 @@ func TestQueryProgramByPath(t *testing.T) {
 		{"prog:/opt/tools/", 2},
 		{"prog:/opt/tool", 0}, // whole names: /opt/tools is not under /opt/tool
 		{"prog:/usr/bin/curl", 0},
-		{"prog:/usr/bin", 4}, // codex's 3 lines and bash's 1
-		{"prog:/usr/bin prog:curl", 6},
+		{"prog:/usr/bin", 5}, // codex's 3 lines, bash's 1 and the refused start of /usr/bin/awk (ADR 0200)
+		{"prog:/usr/bin prog:curl", 7},
 		{"prog:/opt/tools OR prog:/usr/bin/codex", 5},
 		{"-prog:/opt/tools", all - 2},
 		{"prog:/OPT/tools", 0}, // a path is read as written, as path: is

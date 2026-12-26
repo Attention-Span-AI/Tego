@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package scan
 
@@ -228,7 +228,7 @@ func TestUnitMatchesCatalogWrappers(t *testing.T) {
 
 func TestUnitRulesListedWithoutFindings(t *testing.T) {
 	s := Collect(t.Context(), commandOptions(t)).Snapshot
-	for _, name := range []string{"claude", "codex", "opencode", "gemini"} {
+	for _, name := range []string{"claude", "codex", "opencode", "gemini", "pi"} {
 		found := false
 		for _, r := range s.Rules {
 			found = found || r.ID == "unit-"+name
@@ -455,6 +455,55 @@ func TestMCPSelectsOnlyDocumentedSubtrees(t *testing.T) {
 				t.Fatalf("wrong local-project scope: %+v", v)
 			}
 		}
+	}
+}
+
+// TestPiIsObservedAsTheOthersAre: Pi's program, its folder, its two mcp.json files, a package.json that names it and a
+// unit that starts it are each one observation under Pi's rules, and a snapshot of an older catalog that holds one is
+// refused.
+func TestPiIsObservedAsTheOthersAre(t *testing.T) {
+	o := commandOptions(t)
+	writeSettings(t, o.Directory, ".pi/agent/mcp.json", []byte(`{"mcpServers":{"mine":{"command":"pi","args":["--mode","rpc"]}}}`))
+	writeSettings(t, o.Directory, ".pi/mcp.json", []byte(`{"mcpServers":{"shared":{"url":"https://example.invalid/mcp"}}}`))
+	writeSettings(t, o.Directory, "package.json", []byte(`{"dependencies":{"@earendil-works/pi-coding-agent":"1.11.0"}}`))
+	writeSettings(t, o.Directory, ".config/systemd/user/a.service",
+		[]byte("[Service]\nExecStart=/usr/bin/node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js -p hello\n"))
+	writeSettings(t, o.Directory, ".local/bin/pi", []byte("#!/bin/sh\n"))
+	if err := os.Chmod(filepath.Join(o.Directory, ".local/bin/pi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := Collect(t.Context(), o).Snapshot
+	got := map[string]bool{}
+	for _, i := range s.Items {
+		if i.Name != "pi" {
+			continue
+		}
+		switch i.Kind {
+		case "mcp_server":
+			c := i.Config()
+			got["mcp "+c.Scope+" "+c.Server+" "+c.Transport] = true
+			if c.Server == "mine" && (c.Program == nil || *c.Program != "pi-native") {
+				t.Errorf("the program of %q is %v", c.Server, c.Program)
+			}
+		case "project":
+			got["project "+*i.Project().Dependency] = true
+		case "user_unit":
+			got["unit "+*i.Unit().Program] = true
+		default:
+			got[i.Kind] = true
+		}
+	}
+	for _, want := range []string{"mcp user mine stdio", "mcp project shared http", "project dep-pi", "unit pi-node", "program", "settings"} {
+		if !got[want] {
+			t.Errorf("no observation %q (have %v)", want, got)
+		}
+	}
+	if _, err := result.Encode(s); err != nil {
+		t.Fatal(err)
+	}
+	s.Catalog = "c3"
+	if _, err := result.Encode(s); err == nil {
+		t.Error("a snapshot of catalog c3 with Pi's rows is accepted")
 	}
 }
 

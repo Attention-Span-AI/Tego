@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -10,14 +10,18 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/admission"
+	"github.com/attention-span-ai/tego/internal/runtime/supervisor"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -35,7 +39,7 @@ var ErrRunDirWritable = errors.New("runtime: run directory is inside a write ent
 // binary was executed with AT_SECURE set — the one environment variable spec/config/v0's Trust
 // section exists to neutralise, and this resolver decides where the audit ledger is written and
 // where `gc` deletes. Returned before any directory is created.
-var ErrLedgerRootHome = errors.New("runtime: ledger_root needs a home the passwd database does not name")
+var ErrLedgerRootHome = config.ErrLedgerRootHome
 
 // mintRunAttempts is how many run ids mintRun tries before it gives up: the first and up to three retries,
 // each with a fresh read of the random source, when the run directory's mkdir finds the path taken.
@@ -123,6 +127,7 @@ func (r *runner) openLedger() error {
 		ledger.WithClock(ledgerClock{r.deps.Clock}),
 		ledger.WithContract(r.deps.ContractYAML),
 		ledger.WithLogger(r.log),
+		ledger.WithSegmentBytes(r.segmentBytes()),
 		ledger.WithFreshRunDir())
 	if err != nil {
 		return fmt.Errorf("runtime: open ledger: %w", err)
@@ -197,6 +202,11 @@ func (r *runner) writeRunStart() error {
 		BestEffort: r.rt.BestEffortCellsRun(r.deps.Enforce.Tier(), r.decisionPlane(), r.deputy != nil, r.execPinned()),
 		// The built-in deny_read entries the contract's fs.ask_read entries relax (ADR 0057 D4).
 		AskReadRelaxes: askReadRelaxes(r.rt.AskReadRelaxes),
+		// The built-in rows outside the home that existed when the contract compiled (ADR 0174).
+		BuiltInRows: slices.Clone(r.rt.BuiltInRows),
+		// The guessed layer places under a folder only root can search that compile took as absent (ADR 0174 D16).
+		RootOnlyPlaces: rootOnlyPlaces(r.rt.RootOnlyPlaces, launchMinor),
+
 		// The grants the run made on its own authority: the contract hash does not cover
 		// them, so this is where a reader learns of them, as of run_command_grant.
 		RuntimeGrants: append(runtimeGrants(r.rt), r.mcpStageRules()...),
@@ -215,6 +225,42 @@ func (r *runner) writeRunStart() error {
 		// The directories the ruleset listed once to build its deny_read entries, in which a name made during the
 		// run is unreadable to it (GAPS A12): written on every run whose ruleset listed one.
 		DenyReadFrozen: r.denyReadFrozen(),
+	}
+	// How long this run's standing answers are kept across the agent's restarts, when they are (ask.remember).
+	if start.RecordMinor >= record.MinorAskResolverPath {
+		start.AskRemember = r.runStartAskRemember()
+	}
+	// The files the run holds although each has several names (ADR 0174 D5): a store loader, the hook's program; and
+	// the programs it admits because a store wrapper an exec.allow name resolves to starts them (D3). A list the record
+	// cannot hold whole says how many it left out, and the launcher's log says so too.
+	start.LinkExemptions, start.LinkExemptionsOmitted = r.linkExemptions()
+	// How the run chose the variables the agent inherits, and the ones it left out as credentials, by name (SEMANTICS §9).
+	start.EnvFilter = r.rt.EnvFilter()
+	start.EnvDropped, start.EnvDroppedMore = recordedEnvDropped(filterEnv(r.rt, r.agentBaseEnv()).dropped)
+	start.StartOptions = r.deps.StartOptions
+	start.DerivedExecs, start.DerivedExecsOmitted = derivedExecs(r.rt.Exec)
+	// What each exec.allow package:<name> entry granted, by count and digest (ADR 0174 D12).
+	start.Packages, start.PackagesOmitted = packageUses(r.rt.Packages)
+	// The machine's resolvers (record revision 43), so a refused query to one on another machine reads as a lookup, and
+	// the PATH the contract's bare program names were resolved on, which `tego rules learn` reads to propose a name
+	// (ADR 0174 D15).
+	if start.RecordMinor >= record.MinorAskResolverPath {
+		start.Resolvers = r.recordedResolvers()
+		start.ExecPath, start.ExecPathFrom, start.ExecPathOmitted = execPathOf(r.rt)
+		start.ExecBound, start.ExecBoundOmitted = execBoundOf(r.rt)
+		if agent.NixStorePresent() {
+			start.ExecBoundElsewhere, start.ExecBoundElsewhereOmitted = execElsewhereOf(r.rt)
+		}
+		// The fact of the machine a command rule's reading of the Rust core tools rests on (ADR 0174 D17), as the rule's
+		// compile read it, for a run that has such rules and recognised such a file; every other run's record is as it was.
+		start.CoreToolsProtectedHardlinks = r.coreToolsHardlinks()
+	}
+	if start.PackagesOmitted > 0 {
+		r.log.Warn("run: run_start lists fewer package: entries than the run holds", "packages_omitted", start.PackagesOmitted)
+	}
+	if n := start.LinkExemptionsOmitted + start.DerivedExecsOmitted; n > 0 {
+		r.log.Warn("run: run_start lists fewer files than the run holds", "link_exemptions_omitted", start.LinkExemptionsOmitted,
+			"derived_execs_omitted", start.DerivedExecsOmitted)
 	}
 	// The home the run resolved, which a receipt folds to ~ (record minor 41), and the limits its scope holds (GAPS C221).
 	if start.RecordMinor >= record.MinorEveryLaunch {
@@ -246,6 +292,13 @@ func (r *runner) writeRunStart() error {
 	if r.localAuthority.OwnerOnly() {
 		if err := r.writer.Sync(); err != nil {
 			return fmt.Errorf("runtime: persist local approval authority: %w", err)
+		}
+	}
+	if r.keepsAnswers() {
+		// A run that keeps answers must leave a first line a power loss cannot take, or the next start would find a record
+		// that names no agent.
+		if err := syncLedger(r.writer); err != nil {
+			return fmt.Errorf("runtime: persist run_start: %w", err)
 		}
 	}
 	r.anchored.Store(true)
@@ -307,6 +360,42 @@ func (r *runner) denyReadFrozen() *record.DenyReadFrozen {
 		return nil
 	}
 	return record.NewDenyReadFrozen(h.DenyReadFrozen())
+}
+
+// linkExemptions is run_start.link_exemptions (ADR 0174 D5): the loaders the run's ruleset holds although they have
+// several names (landlock.Handle.LinkExemptions, inherited by a root tier), then the hook's program and loader, nil
+// when there are none. A records-only run builds no ruleset and holds no loader.
+func (r *runner) linkExemptions() ([]record.LinkExemption, int) {
+	var all []agent.LinkExemption
+	if h, ok := r.handle.(interface{ LinkExemptions() []agent.LinkExemption }); ok && !recordsOnly(r.handle) {
+		all = append(all, h.LinkExemptions()...)
+	}
+	all = append(all, r.harness.linkExempt...)
+	return recordLinkExemptions(all)
+}
+
+// derivedExecs is run_start.derived_execs: each exec rule compile derived from a store wrapper, in rule order.
+func derivedExecs(rules []agent.ExecRule) ([]record.DerivedExec, int) {
+	var out []record.DerivedExec
+	for _, r := range rules {
+		// A package: entry's files are in run_start.packages, by count and digest (ADR 0174 D12).
+		if r.Derived != nil && r.Derived.Level != agent.LevelPackage {
+			out = append(out, record.DerivedExec{Entry: r.Derived.Entry, Level: r.Derived.Level, Path: r.Path, Chain: slices.Clone(r.Derived.Chain)})
+		}
+	}
+	return record.NewDerivedExecs(out)
+}
+
+// recordLinkExemptions is the record's form of each exemption (record.NewLinkExemptions).
+func recordLinkExemptions(all []agent.LinkExemption) ([]record.LinkExemption, int) {
+	out := make([]record.LinkExemption, 0, len(all))
+	for _, e := range all {
+		out = append(out, record.LinkExemption{
+			Site: e.Site, Path: e.Path, Dev: fmt.Sprintf("%d:%d", unix.Major(e.Dev), unix.Minor(e.Dev)), Ino: e.Ino, Nlink: e.Nlink,
+			UID: e.UID, Mode: fmt.Sprintf("%04o", e.Mode&0o7777), Mount: e.Mount, FSType: e.FSType, ProtectedHardlinks: e.ProtectedHardlinks,
+		})
+	}
+	return record.NewLinkExemptions(out)
 }
 
 // noteFrozen prints, once, before the agent runs, the note naming the directories run_start.deny_read_frozen names, so
@@ -558,9 +647,8 @@ func checkRunDir(rt *agent.RuleTable, dir string) error {
 // the invoking user's home (config.Load already did that when it knew the home; this covers the
 // built-in default). internal/cli uses it so `run`, `stop`, `status` and `gc` all agree on where a
 // run directory lives. tego-control serve, which may not import this package, resolves the root it
-// shows by the same rule in its own ledgerRootOf (internal/control/cli/serve.go), and for an
-// account with no home reads the chain.log beside that root, the one AnchorPath names for the
-// account's runs (serve never writes it): a change to the rule here is a change there.
+// shows by the same rule, config.ResolveLedgerRoot, and for an account with no home reads the
+// chain.log beside that root, the one AnchorPath names for the account's runs (serve never writes it).
 func LedgerRoot(m *config.Machine) (string, error) {
 	return ledgerRoot(m, config.DetectSecureExec, os.UserHomeDir)
 }
@@ -581,31 +669,14 @@ func LedgerRoot(m *config.Machine) (string, error) {
 // Unprivileged and non-secure, $HOME is still the right answer and stays the behaviour: a container
 // with no passwd entry is an ordinary, honest case.
 func ledgerRoot(m *config.Machine, secureExec func() (bool, error), envHome func() (string, error)) (string, error) {
-	root := m.LedgerRoot.Value
-	if root == "" {
+	root, err := config.ResolveLedgerRoot(m, secureExec, envHome)
+	switch {
+	case errors.Is(err, config.ErrLedgerRootEmpty):
 		return "", fmt.Errorf("%w: empty ledger_root", ErrDeps)
-	}
-	if strings.HasPrefix(root, "~/") {
-		home := m.Home
-		if home == "" {
-			secure, err := secureExec()
-			// An unreadable auxv is treated as secure: it is the one input that could hide
-			// AT_SECURE, and DetectSecureExec's own contract is that "a process that cannot read
-			// its own auxv must not resolve $HOME or $TEGO_CONFIG either".
-			if err != nil || secure {
-				return "", fmt.Errorf("%w: %q, and the passwd database names no home for the "+
-					"invoking uid (set ledger_root to an absolute path)", ErrLedgerRootHome, root)
-			}
-			h, err := envHome()
-			if err != nil {
-				return "", fmt.Errorf("runtime: ledger_root %q: %w", root, err)
-			}
-			home = h
-		}
-		root = filepath.Join(home, root[2:])
-	}
-	if !filepath.IsAbs(root) {
-		return "", fmt.Errorf("%w: ledger_root %q is not absolute", ErrDeps, root)
+	case errors.Is(err, config.ErrLedgerRootRelative):
+		return "", fmt.Errorf("%w: %w", ErrDeps, err)
+	case err != nil:
+		return "", fmt.Errorf("runtime: %w", err)
 	}
 	return root, nil
 }
@@ -646,4 +717,127 @@ func askReadRelaxes(in []agent.AskReadRelax) []record.AskReadRelax {
 		out[i] = record.AskReadRelax{Rule: r.Rule, BuiltIn: r.BuiltIn, How: r.How}
 	}
 	return out
+}
+
+// rootOnlyPlaces is run_start.root_only_places: the table's places in the record's form, at most
+// record.MaxRootOnlyPlaces (compile finds a handful at most: one per memory mount whose root is /). A place in another
+// user's folder carries owner_uid, which a ledger below record.MinorAskResolverPath cannot hold: such a place is left out.
+func rootOnlyPlaces(in []agent.RootOnlyPlace, minor int) []record.RootOnlyPlace {
+	var out []record.RootOnlyPlace
+	for _, p := range in {
+		if len(out) == record.MaxRootOnlyPlaces {
+			break
+		}
+		if p.OwnerUID != nil && minor < record.MinorAskResolverPath {
+			continue
+		}
+		out = append(out, record.RootOnlyPlace{Path: p.Path, Dir: p.Dir, Mode: fmt.Sprintf("%04o", p.Mode&0o7777), Mount: p.Mount, FSType: p.FSType, GID: p.GID, OwnerUID: p.OwnerUID})
+	}
+	return out
+}
+
+// packageUses is run_start.packages: each package: entry's resolution, count and digest, and the files it left out, in
+// the record's form (record.NewPackageUses keeps only what validates and counts the rest).
+func packageUses(in []agent.PackageGrant) ([]record.PackageUse, int) {
+	var out []record.PackageUse
+	for _, g := range in {
+		u := record.PackageUse{Entry: g.Entry, Name: g.Name, Resolved: g.Resolved, Files: len(g.Files), FilesSHA256: g.FilesSHA256}
+		for _, d := range g.Packages {
+			u.Packages = append(u.Packages, record.PackageSource{Dir: d.Dir, Via: d.Via})
+		}
+		for _, n := range g.NotGranted {
+			why := n.Why
+			for len(why) > 512 { // the record's bound on a reason; cut at a rune boundary
+				why = strings.ToValidUTF8(why[:512], "")
+			}
+			u.NotGranted = append(u.NotGranted, record.PackageLeftOut{Path: n.Path, Why: why})
+		}
+		out = append(out, u)
+	}
+	return record.NewPackageUses(out)
+}
+
+// execPathOf is the PATH the compile resolved the contract's bare program names on (RuleTable.PATH), split as compile
+// splits it, an empty element kept, and where it came from: the contract's env.set PATH, else the launcher's own. A PATH
+// of no directories (none given, or empty) writes nothing; one past a bound of record.MaxExecPath elements or
+// record.MaxExecPathElement bytes, or with text no record holds, is not written and omitted says so. Nothing is computed
+// per exec: this is the table compile made.
+func execPathOf(rt *agent.RuleTable) (dirs []string, from string, omitted bool) {
+	if rt == nil || rt.PATH == "" {
+		return nil, "", false
+	}
+	from = record.ExecPathInherited
+	if _, set := rt.Set["PATH"]; set {
+		from = record.ExecPathEnvSet
+	}
+	dirs = strings.Split(rt.PATH, ":")
+	if len(dirs) > record.MaxExecPath || slices.ContainsFunc(dirs, func(d string) bool {
+		return len(d) > record.MaxExecPathElement || !utf8.ValidString(d) || strings.ContainsFunc(d, unicode.IsControl)
+	}) {
+		return nil, from, true
+	}
+	return dirs, from, false
+}
+
+// execBoundOf is run_start.exec_bound: the file each bare exec.allow name bound to in a /nix/store folder the PATH names
+// directly, sorted by name, so the next run of the contract can say which of them now lead elsewhere (ADR 0174 D20). A
+// list past record.MaxExecBound keeps the first names and counts the rest; a name or file the record cannot hold
+// (control characters, past a bound) is counted as left out.
+func execBoundOf(rt *agent.RuleTable) (out []record.ExecBound, omitted int) {
+	if rt == nil {
+		return nil, 0
+	}
+	for _, b := range rt.StoreBindings() {
+		if len(out) == record.MaxExecBound || !record.PlainExecBoundText(b.Name) || !record.PlainExecBoundText(b.File) {
+			omitted++
+			continue
+		}
+		out = append(out, record.ExecBound{Name: b.Name, File: b.File})
+	}
+	return out, omitted
+}
+
+// execFileClass is the class of the place a file lies in for the user who started the run; a variable so a test can describe places it cannot make.
+var execFileClass = agent.InvokerFileClass
+
+// execElsewhereOf is run_start.exec_bound_elsewhere: the class of the place each bare exec.allow name was found in when it
+// is not a /nix/store folder of the PATH, sorted by name, never the file, so the next run of the contract can say that a
+// name a dev shell now supplies, or that moved into the person's own folders, was found elsewhere before (ADR 0174 D20). It is
+// written on every run of a machine with a store, in or out of a dev shell, because the run that first enters one has to find the
+// last run's answer there. A list past record.MaxExecBound keeps the first names and counts the rest; a name the record cannot
+// hold is counted as left out.
+func execElsewhereOf(rt *agent.RuleTable) (out []record.ExecElsewhere, omitted int) {
+	if rt == nil {
+		return nil, 0
+	}
+	for _, b := range rt.ElsewhereBindings(execFileClass) {
+		if len(out) == record.MaxExecBound || !record.PlainExecBoundText(b.Name) {
+			omitted++
+			continue
+		}
+		out = append(out, record.ExecElsewhere{Name: b.Name, Class: b.Class})
+	}
+	return out, omitted
+}
+
+// coreToolsHardlinksOf is what the supervisor's table read for the rule for the Rust core tools; a variable for tests.
+var coreToolsHardlinksOf = func(l *supervisor.Loop) (protectedHardlinks string, read bool) {
+	if l == nil {
+		return "", false
+	}
+	return l.CoreToolsHardlinks()
+}
+
+// coreToolsHardlinks is run_start.core_tools_protected_hardlinks: the fact of the machine read for the rule when its table
+// was compiled, written only for a run whose contract has command rules and whose rules recognised a Rust core tools file,
+// and empty for every other run.
+func (r *runner) coreToolsHardlinks() string {
+	if ec := r.rt.ExecCommands; !ec.HasRules() || len(ec.Uutils) == 0 {
+		return ""
+	}
+	hl, read := coreToolsHardlinksOf(r.sup)
+	if !read {
+		return ""
+	}
+	return hl
 }

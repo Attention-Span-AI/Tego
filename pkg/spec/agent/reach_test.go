@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -19,6 +19,7 @@ import (
 // lists every tier an auto run may land at, and a pin, the contract's or the machine config's, is its one
 // tier, since a pin is refused rather than lowered.
 func TestAutoResolvesToTheHighestTierTheBuildHas(t *testing.T) {
+	t.Parallel()
 	landlock, cgroup, bpflsm := backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM
 	cases := []struct {
 		name        string
@@ -61,6 +62,7 @@ func TestAutoResolvesToTheHighestTierTheBuildHas(t *testing.T) {
 // read the secret. It is now given whenever landlock is in the table's reach, marked as landlock's alone
 // (Diagnostic.Tier) so `tego run` prints it only to a run that got that tier.
 func TestALandlockFindingIsReportedWhereTheRunCanLandThere(t *testing.T) {
+	t.Parallel()
 	const contract = "version: 0\nname: reach\ncommand: [\"python\", \"agent.py\"]\n%sfs:\n  reads: direct\n  write: [\"out/\"]\n  deny_read: [\"out/keys/\"]\nnet: {}\n"
 	for _, tc := range []struct {
 		name  string
@@ -211,6 +213,7 @@ func mkdirAll(t *testing.T, dir string) {
 // since such a run is refused at launch (runtime.ErrBudgetUnmetered); one a machine ceiling alone imposes stays
 // [unenforced], since that run is not refused.
 func TestRecordOffWithUprobeWarnsThatBudgetsSeeNothing(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: offbudget\ncommand: [\"python\", \"agent.py\"]\nnet: {}\nrecord: off\n" +
 		"models:\n  - { provider: anthropic, host: api.anthropic.com, port: 443 }\n"
 	for _, tc := range []struct {
@@ -265,6 +268,7 @@ func TestRecordOffWithUprobeWarnsThatBudgetsSeeNothing(t *testing.T) {
 // as if the contract had it. A budget the contract declares under a pinned capture: uprobe is [budget-unmetered], since
 // such a run is refused (R32); one the ceiling alone imposes stays [unenforced].
 func TestRecordOffFromTheFlagBlamesTheFlag(t *testing.T) {
+	t.Parallel()
 	const models = "models:\n  - { provider: anthropic, host: api.anthropic.com, port: 443 }\ncapture: uprobe\n"
 	for _, tc := range []struct {
 		name, record, limits string

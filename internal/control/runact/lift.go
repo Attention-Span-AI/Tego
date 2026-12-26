@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -180,6 +180,7 @@ func fenceTarget(root, run, kind, value string, until time.Time) (dir string, k 
 	f = StartFacts(dir)
 	t := liveTarget(run, held, f)
 	_, t.Fenced = f.InFence(string(k), v)
+	t.FenceHeld = f.FenceKeys()
 	err = liveblock.CheckFence(t, k, v, until)
 	return
 }

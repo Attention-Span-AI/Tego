@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # OpenAI Codex (the full-screen interface, `codex --no-daemon`) signed in with ChatGPT (your Plus, Pro or Business plan),
 # interactive, under tego. codex.yaml is the same agent with an API key and every model call recorded through the
@@ -8,15 +8,16 @@
 #
 # Logging in. The ChatGPT sign-in starts a listener on a local port for the browser's redirect, which cannot run inside
 # tego, so sign in ONCE outside it, into a Codex home of its own (never your ~/.codex, which this contract keeps unreadable),
-# and let the contract's CODEX_HOME name that directory:
+# and let the contract's CODEX_HOME name that directory. The easy way, the first time and every later one: `tego setup`,
+# choose Codex, then "ChatGPT plan". By hand, the FIRST time only (a run may write in that directory, so never start a
+# sign-in there or copy into it again: `tego setup` signs in in a directory no run can reach):
 #   mkdir -p ~/.local/share/tego/codex-chatgpt
 #   codex login                                          # outside tego, in your browser; it signs in ~/.codex
 #   cp ~/.codex/auth.json ~/.local/share/tego/codex-chatgpt/auth.json
 #   chmod 600 ~/.local/share/tego/codex-chatgpt/auth.json
-#   printf 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\ncheck_for_update_on_startup = false\n' \
-#     > ~/.local/share/tego/codex-chatgpt/config.toml
-# (`CODEX_HOME=~/.local/share/tego/codex-chatgpt codex login` signs in that directory directly, with no copy.) The
-# config.toml turns Codex's own sandbox off, because tego enforces the contract; `codex --no-daemon` keeps its commands inside it.
+#   printf 'approval_policy = "never"\ncheck_for_update_on_startup = false\n' > ~/.local/share/tego/codex-chatgpt/config.toml
+# The command turns Codex's own sandbox off (danger-full-access), because tego enforces the contract; `--no-daemon` keeps its
+# commands inside it.
 #
 # CHANGE: every /home/USER/ below to your home directory, and the codex-code-mode-host entry's directory to
 #   dirname "$(readlink -f "$(command -v codex)")"
@@ -37,7 +38,7 @@
 #     table, and counted model calls.
 version: 0
 name: codex-chatgpt
-command: ["codex", "--no-daemon"]
+command: ["codex", "--no-daemon", "--sandbox", "danger-full-access"]
 capture: off
 record: full
 fs:
@@ -46,6 +47,15 @@ fs:
   # CHANGE: the files of your real ~/.codex that exist (a deny_read of a missing path is refused); its installation is in
   # the directory, so the directory as a whole is not denied.
   deny_read: ["~/.codex/auth.json", "~/.codex/history.jsonl", "~/.codex/sessions/", "~/.codex/config.toml"]
+  # Codex loads these at its next start, in another project too, so no run may make or change them. At the no-root level:
+  # blocked for ordinary commands; not race-free at the no-root tier.
+  deny_write:
+    - "/home/USER/.local/share/tego/codex-chatgpt/AGENTS.md"
+    - "/home/USER/.local/share/tego/codex-chatgpt/AGENTS.override.md"
+    - "/home/USER/.local/share/tego/codex-chatgpt/agents/"
+    - "/home/USER/.local/share/tego/codex-chatgpt/.env"
+    - "/home/USER/.local/share/tego/codex-chatgpt/hooks.json"
+    - "/home/USER/.local/share/tego/codex-chatgpt/hooks/"
 exec:
   # Codex runs its tools through its own helper, codex-code-mode-host, next to the real codex binary; its shell snapshot
   # uses tr and wc.

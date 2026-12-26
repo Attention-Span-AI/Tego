@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -33,7 +34,9 @@ func init() { register(cmdDashboard) }
 // (including legacy TEGO_ON_MAC), the host command opens its link. On Windows the link is never printed: from
 // Windows its 127.0.0.1 address reaches WSL's own forwarding, which the dashboard refuses; the Windows tego command
 // opens the dashboard through its relay instead (docs/adr/0123-dashboard-threat-model.md, "A browser on Windows"),
-// and a shell inside Tego's Linux is told to run it there. On Linux the link is printed.
+// and a shell inside Tego's Linux is told to run it there. In a WSL distribution of the person's own there is no such
+// command: the link is printed, and that only a browser inside that Linux opens it. In the shell the Mac command opens
+// (TEGO_MAC_SHELL=1) the link is printed and the person is told to run the Mac command. On Linux the link is printed.
 // shortcut: no browser is opened on Linux; tego serve --open does that for a dashboard of its own.
 func cmdDashboard() Command {
 	var stop bool
@@ -49,6 +52,10 @@ func cmdDashboard() Command {
 				message(stderr, "", 0, 0, "tego dashboard: takes no arguments", codeUsage)
 				return identity.ExitUsage
 			}
+			if dashboardEUID() == 0 {
+				message(stderr, "", 0, 0, "tego dashboard: the dashboard runs as the person it belongs to, not as root: run tego dashboard as that user, without doas or sudo", codeUsage)
+				return identity.ExitUsage
+			}
 			if stop {
 				return stopDashboardUnit(ctx, stdout, stderr)
 			}
@@ -56,6 +63,9 @@ func cmdDashboard() Command {
 		},
 	}
 }
+
+// dashboardEUID is the process's effective uid; a variable so a test is root.
+var dashboardEUID = os.Geteuid
 
 // runDashboard starts the dashboard, or opens the one that runs, and says where it is.
 func runDashboard(ctx context.Context, stdout, stderr io.Writer) int {
@@ -75,7 +85,10 @@ func runDashboard(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 		return ": " + u
 	}
-	u, current := dashboardAt(m.Home)
+	u, current := answeringDashboard(ctx, m.Home, g.out)
+	if ctx.Err() != nil {
+		return dashboardFailed(ctx, g, m.Home)
+	}
 	// A dashboard that answers needs no start; one that has to be started needs the user's manager and its bus.
 	if !(u != "" && current) {
 		if p := classifyUserBus(userBusProbe()); p.found() {
@@ -98,13 +111,13 @@ func runDashboard(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 		if pick == 1 {
 			if u = restartDashboard(ctx, m.Home, g.out); u == "" {
-				return dashboardFailed(g, m.Home)
+				return dashboardFailed(ctx, g, m.Home)
 			}
 			g.ok("Started a new dashboard" + shown(u))
 		}
 	case u != "":
 		if u = restartDashboard(ctx, m.Home, g.out); u == "" {
-			return dashboardFailed(g, m.Home)
+			return dashboardFailed(ctx, g, m.Home)
 		}
 		if why := unreadableProgram(); why != "" {
 			g.ok("Started the dashboard again: " + why + shown(u))
@@ -113,13 +126,18 @@ func runDashboard(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 	default:
 		if u = guideDashboard(ctx, m.Home, g.out); u == "" {
-			return dashboardFailed(g, m.Home)
+			return dashboardFailed(ctx, g, m.Home)
 		}
 		g.ok("Started the dashboard" + shown(u))
 	}
 	switch {
 	case host == hostLinux:
 		g.line("%s  %sOpen the link above in your browser.%s", colTop, g.dim, g.offEsc)
+	case host == hostWSL:
+		g.line("%s  %sOpen the link above in a browser %s.%s", colTop, g.dim, insideWSL, g.offEsc)
+	case host == hostMac && os.Getenv("TEGO_MAC_SHELL") == "1":
+		// The shell the Mac command opens: only the Mac's own tego command opens a browser.
+		g.line("%s  %sTo open it in your browser, type exit, then run tego dashboard on your Mac%s", colTop, g.dim, g.offEsc)
 	case host == hostWindows && !windowsNative():
 		// A shell inside Tego's Linux cannot start a Windows browser.
 		g.line("%s  %sTo open it in your browser, type exit, then run tego dashboard in Windows%s", colTop, g.dim, g.offEsc)
@@ -169,21 +187,65 @@ func restartDashboard(ctx context.Context, home string, out io.Writer) string {
 	return guideDashboard(ctx, home, out)
 }
 
-func dashboardFailed(g *walk, home string) int {
-	if windowsNative() {
-		// The log is inside Tego's Linux, where a Windows person cannot open ~/.tego/dashboard.log: name the command that
-		// reads it from Windows, and show its last lines (their sign-in links hidden) so the reason is often on screen.
-		g.bad(`The dashboard didn't start. Its log is inside Tego's Linux; to read it, run: tego shell -c "tail -n 40 ~/.tego/dashboard.log"`)
-		for _, l := range dashboardLogTail(home, dashboardLogLines) {
-			g.detail("  " + l)
-		}
-		return identity.ExitError
+// dashboardFailed says that no dashboard was started: the person left the wait (ctx is over), or the dashboard's unit
+// ended without one.
+func dashboardFailed(ctx context.Context, g *walk, home string) int {
+	if ctx.Err() != nil {
+		g.bad("Stopped. To start the dashboard, type: tego dashboard")
+		return identity.ExitFinding
 	}
-	g.bad("The dashboard didn't start. Its log: " + tildeHome(dashboardLog(home), home))
+	writeDashboardFailure(ctx, g, home, g.bad)
 	return identity.ExitError
 }
 
-// dashboardLogLines is how many of the log's last lines a Windows person is shown when the dashboard did not start.
+// writeDashboardFailure says that the dashboard did not start and shows its log's last lines, sign-in links hidden, so
+// the reason is on the screen: on a Mac and in Windows the log itself is inside Tego's Linux. A start that somebody
+// stopped is said to be one, with no log.
+func writeDashboardFailure(ctx context.Context, g *walk, home string, say func(string)) {
+	if dashboardWasStopped(ctx, home) {
+		say("The dashboard was stopped while it was starting (tego dashboard --stop, or a stop of its service). To start it, type: tego dashboard")
+		return
+	}
+	if windowsNative() {
+		say(`The dashboard didn't start. Its log is inside Tego's Linux; to read it, run: tego shell -c "tail -n 40 ~/.tego/dashboard.log"`)
+	} else {
+		say("The dashboard didn't start. Its log: " + tildeHome(dashboardLog(home), home))
+	}
+	for _, l := range dashboardLogTail(home, dashboardLogLines) {
+		g.detail("  " + l)
+	}
+	if dashboardPortTaken(home) {
+		// A start on a free port was tried after the usual one was found taken (startDashboardOnFreePort): both failed.
+		g.detail("Port 8484 is in use, most likely by another account's dashboard, and a free port did not work either: the log shows why. To try again, type: tego dashboard")
+	}
+}
+
+// dashboardWasStopped says that a start ended without a dashboard because it was told to stop. The dashboard says so as
+// it ends (handoff.StoppedLine). One stopped before it handled signals says nothing: its log is empty and its unit
+// ended cleanly, where a program that fails leaves words or a failed unit.
+func dashboardWasStopped(ctx context.Context, home string) bool {
+	log, err := readGuideFile(home, ".tego/dashboard.log")
+	switch {
+	case err != nil:
+		return false
+	case bytes.Contains(log, []byte(handoff.StoppedLine)):
+		return true
+	case len(log) != 0:
+		return false
+	}
+	unit := dashboardUnitState(ctx)
+	return unit.known && unit.active == "inactive"
+}
+
+// dashboardPortTaken says the dashboard's log holds the listen error for a port that is taken.
+func dashboardPortTaken(home string) bool {
+	b, err := readGuideFile(home, ".tego/dashboard.log")
+	return err == nil && portTakenIn(b)
+}
+
+func portTakenIn(log []byte) bool { return bytes.Contains(log, []byte("address already in use")) }
+
+// dashboardLogLines is how many of the log's last lines a person is shown when the dashboard did not start.
 const dashboardLogLines = 6
 
 // dashboardLogTail is the last n non-empty lines of the dashboard's log, each at most 160 characters with control
@@ -226,27 +288,67 @@ var dashboardLink = regexp.MustCompile(`http://(127\.0\.0\.1:[0-9]+)/\?t=[0-9a-f
 // dashboardLog is where tego setup's dashboard writes what tego serve prints.
 func dashboardLog(home string) string { return filepath.Join(home, ".tego", "dashboard.log") }
 
-// runningDashboard is the link of the dashboard tego setup left running, when it runs this tego; "" otherwise.
-func runningDashboard(home string) string {
-	if u, current := dashboardAt(home); current {
-		return u
-	}
-	return ""
-}
-
-// dashboardAt is the link of the dashboard tego setup left running, "" when none answers at its address, and whether
+// answeringDashboard is the link of the dashboard tego setup left running, "" when none answers at its address, and whether
 // it runs the program a dashboard started now would run. That is decided by content: the log carries the SHA-256 of
 // the bytes the dashboard runs (written by the dashboard itself from /proc/self/exe, handoff.ProgramLine), and the
 // program tego would start is tego-control with the hash this build pinned. The same bytes are the same program
 // whatever the inode, the memfd the handoff copied them into or the modification time; the file attributes the earlier
 // identity compared (device, inode, size, times) named another memfd on every launch, so it never matched. A log with no such
 // line is from a tego before it, so not this one. The listener must prove possession of the private sign-in token
-// before a link is reused or printed.
-func dashboardAt(home string) (string, bool) { return dashboardWithin(home, 300*time.Millisecond) }
+// before a link is reused or printed. A listener that stays silent is waited for while the dashboard's unit runs, and
+// out is told: a busy dashboard is no missing one, and starting another would sign its tabs out.
+func answeringDashboard(ctx context.Context, home string, out io.Writer) (string, bool) {
+	return loggedDashboard(home, func(link string) bool { return answersWhileItRuns(ctx, link, out) })
+}
 
-// dashboardWithin is dashboardAt with the identity probe's time limit: the Windows relay's Linux end, which checks
-// a dashboard already serving pages, allows it longer (dashboard_relay.go).
+// answersWhileItRuns asks the listener at link for the dashboard's proof. A silent one may be the dashboard on a busy
+// machine or another program on its old port: the state of the dashboard's unit tells.
+func answersWhileItRuns(ctx context.Context, link string, out io.Writer) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // ends a question still open
+	answered := make(chan bool, 1)
+	go func() { answered <- probeDashboard(ctx, link) }()
+	select {
+	case ok := <-answered:
+		return ok
+	case <-dashboardAfter(dashboardPrompt):
+	}
+	_, done := sayWhenLong(out, dashboardNoAnswerYet)
+	defer done()
+	for dashboardUnitState(ctx).runs() {
+		select {
+		case ok := <-answered:
+			return ok
+		case <-dashboardAfter(dashboardLook):
+		}
+	}
+	return false
+}
+
+// dashboardWithin is answeringDashboard with a time limit on the proof and no question to the unit: the Windows relay's
+// Linux end, which checks a dashboard already serving pages at new streams (dashboard_relay.go).
 func dashboardWithin(home string, limit time.Duration) (string, bool) {
+	return loggedDashboard(home, func(link string) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		return probeDashboard(ctx, link)
+	})
+}
+
+// dashboardAddress is the address, without a page or the sign-in token, at which this account's dashboard answers now, ""
+// when none does. The link comes from the dashboard's own log, so it has the right port where another account holds 8484.
+func dashboardAddress(home string) string {
+	link, _ := dashboardWithin(home, dashboardLook)
+	u, err := url.Parse(link)
+	if link == "" || err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// loggedDashboard is the link in the dashboard's log when proven says the dashboard answers there, and whether that
+// dashboard runs the program one started now would run (answeringDashboard).
+func loggedDashboard(home string, proven func(link string) bool) (string, bool) {
 	b, err := readGuideFile(home, ".tego/dashboard.log")
 	if err != nil {
 		return "", false
@@ -255,7 +357,7 @@ func dashboardWithin(home string, limit time.Duration) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	if !probeDashboardWithin(string(m[0]), limit) {
+	if !proven(string(m[0])) {
 		return "", false
 	}
 	// A program that cannot be named is no proof: the dashboard is not reused unchecked.
@@ -278,10 +380,9 @@ func unreadableProgram() string {
 // nothing) the dashboard is not reused (unreadableProgram says why). A variable so a test names another program.
 var thisProgram = handoff.PinnedSum
 
-// probeDashboard sends a fresh challenge, never the sign-in token, to a listener that has not yet been trusted.
-func probeDashboard(link string) bool { return probeDashboardWithin(link, 300*time.Millisecond) }
-
-func probeDashboardWithin(link string, limit time.Duration) bool {
+// probeDashboard sends a fresh challenge, never the sign-in token, to a listener that has not yet been trusted, and
+// waits for the answer until ctx ends.
+func probeDashboard(ctx context.Context, link string) bool {
 	_, _, scope, err := dashboardConfiguration()
 	if err != nil {
 		return false
@@ -300,9 +401,13 @@ func probeDashboardWithin(link string, limit time.Duration) bool {
 	}
 	challenge := hex.EncodeToString(nonce[:])
 	u.Path, u.RawQuery = "/_tego/identity", "challenge="+challenge
-	client := &http.Client{Timeout: limit, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("dashboard probe redirects are refused") }}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("dashboard probe redirects are refused") }}
 	defer client.CloseIdleConnections()
-	resp, err := client.Get(u.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}

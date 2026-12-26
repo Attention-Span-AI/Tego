@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # A detached part beneath a parent whose write grant reaches the same directory through another bind. Root tiers
 # refuse startup before either mutation or read; the listener stores no alias path that a mutation could change.
 # At tier landlock the run starts and the held reads decide (ADR 0069): the file read through the moved bind is the

@@ -592,6 +592,7 @@ The `engine:` prefix marks an inventory key; it is not part of the environment v
 | `engine:XDG_RUNTIME_DIR` | configureClaudeSockets; generated private socket state only, no caller selection on exception route |
 | `engine:CODEX_HOME` | legacy forwarder config directory may load startup configuration/code; forbidden as engine-set exception input in this version; refuse a combination requiring it |
 | `engine:TEGO_CLAUDE_SETTINGS` | legacy provisioner settings may contain executable hooks; forbidden as engine-set exception input; refuse a combination requiring it |
+| `engine:TEGO_PI_EXTENSION` | Pi provisioner extension file, code Pi loads (ADR 0181); forbidden as engine-set exception input; refuse a combination requiring it |
 | `engine:TEGO_MCP_CONFIG` | legacy MCP config can select executable servers; forbidden as engine-set exception input; refuse a combination requiring it |
 | `engine:CONTAINERS_CONF_OVERRIDE` | legacy adapter config can select helpers/hooks; forbidden as engine-set exception input; refuse a combination requiring it |
 | `engine:RAY_RUNTIME_ENV_HOOK` | legacy adapter code-loading hook; forbidden as engine-set exception input; refuse a combination requiring it |

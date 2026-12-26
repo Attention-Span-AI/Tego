@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # build.sh — SPIKE (TIER3-PLAN T0), not part of tego's build: compiles bpf/spike/walk.bpf.c in its eight walk forms and
 # the static loader into OUT (default bin/spike-walk). clang is test/vm/fetch-clang.sh's unless CLANG is set.

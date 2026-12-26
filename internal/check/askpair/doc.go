@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package askpair is the one rule that pairs an ask line of a run with the answer line that names the same ask id, and the
 // one fallback of an ask line's operation, target and rule. Every reader of a run's asks takes its lines through a Book:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package guide_test
 
@@ -646,12 +646,12 @@ func TestTheLearnStepReadsTheRunWithinABudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s := guide.Compute(t.Context(), f.Inputs(t)); s.Next.Rule != guide.RuleRecordDone ||
-		!strings.HasSuffix(s.Next.Command, " --allow-host <host>") {
+		!strings.Contains(s.Next.Text, "--allow-host NAME") || s.Next.Placeholder {
 		t.Fatalf("within the budget: next %+v", s.Next)
 	}
 	guide.SetSuggestBudget(t, 0)
 	if s := guide.Compute(t.Context(), f.Inputs(t)); s.Next.Rule != guide.RuleRecordDone ||
-		strings.Contains(s.Next.Command, "--allow-host") || s.Next.Command == "" {
+		strings.Contains(s.Next.Text, "--allow-host") || s.Next.Command == "" {
 		t.Errorf("past the budget: next %+v", s.Next)
 	}
 }

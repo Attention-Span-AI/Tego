@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -34,6 +34,8 @@ type line struct {
 	rule    string
 	reason  record.Reason
 	payload any
+	// pid is the process that wrote the line: 0 is 1.
+	pid int
 }
 
 const t0 = uint64(1_000_000_000_000)
@@ -50,7 +52,7 @@ func ledgerOf(t testing.TB, lines []line) *ledger.Reader {
 			ts = t0 + uint64(in.wrote)
 		}
 		e := &record.Event{V: record.Version, Seq: uint64(i), Prev: prev, MonoNS: mono, TS: time.Unix(0, int64(ts)).UTC(),
-			Run: "r-3f9c2a1b-0dllq06ts7400-k7m2pq", Agent: "fixture", PID: 1, TID: 1, Kind: in.kind,
+			Run: "r-3f9c2a1b-0dllq06ts7400-k7m2pq", Agent: "fixture", PID: max(in.pid, 1), TID: max(in.pid, 1), Kind: in.kind,
 			Source: record.SourceSupervisor, Verdict: in.verdict, Rule: in.rule, Reason: in.reason}
 		e.Cgroup = in.cgroup
 		if in.kind.IsAction() {
@@ -544,7 +546,7 @@ func TestUpperLayerProtocolRefusalSaysItIsBuiltIn(t *testing.T) {
 	if err := rc.Text(&out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), builtIn) || !strings.Contains(out.String(), "172.66.147.243:443  not allowed by any rule (net-not-allowed)") {
+	if !strings.Contains(out.String(), builtIn) || !strings.Contains(out.String(), "172.66.147.243:443  no rule allows it (net-not-allowed)") {
 		t.Errorf("the receipt does not say the TCP_ULP refusal is built in:\n%s", out.String())
 	}
 }
@@ -594,7 +596,7 @@ func TestUpperLayerProtocolRefusalsAreCountedButWorded(t *testing.T) {
 	want := []RefusalGroup{
 		{Kind: "built in: kernel TLS", Words: kernelTLSWords, Rule: "unmatched", Reason: "net-not-allowed", Count: 2, BuiltIn: true},
 		{Kind: "built in: TCP upper-layer protocol", Words: otherULPWords, Rule: "unmatched", Reason: "net-not-allowed", Count: 1, BuiltIn: true},
-		{Kind: "not allowed by any rule", Words: "not allowed by any rule", Rule: "unmatched", Reason: "net-not-allowed", Count: 1},
+		{Kind: "no rule allows it", Words: "no rule allows it", Rule: "unmatched", Reason: "net-not-allowed", Count: 1},
 	}
 	if got := rc.RefusalGroups(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("RefusalGroups() =\n%+v\nwant\n%+v", got, want)
@@ -606,15 +608,15 @@ func TestUpperLayerProtocolRefusalsAreCountedButWorded(t *testing.T) {
 	for _, w := range []string{"  Tego refused 4 actions.\n",
 		"       2  " + kernelTLSWords + " (net-not-allowed)\n",
 		"       1  " + otherULPWords + " (net-not-allowed)\n",
-		"       1  not allowed by any rule (net-not-allowed)\n",
+		"       1  no rule allows it (net-not-allowed)\n",
 		`setsockopt TCP_ULP "smc"  ` + otherULPWords + " (net-not-allowed)\n",
-		"203.0.113.9:443  not allowed by any rule (net-not-allowed)\n"} {
+		"203.0.113.9:443  no rule allows it (net-not-allowed)\n"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("the receipt lacks %q:\n%s", w, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "       4  not allowed by any rule") {
-		t.Errorf("the by-rule table calls the TCP_ULP refusals not allowed by any rule:\n%s", out.String())
+	if strings.Contains(out.String(), "       4  no rule allows it") {
+		t.Errorf("the by-rule table words the TCP_ULP refusals as the default deny's:\n%s", out.String())
 	}
 
 	// A refusal with another rule or reason, or a TCP_ULP target on another op, is no built-in TCP_ULP refusal.

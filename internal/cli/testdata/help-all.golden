@@ -3,6 +3,9 @@ usage: tego [-h | --help] <command> [<args>]
 All Tego commands:
 
 get started
+   claude           Start Claude Code in this folder, under its rules
+   codex            Start Codex in this folder, under its rules
+   pi               Start Pi in this folder, under its rules
    setup            Set up Tego and connect your first agent
    dashboard        Print its link (Mac: open in browser)
 
@@ -15,6 +18,7 @@ supervise an agent
    session resume   Resume a paused session
 
 write the rules (see also: tego help rules)
+   allow            Let this folder's agent reach one more host
    rules create     Create a rules file in a project
    rules edit       Edit a rules file, then check it
    rules check      Check a rules file and show what it enforces
@@ -33,7 +37,7 @@ answer what a session asks
 change a running session's rules
    block            Block a program, host or path in a running session
    unblock          Remove a block from a running session
-   grant            Give an adjustable session more access, within its limits
+   grant            Grant access to an adjustable session, within its limits
    lift             Allow one of an adjustable session's refusals, within its limits
    restore          Refuse a granted or lifted entry again
    rule             Turn what a session did into a rule: block, ask or allow
@@ -55,7 +59,6 @@ supervise other programs
 
 tools for agents
    mcp              Set the MCP tool rules of a running session
-   route            Set the model routes of a running session
    dns              Query a session's DNS broker
 
 older names

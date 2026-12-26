@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package result
 
@@ -248,14 +248,14 @@ func (s Snapshot) ExitCode() int {
 
 // New returns a failure-safe empty object, with always-present exclusions.
 func New(now time.Time, uid uint32, version string) Snapshot {
-	return Snapshot{Schema: "tego.scan/1", Tego: version, Catalog: "c3", Started: now.UTC(), Finished: now.UTC(), Mode: "basic", As: Identity{UID: uid, Recipient: uid, Root: uid == 0}, Status: "failed", Check: "not-requested", Rules: []Rule{}, Items: []Item{}, Sources: []Source{}, UnreadableProgramPIDs: []int{}, UnreadableProgramsWarning: UnreadableProgramsWarning, Limits: []string{}, Exclusions: []string{"other-users", "other-user-settings", "system-units", "containers-unattributed", "unknown-formats", "unresolved-units", "project-parents", "project-children", "project-alternates", "project-includes", "unreadable-processes", "unknown-owners", "unknown-names", "libraries", "remote-agents", "between-scans", "environment", "memory", "source-code", "network"}}
+	return Snapshot{Schema: "tego.scan/1", Tego: version, Catalog: "c5", Started: now.UTC(), Finished: now.UTC(), Mode: "basic", As: Identity{UID: uid, Recipient: uid, Root: uid == 0}, Status: "failed", Check: "not-requested", Rules: []Rule{}, Items: []Item{}, Sources: []Source{}, UnreadableProgramPIDs: []int{}, UnreadableProgramsWarning: UnreadableProgramsWarning, Limits: []string{}, Exclusions: []string{"other-users", "other-user-settings", "system-units", "containers-unattributed", "unknown-formats", "unresolved-units", "project-parents", "project-children", "project-alternates", "project-includes", "unreadable-processes", "unknown-owners", "unknown-names", "libraries", "remote-agents", "between-scans", "environment", "memory", "source-code", "network"}}
 }
 
 // NewAdvanced retains the requested collector and recipient for refusal objects.
 // A successful collection requires initial-namespace root before any source read.
 func NewAdvanced(now time.Time, collector, recipient uint32, version string) Snapshot {
 	s := New(now, collector, version)
-	s.Catalog, s.Mode, s.As.Recipient = "c4", "advanced", recipient
+	s.Catalog, s.Mode, s.As.Recipient = "c6", "advanced", recipient
 	s.Exclusions = slices.DeleteFunc(s.Exclusions, func(code string) bool {
 		return code == "other-users" || code == "system-units" || code == "containers-unattributed"
 	})

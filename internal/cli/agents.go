@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -76,7 +76,7 @@ func (f *agentsFlags) register(fs *flag.FlagSet) {
 		f.specs = append(f.specs, s)
 		return nil
 	})
-	fs.BoolVar(&f.noDefaults, "no-default-signatures", false, "start from an empty list instead of the shipped one (claude, codex, opencode, gemini)")
+	fs.BoolVar(&f.noDefaults, "no-default-signatures", false, "start from an empty list instead of the shipped one (claude, codex, opencode, gemini, pi)")
 	fs.BoolVar(&f.follow, "follow", false, "keep running and report each agent as it starts and exits, until interrupted (observation only: no process is signaled, moved, blocked or changed)")
 	fs.BoolVar(&f.children, "children", false, "with --follow, also report each process an agent starts: its forks, programs and exits")
 	fs.BoolVar(&f.asJSON, "json", false, "one JSON object per line")

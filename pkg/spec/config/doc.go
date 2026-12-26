@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package config holds the machine config of Tego (spec/config/v0/README.md):
 // the Machine model with per-field provenance, the four-layer

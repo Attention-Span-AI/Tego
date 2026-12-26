@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The boundary the interactive Claude Code session is held to (README.md). run.sh fills in the @...@ names and writes
 # the result to <root>/contract/agent.yaml; the original is a template. Every entry is a decision about ANY agent;
@@ -38,8 +38,9 @@ exec:
   allow: ["bash"]
 net:
   # Nothing is reached directly. The forwarder's listener is the one route to the model and is admitted by the run
-  # itself. glibc's name-service-cache socket is allowed so lookups stay quiet.
-  allow: ["unix:/var/run/nscd/socket"]
+  # itself.
+  # The name-service socket is not allowed: beside net.dns.mode: off the daemon would resolve names for the run, which the two contradict (ADR 0174 D13).
+  allow: []
   dns:
     # No name lookup leaves the box either. The default (system) lets the agent reach the machine's resolver, which
     # forwards a query for any name, api.anthropic.com included, to the network; Claude Code reaches the model by

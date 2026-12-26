@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -100,7 +100,7 @@ func TestNoNounInBothBinaries(t *testing.T) {
 			continue // tego session and tego machine: the engine's own nouns over its own commands
 		}
 		if !slices.Contains(control, c.Name) || slices.Contains(own, c.Name) {
-			if c.Raw != nil {
+			if c.Raw != nil && !c.Supervises { // tego claude starts the agent itself
 				t.Errorf("tego %s is a handoff, but tego-control has no %s", c.Name, c.Name)
 			}
 			continue

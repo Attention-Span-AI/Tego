@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The "network" scene, sourced by demo.sh (uses its say/show/plant/sink_up/last_run helpers).
 # One agent run under a contract that allows exactly one host:port (the loopback sink) and tries:
 #   the allowed sink, a port the contract does not name, and opening a listening port.
@@ -40,13 +40,18 @@ YAML
   say "Network: the contract names one destination, the sink on 127.0.0.1:$PORT"
   show "grep -A1 '^net:' '$PROJECT/network.yaml'"
   say "Run it"
-  show "cd '$PROJECT' && '$TEGO' run network.yaml </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'"
-  run=$(last_run demo-network)
-  [ -n "$run" ] && echo "$run" >"$STAGE/last-run"
-  # --kind and --verdict, not a grep for "net": that also matched exec lines of net-agent.sh. A refusal is
-  # one "refused" row (the "net" row of the same connection says refused too, so it is left out here).
-  say "The connection the contract allows"
-  show "'$TEGO' events '$run' --kind net --verdict allow 2>&1 | cut -c1-200"
-  say "The refusals (each carries its rule)"
-  show "'$TEGO' events '$run' --kind refused 2>&1 | cut -c1-200"
+  # Whether the run ran is tego's own exit status (piped), not the filter's: a tego that refused to start the run is said to be
+  # one, never followed by the ledger lines of an earlier run of the same agent as if this run had made them.
+  if piped "cd '$PROJECT' && '$TEGO' run network.yaml </dev/null 2>&1" "grep -v -E '^(warning|note|  fix:)|no price table'"; then
+    run=$(last_run demo-network)
+    [ -n "$run" ] && echo "$run" >"$STAGE/last-run"
+    # --kind and --verdict, not a grep for "net": that also matched exec lines of net-agent.sh. A refusal is
+    # one "refused" row (the "net" row of the same connection says refused too, so it is left out here).
+    say "The connection the contract allows"
+    show "'$TEGO' events '$run' --kind net --verdict allow 2>&1 | cut -c1-200"
+    say "The refusals (each carries its rule)"
+    show "'$TEGO' events '$run' --kind refused 2>&1 | cut -c1-200"
+  else
+    echo "(the network run did not run: exit $?, see the message above)"
+  fi
 }

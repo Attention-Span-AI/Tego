@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -28,7 +28,8 @@ func TestBuildEnv(t *testing.T) {
 		rt   *agent.RuleTable
 		want []string
 	}{
-		{"no pass list inherits everything", &agent.RuleTable{}, base},
+		{"a generated contract inherits everything", &agent.RuleTable{EnvWhole: true}, base},
+		{"no pass list leaves out a credential's name", &agent.RuleTable{}, []string{"PATH=/bin", "HOME=/home/u", "NOEQUALS"}},
 		{"pass keeps exactly the named ones", &agent.RuleTable{Env: []string{"PATH", "HOME"}},
 			[]string{"PATH=/bin", "HOME=/home/u"}},
 		{"deny removes a name", &agent.RuleTable{Deny: []string{"SECRET"}},

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -13,6 +13,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/askclient"
 	"github.com/attention-span-ai/tego/internal/check/livestatus"
+	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
@@ -60,7 +61,7 @@ type Answered struct {
 // `tego approve <run> <ask_id>` and `tego deny <run> <ask_id>` do.
 // With always the answer stands for the rest of the run for the same operation, rule and exact target, as
 // --always does; an always the broker cannot keep (askproto.ErrNotRememberable, ErrStandingFull, ErrStandingBusy)
-// leaves the request pending.
+// leaves the request pending. A broker that did not reply in time is ErrNoAnswer: it may have taken the answer.
 func Answer(ctx context.Context, root, run, askID string, approve, always bool) (Answered, error) {
 	dir, err := runDir(root, run)
 	if err != nil {
@@ -76,7 +77,7 @@ func Answer(ctx context.Context, root, run, askID string, approve, always bool) 
 	defer func() { _ = target.Close() }()
 	d, err := askclient.Answer(ctx, dir, target.PID(), askID, approve, always)
 	if err != nil {
-		return Answered{}, err
+		return Answered{}, noReply(err)
 	}
 	return Answered{Run: run, Decision: d, Word: AnswerWord(d, always)}, nil
 }
@@ -90,7 +91,7 @@ func AnswerWord(d askproto.Decision, asked bool) string {
 	case d.Reason == reasonDenied:
 		word = "denied"
 	case d.Always:
-		return "recorded, and stands for every later request for the same operation, rule and target in this run; " + endedFirst
+		return "recorded, and stands for every later request for the same operation, rule and target " + askproto.AlwaysWhere(d) + "; " + endedFirst
 	case d.Reason == reasonTimeout:
 		return "not approved: the hold timed out first, so the operation was refused"
 	default:
@@ -98,7 +99,7 @@ func AnswerWord(d askproto.Decision, asked bool) string {
 	}
 	switch {
 	case d.Always:
-		word += ", and every later request for the same operation, rule and target in this run"
+		word += ", and every later request for the same operation, rule and target " + askproto.AlwaysWhere(d)
 	case asked:
 		word += ", for this request only: the answer could not be made to stand for later requests"
 	}
@@ -200,7 +201,7 @@ type Blocked struct {
 	// was added (liveblock.Entry.Real): the block refuses that spelling too. "" when there is none.
 	Real string
 	// Uncovered is the path the value leads to through a link that the block does not refuse, because the run's
-	// launcher predates the real path; RealUnknown is a value whose real path could not be worked out in time. Either
+	// launcher predates the real path; RealUnknown is a value whose real path could not be worked out within the walk's budget of calls. Either
 	// way the block refuses its value as written only (liveblock.RealOutcome).
 	Uncovered   string
 	RealUnknown bool
@@ -208,6 +209,10 @@ type Blocked struct {
 	// on, so the block is recorded, not enforced. ReadsSeen is a run whose supervisor sees every read open, so a path
 	// block refuses reads too (livestatus.Facts). Both are false when run_start could not be read.
 	Observe, ReadsSeen bool
+	// Partly is a write or path block on a run whose kernel decides file changes and whose launcher holds no blocks
+	// there (livestatus.Facts: KernelDecidesChanges and no PlaneBlocks): it refuses only what still reaches the run's
+	// supervisor, so no caller may say the changes are refused.
+	Partly bool
 	// Serial is the overlay's serial after the change: the launcher's gap line carrying it (or a later one) says it
 	// is in force (ledgerview.LiveFacts).
 	Serial uint64
@@ -325,6 +330,7 @@ func blockUntil(ctx context.Context, root, run, kind, value string, add bool, un
 	out := Blocked{Run: run, Rule: liveblock.Rule(k, v), Until: until}
 	f := StartFacts(dir)
 	out.Observe, out.ReadsSeen = f.Observe, f.ReadsDecided()
+	out.Partly = f.KernelDecidesChanges && !f.PlaneBlocks && (k == liveblock.KindPath || k == liveblock.KindWrite)
 	target := liveTarget(run, held, f)
 	target.TakesWords = liveblock.TakesWords(dir)
 	target.PlaneHeld, target.PlaneClock = liveblock.TakesPlaneHeld(dir), liveblock.TakesPlaneClock(dir)
@@ -341,6 +347,12 @@ func blockUntil(ctx context.Context, root, run, kind, value string, add bool, un
 			return out, err
 		}
 	}
+	// The helper this runs in ends with its caller, but not between the parts of a write to the overlay.
+	done, err := contracts.KeepWorker(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer done()
 	var placed liveblock.Entry
 	o, err := liveblock.Update(ctx, dir, run, func(o *liveblock.Overlay) (bool, error) {
 		var ok bool

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
 // repoRoot is the module root, three levels above this package.
@@ -44,7 +46,7 @@ func TestShippedBuildsCarryTheObjects(t *testing.T) {
 				continue
 			}
 			found = true
-			for _, problem := range staticBuildProblems(cmd) {
+			for _, problem := range shippedBuildProblems(cmd) {
 				t.Errorf("`make build` runs %q: %s", strings.Join(cmd, " "), problem)
 			}
 		}
@@ -77,7 +79,7 @@ func TestShippedBuildsCarryTheObjects(t *testing.T) {
 			found = true
 			// goreleaser runs `go build <flags> <main>` with env set, as a make recipe's leading assignments do.
 			cmd := append(append(slices.Clone(b.Env), "go", "build"), b.Flags...)
-			for _, problem := range staticBuildProblems(append(cmd, b.Main)) {
+			for _, problem := range shippedBuildProblems(append(cmd, b.Main)) {
 				t.Errorf("goreleaser build %q (env %v, flags %v): %s", b.ID, b.Env, b.Flags, problem)
 			}
 		}
@@ -179,6 +181,35 @@ func staticBuildProblems(cmd []string) []string {
 			"(docs/VERSIONING.md §5; the guest run of a PIE build is ADR 0021's open condition)", mode))
 	}
 	return problems
+}
+
+// shippedBuildProblems is staticBuildProblems as this source tree wants it: an edition may hold no kernel
+// objects, so a build of it that names the tag does not compile, and one that does not is right.
+func shippedBuildProblems(cmd []string) []string {
+	problems := staticBuildProblems(cmd)
+	if backend.RootLevelsHere() {
+		return problems
+	}
+	noTag := func(p string) bool { return strings.HasPrefix(p, "the last -tags ") }
+	if !slices.ContainsFunc(problems, noTag) {
+		return append(problems, "it names -tags tegobpf, and this edition has no kernel objects to embed")
+	}
+	return slices.DeleteFunc(problems, noTag)
+}
+
+// TestTheSmallEditionShipsNoObjects: with no root levels in the tree the shipped build may not name the tag, and stays
+// static and non-PIE.
+func TestTheSmallEditionShipsNoObjects(t *testing.T) {
+	setRebuildAdvice(t, "")
+	for cmd, want := range map[string]int{
+		"CGO_ENABLED=0 go build -buildmode=exe ./cmd/tego":               0,
+		"CGO_ENABLED=0 go build -buildmode=exe -tags tegobpf ./cmd/tego": 1,
+		"CGO_ENABLED=1 go build ./cmd/tego":                              2,
+	} {
+		if got := shippedBuildProblems(strings.Fields(cmd)); len(got) != want {
+			t.Errorf("%s: problems %q, want %d", cmd, got, want)
+		}
+	}
 }
 
 // TestStaticBuildProblemsReadsTheLastFlag pins staticBuildProblems itself, since TestShippedBuildsCarryTheObjects

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/rules"
 	"github.com/attention-span-ai/tego/internal/control/runact"
 	"github.com/attention-span-ai/tego/internal/rulefile"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/testutil/ledgertest"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -140,6 +142,15 @@ func askServer(t *testing.T) (*Server, *http.Cookie, string, string) {
 	return s, login(t, s), contract, proj
 }
 
+// noWriteDeadline gives each request of s the test's own time. These tests call the handler with no http.Server around
+// it, so the write deadline that requestBound is derived from does not exist, while the syncs of a save on a busy disk
+// have taken 15 and 41 seconds here: the live block of "Also apply now" was then refused, rightly, for the time the
+// request had spent. What the page says of that has its own test (TestASaveWhoseTimeIsSpentPlacesNoLiveBlock).
+func noWriteDeadline(t *testing.T, s *Server) {
+	t.Helper()
+	s.bound = testutil.TimeLeft(t)
+}
+
 // holdLock makes run directory dir's run live until the test ends: its lock held, as its launcher holds it from taking
 // the lock to run_end, and the run listed in the dashboard's live index (<root>/.live), so it reads as live to the
 // pages, the rule service and the live-block writer. The hold is this process's own, markLive's (it takes the place of
@@ -187,6 +198,7 @@ func mustContain(t *testing.T, what, page string, wants ...string) {
 // saved state (the sentence, the diff and Undo), which a reload shows again; the journal holds one dashboard entry,
 // and Undo gives the contract its old text back, each answer a line on the page it returns to.
 func TestNeverAllowOnAskedLine(t *testing.T) {
+	t.Parallel()
 	s, c, contract, proj := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 	page := do(s, "GET", line, "127.0.0.1:8484", c).Body.String()
@@ -271,6 +283,7 @@ func TestNeverAllowOnAskedLine(t *testing.T) {
 // address of the saved state ("here"), whose Act panel region shows Saved and Undo, so the panel changes in place
 // without a page load; the Undo's answer names the line's options. No flash is kept for either.
 func TestNeverAllowInPlace(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 	base := baseOf(t, do(s, "GET", line+"?a=block", "127.0.0.1:8484", c).Body.String())
@@ -309,6 +322,7 @@ func TestNeverAllowInPlace(t *testing.T) {
 // now, and the confirm places the live block; a path block the run cannot enforce now is shown, unticked and
 // disabled, with why; Block now names the picked folder or the whole host (F19).
 func TestAlsoApplyNowAndBlockNowScope(t *testing.T) {
+	t.Parallel()
 	s, c, contract, proj := askServer(t)
 	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))
 	line := "/runs/" + actRun + "/lines/4"
@@ -357,6 +371,7 @@ func TestAlsoApplyNowAndBlockNowScope(t *testing.T) {
 // TestHeldLiveBlockOnAScopedLine: a connect's line keeps its scope id and a live block holds none, so the line of a connect
 // the block refuses read as not covered by it, and the panel offered Block now for a block already in place.
 func TestHeldLiveBlockOnAScopedLine(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	root := s.cfg.Ledger
 	holdLock(t, filepath.Join(root, actRun))
@@ -399,9 +414,11 @@ func TestDenyOffersNeverAllow(t *testing.T) {
 
 // TestWidenWantsTheTick: Allow next time on the asked line widens, so its confirm sits behind the amber box with a
 // required checkbox naming what the next run may then do; a confirm without the tick writes nothing (the service's
-// ErrNeedsAck, a line on the preview), with it the contract changes, and the saved widening's Undo (a narrowing)
-// wants no tick.
+// ErrNeedsAck, a line on the preview), with it the contract changes, and the saved widening's Undo asks for its own
+// tick: this server's compiler is a test seam that returns no table, so the undo's direction cannot be compared and is
+// not read as a narrowing (the pages' real-compiler tests show the undo of a widening that needs none).
 func TestWidenWantsTheTick(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 	preview := do(s, "GET", line+"?a=allow&level=1", "127.0.0.1:8484", c).Body.String()
@@ -428,8 +445,8 @@ func TestWidenWantsTheTick(t *testing.T) {
 	if b, _ := os.ReadFile(contract); string(b) == askContract {
 		t.Error("the acknowledged widening wrote nothing")
 	}
-	if strings.Contains(saved, `name="ack"`) {
-		t.Error("the Undo of a widening (a narrowing) asks for the tick")
+	if !strings.Contains(saved, `name="ack"`) {
+		t.Error("an Undo whose direction cannot be compared does not ask for the tick")
 	}
 }
 
@@ -610,8 +627,52 @@ func TestUndoSaysWhichAckFailed(t *testing.T) {
 		{rules.ErrNeedsAck, "tick"},
 		{rules.ErrAckMismatch, "out of date"},
 	} {
-		if f := undo(context.Background(), revertErr{tc.err}, url.Values{"undo": {"rc-1"}, "ack": {"x"}}); f.OK || !strings.Contains(f.Text, tc.want) {
+		f, err := undo(context.Background(), revertErr{tc.err}, url.Values{"undo": {"rc-1"}, "ack": {"x"}})
+		if f.OK || !strings.Contains(f.Text, tc.want) || !errors.Is(err, tc.err) {
 			t.Errorf("%v: %+v, want %q", tc.err, f, tc.want)
+		}
+	}
+}
+
+// TestDecidedByReadsAnAskIDOnlyFromRevision43: the id on a consequence line is part of the record from revision 43. In a ledger of
+// 42 a line that carries one is not joined by it (the old target rule decides, and the refusal of /p/vault/b is the other ask's); at 43 the line
+// that names the ask is the ask's own, whatever its target says (here the other ask's target).
+func TestDecidedByReadsAnAskIDOnlyFromRevision43(t *testing.T) {
+	for _, tc := range []struct {
+		minor int
+		want  uint64 // the seq the first ask opens, 0 for none
+	}{{record.MinorAttemptMarks, 0}, {record.MinorAskResolverPath, 3}} {
+		root := t.TempDir()
+		type askLine struct {
+			record.AskPayload
+			Op      string `json:"op"`
+			Target  string `json:"target"`
+			AskRule string `json:"ask_rule"`
+		}
+		start := record.RunStartPayload{Tier: "landlock", Capture: "off", ContractHash: strings.Repeat("0", 64), Command: []string{"sh"}, Cwd: "/p",
+			Kernel: "6", StopGrace: "1s", RecordMinor: tc.minor}
+		refusal := ledgertest.Event(t, record.KindFS, record.FSPayload{Op: "open", Path: "/p/vault/b"}, func(e *record.Event) {
+			e.Source, e.Rule, e.Verdict, e.Reason = record.SourceSeccomp, "fs.ask_read[./vault/]", record.VerdictRefused, record.ReasonAskDenied
+			e.Authority, e.Attr = record.AuthorityHuman, &record.Attribution{Confidence: "unattributed", Method: "none"}
+		})
+		if err := refusal.SetAskID("a1"); err != nil {
+			t.Fatal(err)
+		}
+		evs := []*record.Event{ledgertest.Event(t, record.KindRunStart, start),
+			ledgertest.Event(t, record.KindAsk, askLine{record.AskPayload{AskID: "a1", Hold: "open"}, "open", "/p/vault/a", "fs.ask_read[./vault/]"}),
+			ledgertest.Event(t, record.KindAsk, askLine{record.AskPayload{AskID: "a2", Hold: "open"}, "open", "/p/vault/b", "fs.ask_read[./vault/]"}), refusal}
+		writeLines(t, root, actRun, evs)
+		rr, err := ledgerview.LoadRun(root, actRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decidedBy(rr, &rr.Events[1])
+		var got uint64
+		if d != nil {
+			got = d.Seq
+		}
+		if got != tc.want {
+			t.Errorf("at %d the ask opens #%d, want #%d", tc.minor, got, tc.want)
 		}
 	}
 }

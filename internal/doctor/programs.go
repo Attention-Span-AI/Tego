@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -356,7 +356,7 @@ func probeHooks(root bool, uid int, kernel Version, tier, capture []hook) (Resul
 		results = append(results, testHook(h, spec, cg, cgErr, kernel))
 	}
 	if len(capture) > 0 {
-		lib := systemLibSSL(libsslDirs())
+		lib := findLibSSL(libsslDirs(), os.Getenv("PATH"))
 		var stackErr error
 		if bpfobj.Available() && features.HaveBPFLinkUprobeMulti() == nil {
 			stackErr = captureDispatcherStacks(func(name string) (*ebpf.Program, bool, error) {
@@ -482,7 +482,7 @@ func programsVerdict(results []HookResult) Result {
 	switch {
 	case ftraceOffRows:
 		detail += "; " + bpfobj.ErrFtraceOff.Error()
-		fix = bpfobj.FtraceFix
+		fix = ftraceFix()
 	case lockdown:
 		fix = "lockdown=confidentiality refuses the probe reads tier 2's record makes on a kernel without " +
 			"bpf_rdonly_cast and bpf_loop in its BTF: boot without lockdown=confidentiality (integrity keeps the " +
@@ -914,6 +914,19 @@ func systemLibSSL(dirs []string) libTarget {
 		}
 	}
 	return libTarget{err: fmt.Errorf("no system libssl found in %s", strings.Join(dirs, " "))}
+}
+
+// findLibSSL is systemLibSSL over dirs, and where they hold none, the libssl a program on path links (libsslThroughPrograms):
+// the one place NixOS has it is its store.
+func findLibSSL(dirs []string, path string) libTarget {
+	found := systemLibSSL(dirs)
+	if found.err == nil {
+		return found
+	}
+	if lib, _ := libsslThroughPrograms(libsslPrograms, path); lib != "" {
+		return libTarget{path: lib}
+	}
+	return libTarget{err: libsslNotFound(dirs)}
 }
 
 // hookInBTF is I2's pre-load check: the kernel's BTF declares the attach point as the kind of type

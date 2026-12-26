@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # load-repeat.sh WORK TESTBIN TEST BURNERS COUNT LABEL
 #
 # Run one test of a compiled integration test binary COUNT times, under BURNERS busy loops (0: a quiet host), in the

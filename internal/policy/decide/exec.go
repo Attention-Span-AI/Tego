@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -277,7 +277,7 @@ func ScriptFloor(rt *agent.RuleTable, script string, tier backend.Tier) agent.Ev
 func execVerdict(rt *agent.RuleTable, path string, tier backend.Tier) agent.EvalResult {
 	i, ok := matchExec(rt, path, tier)
 	if !ok {
-		return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.UnmatchedRule, Reason: record.ReasonExecNotAllowed}
+		return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: unmatchedExecRule(rt, path), Reason: record.ReasonExecNotAllowed}
 	}
 	r := rt.Exec[i]
 	if r.Verdict != agent.VerdictAllow {
@@ -335,4 +335,16 @@ func matchExec(rt *agent.RuleTable, path string, tier backend.Tier) (int, bool) 
 // exec the kernel admits, the false assurance this guard exists to prevent.
 func nameMatchable(r *agent.ExecRule, tier backend.Tier) bool {
 	return !execByInode(tier) && r.ByName
+}
+
+// unmatchedExecRule is the rule an exec no entry grants is refused under: unmatched, or the deny or ask entry that kept
+// that very file out of a derived or package: grant (agent.RuleTable.KeptOutRule, ADR 0174), so the record says the
+// person's deny did it. The file is matched by the path the decision was given, never resolved again.
+func unmatchedExecRule(rt *agent.RuleTable, path string) string {
+	// path is the decision's own (the walk's resolved image at the supervisor): nothing is resolved again here, where a
+	// stalled mount made outside the run would block the decision (the second code review's note).
+	if r := rt.KeptOutRule(path); r != "" {
+		return r
+	}
+	return agent.UnmatchedRule
 }

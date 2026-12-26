@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package status
 
@@ -57,7 +57,10 @@ func TestCapabilityLine(t *testing.T) {
 			map[string]bool{"fs.deny_write": true, "zz.future": false, "aa.future": false},
 			"landlock 1/3; absent: aa.future, zz.future"},
 		{"an empty line is a run that could do nothing", "observe", map[string]bool{}, "observe 0/0"},
-		{"no tier", "", map[string]bool{"ask": false}, "0/1; absent: ask"},
+		{"no tier", "", map[string]bool{"fs.write": false}, "0/1; absent: fs.write"},
+		// ask is off in every run whose rules ask for nothing: the line must not read as a limit of the machine.
+		{"ask off", "landlock", map[string]bool{"ask": false, "fs.deny_read": false}, "landlock 0/2; absent: fs.deny_read, ask (started only by rules that ask)"},
+		{"ask on", "landlock", map[string]bool{"ask": true}, "landlock 1/1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

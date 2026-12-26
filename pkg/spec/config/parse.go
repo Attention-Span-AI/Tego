@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -46,6 +46,7 @@ type layerData struct {
 	retention        field[time.Duration]
 	gcInterval       field[time.Duration]
 	maxRunBytes      field[ByteSize]
+	segmentBytes     field[ByteSize]
 	stopGrace        field[time.Duration]
 	askTimeout       field[time.Duration]
 	askNotify        field[[]string]
@@ -368,7 +369,12 @@ const RingbufMax = 1 << 31
 // MinRunBytes is the smallest record.max_run_bytes the parser takes: a run_start line alone is a few KiB.
 const MinRunBytes = ByteSize(64 << 10)
 
-// record parses record.max_run_bytes, at least MinRunBytes, and record.ringbuf, and applies E16: a power of two and a page multiple, never rounded, and at most RingbufMax.
+// MinSegmentBytes is the smallest record.segment_bytes the parser takes: under it a segment holds a few lines, and
+// the 1,000,000 segments a run may have would run out within 64 GB of record.
+const MinSegmentBytes = ByteSize(64 << 10)
+
+// record parses record.max_run_bytes, at least MinRunBytes, record.segment_bytes, at least MinSegmentBytes, and
+// record.ringbuf, and applies E16: a power of two and a page multiple, never rounded, and at most RingbufMax.
 func (p *parser) record(d *layerData, v *yaml.Node) {
 	for _, kv := range p.mapping(v) {
 		switch kv.name {
@@ -385,6 +391,13 @@ func (p *parser) record(d *layerData, v *yaml.Node) {
 				p.errorf(kv.value, "record.max_run_bytes: %s is under %s, which ends a run before it records anything",
 					d.maxRunBytes.value, MinRunBytes)
 				d.maxRunBytes.set = false
+			}
+		case "segment_bytes":
+			d.segmentBytes = p.bytes(kv.value, "record.segment_bytes")
+			if d.segmentBytes.set && d.segmentBytes.value < MinSegmentBytes {
+				p.errorf(kv.value, "record.segment_bytes: %s is under %s, which would start a new segment every few lines; leave it unset for one file",
+					d.segmentBytes.value, MinSegmentBytes)
+				d.segmentBytes.set = false
 			}
 		default:
 			p.errorf(kv.key, "unknown key record.%s", kv.name)

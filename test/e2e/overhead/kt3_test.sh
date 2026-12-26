@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests what kill test 3 (test/e2e/kt3-overhead.sh) hands this harness, against the leftover the final review
 # of the 2026-09-23 acceptance run found: with KT_PYDEPS set, kill test 3 passed `--cache <its own scratch

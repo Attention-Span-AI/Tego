@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -198,6 +198,24 @@ func TestTheCIActionExemptsOnlyItsReviewedFiles(t *testing.T) {
 	for name, c := range cases {
 		if got := rules(t, tree(t, c.files)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// TestTheMacDemoPackageExemptsOnlyItsReviewedLines: the presenter's demo.sh is exempt, and of start.sh and its test
+// only the printed line each; another script of the package, or another line of those two, is still read.
+func TestTheMacDemoPackageExemptsOnlyItsReviewedLines(t *testing.T) {
+	const unsafe = "export TEGO_CONFIG=\"$w/config.yaml\"\n"
+	flagged := func(f string) []string { return []string{f + ":SH-1", f + ":SH-1"} }
+	for file, want := range map[string][]string{
+		"tools/mactest/pi-demo/demo.sh":  nil,
+		"tools/mactest/pi-demo/other.sh": flagged("tools/mactest/pi-demo/other.sh"),
+		"tools/mactest/start.sh":         flagged("tools/mactest/start.sh"),
+		"tools/mactest/start_test.sh":    flagged("tools/mactest/start_test.sh"),
+	} {
+		body := unsafe + strings.Join(shellAllowedLines[file], "\n") + "\n"
+		if got := rules(t, tree(t, map[string]string{file: body})); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", file, got, want)
 		}
 	}
 }
@@ -491,41 +509,6 @@ func TestTheHelpersGiveARuntimeDirectory(t *testing.T) {
 	}
 }
 
-// TestSH5SeesRootSuitesRunItsDoctor: the real test/vm/root-suites.sh, with every echo and printf line removed and the
-// two isolation variables renamed, is reported at the line that runs the doctor on the host, not at prose (before,
-// SH-5 saw that script only through an echo's text).
-func TestSH5SeesRootSuitesRunItsDoctor(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "test", "vm", "root-suites.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rename := strings.NewReplacer("TEGO_TEST_CHAIN_ANCHOR", "X_ANCHOR", "TEGO_TEST_OWN_LOG_HOME", "X_LOG")
-	var kept []string
-	for _, l := range strings.Split(string(raw), "\n") {
-		if f := strings.Fields(l); len(f) > 0 && (f[0] == "echo" || f[0] == "printf") {
-			l = ""
-		}
-		kept = append(kept, rename.Replace(l))
-	}
-	fs, err := check(tree(t, map[string]string{"test/vm/root-suites.sh": strings.Join(kept, "\n")}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The renamed variables also leave its TEGO_CONFIG assignment without them (SH-1); SH-5 is the rule under test.
-	var sh5 []finding
-	for _, f := range fs {
-		if f.Rule == "SH-5" {
-			sh5 = append(sh5, f)
-		}
-	}
-	if len(sh5) != 1 {
-		t.Fatalf("got %v, want one SH-5", fs)
-	}
-	if l := kept[sh5[0].Line-1]; !strings.Contains(l, `sh -c "$doctor_script"`) {
-		t.Errorf("SH-5 is at line %d, %q, not the doctor's run", sh5[0].Line, l)
-	}
-}
-
 // guardMain is a TestMain that fails the binary when the real ~/.tego or ~/.bash_history changed.
 const guardMain = "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"example.com/m/internal/testutil\"\n)\n\n" +
 	"func TestMain(m *testing.M) { os.Exit(testutil.GuardedMain(m)) }\n"
@@ -799,6 +782,7 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 	fset := token.NewFileSet()
 	funcs := map[string]*ast.FuncDecl{}
 	var inits []*ast.FuncDecl
+	var agents []string
 	for _, p := range paths {
 		if strings.HasSuffix(p, "_test.go") {
 			continue
@@ -807,6 +791,7 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		agents = append(agents, agentCommands(f)...)
 		for _, d := range f.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
 				if fd.Name.Name == "init" {
@@ -816,6 +801,9 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 				funcs[fd.Name.Name] = fd
 			}
 		}
+	}
+	if len(agents) == 0 {
+		t.Fatal("no agent with a harness in internal/cli's guideAgents")
 	}
 	if len(inits) == 0 {
 		t.Fatal("internal/cli registers no command from an init")
@@ -853,7 +841,8 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 		return ""
 	}
 	// A noun's file registers its command constructor (register(cmdRun)); the nouns tego hands to tego-control are
-	// registered in one loop over internal/handoff's list (register(handOffCommand(n))).
+	// registered in one loop over internal/handoff's list (register(handOffCommand(n))), and the agents' names in one
+	// over guideAgents (register(cmdAgent(a))).
 	var registered []string
 	for _, fd := range inits {
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -876,6 +865,10 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 					for _, h := range handoff.Nouns() {
 						registered = append(registered, h.Name)
 					}
+					return true
+				}
+				if id, ok := a.Fun.(*ast.Ident); ok && id.Name == "cmdAgent" {
+					registered = append(registered, agents...)
 					return true
 				}
 				t.Errorf("a register call isocheck cannot read: its argument is a %T", a)
@@ -902,6 +895,35 @@ func TestTheSubcommandsAreTheCLIsCommands(t *testing.T) {
 			t.Errorf("notRuns names %s, which internal/cli does not register", c)
 		}
 	}
+}
+
+// agentCommands are the commands of f's guideAgents table that tego starts by name: the entries with a harness.
+func agentCommands(f *ast.File) []string {
+	var names []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		v, ok := n.(*ast.ValueSpec)
+		if !ok || len(v.Names) != 1 || v.Names[0].Name != "guideAgents" || len(v.Values) != 1 {
+			return true
+		}
+		table, ok := v.Values[0].(*ast.CompositeLit)
+		if !ok {
+			return false
+		}
+		for _, e := range table.Elts {
+			fields := map[string]string{}
+			for _, el := range e.(*ast.CompositeLit).Elts {
+				kv := el.(*ast.KeyValueExpr)
+				if b, ok := kv.Value.(*ast.BasicLit); ok && b.Kind == token.STRING {
+					fields[kv.Key.(*ast.Ident).Name], _ = strconv.Unquote(b.Value)
+				}
+			}
+			if fields["harness"] != "" {
+				names = append(names, fields["command"])
+			}
+		}
+		return false
+	})
+	return names
 }
 
 // TestNamesProductIsAWordPart: the product's name is found as a word part of an identifier, never inside another word
@@ -969,7 +991,7 @@ func TestSH8HostedScriptsRefuseBeforeAnyCommand(t *testing.T) {
 		}
 		for name, body := range map[string]string{
 			"guarded":    guard + command,
-			"comments":   "#!/usr/bin/env ignored\n# SPDX-License-Identifier: Apache-2.0\n\n" + guard + command,
+			"comments":   "#!/usr/bin/env ignored\n# SPDX-License-Identifier: AGPL-3.0-only\n\n" + guard + command,
 			"missing":    command,
 			"late":       command + guard,
 			"mention":    "# " + strings.ReplaceAll(guard, "\n", "\n# ") + command,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 )
+
+// hooksPaths is every core.hooksPath value a git config file sets, as parseGitConfig reads them.
+func hooksPaths(data []byte) []string { return parseGitConfig(data).hooks }
 
 // hooksPathsCases are git config files and the core.hooksPath values git reads from them. gitRefuses marks a
 // file git will not parse at all: hooksPaths still reads a value from it, which only adds a directory to
@@ -71,6 +74,7 @@ var hooksPathsCases = []struct {
 // TestHooksPathsMatchGit pins hooksPaths against the values above and, where git is installed, against what
 // `git config -f FILE --get-all core.hooksPath` reads from the same bytes.
 func TestHooksPathsMatchGit(t *testing.T) {
+	t.Parallel()
 	gitBin, gitErr := exec.LookPath("git")
 	dir := t.TempDir()
 	for _, tc := range hooksPathsCases {

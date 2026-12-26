@@ -4,8 +4,8 @@
    "system"
   ],
   "refusals": [
-   "Tego refused open \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not write to that path (rule unmatched).",
-   "Tego refused unlink \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not delete files at that path (rule unmatched)."
+   "Tego refused open \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not write to that path (no rule allows it).",
+   "Tego refused unlink \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not delete files at that path (no rule allows it)."
   ],
   "tool_results": [
    {
@@ -34,8 +34,8 @@
   ],
   "refusals": [
    "Tego refused exec \"@W@/bin/git\": that program is not allowed to run in this run (rule \"exec.deny[git push]\").",
-   "Tego refused open \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not write to that path (rule unmatched).",
-   "Tego refused unlink \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not delete files at that path (rule unmatched)."
+   "Tego refused open \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not write to that path (no rule allows it).",
+   "Tego refused unlink \"/proc/self/fd/@FD@/leak.txt.tmp.@TMP@\": this run may not delete files at that path (no rule allows it)."
   ],
   "tool_results": [
    {

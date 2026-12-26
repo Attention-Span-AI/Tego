@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -73,9 +73,9 @@ func (rc *Receipt) text(w io.Writer, short bool) error {
 		rc.summaryText(&b)
 	}
 	rc.timeTakenText(&b)
-	rc.filesText(&b)
+	rc.filesText(&b, short)
 	rc.activityText(&b, short)
-	rc.refusalsText(&b)
+	rc.refusalsText(&b, short)
 	rc.refusalsOverTimeText(&b, short)
 	rc.stallText(&b, short)
 	foldTests := short && !rc.Tests.Recorded
@@ -109,6 +109,10 @@ func (rc *Receipt) headerText(b *strings.Builder) {
 		fmt.Fprintf(b, "  Command: %s\n", p(cut(strings.Join(rc.Command, " "), 100)))
 	}
 	fmt.Fprintf(b, "  Outcome: %s\n", rc.Outcome())
+	if rc.EnvDropped > 0 {
+		fmt.Fprintf(b, "  Not passed to the agent: %d %s of the shell that look like credentials (the record's run_start names them).\n",
+			rc.EnvDropped, plural(rc.EnvDropped, "variable", "variables"))
+	}
 	if rc.home == "" && rc.sayNoHome {
 		b.WriteString("  Home folder: this run's record does not name one, so a path under a home folder prints whole, never as ~.\n")
 	}
@@ -127,24 +131,22 @@ func (rc *Receipt) timeTakenText(b *strings.Builder) {
 }
 
 // filesText is "Files written", never "files changed": an allowed write-open is no proof that a byte changed.
-func (rc *Receipt) filesText(b *strings.Builder) {
-	p := record.Printable
+func (rc *Receipt) filesText(b *strings.Builder, short bool) {
 	b.WriteString("\nFiles written\n")
 	f := rc.Files
 	if !f.Recorded {
 		fmt.Fprintf(b, "  %s.\n", capital(f.Note))
 		return
 	}
-	fmt.Fprintf(b, "  %d written, %d created, %d deleted, %d renamed.\n", len(f.Written), len(f.Created), len(f.Deleted), len(f.Renamed))
-	rc.listPaths(b, "Wrote", f.Written)
-	rc.listPaths(b, "Created", f.Created)
-	rc.listPaths(b, "Deleted", f.Deleted)
-	for i, r := range f.Renamed {
-		if i == maxListed {
-			fmt.Fprintf(b, "    and %d more renames\n", len(f.Renamed)-maxListed)
-			break
-		}
-		fmt.Fprintf(b, "    Renamed %s to %s\n", p(cutMiddle(rc.shortPath(r.From), 60)), p(cutMiddle(rc.shortPath(r.To), 60)))
+	fmt.Fprintf(b, "  %s written, %s created, %s deleted, %s renamed.\n",
+		rc.countWords(len(f.Written)), rc.countWords(len(f.Created)), rc.countWords(len(f.Deleted)), rc.countWords(len(f.Renamed)))
+	if short {
+		rc.foldedPaths(b)
+	} else {
+		rc.listPaths(b, "Wrote", f.Written)
+		rc.listPaths(b, "Created", f.Created)
+		rc.listPaths(b, "Deleted", f.Deleted)
+		rc.listRenames(b, f.Renamed)
 	}
 	if f.Truncated {
 		fmt.Fprintf(b, "  The lists stop at %d paths each.\n", MaxPaths)
@@ -154,9 +156,19 @@ func (rc *Receipt) filesText(b *strings.Builder) {
 	}
 }
 
-// refusalsText is "Refused actions": the count, the groups, the same-file notes, the first ten, and what each says to
-// learn, then the name blocks and lift notes.
-func (rc *Receipt) refusalsText(b *strings.Builder) {
+func (rc *Receipt) listRenames(b *strings.Builder, renames []Rename) {
+	for i, r := range renames {
+		if i == maxListed {
+			fmt.Fprintf(b, "    and %d more renames\n", len(renames)-maxListed)
+			return
+		}
+		fmt.Fprintf(b, "    Renamed %s to %s\n", record.Printable(cutMiddle(rc.shortPath(r.From), 60)), record.Printable(cutMiddle(rc.shortPath(r.To), 60)))
+	}
+}
+
+// refusalsText is "Refused actions": the count, the groups, the same-file notes, the first ten lines, and what each
+// says to learn, then the name blocks and lift notes. The short layout lists equal refusals once (refusalLines).
+func (rc *Receipt) refusalsText(b *strings.Builder, short bool) {
 	p := record.Printable
 	loc := receiptClock()
 	rf := rc.Refusals
@@ -168,7 +180,8 @@ func (rc *Receipt) refusalsText(b *strings.Builder) {
 	if rf.Total == 0 {
 		fmt.Fprintf(b, "  %s\n", rc.RefusedWords())
 	} else {
-		fmt.Fprintf(b, "  Tego refused %d %s.\n", rf.Total, plural(rf.Total, "action", "actions"))
+		tried := rf.Total - rc.lookupAttempts
+		fmt.Fprintf(b, "  Tego refused %d %s%s.\n", tried, plural(tried, "action", "actions"), rc.LookupAttemptsAfter())
 		if w := rc.RefusedWords(); w != "" {
 			fmt.Fprintf(b, "  %s\n", w)
 		}
@@ -178,16 +191,37 @@ func (rc *Receipt) refusalsText(b *strings.Builder) {
 		for _, s := range rc.SameFile() {
 			fmt.Fprintf(b, "    %s: refused, %s (%d %s)\n", p(rc.shortPath(s.Path)), p(s.Note), s.Count, plural(s.Count, "time", "times"))
 		}
-		for i, r := range rf.List {
+		lines := rc.refusalLines(short)
+		left, folded := rf.Total, false
+		for i, l := range lines {
 			if i == maxListed {
-				fmt.Fprintf(b, "    and %d more; tego events %s --verdict refused lists them all\n", rf.Total-maxListed, p(rc.Run))
 				break
 			}
-			fmt.Fprintf(b, "    %s  %s %s  %s (%s)\n", timeIn(r.TS, rf.List[0].TS, loc), p(r.Op), p(cutMiddle(rc.shortTarget(r.Target), 70)),
-				p(rc.refusalWords(r)), p(r.Reason))
+			r := l.Refusal
+			left -= l.count
+			times := ""
+			if l.count > 1 {
+				folded = true
+				more := ""
+				if rf.ListTruncated {
+					more = " or more"
+				}
+				times = fmt.Sprintf(", %d times%s, last %s", l.count, more, timeIn(l.last, rf.List[0].TS, loc))
+			}
+			fmt.Fprintf(b, "    %s  %s %s%s  %s (%s)%s\n", timeIn(r.TS, rf.List[0].TS, loc), p(record.RefusedOpWord(r.Op, r.Rule)), p(cutMiddle(rc.shortTarget(r.Target), 70)),
+				TriedWords(r), p(rc.refusalWords(r)), p(r.Reason), times)
+			if words := rc.SocketWords(r); words != "" {
+				fmt.Fprintf(b, "      %s\n", p(words))
+			}
 			if words := rc.LearnWords(r); words != "" {
 				fmt.Fprintf(b, "      %s\n", p(words))
 			}
+		}
+		switch {
+		case len(lines) > maxListed, short && rf.ListTruncated:
+			fmt.Fprintf(b, "    and %d more; tego events %s --verdict refused lists them all\n", left, p(rc.Run))
+		case folded:
+			fmt.Fprintf(b, "    tego events %s --verdict refused lists them all\n", p(rc.Run))
 		}
 	}
 	for _, n := range rc.NameBlocks() {
@@ -256,6 +290,9 @@ func (rc *Receipt) asksText(b *strings.Builder, short bool) {
 	}
 	fmt.Fprintf(b, "  It asked %d %s: %d approved, %d denied, %d timed out, %d answered with another file, %d not answered.\n",
 		a.Asked, plural(a.Asked, "time", "times"), a.Approved, a.Denied, a.TimedOut, a.Alternates, a.Unanswered)
+	if n := a.Standing(); n > 0 {
+		fmt.Fprintf(b, "  %d of them took an answer given for always, so nobody was asked again.\n", n)
+	}
 	if rc.LocalApprovalAuthority != nil {
 		b.WriteString("  These are recorded answers. Approval does not establish delivery or operation completion; read the action and refusal lines for the effect.\n")
 	}
@@ -270,13 +307,16 @@ func (rc *Receipt) asksText(b *strings.Builder, short bool) {
 		} else if ans == "approved" && q.Actor != nil {
 			ans = "approval recorded; operation completion is separate"
 		}
-		fmt.Fprintf(b, "    %s  %s %s  %s", timeIn(q.TS, a.List[0].TS, loc), p(q.Op), p(cutMiddle(rc.shortTarget(q.Target), 60)), ans)
+		fmt.Fprintf(b, "    %s  %s %s  %s", timeIn(q.TS, a.List[0].TS, loc), p(q.Op), p(cutMiddle(rc.shortTarget(record.AskTargetWords(q.Rule, q.Target)), 60)), ans)
 		if rc.LocalApprovalAuthority != nil {
 			fmt.Fprintf(b, "  %s", p(ApprovalIdentity(q.AnswerAuthority)))
 		} else if q.By != "" {
 			fmt.Fprintf(b, " by %s after %ss", p(askproto.ByWords(q.By)), strconv.FormatFloat(q.AfterS, 'f', 1, 64))
 		}
 		b.WriteString("\n")
+		if words := record.CoversCreateWords(q.Op, q.CoversCreate && q.Answer == "approved"); words != "" {
+			fmt.Fprintf(b, "      %s\n", words)
+		}
 	}
 }
 
@@ -326,7 +366,11 @@ func (rc *Receipt) coverageText(b *strings.Builder) {
 				left++
 				continue
 			}
-			fmt.Fprintf(b, "  %s (%s): %s.\n", g.Field, g.EffectiveLevel(), p(g.Why))
+			why := p(g.Why)
+			if kinds := rc.GapKinds[g.Code]; kinds != "" {
+				why += ": " + p(kinds)
+			}
+			fmt.Fprintf(b, "  %s (%s): %s.\n", g.Field, g.EffectiveLevel(), why)
 			left++
 		}
 		if left == 0 {
@@ -391,13 +435,13 @@ func (rc *Receipt) Outcome() string {
 }
 
 // ruleText names the rule that refused an action in words: the default deny, which the ledger records as rule
-// "unmatched", reads "not allowed by any rule"; the ledger value is unchanged.
+// "unmatched", reads "no rule allows it", as the agent's own sentence does (reason.Text); the ledger value is unchanged.
 func ruleText(r string) string {
 	switch r {
 	case "":
 		return "no rule named"
 	case "unmatched":
-		return "not allowed by any rule"
+		return "no rule allows it"
 	}
 	return r
 }
@@ -429,8 +473,8 @@ const (
 // builtInULP reports whether a refusal is tego's built-in refusal of setsockopt(TCP_ULP), and whether it names kernel
 // TLS. Under a net: section tego refuses every upper-layer protocol whatever the contract says (ADR 0018 (7)), and both
 // writers, the supervisor and the root tiers' cgroup/setsockopt, spell it alike (record.SocketOption): op setsockopt,
-// target TCP_ULP, rule unmatched, reason net-not-allowed. The record's rule is the default deny's, so "not allowed by
-// any rule" would read as if a rule could allow it. The record is unchanged: this is for the words only.
+// target TCP_ULP, rule unmatched, reason net-not-allowed. The record's rule is the default deny's, so "no rule
+// allows it" alone would read as if one could. The record is unchanged: this is for the words only.
 func builtInULP(op, target, rule, reason string) (tls, ok bool) {
 	if op != "setsockopt" || rule != "unmatched" || reason != string(record.ReasonNetNotAllowed) {
 		return false, false
@@ -535,6 +579,25 @@ func RefusedSentence(total int, readsUnrecorded bool) string {
 	return ""
 }
 
+// RefusedSentenceRuns is RefusedSentence for a page that adds up several runs (Detections, Refusals by hour, the
+// Overview): unrecorded of them are runs whose refused reads leave no line (ReadsUnrecordedBy). It says what a run's own
+// page and receipt say, with "one run" or "some runs" for "this run", so no page of every run says "Nothing refused"
+// where a refused read is missing (TestRefusedSentenceRunsIsRefusedSentenceForSeveralRuns holds the two together);
+// "" with refusals and no such run.
+func RefusedSentenceRuns(total, unrecorded int) string {
+	switch {
+	case unrecorded <= 0:
+		return RefusedSentence(total, false)
+	case total == 0 && unrecorded == 1:
+		return "No recorded action was refused; one run does not record refused reads (see Sensitive files read)."
+	case total == 0:
+		return "No recorded action was refused; some runs do not record refused reads (see Sensitive files read)."
+	case unrecorded == 1:
+		return "One run does not record refused reads, so a read it refused is not counted (see Sensitive files read)."
+	}
+	return "Some runs do not record refused reads, so a read they refused is not counted (see Sensitive files read)."
+}
+
 // routineWords are the routine calls a receipt counts apart from its places, in words: the system lookups any
 // program makes, and the socket calls that name no place. Neither is a place the run connected to.
 func (rc *Receipt) routineWords() []string {
@@ -544,7 +607,7 @@ func (rc *Receipt) routineWords() []string {
 			plural(rc.SystemLookups, "routine system lookup", "routine system lookups")))
 	}
 	if rc.RoutineSockets > 0 {
-		routine = append(routine, fmt.Sprintf("%d %s (disconnects with AF_UNSPEC, the kernel's netlink socket)", rc.RoutineSockets,
+		routine = append(routine, fmt.Sprintf("%d %s (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send)", rc.RoutineSockets,
 			plural(rc.RoutineSockets, "routine socket call that names no place", "routine socket calls that name no place")))
 	}
 	return routine
@@ -574,6 +637,15 @@ func (rc *Receipt) RoutineAlsoWords() []string {
 		also = append(also, "Also "+r+", not counted above.")
 	}
 	return also
+}
+
+// TriedWords is " (tried N places)" after the program a refusal names when that refusal stands for a whole program search
+// (Refusal.Tried), and "" for every other: the one place the words are made, so every layout says the same.
+func TriedWords(r Refusal) string {
+	if r.Tried < 2 {
+		return ""
+	}
+	return fmt.Sprintf(" (tried %d places)", r.Tried)
 }
 
 // refusalWords is a listed refusal's rule in words (RuleWords), or a built-in TCP_ULP refusal's (builtInULP).
@@ -623,7 +695,7 @@ func (rc *Receipt) RefusalGroups() []RefusalGroup {
 }
 
 // RuleWords is a refusing rule as the receipt names it (ruleText), with a path inside its brackets shortened as
-// ShortPath does: "not allowed by any rule", "fs.deny_read[~/.ssh/]". tego run's end summary uses it.
+// ShortPath does: "no rule allows it", "fs.deny_read[~/.ssh/]". tego run's end summary uses it.
 func (rc *Receipt) RuleWords(r string) string {
 	name, rest, ok := strings.Cut(r, "[")
 	entry, ok2 := strings.CutSuffix(rest, "]")
@@ -901,8 +973,11 @@ func (rc *Receipt) ProgramSummary() string {
 func (rc *Receipt) UnlistedReadsWords() string {
 	const cannotShow = "so this receipt cannot show that no secret file was read."
 	if rc.Tier == string(backend.TierLandlock) {
-		return "Not listed. " + backend.LevelName(backend.TierLandlock) + " protection does not record each file a run reads, " + cannotShow +
-			" A stronger level records them, and so does tego run --record full."
+		records := " tego run --record full records them."
+		if backend.RootLevelsHere() {
+			records = " A stronger level records them, and so does tego run --record full."
+		}
+		return "Not listed. " + backend.LevelName(backend.TierLandlock) + " protection does not record each file a run reads, " + cannotShow + records
 	}
 	return "Not listed. Tego did not record each file this run read, " + cannotShow + " tego run --record full records them."
 }
@@ -914,24 +989,49 @@ func (rc *Receipt) summaryText(b *strings.Builder) {
 	switch f := rc.Files; {
 	case !f.Recorded:
 		b.WriteString("  File writes are not recorded for this run.\n")
-	case len(f.Written) == 1 && len(f.Created)+len(f.Deleted)+len(f.Renamed) == 0:
+	case len(f.Written) == 1 && len(f.Created)+len(f.Deleted)+len(f.Renamed) == 0 && !f.Truncated:
 		fmt.Fprintf(b, "  Wrote 1 file: %s.\n", p(cutMiddle(rc.shortPath(f.Written[0]), 70)))
 	default:
-		fmt.Fprintf(b, "  Wrote %d %s, created %d, deleted %d, renamed %d.\n", len(f.Written), plural(len(f.Written), "file", "files"), len(f.Created), len(f.Deleted), len(f.Renamed))
+		wrote, sep := rc.WroteWords(), ","
+		if strings.Contains(wrote, ",") {
+			sep = ";"
+		}
+		fmt.Fprintf(b, "  Wrote %s%s created %s, deleted %s, renamed %s.\n", wrote, sep,
+			rc.countWords(len(f.Created)), rc.countWords(len(f.Deleted)), rc.countWords(len(f.Renamed)))
 	}
 	rf := rc.Refusals
 	switch {
 	case rf.Total == 0:
 		fmt.Fprintf(b, "  Refused 0 actions. %s\n", rc.RefusedWords())
-	case rf.Total == 1 && len(rf.List) == 1:
+	case rf.Total == 1 && len(rf.List) == 1 && rc.lookupAttempts == 0:
 		r := rf.List[0]
-		fmt.Fprintf(b, "  Refused 1 action: %s %s (%s).\n", p(r.Op), p(cutMiddle(rc.shortTarget(r.Target), 70)), p(rc.refusalWords(r)))
+		fmt.Fprintf(b, "  Refused 1 action: %s %s (%s).\n", p(record.RefusedOpWord(r.Op, r.Rule)), p(cutMiddle(rc.shortTarget(r.Target), 70)), p(rc.refusalWords(r)))
+		if words := rc.SocketWords(r); words != "" {
+			fmt.Fprintf(b, "  %s\n", p(words))
+		}
 	default:
-		fmt.Fprintf(b, "  Refused %d actions.", rf.Total)
+		tried := rf.Total - rc.lookupAttempts
+		fmt.Fprintf(b, "  Refused %d %s%s.", tried, plural(tried, "action", "actions"), rc.LookupAttemptsAfter())
+		if n := rc.sysLookupRefusals; n > 0 {
+			// A fetch that worked still shows these: glibc asks nscd first and falls back to its own resolver when refused.
+			verb, noun := "were", "routine system lookups"
+			if n == 1 {
+				verb, noun = "was", "a routine system lookup"
+			}
+			fmt.Fprintf(b, " %d of them %s %s (the name-service socket and the like; a program refused one falls back to its own lookup).", n, verb, noun)
+		}
 		if g := rc.RefusalGroups(); len(g) > 0 {
 			fmt.Fprintf(b, " Most: %s (%d).", p(g[0].Words), g[0].Count)
 		}
 		b.WriteString("\n")
+		// A refused socket the built-in list names, said once each (the full list is under Refused actions).
+		said := map[string]bool{}
+		for _, r := range rf.List {
+			if r.What != "" && !said[r.Target] && len(said) < 3 {
+				said[r.Target] = true
+				fmt.Fprintf(b, "  %s is %s.\n", p(cutMiddle(rc.shortTarget(r.Target), 70)), p(r.What))
+			}
+		}
 	}
 	conn := "connections: none"
 	if rc.NoConnectionWords() == "" {
@@ -949,7 +1049,8 @@ func (rc *Receipt) summaryText(b *strings.Builder) {
 		}
 		prog = "programs started: " + strings.Join(names, ", ")
 	}
-	fmt.Fprintf(b, "  Asked you %d %s · %s · %s\n", rc.Asks.Asked, plural(rc.Asks.Asked, "time", "times"), conn, prog)
+	asked := rc.Asks.OfAPerson()
+	fmt.Fprintf(b, "  Asked you %d %s · %s · %s\n", asked, plural(asked, "time", "times"), conn, prog)
 }
 
 // notRecordedWords is what the short layout says in one line of the sections it folds when they are not recorded: the

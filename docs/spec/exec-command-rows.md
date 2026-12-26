@@ -34,7 +34,7 @@ documented contracts.
 An applet derived by stripping a multicall dispatcher's argv[0] has multicall provenance and cannot satisfy a
 runtime exact grant. Supplied identity mappings add this applet reading too. An invoked-as reading of a shebang
 stage keeps shebang provenance. The live compiler excludes dispatcher identity mappings; no live admission route
-for these supplied-facts cases has been established. Live checks are owed in a guest.
+for these supplied-facts cases has been established. Live checks have not been run in a virtual machine yet.
 
 ## What a row says
 
@@ -97,7 +97,7 @@ it past 16 readings (sh's `-c`, perl's and ruby's `-e`, before the first operand
 | toybox | documented | 0.8 | multicall | (none) | as busybox, an argv[0] starting `toybox` | as busybox |
 | pnpm | documented | 9 | `pnpm`, `pnpm.cjs`, `pnpm.js`, `pn` | `-C`, `--filter` and the rest, anywhere | commands and aliases (i, up, rm, ln, ls, t, m, c) | |
 | yarn | documented | 1.22 and 4 | `yarn`, `yarn.js`, `yarn.cjs`, `yarnpkg` | `--cwd` and the rest, anywhere | classic's `publish` and berry's `npm publish` both listed | |
-| kubectl, oc | documented | 1.33 | `kubectl-<plugin>` | pflag globals anywhere: `-n`, `--context`, `--cluster`, `--user`, `--kubeconfig`, `-s`, `--token`, `--as*`, certificate files, `-v` | the cobra tree, three levels (`create secret generic`) | kuberc aliases |
+| kubectl, oc | documented | 1.33 (globals also from the 1.37 reference) | `kubectl-<plugin>` | pflag globals anywhere: `-n`, `--context`, `--cluster`, `--user`, `--kubeconfig`, `-s`, `--token`, `--as*`, certificate files, `-v`, and every option the 1.37 reference gives the root command, each with its arity there: `--disable-compression`, `--as-user-extra` and `--proxy-url` (a value each), `--version` (a value only when attached), and the `--storage-driver-*` options that page lists (a value each; `--storage-driver-secure` is a flag) | the cobra tree, three levels (`create secret generic`), as of 1.33: the 1.37 reference's `kuberc` and `options` commands are not in it | kuberc aliases |
 | docker | documented | 28 | `docker-<plugin>`, the plugin name repeated in argv[1] | `--config`, `-c`, `-H`, `-l`, TLS files; before the command only | management commands; top-level shortcuts folded (`rm` = `container rm` = `container remove`; `rmi` = `image rm`); run, create and exec stop at the image or container | |
 | podman | documented | 5 | `podman` | its globals, anywhere | as docker | |
 | pip | documented | 25 | `pip`, `pip3`, `pip3.N`, `python -m pip` | optparse globals (`--python`, `--log`, `--proxy`, `--cert`, `--cache-dir` and the rest) | the command list; unique long prefixes, command options interspersed | `PIP_*`, pip.conf |
@@ -665,7 +665,7 @@ dash word. `TestArgparseSpacedAssignmentPrecedence` independently checks known
 spaced assignments, their mirror and unique/ambiguous prefixes on deny and allow
 rules; `TestArgparseUnknownSpacedWordKeepsBothReadings` checks the incomplete-row
 fallback. `TestSeparatorDenySweep` retains 13 spellings at every command level and checks
-every staged prefix before a later refusal. Live checks remain owed in a guest.
+every staged prefix before a later refusal. Live checks have not been run in a virtual machine yet.
 
 Other stopping points were checked in `TestTerminatorParserContracts` and
 `TestUnknownBundleKeepsCommandReadings`: a separate unknown option value does

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/cgroup"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce/api"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -76,6 +78,75 @@ func TestMainProcessOOMIsReasonOOM(t *testing.T) {
 	}
 	if end.Reason != record.RunEndOOM {
 		t.Fatalf("run_end reason=%s beside its own memory_events oom_kill=%d, want oom", end.Reason, oomKill)
+	}
+}
+
+// TestStopAfterAMemoryKillIsKnown: the kernel kills a child of the agent for memory, the agent goes on, and then a
+// person stops the run. The record keeps oom, what the kernel did; the result also says that a stop was asked for,
+// without which `tego run --service` exited 137 and the service manager started the agent again.
+func TestStopAfterAMemoryKillIsKnown(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("no python3: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `import os, sys, time
+pid = os.fork()
+if pid == 0:
+    b = bytearray(1024 * 1024 * 1024)
+    os._exit(0)
+os.waitpid(pid, 0)
+open(sys.argv[1], "w").close()
+time.sleep(600)`
+	for _, asked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("asked=%v", asked), func(t *testing.T) {
+			f := newFixture(t, strings.Replace(contractFor("ioomstop", []string{python}, []string{python, resolved}),
+				"  pids: 128", "  pids: 128\n  memory: 64MiB", 1))
+			killed := filepath.Join(f.dir, "out", "killed")
+			signals := make(chan os.Signal, 1)
+			type ended struct {
+				res Result
+				err error
+			}
+			done := make(chan ended, 1)
+			go func() {
+				res, err := Run(context.Background(), f.rt, []string{python, "-c", script, killed}, f.deps(t, signals))
+				done <- ended{res, err}
+			}()
+			testutil.Eventually(t, func() bool {
+				select {
+				case e := <-done:
+					var missing *cgroup.MissingControllerError
+					if errors.As(e.err, &missing) {
+						t.Skipf("the memory controller is not delegated to this subtree: %v", e.err)
+					}
+					t.Fatalf("the run ended before the stop: %+v, %v", e.res, e.err)
+				default:
+				}
+				_, err := os.Stat(killed)
+				return err == nil
+			}, "the kernel ends the agent's child for memory")
+			dir := runDirs(t, f.root)[0]
+			if asked {
+				if err := RequestStop(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signals <- syscall.SIGTERM
+			e := <-done
+			if e.err != nil {
+				t.Fatalf("Run: %v", e.err)
+			}
+			if end := runEndOf(t, dir); end.Reason != record.RunEndOOM || e.res.Reason != record.RunEndOOM {
+				t.Fatalf("run_end %s, result %s, want oom in both: the kernel killed the child for memory", end.Reason, e.res.Reason)
+			}
+			if e.res.StopRequested != asked {
+				t.Fatalf("StopRequested %v, want %v", e.res.StopRequested, asked)
+			}
+		})
 	}
 }
 

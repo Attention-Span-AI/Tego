@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -661,6 +661,11 @@ func (p *Pattern) optionWord(lv *Level, depth int, words []string, i int) (int, 
 		}
 		if o == nil && p.List == ListAllow {
 			return 0, p.unknownOptErr(w)
+		}
+		if name == "" && o == nil {
+			// An option word with no name (--=x): a deny or ask entry reads it as written, as an argument spelled exactly
+			// so, and names no option of the tool. The released parser resolved it to a level's only long option (GAPS C72).
+			p.Warnings = append(p.Warnings, fmt.Sprintf("option %q has no name, so the entry matches only a command whose argument is spelled exactly so and names no option of the tool; name the option or drop the word", w))
 		}
 		p.Opts = append(p.Opts, po)
 		return used, nil

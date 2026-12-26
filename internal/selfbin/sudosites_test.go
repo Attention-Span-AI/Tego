@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selfbin
 
@@ -33,7 +33,9 @@ func TestSudoSites(t *testing.T) {
 		"internal/cli/adopt.go:run":                          "sudoSelf",
 		"internal/cli/adopt.go:releaseRequester":             "",
 		"internal/cli/agents.go:agentsPrivilegeMessage":      "sudoSelf",
+		"internal/cli/machine_warm.go:cmdMachineWarm":        "sudoSelf",
 		"internal/cli/agents.go:sudoSelf":                    "Sudo",
+		"internal/cli/asknotice.go:typedFor":                 "sudoSelf",
 		"internal/cli/agents.go:agentsNext":                  "sudoSelf",
 		"internal/cli/compile_unknown.go:explain":            "sudoSelf",
 		"internal/cli/doctor.go:doctorReadyNext":             "sudoTego",
@@ -44,8 +46,11 @@ func TestSudoSites(t *testing.T) {
 		"internal/cli/hints.go:outsideHint":                  "",
 		"internal/cli/privpath.go:guardPrivilege":            "sudoSelf",
 		"internal/cli/setup.go:refuseSetup":                  "sudoTego",
+		"internal/cli/setup_guide_start.go:windowSteps":      "", // prose: names sudo nixos-rebuild switch for the person's own configuration; runs none
+		"internal/cli/scan.go:run":                           "sudoSelf",
 		"internal/cli/rootrun_read.go:rootRunWords":          "sudoSelf",
 		"internal/cli/uninstall.go:closing":                  "", // prose: names the sudo lines listed above it, and linger's own off command; runs none
+		"internal/cli/uninstall.go:showPlan":                 "", // prose: names sudo nixos-rebuild switch for a unit the configuration declares; runs none
 		"internal/cli/uninstall.go:refuseStart":              "", // prose: tells a root caller to run it without sudo; runs none
 		"internal/cli/uninstall_scan.go:scanSystem":          "", // system tools only (rm, systemctl): no Tego program named
 		"internal/cli/uninstall_scan.go:scanPrograms":        "", // sudo rm <path>: deletes the file, never runs it
@@ -55,31 +60,51 @@ func TestSudoSites(t *testing.T) {
 		// prose: says what a sudo run does and names no command to run
 		"internal/control/ledgerview/rootrun.go:RootLaunchedWords": "",
 
-		"internal/control/web/insights.go:tierFacts":           "",
+		"internal/control/web/insights.go:bpflsmMissing":       "",
+		"internal/doctor/probe.go:landlockListFix":             "",
+		"internal/platform/nixos/nixos.go:SysctlHow":           "",
+		"internal/runtime/hoststate/hoststate.go:fixHere":      "",
 		"internal/doctor/derive.go:fixFor":                     "sudoDoctor",
 		"internal/doctor/fanotify.go:probeFanotify":            "sudoDoctor",
 		"internal/doctor/pidnamespace.go:rootTierNamespaceFix": "",
-		"internal/doctor/plane.go:PlaneFor":                    "sudoDoctor",
-		"internal/doctor/probe.go:sudoDoctor":                  "Sudo",
-		"internal/doctor/programs.go:probeHooks":               "sudoDoctor",
-		"internal/guide/guide.go:scopeAs":                      "",
-		"internal/guide/guide.go:settleScopeAs":                "",
-		"internal/guide/here.go:ForReader":                     "SelfPath",
-		"internal/guide/here.go:scopeCommand":                  "",
-		"internal/guide/here.go:managerUnder":                  "",
-		"internal/guide/next.go:next":                          "ForReader",
-		"internal/runtime/capture/forwarder/sockdiag.go:inode": "",
-		"internal/runtime/cgroup/detect.go:PlacementFix":       "",
-		"internal/runtime/cgroup/detect.go:placementRemedy":    "",
-		"internal/runtime/cgroup/detect.go:NoManagerFix":       "",
-		"internal/runtime/cgroup/detect.go:LingerCommand":      "",
-		"internal/runtime/cgroup/detect.go:ScopeAsCommand":     "",
-		"internal/runtime/run_child.go:privilegedTarget":       "Sudo",
-		"internal/runtime/sweep_adopt.go:sweepAdoption":        "Sudo",
-		"internal/cli/doctordashboard.go:dashboardFix":         "",
-		"internal/selfbin/selfbin.go:NoPath":                   "",
-		"internal/selfbin/selfbin.go:Unsafe":                   "",
-		"internal/selfbin/selfbin.go:Sudo":                     "named",
+		"internal/doctor/lsm.go:GRUBFixFor":                    "",
+		"internal/platform/nixos/nixos.go:DelegateFix":         "",
+		"internal/platform/nixos/nixos.go:DelegateHow":         "",
+		"internal/platform/nixos/nixos.go:SystemSliceCPUHow":   "",
+		"internal/platform/nixos/nixos.go:TCPDiagFix":          "",
+		"internal/platform/nixos/nixos.go:DiagModulesHow":      "",
+		"internal/platform/nixos/nixos.go:UnixDiagHow":         "",
+		"internal/platform/nixos/nixos.go:ConfigHow":           "",
+		"internal/platform/nixos/nixos.go:YamaFix":             "",
+		// store.go: what tego update and tego uninstall print for a Tego installed through Nix. Each holds the advice
+		// "sudo nixos-rebuild switch" (UpdateLines: the second line of a system install; UpdateHow: the sentence for an
+		// install that cannot be told apart; RemoveHow: remove programs.tego, then run it) and no tego command: reviewed.
+		"internal/platform/nixos/store.go:UpdateHow":                       "",
+		"internal/platform/nixos/store.go:UpdateLines":                     "",
+		"internal/platform/nixos/store.go:RemoveHow":                       "",
+		"internal/platform/nixos/store.go:hmRebuildNote":                   "",
+		"internal/doctor/plane.go:PlaneFor":                                "sudoDoctor",
+		"internal/doctor/probe.go:sudoDoctor":                              "Sudo",
+		"internal/doctor/programs.go:probeHooks":                           "sudoDoctor",
+		"internal/guide/guide.go:scopeAs":                                  "",
+		"internal/guide/guide.go:settleScopeAs":                            "",
+		"internal/guide/here.go:ForReader":                                 "SelfPath",
+		"internal/guide/here.go:scopeCommand":                              "",
+		"internal/guide/here.go:managerUnder":                              "",
+		"internal/guide/next.go:next":                                      "ForReader",
+		"internal/runtime/capture/forwarder/sockdiag.go:noSockDiagWarning": "",
+		"internal/runtime/cgroup/detect.go:PlacementFix":                   "",
+		"internal/runtime/cgroup/detect.go:placementRemedy":                "",
+		"internal/runtime/cgroup/detect.go:NoManagerFix":                   "",
+		"internal/runtime/cgroup/detect.go:LingerCommand":                  "",
+		"internal/runtime/cgroup/detect.go:ScopeAsCommand":                 "",
+		"internal/runtime/run_child.go:noTargetWords":                      "Elevate",
+		"internal/runtime/sweep_adopt.go:sweepAdoption":                    "Sudo",
+		"internal/cli/doctordashboard.go:dashboardFix":                     "",
+		"internal/selfbin/selfbin.go:NoPath":                               "",
+		"internal/selfbin/selfbin.go:Unsafe":                               "",
+		"internal/selfbin/selfbin.go:Sudo":                                 "named",
+		"internal/selfbin/selfbin.go:Elevate":                              "Sudo",
 	}
 	seen := map[string]bool{}
 	root := filepath.Join("..", "..", "internal")
@@ -126,7 +151,7 @@ func TestSudoSites(t *testing.T) {
 					}
 					calls[name] = true
 					switch name {
-					case "sudoSelf", "sudoTego", "sudoDoctor", "Sudo", "ForReader", "ScopeAsCommand", "LingerCommand":
+					case "sudoSelf", "sudoTego", "sudoDoctor", "Sudo", "Elevate", "ForReader", "ScopeAsCommand", "LingerCommand":
 						relevant = true
 					}
 				}
@@ -210,14 +235,15 @@ func walkDocumentedCommands(root string, bad func(string, int, string)) error {
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			if rel == "." || strings.HasPrefix(rel, "docs") || strings.HasPrefix(rel, ".github") ||
-				strings.HasPrefix(rel, "examples/systemd") || rel == "examples" || rel == "scripts" ||
+				strings.HasPrefix(rel, "changes") || strings.HasPrefix(rel, "examples/systemd") || rel == "examples" || rel == "scripts" ||
 				rel == "tools" || rel == "tools/oss" || rel == "tools/oss/testdata" ||
 				strings.HasPrefix(rel, "tools/oss/testdata/overlay") {
 				return nil
 			}
 			return filepath.SkipDir
 		}
-		if !strings.HasSuffix(rel, ".md") && !strings.HasSuffix(rel, ".yml") &&
+		// .frag files are the changelog's, the gaps' and the debt's entries (tools/oss/fragments.py): pages in pieces.
+		if !strings.HasSuffix(rel, ".md") && !strings.HasSuffix(rel, ".frag") && !strings.HasSuffix(rel, ".yml") &&
 			!strings.HasSuffix(rel, ".yaml") && !strings.Contains(rel, ".service") && rel != "scripts/install.sh" {
 			return nil
 		}

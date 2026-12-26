@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -62,6 +62,7 @@ func TestExecAllowDirInsideWriteEntryWarns(t *testing.T) {
 // inside the write entry, so the agent writes a binary there and runs it, exactly as when the exec
 // directory sits inside the write entry.
 func TestExecAllowDirHoldingWriteEntryWarns(t *testing.T) {
+	t.Parallel()
 	for _, tier := range []string{"landlock", "cgroup", "bpflsm"} {
 		t.Run(tier, func(t *testing.T) {
 			f := newFixture(t)

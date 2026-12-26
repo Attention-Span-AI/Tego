@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 #
 # kt-exit.sh — the exit codes every script under test/e2e returns, and how the kernel matrix reads one. Sourced

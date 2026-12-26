@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ import (
 // alone, and Overview and Runs show only the informative two (Interactive, Deployed) as a pill;
 // a run ended by tego stop or the dashboard's Stop says Stopped, with who asked, not the raw reason code.
 func TestRunKindAndStoppedWords(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	t0 := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	runs := []struct{ id, agent, start, end, kind string }{

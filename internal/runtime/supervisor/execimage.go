@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -361,6 +361,36 @@ func walkExec(q pathQuery, named bool) (fd int, missing, name string, err error)
 	return fd, w.missing, w.name, err
 }
 
+// errAnotherProcess is walkOwn's answer for a name that lies behind another process's /proc entries, or is one of them.
+var errAnotherProcess = errors.New("supervisor: the name lies behind another process's /proc entries")
+
+// walkOwn is walkExec for a caller that acts on what it reached instead of leaving the task's own lookup to the kernel
+// (a held open or mutation, a refused mkdir's look): it fails where the walk passes, or ends in, a procfs directory or
+// magic link of a process outside the task's own thread group. The kernel lets the task through those only as
+// ptrace_may_access decides (walkImage), and this process, outside the agent's Landlock domain, passes some that the
+// task cannot. It also follows a symlink only where the kernel follows it for the task (followFacts). The caller runs
+// on a thread that holds the task's credentials (runAskOpenAs).
+func walkOwn(q pathQuery, named bool) (fd int, missing, name string, err error) {
+	w, start, done, err := newWalk(q)
+	if err != nil {
+		return -1, "", "", err
+	}
+	defer done()
+	w.create = q.create
+	w.named = named && namedByWalk(q)
+	w.image = true
+	w.follow = followFactsNow()
+	if fd, err = w.walk(start); err != nil {
+		return -1, "", w.name, err
+	}
+	fsType, fsErr := dirFSType(fd)
+	if w.unsure || w.procForeign(fd, fsType, fsErr) {
+		_ = sysKernel{}.CloseFD(fd) // O_PATH: nothing to flush
+		return -1, "", w.name, errAnotherProcess
+	}
+	return fd, w.missing, w.name, nil
+}
+
 // walkImage is walkExec for an exec's own pathname (ExecImage), with the task's search permission held to every
 // directory the walk looks a component up in, as the kernel's link_path_walk holds it (may_lookup, MAY_EXEC on the
 // directory, before each component), wherever this process's own lookups pass directories the task's cannot
@@ -649,8 +679,8 @@ type execWalk struct {
 	// (automountLookup).
 	image     bool
 	automount bool
-	// follow, when set, has every symlink followed only where the kernel's own lookup would follow it for the task:
-	// the open deputy's walk (deputyPin), whose pin is what a held open delivers.
+	// follow, when set, has every symlink followed only where the kernel's own lookup would follow it for the task: the
+	// walks whose landing is acted on (the open deputy's, deputyPin; a held request's, walkOwn), and predictUnix.
 	follow *followFacts
 	// deputyTgid, when non-zero, is the thread group of the process that runs this walk and the reopen it leads to:
 	// the open deputy (DeputyPinner, os.Getpid()). A lookup into that process's own /proc tree is refused EACCES
@@ -710,10 +740,11 @@ func (w *execWalk) takeName(dir int, c string) {
 // does not name.
 const stNoSymfollow = 0x2000
 
-// followFacts is what the open deputy's walk needs to follow a symlink as the kernel's lookup follows it for the task:
-// the follower's fsuid (the deputy's, which is the task's) and whether fs.protected_symlinks is on, read before the
-// deputy's filter, which allows no read and no getuid (DeputyPinner). The supervisor's own walks decide verdicts on
-// where a name lands, and follow every link: a link the kernel then refuses to follow fails the continued syscall.
+// followFacts is what a walk needs to follow a symlink as the kernel's lookup follows it for the task: the follower's
+// fsuid and whether fs.protected_symlinks is on. The open deputy reads them before its filter, which allows no read and
+// no getuid (DeputyPinner); a held request's walk reads them on the thread that holds the task's credentials (walkOwn).
+// The walks that only place a name for a verdict (walkExec, walkImage) follow every link: a link the kernel then refuses
+// to follow fails the continued syscall.
 type followFacts struct {
 	fsuid     uint32
 	protected bool
@@ -747,8 +778,18 @@ func (f *followFacts) mayFollow(dir *unix.Stat_t, dirOK bool, link int, lst *uni
 	return nil
 }
 
-// currentFollowFacts reads followFacts for this process now: its effective uid, which is its fsuid (nothing here sets
-// another), and /proc/sys/fs/protected_symlinks, taken as on (every distribution's default) when it cannot be read.
+// followFactsNow are the facts walkOwn and predictUnix hold each link they follow to (currentFollowFacts). A test sets
+// another follower's: fs.protected_symlinks refuses a link to a follower that owns neither it nor its sticky directory,
+// which an unprivileged test cannot make the kernel do.
+var followFactsNow = currentFollowFacts
+
+// folderPart is the pathname whose walk reaches the folder dir, a name's part before its last component, as the
+// kernel's lookup of the whole name reaches it: a symlink dir ends in is then one on the way to the name. The "." makes
+// it so; alone, dir's last link would be the lookup's own last one, which fs.protected_symlinks may refuse (mayFollow).
+func folderPart(dir string) string { return dir + "/." }
+
+// currentFollowFacts reads followFacts for the calling thread now: its effective uid, which is its fsuid (nothing here
+// sets another), and /proc/sys/fs/protected_symlinks, taken as on (every distribution's default) when it cannot be read.
 func currentFollowFacts() *followFacts {
 	f := &followFacts{fsuid: uint32(unix.Geteuid()), protected: true}
 	if b, err := os.ReadFile("/proc/sys/fs/protected_symlinks"); err == nil && strings.TrimSpace(string(b)) == "0" {
@@ -915,7 +956,7 @@ func (w *execWalk) walk(start int) (int, error) {
 			return fail(unix.ELOOP)
 		}
 		if w.follow != nil {
-			// The open deputy's walk follows a symlink only where the kernel's lookup would for the task (followFacts).
+			// This walk follows a symlink only where the kernel's lookup would for the task (followFacts).
 			if !curStOK {
 				curStOK = unix.Fstat(cur, &curSt) == nil
 			}

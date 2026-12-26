@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -72,6 +73,23 @@ func TestPlainBlockLinesGolden(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("plain block lines\n%s\nwant (the base build's)\n%s", got, want)
+	}
+	// Every line the launcher writes is one the record's validator takes at each revision from the first with live blocks.
+	for _, line := range bytes.Split(bytes.TrimSpace(got), []byte("\n")) {
+		var p record.GapPayload
+		if err := json.Unmarshal(line, &p); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		e := &record.Event{V: record.Version, Kind: record.KindGap, Source: record.SourceSupervisor, Run: string(r.id), Agent: "probe",
+			TS: time.Date(2026, 10, 27, 12, 3, 1, 0, time.UTC)}
+		if err := e.SetPayload(p); err != nil {
+			t.Fatal(err)
+		}
+		for _, minor := range []int{record.MinorLiveBlock, record.MinorLiveControl, record.Minor} {
+			if err := e.ValidateAt(minor); err != nil {
+				t.Errorf("revision %d refuses the launcher's line %s: %v", minor, line, err)
+			}
+		}
 	}
 }
 

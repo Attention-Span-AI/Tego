@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -16,7 +16,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
-	"github.com/attention-span-ai/tego/internal/registry"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
 // A Save re-checks the folder it was reviewed for. "The contract changed since you looked" (ErrStale, 409) is for a
@@ -40,6 +40,7 @@ func noContractWritten(t *testing.T, dir string) {
 }
 
 func TestSaveSaysWhyTheFolderCheckDidNotFinish(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		err   error
@@ -136,14 +137,14 @@ func TestSaveStaleIsARealDifference(t *testing.T) {
 			}
 		}},
 		{"the folder is gone when opened", func(t *testing.T, f *fixture, req *NewReq, dir string) {
-			was := openDirectory
-			t.Cleanup(func() { openDirectory = was })
-			openDirectory = failingOpen(fmt.Errorf("open-directory: %w", unix.ENOENT))
+			was := openProject
+			t.Cleanup(func() { openProject = was })
+			openProject = failingProjectOpen(fmt.Errorf("open-directory: %w", unix.ENOENT))
 		}},
 		{"a link stands where the folder was", func(t *testing.T, f *fixture, req *NewReq, dir string) {
-			was := openDirectory
-			t.Cleanup(func() { openDirectory = was })
-			openDirectory = failingOpen(fmt.Errorf("open-directory: %w", unix.ELOOP))
+			was := openProject
+			t.Cleanup(func() { openProject = was })
+			openProject = failingProjectOpen(fmt.Errorf("open-directory: %w", unix.ELOOP))
 		}},
 	}
 	for _, tc := range cases {
@@ -160,8 +161,9 @@ func TestSaveStaleIsARealDifference(t *testing.T) {
 	}
 }
 
-func failingOpen(err error) func(context.Context, string, bool) (*registry.Directory, error) {
-	return func(context.Context, string, bool) (*registry.Directory, error) { return nil, err }
+// failingProjectOpen stands in for Save's one open of the project folder (openProject, holdProject).
+func failingProjectOpen(err error) func(string) (*sys.FD, error) {
+	return func(string) (*sys.FD, error) { return nil, err }
 }
 
 func TestSaveSaysWhyTheFolderCouldNotBeOpened(t *testing.T) {
@@ -179,9 +181,9 @@ func TestSaveSaysWhyTheFolderCouldNotBeOpened(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			req, base, dir := reviewedNew(t, f, "opening")
-			was := openDirectory
-			t.Cleanup(func() { openDirectory = was })
-			openDirectory = failingOpen(tc.err)
+			was := openProject
+			t.Cleanup(func() { openProject = was })
+			openProject = failingProjectOpen(tc.err)
 			_, err := f.s.CreateNew(context.Background(), req, base)
 			switch {
 			case err == nil, errors.Is(err, ErrStale):
@@ -190,7 +192,7 @@ func TestSaveSaysWhyTheFolderCouldNotBeOpened(t *testing.T) {
 				t.Fatalf("a folder that could not be opened = %v (not finished %v), want %q", err, pathcheck.IsNotFinished(err), tc.words)
 			}
 			noContractWritten(t, dir)
-			openDirectory = was
+			openProject = was
 			if _, err := f.s.CreateNew(context.Background(), req, base); err != nil {
 				t.Fatalf("the retry of the same review: %v", err)
 			}
@@ -201,6 +203,7 @@ func TestSaveSaysWhyTheFolderCouldNotBeOpened(t *testing.T) {
 // A Save of a change to an existing contract compiles the held bytes again: a busy or unfinished compile there is the
 // same unfinished check, not a refusal of the contract (ErrRefused, "Nothing was written: ..."), and the review stays.
 func TestSaveOfAChangeSaysWhyTheCompileDidNotFinish(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := RawReq{Session: "person", Ref: c.Ref, Base: c.Base, Text: []byte(f.text(t) + "\n# reviewed\n")}

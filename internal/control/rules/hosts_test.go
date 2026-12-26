@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -55,6 +55,7 @@ var typoWarning = []UnresolvedHost{{Host: typoHost, Why: "no such host"}}
 // preview's warning, never a refusal: the change is saved with the preview's base and ack, and the save looks no host
 // up. A host that resolves, and one removed, say nothing.
 func TestChangePreviewWarnsUnresolvedHost(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	r := &hostResolver{bad: map[string]bool{typoHost: true}}
 	f.s.Resolver = r
@@ -113,6 +114,7 @@ func TestChangePreviewHostBudget(t *testing.T) {
 // TestRawPreviewWarnsUnresolvedHost: a free edit's Check warns of a host name its text adds that does not resolve here,
 // and the text is still saved, with no lookup at the save.
 func TestRawPreviewWarnsUnresolvedHost(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	r := &hostResolver{bad: map[string]bool{typoHost: true}}
 	f.s.Resolver = r
@@ -143,6 +145,7 @@ func TestRawPreviewWarnsUnresolvedHost(t *testing.T) {
 // TestActPreviewWarnsUnresolvedHost: "Allow next time" on a refused connection to a host that does not resolve here
 // warns on the event page's preview, and its confirm writes the rule without looking the host up again.
 func TestActPreviewWarnsUnresolvedHost(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	const run = "r-aaaa-0005-rules"
 	f.writeRun(t, run, f.contract, 4, ledgertest.Event(t, record.KindRefused,

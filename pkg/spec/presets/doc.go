@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package presets holds tego's built-in presets, the profiles a contract extends by name under the reserved tego/
 // namespace (ADR 0068, ADR 0066 D2): tego/no-secrets, tego/no-prod, tego/repo-only-writes and tego/ci, each in numbered

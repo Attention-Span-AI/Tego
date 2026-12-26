@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,38 @@ func TestModelRoutesLocalhostPlaintext(t *testing.T) {
 	}
 }
 
+// TestModelEntryPlaintext: models[].tls false loads for a model server on this machine under capture: forwarder, and is
+// refused off the machine (the prompts would cross the network in the clear) and under any other capture (it says how
+// the forwarder reaches the host).
+func TestModelEntryPlaintext(t *testing.T) {
+	const entry = "version: 0\nname: t\ncommand: [\"python\"]\n%s\nmodels:\n  - {provider: openai, host: \"%s\", port: 11434%s}\n"
+	for _, tc := range []struct{ name, capture, host, tls, refusal string }{
+		{"loopback address", "capture: forwarder", "127.0.0.1", ", tls: false", ""},
+		{"localhost", "capture: forwarder", "localhost", ", tls: false", ""},
+		{"tls true elsewhere", "capture: forwarder", "models.example", ", tls: true", ""},
+		{"another machine", "capture: forwarder", "10.0.0.5", ", tls: false", "in the clear"},
+		{"a name under .localhost", "capture: forwarder", "models.localhost", ", tls: false", "in the clear"},
+		{"no capture", "", "127.0.0.1", ", tls: false", "does not say capture: forwarder"},
+		{"not a boolean", "capture: forwarder", "127.0.0.1", ", tls: maybe", "tls"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ds := loadDiags(t, fmt.Sprintf(entry, tc.capture, tc.host, tc.tls))
+			if tc.refusal != "" {
+				if c != nil || !strings.Contains(render(ds), tc.refusal) {
+					t.Fatalf("want a refusal with %q, got %s", tc.refusal, render(ds))
+				}
+				return
+			}
+			if c == nil {
+				t.Fatalf("refused: %s", render(ds))
+			}
+			if got, want := c.Models[0].UsesTLS(), tc.tls != ", tls: false"; got != want {
+				t.Errorf("UsesTLS = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestModelRoutesRefusedUnderObserve: routes do not compile under --observe, where nothing keeps the agent from writing
 // its own route overlay, nor where the machine's capture ceiling is below the forwarder (ADR 0127 §1, R32).
 func TestModelRoutesRefusedUnderObserve(t *testing.T) {
@@ -184,7 +217,9 @@ func TestContractHashUnchangedWithoutRoutes(t *testing.T) {
 	if strings.Contains(string(b), "routes") {
 		t.Fatalf("canonical bytes name routes:\n%s", b)
 	}
-	const want = "version: 0\nname: t\ncommand:\n  - python\nmodels:\n  - provider: anthropic\n    host: api.anthropic.com\n    port: 443\ncapture: forwarder\n"
+	// net: {} is the default section of a contract with no net: (ADR 0179); under a pinned forwarder it names no model
+	// host.
+	const want = "version: 0\nname: t\ncommand:\n  - python\nnet: {}\nmodels:\n  - provider: anthropic\n    host: api.anthropic.com\n    port: 443\ncapture: forwarder\n"
 	if string(b) != want {
 		t.Fatalf("canonical bytes changed:\n%s", b)
 	}

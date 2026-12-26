@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -22,6 +22,16 @@ func loadDiags(t *testing.T, yaml string) (*Contract, []Diagnostic) {
 		return nil, ds
 	}
 	return c, ds
+}
+
+// renderNamed is the diagnostics as written out, with the contract file's name in place of its path: the folder is the
+// harness's, and a test that looks for a value in the text must not find it in the folder's name.
+func renderNamed(ds []Diagnostic) string {
+	named := append([]Diagnostic(nil), ds...)
+	for i := range named {
+		named[i].File = "agent.yaml"
+	}
+	return render(named)
 }
 
 // credContract is a valid contract with one credential, %s replaced by extra top-level keys.
@@ -123,7 +133,8 @@ mcp:
 	if strings.Contains(string(b), "tools") || strings.Contains(string(b), "credentials") {
 		t.Fatalf("canonical bytes name a new key:\n%s", b)
 	}
-	const want = "version: 0\nname: t\ncommand:\n  - python\nmcp:\n  - name: files\n    command:\n      - mcp-files\n"
+	// net: {} is the default section of a contract with no net: (ADR 0179).
+	const want = "version: 0\nname: t\ncommand:\n  - python\nnet: {}\nmcp:\n  - name: files\n    command:\n      - mcp-files\n"
 	if string(b) != want {
 		t.Fatalf("canonical bytes changed:\n%s", b)
 	}
@@ -187,7 +198,7 @@ func TestEnvironmentNameDiagnosticHidesValue(t *testing.T) {
 			"credentials: [{name: example, env: TOKEN, base_url_env: " + entry + ", allow: [api.example.com]}]",
 		} {
 			_, ds := loadDiags(t, "version: 0\nname: t\ncommand: [\"true\"]\n"+body+"\n")
-			text := render(ds)
+			text := renderNamed(ds)
 			if !strings.Contains(text, "PRIVATE_TOKEN") || strings.Contains(text, value) {
 				t.Errorf("environment name diagnostic: %s", text)
 			}
@@ -223,7 +234,7 @@ func TestEnvEntryMessages(t *testing.T) {
 			"credentials: [{name: example, env: TOKEN, base_url_env: " + entry + ", allow: [api.example.com]}]": "this entry is not an environment variable name",
 		} {
 			_, ds := loadDiags(t, "version: 0\nname: t\ncommand: [\"true\"]\n"+body+"\n")
-			text := render(ds)
+			text := renderNamed(ds)
 			if !strings.Contains(text, where) || strings.Contains(text, "qz") || strings.Contains(text, "BAD") {
 				t.Errorf("%s: %s", body, text)
 			}

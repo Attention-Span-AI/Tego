@@ -14,7 +14,6 @@ stay visible too. It does not search the disk or other homes.
 
 The shipped `tego-agent@<name>.service` example uses the user registry, so its contracts already appear there,
 including ones that never ran. The list does not ask systemd for unit state or read arbitrary `ExecStart` commands.
-Not built yet. A separate deployment/service registry has no implementation in this version.
 
 Each row shows the name, file, offline check result, contract hash, newest recorded start time, that run's tier and
 whether its contract hash matches today's merged contract. `never` means there is no run for this file in the
@@ -87,8 +86,9 @@ checks of this dashboard are still stuck on a location and hold every checker sl
 (`N earlier checks are still stuck on a location`) instead of waiting. Compiling a draft does not use the five seconds of the
 location: when the compile itself does not finish, the page says `cannot tell whether the new contract compiles: the
 check did not finish in time (the machine is very busy); nothing was written; try again`, which does not mean the contract is
-wrong. A compile child that was kept off the processor gets the same extension (to 20 seconds in all); one that ran out of time
-without that evidence says `cannot tell whether the new contract compiles: the check did not finish in time; nothing was written; try
+wrong. A compile child that was kept off the processor gets the same extension (to 20 seconds in all), and so does one that waits for
+this computer's own disk, which then says `... (this computer's disk is very busy or nearly full) ...`. Tego says that only where no
+network drive, user-space filesystem or automount point is mounted. One that ran out of time without such evidence says `cannot tell whether the new contract compiles: the check did not finish in time; nothing was written; try
 again`, a full compiler says it is busy with other checks, and a compiler that could not run says so; none of them says the
 contract does not compile. The Rules page loads its
 recorded view before checking the source. When that check times out, the received recorded rules, redacted
@@ -103,14 +103,31 @@ on this branch, so a submitted failed write may leave empty or partial bytes unt
 If caller-specific resolver settings cannot be reproduced for a change preview, added hostnames get a cannot-tell
 warning. The next run resolves them independently when it starts.
 Initial machine-config and selected-ledger loading, plus caller identity/current-directory capture, remain synchronous and require responsive locations.
-Actual CLI and dashboard return on a stopped FUSE server, recovery, and root/sudo/other-uid checks are a
-**MERGE BLOCKER**, **owed in a guest**. See [the guest recipe](../testing/contracts-stuck-mount.md).
+This was tested with stand-ins for a stopped mount. A real stopped FUSE server, the recovery after it, and the same as root or
+as another user have not been tried ([the checks to run](../testing/contracts-stuck-mount.md)).
 
 Recorded hashes are emitted only as 64 lowercase hexadecimal digits; malformed hashes are omitted. Unknown tiers
 read `unknown`. Invalid recorded run ids and run-only names read `unknown` until a valid contract supplies its name.
 Text escapes control characters in paths; JSON preserves them through escaped strings. The offline preview uses
 today's tier selection and does not restore a recorded run-command grant; sharing one compile path with `tego run`
 is open work.
+
+## Full or summary record
+
+A contract's `record:` key (`tego run --record`) says how much of a run is written down. The default is `summary`.
+
+| | `record: summary` | `record: full` |
+|---|---|---|
+| Programs started, writes, connections, model calls, refusals | a line each | a line each |
+| A read of an allowed file | not recorded | a line each |
+| Bodies of model requests and responses | not stored | stored, with the prompts and tool output in them |
+
+One case drops a refusal: at tier `landlock` under `summary`, a read that the kernel refuses leaves a line only when
+Tego is told of reads (the reason channel, [reason-channel.md](reason-channel.md)).
+
+**Size.** A line is about 0.5 to 0.8 KB, so 10,000 lines are 5 to 8 MB; `full` adds the bodies on top. One agent measured
+over two hours wrote 145 MB an hour under `full` (53 lines a second) and 29 MB an hour under `summary` (12 a second).
+[Operations](../OPERATIONS.md) has the measurement. The record has no compact form.
 
 ## General contract source
 
@@ -166,7 +183,7 @@ protected host sockets and explicit or required environment deliveries stop the 
 
 This release's compiler can check these entries, but enforcing launches with a nonempty baseline
 remain refused until per-mechanism guest proof closes. Slice 6 supplies the record/receipt support.
-Recording-only runs do not apply the baseline. Baseline editing commands and an editable dashboard baseline card remain later work. See [ADR 0144](../adr/0144-machine-baseline.md) for each entry's limits.
+Recording-only runs do not apply the baseline. There is no command and no page to edit it: write it in the file. See [ADR 0144](../adr/0144-machine-baseline.md) for each entry's limits.
 Automatic adoption guards read config and compile the current owner context before each new
 adoption, after Tego creates its own directories and strictly reloads the snapshot used for compilation.
 Preparation and final admission share a table of named admission checks. Final admission runs every check
@@ -180,3 +197,73 @@ skip-counter baseline stays fixed to count skips during the lock wait. Live plan
 before arming and again under that lock. If a ledger or chain-anchor directory changes resolved placement or device/inode identity,
 restart the guard to select that location. Already adopted runs retain their snapshots.
 Adoption requires root.
+
+## Limits to know when you write a contract
+
+These are the limits of deny rules at the Basic level (tier `landlock`), the one you get without root, and a few lines
+about programs that listen. `tego rules check <contract>` warns where a deny limit applies to your file.
+
+**`fs.deny_write`** takes a file or folder by name; a `*` or other pattern is an error. Inside a folder the agent may
+write, it is blocked for ordinary commands; not race-free at the no-root tier. With `fs.assurance: kernel`, a run that
+would get only this is refused. The levels that require root are not in this edition.
+
+**`fs.deny_read`** takes a name or a pattern. A pattern is expanded when the run starts, so a file made later may not be
+covered. `*` matches within one folder, and `**` is an error: name the folder, which covers everything beneath it. For
+an entry inside a folder the agent may write, such as a `.env` in the project, the kernel's rules (Landlock) cannot do
+the refusing at this level. Tego then checks each file the run opens for reading and refuses it itself, which costs
+about 0.1 ms an open. It also refuses to rename or hard-link such a file to a name your rules do not hide, so the next
+run cannot read it there either: `mv .env notes.txt` is refused, `mv .env .env.local` is not. A folder that holds one
+may move inside the project, but not to a place where the rule no longer reaches the file. That refusal is best effort:
+a program that races it can get past it, and a secret made in a folder since the run started does not stop the folder's
+move. With `fs.reads: direct`, such an entry is not enforced, its file may be moved, and `tego rules check` says
+`unenforced`.
+
+**An agent that runs a server.** Connections are closed by default, and so are ports. An agent that writes software often
+starts a server of its own: `npm run dev`, a test's web server, Flask. One line lets it:
+
+```yaml
+net:
+  own_servers: true
+```
+
+The rules that `tego claude`, `tego codex` and `tego pi` make for a project have this line, except those of a read-only
+review. The agent may then run servers on this computer, on any port, and connect to them. It cannot connect to a server that
+another program runs, such as your database: for that, name the address in `net.allow`. Its servers are for this computer
+only. One that asks for every address of the machine (`0.0.0.0`) gets `127.0.0.1`, and no other machine reaches it. A port
+that another program listens on is `address already in use` for the agent.
+
+Know these things before you write it:
+
+- Other programs on this computer, your browser too, can open the agent's servers. A page the agent serves runs in your
+  browser, which has no rules of Tego's: the page can send what the agent put into it to any site, and it can send
+  requests to other ports of this computer.
+- The agent can use any port that is free. While your database is stopped, the agent can take its port, and a program that
+  looks for the database there finds the agent.
+- Several workers of one server cannot share a port on purpose (`SO_REUSEPORT`, in Node `reusePort`). The second one gets
+  `address already in use`.
+- A server that asks for one network address of the machine, such as `192.168.1.20`, does not start: `cannot assign
+  requested address`. Leave its host setting out, or write `localhost`. For other machines, use `net.listen` (below).
+- A program of yours that starts after the agent can still listen on the agent's port number, at the other local address
+  (`::1` beside `127.0.0.1`). Then `localhost` leads to one of the two.
+- Open the agent's servers as `localhost`. The name of your computer leads to another address, and they do not listen there.
+
+**A port that other machines reach, or one port and no other.** Name it in `net.listen`. With a list in the file nothing
+outside it may listen (except by `own_servers`), UDP ports and Unix sockets included, so write them all:
+
+```yaml
+net:
+  allow: ["127.0.0.1:8080"]           # the agent may call its own server
+  listen: ["tcp://127.0.0.1:8080"]    # and the server may open this port
+```
+
+Or let Tego write the list: `tego watch` the agent once, then `tego rules learn <run>`.
+
+**Port 0.** Some libraries bind `[::1]:0` when they are imported, to ask the system for any free port. A run refuses
+that and counts it. `net.allow` is for connections and does not take port 0; a `net.listen` entry does:
+
+```yaml
+net:
+  listen: ["tcp://[::1]:0"]
+```
+
+`own_servers: true` allows it too, and lets the agent connect to the port it got. `listen` alone does not.

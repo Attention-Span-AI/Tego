@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -110,6 +110,9 @@ type Options struct {
 	// supervisor's relayed unix connects come from (Attach, §5 R7). Nil reads /proc/self/cgroup; the tests
 	// that fake the mount give a path under it.
 	selfCgroup func() (string, error)
+	// tracer names a process that traces a thread of this one, which a listener run refuses (listenerTraced). Nil
+	// reads this process's threads in /proc (Options.tracedBy); a test stands a tracer up without one.
+	tracer func() (tracer, tid int, err error)
 }
 
 // Backend is the tier-2 backend. It holds no kernel state until Prepare and is safe for concurrent use; a
@@ -360,11 +363,17 @@ func (b *Backend) Prepare(ctx context.Context, rt *agent.RuleTable, run Run) (_ 
 	if err = rt.BaselineAt(b.Tier(), mechanism); err != nil {
 		return nil, fmt.Errorf("cgroup: baseline mechanism: %w", err)
 	}
-	// The listener decides this run: a bind alias it cannot hold, or reads only it holds that setuid: true can reach
-	// past, refuse the run before anything is armed (ErrListenerAlias, ErrListenerSetuid).
+	// The listener decides this run: a bind alias it cannot hold, reads only it holds that setuid: true can reach
+	// past, or a tracer holding this process while it would mark a mount, refuse the run before anything is loaded
+	// or armed (ErrListenerAlias, ErrListenerSetuid, ErrListenerTraced).
 	if h.planeMode == "" && !b.opts.tier3() {
 		if h.policy.aliasErr != nil {
 			return nil, h.policy.aliasErr
+		}
+		if len(h.policy.mounts) > 0 {
+			if err := listenerTraced(b.opts.tracedBy(), h.policy.mounts); err != nil {
+				return nil, err
+			}
 		}
 		if h.policy.listenerHeld && rt.Contract != nil && rt.Contract.Setuid {
 			return nil, fmt.Errorf("%w: a setuid program the run starts can regain CAP_SYS_ADMIN and clone a mount tree "+
@@ -416,24 +425,16 @@ func (b *Backend) Prepare(ctx context.Context, rt *agent.RuleTable, run Run) (_ 
 	return h, nil
 }
 
-// BuildFix is the one remedy for a binary that cannot run this tier: one without the BPF objects this tier
-// loads. internal/runtime/enforce's Buildable, and through it `tego doctor`'s fix line and `tego run`'s
-// refusal, give this same string, so one binary never names two remedies for one condition. How the binary is
-// linked does not matter to the tier since ADR 0021 (4). The bpf2go output is committed (bpf/README.md), so
-// the tagged build needs no clang and no `make gen`; `make gen` only regenerates that output after an edit
-// under bpf/.
-const BuildFix = "use a tego built with the BPF objects: `make build` or `make build-bpf` " +
-	"(go build -tags tegobpf; the objects are committed, so it needs no clang or `make gen`; bpf/README.md)"
-
 // buildHash resolves the build identity: the hash of the embedded objects, or the override a test supplied.
-// A binary built without the objects reports ErrProgramLoad naming the fix rather than failing obscurely.
+// A binary built without the objects reports ErrProgramLoad naming the one remedy (backend.NotBuiltFix) rather than
+// failing obscurely.
 func (b *Backend) buildHash() (string, error) {
 	if b.opts.Hash != "" {
 		return b.opts.Hash, nil
 	}
 	hash, err := bpfHash()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w (%s)", ErrProgramLoad, err, BuildFix)
+		return "", fmt.Errorf("%w: %w (%s)", ErrProgramLoad, err, backend.NotBuiltFix())
 	}
 	return hash, nil
 }

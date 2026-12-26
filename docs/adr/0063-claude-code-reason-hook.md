@@ -489,3 +489,75 @@ listed once, to whichever hook claimed first; the hook now reads `/proc/<pid>/st
 a failed print in both modes, the supervisor's stamp, the ledger-to-reason-file carry, and the shell-skipping
 harness lookup (`internal/adapters/claudecode/owner_test.go`, `internal/runtime/supervisor/lineage_test.go`,
 `internal/ledger/reasonfile_test.go`). Not yet proved: a real Claude Code under `tego run` at the three tiers.
+
+## Amendment 2026-12-09: refusals of the user database sockets are not told
+
+The reason file (and so every harness's hook) leaves out a refused connect to a user database socket: the unix sockets
+the C library opens on its own for user and group lookups in nearly every program, the list in
+`record.UserDatabaseSockets` (the name-service daemon's socket, nscd, which NixOS's nsncd also uses; SSSD's user and
+group pipe; systemd's user database). They are a part of `record.SystemLookupSockets`, which the receipt's routine
+lookups also use, built from them so the lists cannot drift. The model did not ask for the connect, cannot act on a
+sentence about it, and the C library falls back by itself; since ADR 0174 D13 a contract can no longer allow the
+name-service socket beside `net.dns.mode: off`, so every such lookup is refused and each would otherwise be told. The
+ledger writer decides when it posts the refusal (`toldInReasonFile`, `internal/ledger/writer.go`), so `recent` and
+`refusals` agree: the count is the refusals told, not the run's refused lines, and a resumed writer applies the same
+rule to the lines it finds. Only a refused line whose target is a short `unix:` path is looked at. Still told: a
+refused connect to D-Bus (the system bus, a user's session bus) or to systemd-resolved, which is often why a tool the
+model ran failed (`systemctl`, `loginctl`, `notify-send`, a keyring read), and a refused DNS query. The decision, the
+`refused` line, `tego events`, the receipt and the dashboard are unchanged; no record revision changes. Rejected:
+filtering in the hook (each harness would repeat it, and `refusals` would count what `recent` does not list).
+
+## Amendment 2026-12-10: the first refusals after a quiet period skip the window
+
+The ledger writer now writes the reason file at once for the first refusal after a quiet period of at least one
+window (10 ms), and for the one right behind it, a Write tool's refused open and then its refused unlink being the
+measured case. Every later refusal waits for the window to end, counted from the last write, so a refusal flood costs
+about one write per window plus those two, never one per refusal. The write is still made by the writer's own timer
+goroutine, not on the append path, so the supervisor's refusal path does not wait for file I/O. The file's content,
+count and format, the resume path and the mirror are unchanged.
+
+What R7 means now: the limit remains. A hook that starts before the writer has run (the machine delayed the writer by
+more than the hook's own latency) can still miss a refusal, and a refusal that no hook follows (the last call of a
+one-shot run) is still not told; the ledger holds it. A fuller design, a counter pair and a bounded wait in the hook,
+was reviewed and is not built; it is built only if measurement after this change shows the misses remain.
+
+## Amendment 2026-12-17: a bucket of four, where the extra write was one
+
+The writer's "one more right behind it" is now a bucket of four (`refusalBurst` in `internal/ledger/writer.go`). A
+refusal that finds no write pending and the last write at least one window (10 ms) old refills the bucket to four; each
+write started at once takes a token; a refusal that finds none waits for the window to end, counted from the last
+write, as before. So a tool call that draws three or four refusals (the measured Write draws two) is listed by the
+hook that runs right after it. The bound the flood guard keeps: at most five writes in any one window (four at once
+and the held one), and, with posts spaced to find the bucket refilled each window, at most four per window sustained
+(two before); an even flood is still about one per window. Each write is 0.1 to 0.4 ms of the writer's own timer
+goroutine, so the worst case is about 2 ms in 10, and none of it on the append path. `post` does no I/O and takes no
+new lock; no new goroutine; the file's content, the ledger and the mirror are unchanged. Four, not more: the measured
+call draws two, no call that draws more has been measured, and each token doubles the adversarial rate of the sustained
+bound.
+
+The 2026-12-10 amendment had already closed the measured case (the pair); this one widens it and states the bound in
+numbers, held by `TestNoWindowHoldsMoreThanBurstPlusOneWrites` (every closed window of a fake clock, eight rhythms, at
+most five writes). The stand-in's end-to-end twin has a scenario, g, whose last call is a refused Write with no turn
+after it: its model's last request must carry the open and the unlink; it is not a golden of the real binary.
+
+What remains a limit, unchanged: a pipeline that lags the answer under load (the line reaches the writer late), a hook
+that starts before the writer has run, and a refusal no hook follows. The two-counter design with a bounded wait in the
+hook (designed and reviewed on 2026-12-10, signable with eight conditions, not built) stays the answer for those if a real agent's
+runs show them: 20 print-mode runs idle and 20 under load whose last call is a refused Write are owed to the
+real-agent row, and are not run.
+
+## Amendment 2026-12-24: a claim is taken back when its hook is gone, never on its age
+
+Behaviour change. The two-step claim of 2026-11-22 took a claim back when its hook was gone or when the claim was older
+than the hook timeout (11 seconds). The second half told a refusal twice though no hook was stopped: a hook that had
+printed its note and then stood still before it marked the claim printed (the run was paused, the computer slept, or the
+machine was too busy to run it) came back to find that another hook had told the same refusals.
+
+Now only a claim whose hook is gone is taken back. A hook that is still there has printed its note or will. One that
+hangs is ended by its harness at the hook timeout, and its claim is then taken back as before, so no refusal is lost. A
+hook that has exited and that its harness has not waited for yet counts as gone. The time stays in the claim, which it
+helps to name; the state file's version and format are unchanged, and nobody has to change a contract or a setting. A
+hook that is stopped after its print and before its mark still leaves a refusal that is told twice.
+
+Tested: `TestAHookHeldAfterItsPrintIsNotToldAgain` puts the second hook between the first one's print and its mark, an
+hour later by the clock, and `TestAClaimerKilledBetweenClaimAndPrintIsToldAgain` holds both halves of the rule.

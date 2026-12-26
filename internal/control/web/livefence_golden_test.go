@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -31,6 +31,9 @@ var (
 	// A folder name with a hyphen in it ("tego-workdir/", the temporary folder's own parts when TMPDIR has one) is
 	// wrapped in <span class="nb">, which would stop lockedShort mid-path; the span is taken off a path part (one
 	// with a slash), never off other text such as a question's id.
+	// The run's head says the day of the run in words that depend on the day the test runs ("Started today",
+	// "Started Sun 25 Oct", the same with its year from the next year on): the words become one token.
+	lockedDay   = regexp.MustCompile(`(<time class="run-day"[^>]*>)[^<]*(</time>)`)
 	lockedToken = regexp.MustCompile(`<span class="path-token">([^<]*)</span>`)
 	lockedNB    = regexp.MustCompile(`<span class="nb">([^<"]*/[^<"]*)</span>`)
 	// The two pieces ADR 0125 adds to a Locked run's pages: the run page's time limit on Block now, and the Rules
@@ -55,6 +58,7 @@ func lockedPage(page string, strip bool, paths ...string) string {
 	page = regionHash.ReplaceAllString(page, `data-$1="H"`)
 	page = lockedShort.ReplaceAllString(page, "…PATH")
 	page = lockedTemp.ReplaceAllString(page, "TestT")
+	page = lockedDay.ReplaceAllString(page, "${1}DAY${2}")
 	if strip {
 		for _, re := range lockedAdds {
 			page = re.ReplaceAllString(page, "")

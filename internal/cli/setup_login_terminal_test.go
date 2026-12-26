@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -124,17 +125,13 @@ func TestLoginControllingTerminal(t *testing.T) {
 			pid, _ := strconv.Atoi(strings.TrimSpace(string(pidText)))
 			if pid > 0 {
 				defer func() { _ = unix.Kill(pid, unix.SIGKILL) }()
-				until := time.Now().Add(10 * time.Second)
-				for {
+				testutil.EventuallyErr(t, func() error {
 					st, e := proc.New().Stat(pid)
 					if errors.Is(e, proc.ErrGone) || (e == nil && st.State == 'Z') {
-						break
+						return nil
 					}
-					if time.Now().After(until) {
-						t.Fatalf("login child survived: %d %v", pid, e)
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
+					return fmt.Errorf("pid %d: %v", pid, e)
+				}, "the login child ends")
 			}
 			matches, _ := filepath.Glob(filepath.Join(dir, ".tego/sign-in-*"))
 			if len(matches) > 0 {

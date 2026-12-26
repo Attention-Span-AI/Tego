@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -7,7 +7,8 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 func TestLocalRolesDeadlineDuringFinalAuthorityRead(t *testing.T) {
@@ -19,8 +20,9 @@ func TestLocalRolesDeadlineDuringFinalAuthorityRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			entered, resume := make(chan struct{}), make(chan struct{})
 			var recorded atomic.Bool
+			deadlines := newDeadlineClock()
 			b, _ := localBroker(t, func(o *Options) {
-				o.Timeout = time.Second
+				deadlines.use(o)
 				o.Emit = func(e Event) error {
 					if e.Kind == "answer" {
 						recorded.Store(true)
@@ -49,18 +51,10 @@ func TestLocalRolesDeadlineDuringFinalAuthorityRead(t *testing.T) {
 				requestErr <- err
 			}()
 			id := <-ready
-			b.mu.Lock()
-			deadline := b.pending[id].started.Add(b.opts.Timeout)
-			b.mu.Unlock()
 			answered := make(chan Decision, 1)
 			go func() { d, _ := b.answer(context.Background(), id, approve, false, nil, localRoot()); answered <- d }()
-			select {
-			case <-entered:
-			case <-time.After(3 * time.Second):
-				t.Fatal("final authority read not reached")
-			}
-			timer := time.NewTimer(time.Until(deadline))
-			<-timer.C
+			testutil.Await(t, entered, "the final authority read is reached")
+			deadlines.advance(b.opts.Timeout) // the deadline passes while the final authority read is in flight
 			close(resume)
 			for _, got := range []Decision{<-done, <-answered} {
 				if got.Approved || got.Reason != ReasonTimeout || got.Actor != nil || got.SystemCause != "timeout" || got.By != "timeout" {

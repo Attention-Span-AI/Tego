@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -6,11 +6,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/platform/peer"
 	"github.com/attention-span-ai/tego/internal/platform/startphase"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
+	enforcecg "github.com/attention-span-ai/tego/internal/runtime/enforce/cgroup"
 	"github.com/attention-span-ai/tego/internal/runtime/supervisor"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -75,9 +77,30 @@ func reach(m *config.Machine, rt *agent.RuleTable, only backend.Tier, root bool,
 // active LSM list (D6, read unprivileged; an unreadable list is no bpf). Root tiers also require a proven initial
 // process-id namespace. No program is loaded: these are the preconditions no probe can change, so a normal user on a
 // kernel booted without bpf in lsm= is never offered tier bpflsm for an auto contract it could never run. The tiers
-// this binary constructs that the set leaves out come with it, by the precondition they lack (AutoSet).
+// this binary constructs that the set leaves out come with it, by the precondition they lack (AutoSet). An auto run
+// that has the run's probe narrows the set further with WithProbe.
 func AutoTiers() AutoSet {
 	return autoTiers(config.InitNSRoot(), currentPIDNamespaceWhy(), bpfLSMActive, enforce.Buildable)
+}
+
+// WithProbe is the set with each root tier the probe does not offer taken out and listed in ProbeFailed, so the tiers
+// an auto run is compiled for are those its own selection can pick. offered is the Probe of a report taken at Reach's
+// reach for an auto run (ForRun), which is at or above every tier of the set, so a tier it lacks failed its checks. A
+// nil probe changes nothing, and tier landlock is never taken out.
+func (s AutoSet) WithProbe(offered backend.Probe) AutoSet {
+	if offered == nil {
+		return s
+	}
+	out := s
+	out.Tiers, out.ProbeFailed = nil, slices.Clone(s.ProbeFailed)
+	for _, t := range s.Tiers {
+		if t == backend.TierLandlock || offered[t] {
+			out.Tiers = append(out.Tiers, t)
+		} else {
+			out.ProbeFailed = append(out.ProbeFailed, t)
+		}
+	}
+	return out
 }
 
 // AutoSet is AutoTiers' answer: the tiers an auto run by this process can get here, and the tiers this binary
@@ -94,6 +117,9 @@ type AutoSet struct {
 	NeedBPFLSM []backend.Tier
 	// NeedPIDNamespace lists root tiers unavailable outside a proven initial PID namespace.
 	NeedPIDNamespace []backend.Tier
+	// ProbeFailed is the root tiers whose preconditions hold and whose probe does not (WithProbe): an auto run is not
+	// compiled for them and says which, with doctor's reason, before it starts.
+	ProbeFailed []backend.Tier
 }
 
 // bpfLSMActive reports bpf in the active LSM list, false when the list cannot be read.
@@ -188,6 +214,8 @@ type checks struct {
 	plane    func(root bool, uid int, release, pin string, keep bool) (*PlaneState, []HookResult)
 	fanotify func(root bool, kernel Version) (Result, FanotifyState)
 	swap     func() Result
+	// bpffs says why the root tiers' pins have no bpf filesystem to lie in, nil when they have one; a nil func asks nothing.
+	bpffs func() error
 	// kernelFuncs answers bpf.KernelFuncNames from the kernel's BTF, nil when it cannot be read: what the run-probe
 	// cache keeps beside D2 so a run that reads it parses no BTF (runCacheEntry.KernelFuncs). nil keeps none.
 	kernelFuncs func() map[string]bool
@@ -218,6 +246,7 @@ var machineChecks = checks{
 	plane:        probePlane,
 	fanotify:     probeFanotify,
 	swap:         probeSwap,
+	bpffs:        enforcecg.CheckBPFFS,
 	kernelFuncs:  machineKernelFuncs,
 	unixDiag:     supervisor.UnixDiagAvailable,
 	wslHeld:      peer.WSLGateHolds,

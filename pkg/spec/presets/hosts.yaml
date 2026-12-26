@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Host groups (ADR 0068): named sets of host:port entries for a package ecosystem, which tego init is to expand into
 # concrete net.allow entries with a comment naming the group. A group is never contract syntax: a
@@ -13,6 +13,8 @@ github:
   - raw.githubusercontent.com:443
 npm:
   - registry.npmjs.org:443
+yarn:
+  - registry.yarnpkg.com:443
 pypi:
   - pypi.org:443
   - files.pythonhosted.org:443

@@ -1,9 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -222,7 +224,7 @@ func TestRequestAskDenialOversizeStaticPolicyAndNonReplayable(t *testing.T) {
 		var asks, up atomic.Int64
 		l, sink := askHarness(t, 16, func(context.Context, ask.Request) (ask.Decision, error) {
 			asks.Add(1)
-			return ask.Decision{Reason: ask.ReasonDenied}, nil
+			return ask.Decision{AskID: "q-fwd-1", Reason: ask.ReasonDenied}, nil
 		}, func(http.ResponseWriter, *http.Request) { up.Add(1) })
 		for _, tc := range []struct {
 			path, body string
@@ -241,14 +243,22 @@ func TestRequestAskDenialOversizeStaticPolicyAndNonReplayable(t *testing.T) {
 		if asks.Load() != 1 || up.Load() != 0 {
 			t.Fatalf("asks=%d upstream=%d", asks.Load(), up.Load())
 		}
-		refusals := 0
+		refusals, named := 0, 0
 		for _, e := range sink.waitFor(t, record.KindNet, 5) {
 			if e.Verdict == record.VerdictRefused {
 				refusals++
+				if bytes.Contains(e.Payload, []byte(`"ask_id":"q-fwd-1"`)) {
+					named++
+				}
 			}
 		}
 		if refusals != 3 {
 			t.Fatalf("refusal count %d", refusals)
+		}
+		// The refusal that followed the answer to the one question asked names it (record revision 43); the others were
+		// refused without a question (an oversize body, a request decided by the earlier answer's entry) and name none.
+		if named != 1 {
+			t.Fatalf("%d refusal lines name the ask, want the one that followed its answer", named)
 		}
 	})
 	t.Run("large response never redispatches", func(t *testing.T) {
@@ -278,7 +288,7 @@ func TestRequestAskCancelledWaiterDoesNotCancelSharedApproval(t *testing.T) {
 	started, approve := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var asks, up atomic.Int64
-	l, _ := askHarness(t, 1024, func(ctx context.Context, r ask.Request) (ask.Decision, error) {
+	l, _ := askHarnessWithin(t, 1024, askBudget(t), func(ctx context.Context, r ask.Request) (ask.Decision, error) {
 		asks.Add(1)
 		once.Do(func() { close(started) })
 		select {
@@ -298,19 +308,10 @@ func TestRequestAskCancelledWaiterDoesNotCancelSharedApproval(t *testing.T) {
 		}
 		done <- e
 	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("no ask")
-	}
+	testutil.Await(t, started, "the ask starts")
 	cancel()
-	select {
-	case e := <-done:
-		if e == nil {
-			t.Fatal("cancelled client succeeded")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cancelled client did not return")
+	if e := testutil.Await(t, done, "the cancelled client returns"); e == nil {
+		t.Fatal("cancelled client succeeded")
 	}
 	// Client cancellation can return before the server observes it. The ask
 	// callback proves this sole handler has already entered the WaitGroup; wait
@@ -321,11 +322,7 @@ func TestRequestAskCancelledWaiterDoesNotCancelSharedApproval(t *testing.T) {
 		l.handlers.Wait()
 		close(retired)
 	}()
-	select {
-	case <-retired:
-	case <-time.After(time.Second):
-		t.Fatal("cancelled server handler did not retire before approval")
-	}
+	testutil.Await(t, retired, "the cancelled server handler retires before approval")
 	if up.Load() != 0 {
 		t.Fatalf("upstream dispatched before approval: %d", up.Load())
 	}
@@ -414,5 +411,64 @@ func TestAskReplayPinsBudgetUntilLastReader(t *testing.T) {
 	release()
 	if b.used.Load() != 0 {
 		t.Fatalf("leaked replay bytes %d", b.used.Load())
+	}
+}
+
+// TestAnApprovedRequestsLineNamesTheAskThatApprovedIt: the ssl_request line an approved model request writes names the ask
+// a person answered for it (ask_id, record revision 43), so a reader joins the answer to the request that went on it. Two
+// requests are held at once and answered in the other order: each line names its own ask, told apart by the size of the
+// body each line records.
+func TestAnApprovedRequestsLineNamesTheAskThatApprovedIt(t *testing.T) {
+	release := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+	var calls atomic.Int64
+	queued := make(chan int, 2)
+	l, sink := askHarnessWithin(t, 4096, askBudget(t), func(ctx context.Context, _ ask.Request) (ask.Decision, error) {
+		i := int(calls.Add(1)) - 1
+		queued <- i
+		select {
+		case <-release[i]:
+			return ask.Decision{AskID: fmt.Sprintf("q-%d", i), Approved: true}, nil
+		case <-ctx.Done():
+			return ask.Decision{}, ctx.Err()
+		}
+	}, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	bodies := []string{"a", "bbbb"} // the first asked is the one-byte body's
+	done := make(chan error, 2)
+	post := func(body string) {
+		resp, err := http.Post(l.BaseURL()+"/allowed", "text/plain", strings.NewReader(body))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}
+	for i, body := range bodies {
+		go post(body)
+		if got := <-queued; got != i {
+			t.Fatalf("ask %d queued as %d", i, got)
+		}
+	}
+	for _, i := range []int{1, 0} { // answered in the other order
+		close(release[i])
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[int]string{len(bodies[0]): "q-0", len(bodies[1]): "q-1"}
+	reqs := sink.waitFor(t, record.KindSSLRequest, 2)
+	if len(reqs) != 2 {
+		t.Fatalf("%d request lines", len(reqs))
+	}
+	for _, e := range reqs {
+		var p struct {
+			AskID string `json:"ask_id"`
+			Size  int    `json:"size"`
+		}
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.AskID != want[p.Size] {
+			t.Errorf("the line of the %d-byte request names ask %q, want %q: %s", p.Size, p.AskID, want[p.Size], e.Payload)
+		}
 	}
 }

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Infrastructure contracts only; these never start Lima or a product binary."""
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,28 @@ class PureInfrastructure(unittest.TestCase):
                     self.assertNotIn(b'secret', p.read_bytes())
                     self.assertNotIn(b'PRIVATE KEY', p.read_bytes())
 
+    def test_the_real_install_is_the_installers_own_way(self):
+        # The installer brings Lima itself, so nothing here may bring one for it: no Homebrew, no limactl of the test's own
+        # on the PATH, and the machine is checked for none first. The pins are read from the installer, never written twice.
+        script = HELPER.with_name('mac-install-ci.sh').read_text()
+        phases = dict(re.findall(r'^(\w+)\)\n(.*?)^  ;;$', script, re.M | re.S))
+        self.assertEqual({'lima', 'homebrew', 'probe', 'install', 'exercise', 'uninstall', 'cleanup'}, set(phases))
+        for name in ('install', 'exercise', 'uninstall'):
+            self.assertNotIn('brew install', phases[name], name)
+            self.assertNotIn('test_limactl', phases[name], name)
+        self.assertIn('/opt/homebrew/bin/limactl /usr/local/bin/limactl', phases['install'])
+        self.assertIn('brew install lima', phases['homebrew'])
+        installer = (HELPER.parents[3] / 'scripts/install.sh').read_text()
+        pins = re.findall(r'^lima_(?:version|sha256_\w+)=(\S+)$', installer, re.M)
+        self.assertEqual(3, len(pins))
+        for pin in pins:
+            self.assertNotIn(pin, script)
+        steps = (HELPER.parents[3] / '.github/workflows/mac-install.yml').read_text()
+        order = [steps.index('mac-install-ci.sh ' + phase) for phase in ('probe', 'install', 'exercise', 'uninstall', 'cleanup')]
+        self.assertEqual(sorted(order), order)
+        for phase in ('lima', 'homebrew'):
+            self.assertIn('mac-install-ci.sh ' + phase, steps)
+
     def test_command_modes_refuse_before_side_effects(self):
         # No hosted facts are invented: exercise the refusal on a developer machine.
         for facts in ({}, {'GITHUB_ACTIONS': 'true'}, {'RUNNER_ENVIRONMENT': 'github-hosted'},
@@ -58,7 +81,7 @@ class PureInfrastructure(unittest.TestCase):
                 log = Path(tmp)/'must-not-exist'
                 for op, args in (('bound', ['1', str(log), '/must/not/run']),
                                  ('terminal', ['1', str(log), 'install', '/must/not/run']),
-                                 ('dispatch', ['start']), ('collect', [str(log)])):
+                                 ('collect', [str(log)])):
                     p = subprocess.run([sys.executable, str(HELPER), op, *args], env=env,
                                        capture_output=True, timeout=5)
                     self.assertEqual(2, p.returncode, p.stderr)
@@ -75,11 +98,9 @@ class PureInfrastructure(unittest.TestCase):
     def test_imported_command_functions_also_refuse(self):
         with patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()), \
                 patch.object(macci.pty, 'fork', side_effect=AssertionError('opened a terminal')), \
-                patch.object(macci.subprocess, 'Popen', side_effect=AssertionError('started a command')), \
-                patch.object(macci.os, 'execv', side_effect=AssertionError('dispatched a command')):
+                patch.object(macci.subprocess, 'Popen', side_effect=AssertionError('started a command')):
             for function, args in ((macci.bound, (1, Path('/must/not/open'), [])),
-                                   (macci.terminal, (1, Path('/must/not/open'), 'install', [])),
-                                   (macci.dispatch, ([],))):
+                                   (macci.terminal, (1, Path('/must/not/open'), 'install', []))):
                 with self.subTest(function=function.__name__):
                     with self.assertRaises(SystemExit) as raised:
                         function(*args)
@@ -134,28 +155,6 @@ class HostedInfrastructure(unittest.TestCase):
                             'exec 0<&- 1>&- 2>&-; sleep 30')
             self.assertNotEqual(0, p.returncode)
 
-    def test_driver_seam_preserves_template_and_verification_arguments(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            real = root/'real-limactl'
-            real.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
-            real.chmod(0o755)
-            env = dict(os.environ, MAC_CI_LIMACTL=str(real), MAC_CI_DRIVER='qemu', MAC_CI_ASSETS=str(root/'assets'))
-            args = ['start', '--name=tego', '--mount-none', '--param=installer_sha256=abc', 'verified.yaml']
-            p = subprocess.run([sys.executable, str(HELPER), 'dispatch', *args], env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
-            lines = p.stdout.decode().splitlines()
-            self.assertIn('--vm-type=qemu', lines)
-            self.assertIn('--mount-type=9p', lines)
-            self.assertIn('--mount='+str(root/'assets'), lines)
-            self.assertIn('--param=installer_sha256=abc', lines)
-            self.assertIn('verified.yaml', lines)
-            self.assertNotIn('--mount-none', lines)
-            # Shell, stop, other instance names etc. reach real Lima unchanged.
-            p = subprocess.run([sys.executable, str(HELPER), 'dispatch', 'shell', 'tego', 'uname', '-a'],
-                               env=env, stdout=subprocess.PIPE, check=True)
-            self.assertEqual(['shell', 'tego', 'uname', '-a'], p.stdout.decode().splitlines())
-
     def test_guide_answers_only_observed_prompts(self):
         # The first question's list follows the machine: with no agent installed and signed in the demonstration agent is
         # first and "Another program" fourth; with one ready it is third. The number is read from the list.
@@ -170,8 +169,9 @@ class HostedInfrastructure(unittest.TestCase):
                 command = ("printf 'Which agent do you want to supervise? \\n" + menu + "Enter a number between 1 and 4: '; "
                            "read -r a; test \"$a\" = " + str(number) + " || exit 2\n" + '''printf 'What command starts it?'; read -r a; test "$a" = /bin/sh || exit 3
 printf 'Which project should sh work in?'; read -r a; test "$a" = 1 || exit 4
-printf 'Which rules should sh follow?'; read -r a; test "$a" = 1 || exit 5
-printf 'TEGO_CI_PROJECT_SHELL>'; read -r a; echo "$a" | grep -q CHECK_PROJECT_FILES || exit 6
+printf 'Enter starts it, c changes something'; read -r a; test "$a" = c || exit 5
+printf 'What do you want to change? \\n1. Project   /tmp\\n2. Agent   sh\\n3. Don'\\''t start now   Keeps these rules\\nEnter a number between 1 and 3: '; read -r a; test "$a" = 3 || exit 6
+printf 'TEGO_CI_PROJECT_SHELL>'; read -r a; echo "$a" | grep -q CHECK_PROJECT_FILES || exit 7
 ''')
                 p = self.helper('terminal', 3, Path(tmp)/'guide.log', 'guide', '/bin/sh', '-c', command)
                 self.assertEqual(0, p.returncode, p.stdout)

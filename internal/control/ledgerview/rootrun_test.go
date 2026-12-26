@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -76,6 +76,15 @@ func TestRootLaunchedWordsStateFacts(t *testing.T) {
 	w := RootLaunchedWords("r-aaaa-0000-xxxxxx")
 	if !strings.Contains(w, "owned by root") || !strings.Contains(w, "launched with sudo") {
 		t.Errorf("the words do not name the owner and the usual cause: %q", w)
+	}
+	// A dashboard cannot be opened as root (tego serve refuses it): the words name what a person can type instead.
+	if strings.Contains(w, "dashboard as root") {
+		t.Errorf("the words advise opening the dashboard as root, which tego serve refuses: %q", w)
+	}
+	for _, want := range []string{"sudo", "command -v tego", "ask", "approve <ask id>", "deny <ask id>", "Basic level needs no sudo", "shown here live"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("the words lack %q, what a person types to answer a held request of a sudo run: %q", want, w)
+		}
 	}
 	if strings.Contains(w, "until it ends") || strings.Contains(w, "was launched with sudo") {
 		t.Errorf("the words state a cause or a lifetime the record does not show: %q", w)

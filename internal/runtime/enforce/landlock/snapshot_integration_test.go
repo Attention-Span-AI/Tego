@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -44,6 +44,13 @@ func TestIntegrationSnapshotAgreesWithTheKernel(t *testing.T) {
 				f := filepath.Join(at, fmt.Sprintf("f%d", i))
 				mkTree(t, at, filepath.Base(f))
 				files = append(files, f)
+			}
+			// Three listed names of one file: on 9p, and on an overlayfs for a lower file, each is an inode of its own.
+			mkTree(t, root, "pair")
+			for _, name := range []string{"pair.again", "a/pair"} {
+				if err := os.Link(filepath.Join(root, "pair"), filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			h := realPrepare(t, denyTable([]string{filepath.Join(root, "a", "secret")}, filepath.Join(root, "w")))
 			refuses := h.DenyReadSnapshot()

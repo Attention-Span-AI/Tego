@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -64,10 +64,9 @@ var pageRegions = map[string][]string{
 	"rules-new":    {"content"},
 	// The event page's Act on this panel: its Saved panel (?saved=<id>) and Block now change in place.
 	"event": {"r-act"},
-	// The MCP tools and Model routes pages: the whole body follows the ledger (a call's count, a switch another tab
-	// moved). Their preview pages stay still: a change being checked is not replaced under the person.
-	"mcp-tools":    {"content"},
-	"model-routes": {"content"},
+	// The MCP tools page: the whole body follows the ledger (a call's count, a switch another tab moved). Its preview
+	// page stays still: a change being checked is not replaced under the person.
+	"mcp-tools": {"content"},
 }
 
 // topOnly are the regions live.js refreshes only while the person is at the top of the page's first page (Logs'

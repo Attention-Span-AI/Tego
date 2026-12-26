@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # drive.py — plays the person at the keyboard for README.md's session: it starts the REAL interactive Claude Code
 # under `tego watch --boundary` on a pseudo-terminal, gets past Claude Code's own first-run dialogs, types prompts,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -19,6 +19,7 @@ import (
 // and the proposal names the address, so the tab, its Download and "Set up a new agent" all have to leave the address
 // out. They matched the name alone and kept it: the page said the proposal "may still allow it".
 func TestLeastPrivilegeWithholdsTheAddressBehindAName(t *testing.T) {
+	t.Parallel()
 	root := sysFixture(t)
 	events := filepath.Join(root, sysWatchRun, "events.jsonl")
 	raw, err := os.ReadFile(events)
@@ -72,6 +73,7 @@ func TestLeastPrivilegeWithholdsTheAddressBehindAName(t *testing.T) {
 // proposal, on the page and in the Download, never allows the address the secrets went to; the enforced run's tab
 // is as it was. "Set up a new agent" from that run drafts the same: the sink is left out and a red notice says why.
 func TestLeastPrivilegeWithholdsTheLeak(t *testing.T) {
+	t.Parallel()
 	root := sysFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # precommit_test.sh — the two claims precommit.sh and ci.yml make about each other and about the platform:
 #   1. precommit.sh runs every *_test.sh script CI's build-test job runs (its header says it is that job, run here);
@@ -22,7 +22,7 @@ while IFS= read -r t; do
 done < <(grep -o '[A-Za-z0-9_./-]*_test\.sh' "$ci" | sed 's#^\./##' | sort -u)
 
 if [ -f tools/oss/export.py ]; then
-	grep -q 'pc_add static oss .*step python3 -m unittest discover -s tools/oss' scripts/precommit.sh ||
+	grep -q 'pc_add static oss .*step leaves_nothing python3 -m unittest discover -s tools/oss' scripts/precommit.sh ||
 		{ echo "FAIL: private gate does not run the export tests"; fail=1; }
 fi
 
@@ -30,7 +30,7 @@ if [ -f tools/oss/cut_test.py ]; then
 	grep -q 'pc_add integration osscut .*step oss_cut_test' scripts/precommit.sh ||
 		{ echo "FAIL: the full gate does not run the unrestricted public cut-tree target (scripts/oss-cut-test.sh)"; fail=1; }
 	# shellcheck disable=SC2016 # the pattern is the script's own text, $GO unexpanded
-	grep -q '^oss_cut_test() { GO="$GO" ./scripts/oss-cut-test.sh --discard-tree --jobs "$PC_JOBS" --timeout "${TEGO_PRECOMMIT_OSSCUT_TIMEOUT:-[0-9][0-9]*}"; }' scripts/precommit.sh ||
+	grep -q '^oss_cut_test() { GO="$GO" leaves_nothing ./scripts/oss-cut-test.sh --discard-tree --jobs "$PC_JOBS" --timeout "${TEGO_PRECOMMIT_OSSCUT_TIMEOUT:-[0-9][0-9]*}"; }' scripts/precommit.sh ||
 		{ echo "FAIL: oss_cut_test is not the unrestricted target (no --base, no --package) under the gate's job budget (--jobs \"\$PC_JOBS\") and an overall alarm (--timeout)"; fail=1; }
 fi
 
@@ -44,14 +44,6 @@ case "$group" in
 *github.sha*) ;;
 *) echo "FAIL: $ci's concurrency group ($group) has no per-commit group for pushes"; fail=1 ;;
 esac
-
-# 3. the bpftool step derives its objects from the tree, so a newly committed object is loaded too; a hardcoded
-#    list once left the plane's out.
-if grep -q 'internal/bpf/[a-z0-9_]*_bpfel\.o' "$ci"; then
-	echo "FAIL: $ci names a bpfel object; bpf-load's bpftool step must glob internal/bpf/*_bpfel.o"; fail=1
-fi
-grep -q 'for obj in internal/bpf/\*_bpfel\.o' "$ci" ||
-	{ echo "FAIL: $ci's bpftool step does not loop over internal/bpf/*_bpfel.o"; fail=1; }
 
 # 4. the gates' file lists come from tree-files.sh: git ls-files still names a tracked file that was deleted from
 #    the working tree and not yet from the index, and gofmt, shellcheck and head then fail on it.
@@ -67,6 +59,11 @@ for w in .github/workflows/*.yml; do
 		[ "$v" = "$want_go" ] || { echo "FAIL: $w has GO_VERSION $v, go.mod's toolchain is go$want_go"; fail=1; }
 	done < <(sed -n "s/^ *GO_VERSION: *'\{0,1\}\([0-9.]*\)'\{0,1\} *\$/\1/p" "$w")
 done
+# The Nix package builds that Go itself where nixpkgs is behind it, from the source nix/package.nix names.
+if [ -f nix/package.nix ]; then
+	v="$(sed -n '/goSource = {/,/}/s/^ *version = "\(.*\)";$/\1/p' nix/package.nix)"
+	[ "$v" = "$want_go" ] || { echo "FAIL: nix/package.nix's goSource is Go $v, go.mod's toolchain is go$want_go (its hash is in https://go.dev/dl/?mode=json, for the src archive)"; fail=1; }
+fi
 
 # 6. one goreleaser: release.yml's GORELEASER_VERSION is the version every goreleaser-action step installs.
 flag="$(mktemp)"
@@ -93,14 +90,13 @@ vulns="$(grep -ho 'govulncheck@v[0-9.]*' .github/workflows/*.yml Makefile | sort
 [ "$(printf '%s\n' "$vulns" | wc -l)" -eq 1 ] && [ -n "$vulns" ] ||
 	{ echo "FAIL: govulncheck is pinned to more than one version: $vulns"; fail=1; }
 
-# 8. CODEOWNERS covers what a hostile change would target: the release pipeline, the installer, the committed
-#    objects the root binary loads, and the dependency and entry-point files.
-for p in /.github/ /.goreleaser.yaml /scripts/install.sh /scripts/release.sh /go.mod /go.sum /internal/bpf/ /cmd/ /Makefile; do
+# 8. CODEOWNERS covers what a hostile change would target: the release pipeline, the installer, and the dependency and entry-point files.
+for p in /.github/ /.goreleaser.yaml /scripts/install.sh /scripts/release.sh /go.mod /go.sum /cmd/ /Makefile; do
 	grep -qE "^${p//./\\.}[[:space:]]" .github/CODEOWNERS || { echo "FAIL: .github/CODEOWNERS has no owner line for $p"; fail=1; }
 done
 
 # 9. the CODEOWNERS lines for the gates themselves: the scripts, and the lists that decide what may skip.
-for p in /scripts/ /test/unit-skips.txt /test/integration-skips.txt /test/vm/root-skips.txt /test/vm/root-must-pass.txt /.golangci.yml /tools/ /test/vm/ /test/e2e/ /.githooks/; do
+for p in /scripts/ /test/unit-skips.txt /test/integration-skips.txt /.golangci.yml /tools/ /test/e2e/ /.githooks/; do
 	grep -qE "^${p//./\\.}[[:space:]]" .github/CODEOWNERS || { echo "FAIL: .github/CODEOWNERS has no owner line for $p"; fail=1; }
 done
 
@@ -118,7 +114,7 @@ rm -rf "$gd"
 	{ echo "FAIL: make race does not run through in-user-manager.sh with -shuffle=on"; fail=1; }
 [[ "$(make -n coverage 2>&1)" == *"in-user-manager.sh"*coverage.sh* ]] ||
 	{ echo "FAIL: make coverage does not run through in-user-manager.sh"; fail=1; }
-for w in "'integration tegobpf'" lint-untagged.sh check-skiplists.sh check-exits.sh check-fd.sh tools/rulecheck tools/isocheck; do
+for w in "vet -tags integration" lint-untagged.sh check-skiplists.sh check-exits.sh check-fd.sh tools/rulecheck tools/isocheck; do
 	[[ "$(make -n lint 2>&1)" == *"$w"* ]] || { echo "FAIL: make lint does not run $w"; fail=1; }
 done
 
@@ -162,7 +158,7 @@ done < <(make -n race 2>&1 | grep ' test ')
 
 # 12. ci.yml and container.yml do not rerun on the v* tag release.sh pushes after ci is green (release.yml gates on
 #     that run), and they do run on a branch push: with tags-ignore and no branches key GitHub starts a push run for
-#     tags only, so main would get no run, and root-suites, which only a push to main starts, would never run.
+#     tags only, so main would get no run.
 #     ci.yml's push run is main's alone (a pull request's own run covers every other branch's commits, and a second
 #     run of the same jobs on the branch's push was most of the queue); container.yml's still runs on every branch.
 for w in "$ci" .github/workflows/container.yml; do
@@ -244,10 +240,13 @@ fi
 #     lists cover them; release.extra_files alone uploads them and adds nothing to it.
 sums="$(sed -n '/^checksum:/,/^[a-z#]/p' .goreleaser.yaml)"
 assets="$(sed -n '/^release:/,/^[a-z#]/p' .goreleaser.yaml)"
-for f in scripts/install.sh examples/lima/tego.yaml; do
+for f in release-stamped/install.sh release-stamped/install.ps1 release-stamped/tego.yaml; do
 	grep -qE "^ +- glob: \./$f\$" <<<"$sums" || { echo "FAIL: .goreleaser.yaml's checksum section does not list $f"; fail=1; }
 	grep -qE "^ +- glob: \./$f\$" <<<"$assets" || { echo "FAIL: .goreleaser.yaml's release section does not ship $f"; fail=1; }
 done
+# The stamped copies exist only when the before hook wrote them, with the tag being released.
+grep -qF -- '- ./scripts/stamp-installers.sh {{ .Tag }} release-stamped' <(sed -n '/^before:/,/^builds:/p' .goreleaser.yaml) ||
+	{ echo "FAIL: .goreleaser.yaml's before hook does not stamp the installers with the tag"; fail=1; }
 
 # 13. govulncheck stays in the read-only reproduction job, away from release asset writes.
 if sed -n '/^  release:/,/^  reproduce:/p' .github/workflows/release.yml | grep -q 'govulncheck@'; then
@@ -434,7 +433,7 @@ runner() (
 	: >"$order"
 	# shellcheck source=scripts/precommit-runner.sh
 	. ./scripts/precommit-runner.sh
-	s_slow() { sleep 0.5; echo "slow output"; echo a >>"$order"; }
+	s_slow() { sleep 0.5; echo "slow output"; echo a >>"$order"; printf 'ok  \tgithub.com/attention-span-ai/tego/%s\t%s\n' x/quick 9.9s x/slow 12.7s x/slower 340.2s; }
 	s_fast() { echo b >>"$order"; }
 	s_fail() { echo "the failure's own output"; echo c >>"$order"; return 3; }
 	s_signal() { echo d >>"$order"; sh -c 'kill -9 $$'; }
@@ -466,6 +465,8 @@ for jobs in 1 4; do
 	got="$(grep -oE '^[a-z]-[a-z-]+' "$out" | tr '\n' ' ')"
 	[ "$got" = "$want f-next-phase " ] || { echo "FAIL: runner with $jobs job(s) reported steps in the order '$got', want '$want f-next-phase '"; fail=1; }
 	grep -qE '^a-slow +ok \([0-9]+s\)$' "$out" || { echo "FAIL: runner with $jobs job(s) did not report a-slow ok with its duration"; fail=1; }
+	grep -A1 '^a-slow ' "$out" | grep -qx '    slowest packages: x/slower 340s, x/slow 12s' ||
+		{ echo "FAIL: runner with $jobs job(s) did not name a-slow's slowest packages under its result"; fail=1; }
 	grep -q 'slow output' "$out" && { echo "FAIL: runner with $jobs job(s) printed a passing step's output"; fail=1; }
 	if ! grep -qE '^c-fail +FAIL' "$out" || ! grep -q "^    the failure's own output" "$out"; then
 		echo "FAIL: runner with $jobs job(s) did not report c-fail as FAIL with its output"; fail=1
@@ -574,6 +575,25 @@ args_out="$(
 	cat "$PC_TMP/0.out"
 )"
 [ "$args_out" = "2 [a b] [*]" ] || { echo "FAIL: runner split or globbed a step's words: '$args_out'"; fail=1; }
+# A step's function reads the script's variables by their own names: the runner's, which every function it calls sees as
+# well, all begin with pc_. Once with the steps one after another and once side by side, which are two paths in pc_run.
+# shellcheck disable=SC2031,SC2154,SC2329 # set in the subshell below; called by name, through pc_add
+own_names() { echo "${start[*]} $i $j $k $n $rc $phases $running $next $first ${queue[*]} ${keys[*]} ${started[*]}"; }
+for names_jobs in 1 2; do
+	names_out="$(
+		PC_JOBS=$names_jobs PC_TMP="$rt/names$names_jobs"
+		mkdir "$PC_TMP"
+		# shellcheck source=scripts/precommit-runner.sh
+		. ./scripts/precommit-runner.sh
+		# shellcheck disable=SC2034 # read by own_names
+		start=(-exec "a b") i=I j=J k=K n=N rc=RC phases=P running=R next=X first=F queue=(q u) keys=(k y) started=(s t)
+		pc_add static x "x" step own_names
+		pc_run static >/dev/null
+		cat "$PC_TMP/0.out"
+	)"
+	[ "$names_out" = "-exec a b I J K N RC P R X F q u k y s t" ] ||
+		{ echo "FAIL: with PC_JOBS=$names_jobs a step does not see the script's own variables: '$names_out'"; fail=1; }
+done
 first_out="$(
 	# shellcheck disable=SC2030,SC2034 # this subshell's own settings, read by the sourced runner
 	PC_JOBS=1 PC_TMP="$rt/first" PC_FIRST=long PC_VERDICT="custom verdict"
@@ -589,6 +609,46 @@ first_out="$(
 [ "$(grep -oE '^(short|long)' <<<"$first_out" | tr '\n' ' ')" = "short long " ] ||
 	{ echo "FAIL: PC_FIRST changed the print order: $first_out"; fail=1; }
 grep -qx 'custom verdict' <<<"$first_out" || { echo "FAIL: runner did not print PC_VERDICT as its pass line: $first_out"; fail=1; }
+# pc_run with two phases runs their jobs side by side: each of these two steps waits for the file the other makes, so
+# they pass only together. With one job the steps of both phases run one after another in the order added.
+together_out="$(
+	# shellcheck disable=SC2030,SC2034 # this subshell's own settings, read by the sourced runner
+	PC_JOBS=2 PC_TMP="$rt/together" PC_FIRST=
+	mkdir "$PC_TMP"
+	# shellcheck source=scripts/precommit-runner.sh
+	. ./scripts/precommit-runner.sh
+	# shellcheck disable=SC2329 # run by the runner, by its name
+	s_meet() {
+		: >"$PC_TMP/$1.here"
+		for _ in $(seq 1 600); do
+			[ ! -e "$PC_TMP/$2.here" ] || return 0
+			sleep 0.05
+		done
+		echo "$2 never ran beside $1"
+		return 1
+	}
+	pc_add tests one "one" step s_meet one two
+	pc_add integration two "two" step s_meet two one
+	pc_run tests integration
+	pc_finish
+)"
+grep -qx 'precommit: every step passed' <<<"$together_out" || { echo "FAIL: pc_run did not run the jobs of two phases together: $together_out"; fail=1; }
+serial_out="$(
+	# shellcheck disable=SC2030,SC2034 # this subshell's own settings, read by the sourced runner
+	PC_JOBS=1 PC_TMP="$rt/serial" PC_FIRST=two
+	mkdir "$PC_TMP"
+	# shellcheck source=scripts/precommit-runner.sh
+	. ./scripts/precommit-runner.sh
+	# shellcheck disable=SC2329 # run by the runner, by its name
+	s_note() { echo "$1" >>"$PC_TMP/ran"; }
+	pc_add tests one "one" step s_note one
+	pc_add integration two "two" step s_note two
+	pc_add tests three "three" step s_note three
+	pc_run tests integration >/dev/null
+	pc_finish >/dev/null
+	tr '\n' ' ' <"$PC_TMP/ran"
+)"
+[ "$serial_out" = "one two three " ] || { echo "FAIL: pc_run with one job ran the steps of two phases as '$serial_out', want them in the order added"; fail=1; }
 # The default job count reads what the gate's cgroups have left, and the page cache charged to them is not used
 # memory: the slice's cache from earlier builds left a gate serial with nothing else running. The fixture stands in
 # for /proc/meminfo (64 GB free) and for this process's cgroup, in $rt.
@@ -669,17 +729,22 @@ for j in 0 x -1; do
 	[ $? -eq 2 ] || { echo "FAIL: precommit.sh accepted TEGO_PRECOMMIT_JOBS=$j"; fail=1; }
 done
 
-# 21b. every step that runs golangci-lint shares the lint job in the full gate: a second golangci-lint fails while one
-#      holds its lock ("parallel golangci-lint is running"), and the script self-tests run it (check-fd_test.sh,
-#      check-edgelint_test.sh).
-for fn in lint_tagged lint_untagged script_tests; do
+# 21b. no two steps that run golangci-lint meet in the full gate: a second golangci-lint fails while one holds its lock
+#      ("parallel golangci-lint is running"). Both lint steps are the static phase's lint job; the script self-tests
+#      run it too (check-fd_test.sh, check-edgelint_test.sh), as the one such job of the tests phase, which starts only
+#      when the static phase has ended (phases run one pc_run after another).
+for fn in lint_tagged lint_untagged; do
 	grep -qE "^[[:space:]]*pc_add static lint \"[^\"]*\" step $fn( |\$)" scripts/precommit.sh ||
 		{ echo "FAIL: precommit.sh's full gate does not run $fn in the lint job"; fail=1; }
 done
+grep -qE '^[[:space:]]*pc_add tests scripts "[^"]*" step script_tests$' scripts/precommit.sh ||
+	{ echo "FAIL: precommit.sh's full gate does not run the script self-tests in a job of the tests phase"; fail=1; }
+[ "$(grep -E '^pc_(run|finish)' scripts/precommit.sh | tr '\n' '|')" = 'pc_run static|pc_run tests integration|pc_finish|' ] ||
+	{ echo "FAIL: precommit.sh does not run the static phase, then every test job together: $(grep -E '^pc_(run|finish)' scripts/precommit.sh | tr '\n' '|')"; fail=1; }
 while IFS= read -r t; do
 	[ "$t" = scripts/precommit_test.sh ] && continue
 	grep -q "$t" scripts/precommit.sh || { echo "FAIL: $t names golangci but precommit.sh's script self-tests do not run it"; fail=1; }
-done < <(grep -l 'golangci' scripts/*_test.sh test/vm/*_test.sh test/e2e/*_test.sh test/e2e/overhead/*_test.sh 2>/dev/null)
+done < <(grep -l 'golangci' scripts/*_test.sh test/e2e/*_test.sh test/e2e/overhead/*_test.sh 2>/dev/null)
 
 # 21c. every go test step runs with -count=1: go test's cache replays a pass whose verdict came from a go build or
 #      go list the test ran (the link gate, the binary-closure suites) when the test binary is unchanged.
@@ -705,16 +770,59 @@ if TEGO_CHROME=no-such-browser-for-the-test ./scripts/chrome-tests.sh >"$rt_chro
 fi
 grep -q 'cannot run' "$rt_chrome" || { echo "FAIL: scripts/chrome-tests.sh did not say why it could not run: $(cat "$rt_chrome")"; fail=1; }
 rm -f "$rt_chrome"
+# 21c4. every command that runs tests runs under tools/leftover (leaves_nothing), so a process a test forgets fails its step: each line of
+#       the gate that starts go test, a test script or the python self-tests names it. A step whose command leaves a process behind is
+#       reported as FAIL with that process's command line, and the process is ended; one that leaves none is ok.
+# shellcheck disable=SC2016 # Match the scripts' literal text.
+while IFS= read -r l; do
+	[[ "$l" == *leaves_nothing* ]] || { echo "FAIL: precommit.sh runs tests outside tools/leftover: $l"; fail=1; }
+done < <(cat scripts/precommit.sh scripts/precommit-private.sh 2>/dev/null | grep -vE '^[[:space:]]*#' |
+	grep -E '"\$GO" test |scripts/(gated-test|chrome-tests|oss-cut-test)\.sh|"\./\$t"|python3 -m unittest')
+lt="$(mktemp -d)"
+if "${GO:-go}" build -o "$lt/leftover" ./tools/leftover; then
+	left_out="$(
+		# shellcheck disable=SC2030,SC2031,SC2034 # this subshell's own settings, read by the sourced runner and leaves_nothing
+		PC_JOBS=1 PC_TMP="$lt/run" tmp=$lt
+		mkdir "$PC_TMP"
+		# shellcheck source=scripts/precommit-runner.sh
+		. ./scripts/precommit-runner.sh
+		eval "$(grep '^leaves_nothing() {' scripts/precommit.sh)"
+		# shellcheck disable=SC2016 # the step's own shell expands them
+		pc_add static f "forgets" step leaves_nothing -wait 100ms sh -c 'sleep 4321 & echo "$!" >"$0/pid"' "$lt"
+		pc_add static c "clean" step leaves_nothing sh -c 'sleep 0.1 & wait'
+		pc_run static
+		pc_finish 2>&1
+	)"
+	grep -qE '^forgets +FAIL' <<<"$left_out" || { echo "FAIL: a step that left a process behind passed: $left_out"; fail=1; }
+	grep -q "pid $(cat "$lt/pid"), .*sleep 4321" <<<"$left_out" || { echo "FAIL: the step does not name the process it left: $left_out"; fail=1; }
+	grep -qE '^clean +ok' <<<"$left_out" || { echo "FAIL: a step that left nothing behind failed: $left_out"; fail=1; }
+	if grep -qa 'sleep.4321' "/proc/$(cat "$lt/pid")/cmdline" 2>/dev/null; then
+		echo "FAIL: the process the step left is still there"; fail=1
+		kill "$(cat "$lt/pid")"
+	fi
+else
+	echo "FAIL: tools/leftover does not build"; fail=1
+fi
+rm -rf "$lt"
 # 21d. scoped mode runs check-licenses (a Go-only change can link a new third-party package) and prints a note when
-#      the shell linter is missing; the tegotesthooks tests share the unit job (after it, never beside it).
+#      the shell linter is missing; the full gate runs the tegotesthooks tests.
 scoped_fn="$(sed -n '/^add_scoped() {/,/^}/p' scripts/precommit.sh)"
 grep -q 'step check_licenses' <<<"$scoped_fn" || { echo "FAIL: precommit.sh's scoped mode does not run check-licenses"; fail=1; }
 grep -q 'note "not installed' <<<"$scoped_fn" || { echo "FAIL: precommit.sh's scoped mode drops shellcheck without a note"; fail=1; }
-grep -qE '^[[:space:]]*pc_add tests unit "unit tests \(-tags tegotesthooks\)" step hooks_test ' scripts/precommit.sh ||
-	{ echo "FAIL: precommit.sh's full gate does not run the tegotesthooks tests in the unit job"; fail=1; }
+grep -qE '^[[:space:]]*pc_add tests hooks "unit tests \(-tags tegotesthooks\)" step hooks_test ' scripts/precommit.sh ||
+	{ echo "FAIL: precommit.sh's full gate does not run the tegotesthooks tests"; fail=1; }
+# 21d2. the full gate's integration pass has the packages the tag changes, from the script that finds them, and the unit
+#      pass every package, built the same way: together they leave no test out.
+# shellcheck disable=SC2016 # Match the script's literal text.
+if ! { grep -qE '^[[:space:]]*pc_add integration integration "integration tests [^"]*" step gated_tagged$' scripts/precommit.sh &&
+	grep -qF 'plan="$(GO="$GO" CGO_ENABLED=0 python3 -I ./scripts/tag-twins.py integration ./...)" || return 1' scripts/precommit.sh &&
+	grep -qE '^gated_unit\(\) \{.* test/unit-skips\.txt 0 ' scripts/precommit.sh && grep -qE '^gated_integration\(\) \{.* test/integration-skips\.txt 0 ' scripts/precommit.sh &&
+	grep -qE '^[[:space:]]*pc_add tests unit "unit tests [^"]*" step gated_unit \./\.\.\.$' scripts/precommit.sh; }; then
+	echo "FAIL: precommit.sh's full gate does not run every package's unit tests and the integration tests of the packages the tag changes"; fail=1
+fi
 # 21e. the full gate's tegotesthooks list is the set of directories holding tegotesthooks test files (scoped mode
 #      derives it from go list; a hard-coded list would leave a new one out).
-hooks_listed="$(grep -E '^[[:space:]]*pc_add tests unit "unit tests \(-tags tegotesthooks\)"' scripts/precommit.sh |
+hooks_listed="$(grep -E '^[[:space:]]*pc_add tests hooks "unit tests \(-tags tegotesthooks\)"' scripts/precommit.sh |
 	grep -oE '\./[A-Za-z0-9_/.-]+/' | sed 's#^\./##; s#/$##' | sort -u | tr '\n' ' ')"
 hooks_tree="$(hook_test_packages | tr '\n' ' ')"
 [ -n "$hooks_tree" ] && [ "$hooks_listed" = "$hooks_tree" ] ||
@@ -729,6 +837,24 @@ hooks_tree="$(hook_test_packages | tr '\n' ' ')"
 grep -qx 'unset TEGO_PRECOMMIT_SINCE' .githooks/pre-commit || { echo "FAIL: .githooks/pre-commit does not clear TEGO_PRECOMMIT_SINCE"; fail=1; }
 grep -q 'PC_VERDICT="precommit: every selected step passed' scripts/precommit.sh ||
 	{ echo "FAIL: precommit.sh's scoped and docs modes do not print their own verdict line"; fail=1; }
+
+# 22. checks that were once in the tree and run nowhere (docs/testing/what-runs-where.md): each has an automatic place,
+#     and removing the place fails here.
+#   a. the browser matrix tests run in a scheduled workflow (chrome-tests.sh --full);
+#   b. the nightly fuzz job lists its targets through fuzz-targets.sh, not a grep that passes tagged files no tag;
+#   c. the Windows and macOS vets run in the full gate and in CI.
+scheduled_full_chrome=
+for wf in .github/workflows/*.yml; do
+	if grep -q '^  schedule:' "$wf" && grep -q 'scripts/chrome-tests\.sh --full' "$wf"; then scheduled_full_chrome=$wf; fi
+done
+[ -n "$scheduled_full_chrome" ] ||
+	{ echo "FAIL: no workflow with a schedule runs scripts/chrome-tests.sh --full (the eleven browser matrix tests)"; fail=1; }
+grep -q 'scripts/fuzz-targets\.sh' .github/workflows/fuzz.yml ||
+	{ echo "FAIL: fuzz.yml does not list its targets through scripts/fuzz-targets.sh"; fail=1; }
+grep -q 'step vet_platforms' scripts/precommit.sh ||
+	{ echo "FAIL: precommit.sh's full gate does not vet for Windows and macOS (scripts/vet-platforms.sh)"; fail=1; }
+grep -q 'scripts/vet-platforms\.sh' "$ci" ||
+	{ echo "FAIL: $ci does not vet for Windows and macOS (scripts/vet-platforms.sh)"; fail=1; }
 
 # C49: both inventoried Node builds must run the live differentials in CI;
 # listing a skip without provisioning their versions does not prove the row.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
@@ -32,6 +32,16 @@ func TestRecorderAttributesAnAbsentRowsRefusalToTego(t *testing.T) {
 		fsSample(sample{Kind: KindOpen, PID: 50, TID: 50, MonoNS: 2}, 0, 2, 2049, other, ""),
 	)
 	rule := "fs.deny_read[" + row + "]"
+	// A folder there can be listed: the ruleset gives the folder above it READ_DIR, which it inherits (public issue 169).
+	folder, inner := filepath.Join(home, ".codex"), filepath.Join(home, ".codex", "sessions")
+	for path, ev := range fsLines(t, f,
+		fsSample(sample{Kind: KindOpen, PID: 50, TID: 50, MonoNS: 3, RetOK: true}, unix.O_DIRECTORY, 3, 2049, folder, ""),
+		fsSample(sample{Kind: KindOpen, PID: 50, TID: 50, MonoNS: 4}, unix.O_DIRECTORY, 4, 2049, inner, ""),
+	) {
+		if ev.Verdict != record.VerdictAllow || ev.Rule != rule+record.DirNamesSuffix {
+			t.Errorf("the listing of %s: %s %q rule %s, want allow by %s", path, ev.Verdict, ev.Reason, ev.Rule, rule+record.DirNamesSuffix)
+		}
+	}
 	for _, c := range []struct{ path, from string }{{row, record.FSVerdictChain}, {other, record.FSVerdictModel}} {
 		ev := lines[c.path]
 		if ev == nil {

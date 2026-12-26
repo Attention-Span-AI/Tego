@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-fd.sh — ADR 0023's descriptor rules that forbidigo cannot hold, run by tools/fdcheck on every package
 # type-checked under each build the project ships (linux amd64 and arm64, with the lint's tags, the release tag

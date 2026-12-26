@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -23,6 +23,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/shellword"
 	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // answerTimeout bounds one answer's exchange with the run's broker (askproto.Timeout bounds each packet).
@@ -39,6 +40,8 @@ func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
 		s.agentsForget(w, r)
 	case p == "/approvals/answer":
 		s.answer(w, r)
+	case p == "/approvals/forget":
+		s.forgetPost(w, r)
 	case p == "/rule":
 		s.ruleGonePost(w, r)
 	case p == "/rules/change":
@@ -59,8 +62,8 @@ func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
 		s.block(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/runs/"), "/block"), true)
 	case strings.HasPrefix(p, "/runs/") && strings.HasSuffix(p, "/unblock"):
 		s.block(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/runs/"), "/unblock"), false)
-	case strings.HasPrefix(p, "/runs/") && strings.HasSuffix(p, "/lift"):
-		s.liftPost(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/runs/"), "/lift"))
+	case isFenceChange(p):
+		s.liftPost(w, r, fenceRunOf(p))
 	case strings.HasPrefix(p, "/runs/") && strings.HasSuffix(p, "/restore"):
 		s.restorePost(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/runs/"), "/restore"))
 	case strings.HasPrefix(p, "/runs/") && strings.HasSuffix(p, "/pause"):
@@ -159,7 +162,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 	if ask.AskID != "" {
 		what = askNoun(ask.Op, ask.Rule, ask.Hold)
 		if ask.Target != "" {
-			what += " " + noticeTarget(ask.Target, rr)
+			what += " " + noticeTarget(record.AskTargetWords(ask.Rule, ask.Target), rr)
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), answerTimeout)
@@ -176,6 +179,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 		a, err = answerAsk(ctx, s.cfg.Ledger, run, id, verb == "approve", always)
 	}
 	err = askclient.OwnerOnlyError(err, s.cfg.Machine != nil && s.cfg.Machine.LocalRoles.Value == config.LocalRolesOwnerOnly)
+	if errors.Is(err, runact.ErrNoAnswer) {
+		s.redirectBack(w, r, back, flash{Text: "No answer came in time · run " + shortRun(run) + "'s page shows whether the request was answered"})
+		return
+	}
 	if err != nil {
 		s.redirectBack(w, r, back, flash{Text: "Not done: " + answerErr(err)})
 		return
@@ -189,16 +196,16 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 		// The broker's own words say why (the hold timed out first, the run ended): the operation was refused.
 		f.OK, f.Text = false, "Not allowed: "+strings.TrimPrefix(a.Word, "not approved: ")
 	case verb == "approve" && d.Always:
-		f.Text = "Allowed for the rest of this run: " + what
+		f.Text = "Allowed " + alwaysWhere(d) + ": " + what
 	case verb == "approve":
 		f.Text = "Allowed once: " + what
 	case d.Always:
-		f.Text = "Denied for the rest of this run: " + what
+		f.Text = "Denied " + alwaysWhere(d) + ": " + what
 	default:
 		f.Text = "Denied: " + what
 	}
 	if always && !d.Always && verb != "alternate" && f.OK {
-		f.Text += " (this once only: the answer could not be kept for the rest of the run)"
+		f.Text += " (this once only: the answer could not be kept)"
 	}
 	// A denial can become a rule of the contract, so the next run is refused without asking: the link names the ask's
 	// line, and its page sends it on to the refusal the ask decided (which may be written a moment after the answer),
@@ -210,6 +217,15 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.redirectBack(w, r, back, f)
+}
+
+// alwaysWhere is where a standing answer the person just gave stands: "for the rest of this run", as it always was, or,
+// when the run's contract keeps answers across restarts, that and the agent's later runs.
+func alwaysWhere(d askproto.Decision) string {
+	if d.RememberS <= 0 {
+		return "for the rest of this run"
+	}
+	return "for the rest of this run, and it may stand for this agent's later runs for up to " + askproto.SpanWords(time.Duration(d.RememberS)*time.Second) + " (it names this exact path or address, not whatever or whoever is there later; tego ask forget takes it back)"
 }
 
 // askLine is the seq of the ask line of request id: the waiting ask's own, else (no longer waiting by the time the
@@ -243,7 +259,7 @@ func answerErr(err error) string {
 	case errors.Is(err, askproto.ErrNoAlternate):
 		return "only a held file open takes a stand-in file. The request is still waiting: allow or deny it."
 	case errors.Is(err, askproto.ErrNotRememberable), errors.Is(err, askproto.ErrStandingFull):
-		return "this answer cannot be kept for the rest of the run. The request is still waiting: answer it once."
+		return "this answer cannot be kept. The request is still waiting: answer it once."
 	case errors.Is(err, askproto.ErrStandingBusy):
 		return "another answer for the same request is being recorded. The request is still waiting: look again in a moment, or answer it once."
 	case errors.Is(err, askproto.ErrNotPending):
@@ -323,9 +339,12 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request, run string) {
 		s.stopConfirm(w, r, run)
 		return
 	}
-	name := shortRun(run)
-	if rr, err := ledgerview.LoadRun(s.cfg.Ledger, run); err == nil && rr.Agent != "" {
-		name = rr.Agent + " (" + shortRun(run) + ")"
+	name, grace := shortRun(run), stopGraceWords("")
+	if rr, err := ledgerview.LoadRun(s.cfg.Ledger, run); err == nil {
+		grace = stopGraceWords(rr.StopGrace)
+		if rr.Agent != "" {
+			name = rr.Agent + " (" + shortRun(run) + ")"
+		}
 	}
 	st, err := runact.Stop(r.Context(), s.cfg.Ledger, run, s.cfg.StopWait)
 	f := flash{OK: true}
@@ -339,9 +358,9 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request, run string) {
 	case st.Ended:
 		f.Text = "Stopped " + name + "."
 	default:
-		// The launcher sends SIGTERM, then SIGKILL after the stop grace (stop_grace, 10 s by default): an agent that
+		// The launcher sends SIGTERM, then SIGKILL after the stop grace (the run's stop_grace): an agent that
 		// ignores SIGTERM or waits on an ask takes the whole grace.
-		f.Text = "Stopping " + name + ": the agent and everything it started end within the stop grace (10 s by default)."
+		f.Text = "Stopping " + name + ": the agent and everything it started end within the stop grace (" + grace + ")."
 	}
 	s.redirectBack(w, r, runPage(run), f)
 }
@@ -365,6 +384,10 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 	}
 	b, err := blockRun(r.Context(), s.cfg.Ledger, run, kind, value, add, until, "dashboard")
 	if err != nil {
+		if errors.Is(err, runact.ErrNoAnswer) {
+			s.redirectBack(w, r, back, flash{Text: "No answer came in time · the live blocks on run " + shortRun(run) + "'s page show whether it was done"})
+			return
+		}
 		var why string
 		switch {
 		case errors.Is(err, runact.ErrBadRun):
@@ -379,7 +402,8 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 			why = unreadableStartWords
 		case errors.Is(err, runact.ErrNoTimeLimits):
 			why = "this run was started by an older tego that has no time limits: block it with no end, or restart the run."
-		case errors.Is(err, runact.ErrNoWords), errors.Is(err, runact.ErrNoPlaneClock):
+		case errors.Is(err, runact.ErrNoWords), errors.Is(err, runact.ErrNoPlaneClock), errors.Is(err, liveblock.ErrReadsUnseen),
+			errors.Is(err, liveblock.ErrOldLauncher):
 			why = plainErr(err) + "."
 		case errors.Is(err, liveblock.ErrInvalid):
 			why = plainErr(err) + "."
@@ -399,22 +423,44 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 	f := flash{OK: true}
 	switch b.Word {
 	case "blocked":
-		// What the block does to this run (internal/check/livestatus): a watched run records it and refuses nothing,
-		// and a path block on a run whose reads are not seen refuses changes only.
+		// What the block does to this run (internal/check/livestatus): a watched run records it and refuses nothing, a
+		// write or path block on a run whose kernel decides file changes may be partly in force (b.Partly), and a path
+		// block on a run whose reads are not seen refuses changes only. A read block also refuses renames and links, so
+		// its line says nothing of what still works.
+		const readingWorks = "reading it still works."
+		noReads := strings.HasPrefix(b.Rule, "live.block[path:") && !b.ReadsSeen
 		switch {
 		case b.Observe:
 			f.Text = "Marked " + what + on + ": recorded, not enforced, since this run is only watched."
-		case strings.HasPrefix(b.Rule, "live.block[path:") && !b.ReadsSeen:
-			f.Text = "Blocked " + what + on + ". Changes are refused from the next try on; this run's reads are not seen, so reading it still works."
+		case b.Partly:
+			f.Text = "Partly in force: the block on " + what + on + ". " + partlyLine
+			switch {
+			case noReads:
+				f.Text += " This run's reads are not seen, so " + readingWorks
+			case strings.HasPrefix(b.Rule, "live.block[write:"):
+				f.Text += " " + capFirst(readingWorks)
+			}
+		case noReads:
+			f.Text = "Blocked " + what + on + ". Changes are refused from the next try on; this run's reads are not seen, so " + readingWorks
+		case strings.HasPrefix(b.Rule, "live.block[read:"):
+			f.Text = "Blocked " + what + on + ". Reads are refused from the next try on."
+		case strings.HasPrefix(b.Rule, "live.block[write:"):
+			f.Text = "Blocked " + what + on + ". Changes are refused from the next try on; " + readingWorks
 		default:
 			f.Text = "Blocked " + what + on + ". It is refused from the next try on."
 		}
 	case "already blocked":
-		f.Text = capFirst(what) + " was already blocked" + on + "."
+		f.Text = capFirst(what) + " " + wasOf(what) + " already blocked" + on + "."
+		switch {
+		case b.Observe:
+			f.Text = capFirst(what) + " " + wasOf(what) + " already marked" + on + ": recorded, not enforced, since this run is only watched."
+		case b.Partly:
+			f.Text += " The block is partly in force: " + partlyWords + "."
+		}
 	case "block removed":
 		f.Text = "Removed the block on " + what + on + ". The contract decides again."
 	default:
-		f.Text = capFirst(what) + " was not blocked" + on + "."
+		f.Text = capFirst(what) + " " + wasOf(what) + " not blocked" + on + "."
 	}
 	switch {
 	case b.Until.IsZero() || b.Word == "was not blocked":
@@ -431,8 +477,11 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 		if rr, err := ledgerview.LoadRun(s.cfg.Ledger, run); err == nil {
 			if ref := rules.RefContext(r.Context(), rr.Contract); ref != "" {
 				text := "Blocked now · to keep it next run, add the block below and save"
-				if b.Observe { // a watched run records a mark and refuses nothing
+				switch {
+				case b.Observe: // a watched run records a mark and refuses nothing
 					text = "Marked now (watched run, recorded only) · to block it next run, add the block below and save"
+				case b.Partly:
+					text = "Partly in force now (file changes the kernel decides are not covered) · to keep it next run, add the block below and save"
 				}
 				s.redirectBack(w, r, "/rules/change?c="+url.QueryEscape(ref), flash{OK: true, Text: text})
 				return
@@ -442,6 +491,13 @@ func (s *Server) block(w http.ResponseWriter, r *http.Request, run string, add b
 	}
 	s.redirectBack(w, r, back, f)
 }
+
+// partlyWords is what a partly-in-force write or path block does not cover (runact.Blocked.Partly), as `tego block`
+// names it.
+const partlyWords = "file changes the kernel decides in this run (writes, creates, deletes, renames, truncates) are not covered"
+
+// partlyLine is partlyWords as a sentence, with what still decides those changes.
+var partlyLine = capFirst(partlyWords) + "; the contract's own rules still apply to them."
 
 // realFlash says what a path, read or write block does about the path its value leads to through a link
 // (runact.Blocked): refuses it too, does not (a run an older tego started), or cannot tell (the walk ran out of time).
@@ -453,7 +509,7 @@ func realFlash(b runact.Blocked) string {
 	case b.Uncovered != "":
 		return " It leads to " + visibleText(tilde(b.Uncovered)) + " through a link, which this run's older tego does not follow: block that path too."
 	case b.RealUnknown:
-		return " Whether it leads elsewhere through a link could not be worked out in time; it is refused as written."
+		return " Whether it leads elsewhere through a link could not be worked out, its links needing more steps than a block follows; it is refused as written."
 	}
 	return ""
 }
@@ -472,15 +528,28 @@ func execFlash(b runact.Blocked) string {
 	return ""
 }
 
-// blockWhat names what a live block of kind on value refuses: "ls", "connections to 127.0.0.1:8080", "the path /x".
+// blockWhat names what a live block of kind on value refuses: "ls", "connections to 127.0.0.1:8080", "the path /x",
+// "reads of /x", "changes to /x".
 func blockWhat(kind, value string) string {
 	switch kind {
 	case "net":
 		return "connections to " + value
 	case "path":
 		return "the path " + tilde(value)
+	case "read":
+		return "reads of " + tilde(value)
+	case "write":
+		return "changes to " + tilde(value)
 	}
 	return value
+}
+
+// wasOf is "were" for the things blockWhat names in the plural, "was" for the rest.
+func wasOf(what string) string {
+	if strings.HasPrefix(what, "connections to ") || strings.HasPrefix(what, "reads of ") || strings.HasPrefix(what, "changes to ") {
+		return "were"
+	}
+	return "was"
 }
 
 // capFirst is s with its first letter upper case.

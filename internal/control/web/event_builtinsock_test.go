@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -24,6 +24,7 @@ const builtinSockRun = "r-aaaaaaaa-0000000000007-sockxx"
 // ?a=allow shows the same words and no confirm form. The page keeps working with scripts off and under its CSP: the
 // explanation is plain markup in a details element (open), which needs no script and no inline style.
 func TestActOnThisOffersNoAllowForABuiltinRefusedSocket(t *testing.T) {
+	t.Parallel()
 	root, contract, proj := askFixture(t)
 	bus := "/run/user/1000/bus"
 	writeLines(t, root, builtinSockRun, []*record.Event{

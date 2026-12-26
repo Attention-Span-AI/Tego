@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package identity
 
@@ -26,6 +26,13 @@ func AgentSlice(agent AgentID) string { return "tego-" + string(agent) + ".slice
 
 // RunScope is the per-run scope name: run-<run id>.scope.
 func RunScope(run RunID) string { return "run-" + string(run) + ".scope" }
+
+// The two leaves of a launched run's scope (ADR 0161): the agent and everything it starts live in AgentLeaf, the
+// open deputy alone in DeputyLeaf. The scope itself holds no process.
+const (
+	AgentLeaf  = "agent"
+	DeputyLeaf = "deputy"
+)
 
 // UserCgroupPath is the run cgroup of an unprivileged launcher:
 // <delegated user subtree>/tego.slice/tego-<agent>.slice/run-<id>.scope.

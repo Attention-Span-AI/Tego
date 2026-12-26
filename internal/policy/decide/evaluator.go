@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -25,7 +25,7 @@ type Evaluator struct {
 	// exec is the exec grants' rights by identity a producer supplied for REFER's no-gain rule (HeldExecGrants),
 	// nil for the table's (ExecGrantAt): compile --test's answer.
 	exec ExecGrants
-	// held is the held-read floor (ADR 0069), built on the first read asked at a tier that holds reads.
+	// held is the held-read floor (ADR 0069), built on the first read or move asked at a tier that holds reads.
 	held *HeldReadIndex
 }
 
@@ -59,7 +59,7 @@ func (e *Evaluator) Evaluate(a agent.Action, tier backend.Tier) agent.EvalResult
 	if e == nil || e.rt == nil {
 		return invalidAction()
 	}
-	return fenceNamed(e.rt, a, e.evaluate(a, tier))
+	return fenceNamed(e.rt, a, gitDirLinked(e.rt, a, tier, e.evaluate(a, tier)))
 }
 
 // evaluate is Evaluate before the fence naming.
@@ -83,10 +83,7 @@ func (e *Evaluator) evaluate(a agent.Action, tier backend.Tier) agent.EvalResult
 		res := e.evaluateFS(a.Kind, p, tier, objectOf(a))
 		// Evaluate's held-read floor (ADR 0069), on the same canonical path.
 		if a.Kind == agent.ActionFSRead && res.Verdict == agent.VerdictAllow && rt.ReadsHeldAt(tier) {
-			if e.held == nil {
-				e.held = NewHeldReadIndex(rt)
-			}
-			if rule, refused := e.held.Refusal(nil, p, a.Dir); refused {
+			if rule, refused := e.heldIndex().Refusal(nil, p, a.Dir); refused {
 				return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: rule, Reason: record.ReasonReadDenied}
 			}
 		}
@@ -107,6 +104,9 @@ func (e *Evaluator) evaluate(a agent.Action, tier backend.Tier) agent.EvalResult
 			if m, refused := e.fs.names.MoveRefused(src, dst); refused && obj == objDir {
 				return nameMoveRefusal(e.fs.names, m)
 			}
+		}
+		if r, refused := heldMoveRefusal(rt, a, src, dst, tier, func() (*FSIndex, *HeldReadIndex) { return e.fs, e.heldIndex() }); refused {
+			return r
 		}
 		if r := e.evaluateFS(a.Kind, src, tier, obj); r.Verdict != agent.VerdictAllow {
 			return r
@@ -145,6 +145,14 @@ func (e *Evaluator) evaluate(a agent.Action, tier backend.Tier) agent.EvalResult
 		return ExecCommandRow(rt, a, e.fs.EvaluateExec(a, tier), tier)
 	}
 	return Evaluate(rt, a, tier)
+}
+
+// heldIndex is the held-read floor, built once.
+func (e *Evaluator) heldIndex() *HeldReadIndex {
+	if e.held == nil {
+		e.held = NewHeldReadIndex(e.rt)
+	}
+	return e.held
 }
 
 // EvaluateIn includes the same explicit resolver exception as EvaluateIn.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -263,5 +263,34 @@ func TestCheckStartUnreadable(t *testing.T) {
 	}
 	if err := CheckBlock(st, KindExec, true, time.Time{}); err != nil {
 		t.Errorf("plain block: %v, want nil", err)
+	}
+}
+
+// TestCheckPause: the one rule `tego pause`, `tego resume` and the dashboard's Pause share: a run no launcher holds
+// has none to freeze it, and a launcher that did not mark that it reads a pause would refuse the overlay that lists
+// one. A running run whose launcher reads a pause is let through. RunWords names the run for the terminal.
+func TestCheckPause(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		t    Target
+		want error
+	}{
+		{"a launcher that reads a pause", Target{Run: "r-1", Running: true, TakesPause: true}, nil},
+		{"no launcher", Target{Run: "r-1", TakesPause: true}, ErrNotRunning},
+		{"no launcher, and none that reads a pause", Target{Run: "r-1"}, ErrNotRunning},
+		{"an older launcher", Target{Run: "r-1", Running: true}, ErrNoPause},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckPause(tc.t)
+			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+				t.Fatalf("CheckPause(%+v) = %v, want %v", tc.t, err, tc.want)
+			}
+			if err != nil && !strings.HasPrefix(RunWords(err), "r-1") {
+				t.Errorf("RunWords %q does not name the run", RunWords(err))
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "the run") {
+				t.Errorf("Error %q does not say the run", err.Error())
+			}
+		})
 	}
 }

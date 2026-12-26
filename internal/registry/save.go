@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package registry
 
@@ -195,8 +195,8 @@ func (s Save) WriteContext(ctx context.Context) (string, error) {
 	agents := filepath.Dir(path)
 	placement := agents
 	if s.ExpectedDirectory == nil {
-		// TODO(next9): the builder's no-link rule for every ancestor is not
-		// applied to standalone saves; retain b68fbcab6 parent-link compatibility.
+		// A standalone save does not refuse a link in every folder above it, as the contract builder
+		// does: a rules folder reached through a person's own link keeps working (ADR 0156).
 		parent, err := saveParent(ctx, filepath.Dir(s.Places.User))
 		if err != nil {
 			return path, &SaveError{Step: SaveIO, Op: "open-directory", Path: agents, Err: err}

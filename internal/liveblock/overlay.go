@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -39,6 +40,11 @@ const (
 	// predates it refuses the whole file by its version and ignores every later change, and a whole-program block put
 	// there instead would refuse more than the rules the person changed do, so the writer refuses such a run in words.
 	VersionWords = 6
+	// VersionExecReal adds the real path of a folder of programs: an exec entry ending in "/" whose value led elsewhere
+	// through a link, with that folder as its real. It is written only to a run whose launcher made the mark that it
+	// reads one (TakesExecReal): a launcher that predates it refuses the whole file and ignores every later change, so
+	// the writer keeps the value alone there and names the folder left uncovered. No release writes version 7.
+	VersionExecReal = 8
 )
 
 // Bounds on one overlay. The writer refuses a block past MaxBlocks and keeps the newest MaxChanges changes; the
@@ -65,6 +71,10 @@ const (
 	// OpRestore asks the launcher to refuse a lifted fence entry again. It narrows, so it carries no MAC.
 	OpRestore = "restore"
 )
+
+// PauseRetryMax is the longest the launcher waits between two tries of a pause it could not put in force (the back-off
+// of internal/runtime's retryPause), the figure the dashboard's failed-pause banner names.
+const PauseRetryMax = 30 * time.Second
 
 // Change is one add, remove, pause or resume, in the order the writer made them: what the launcher records in the
 // run's ledger.
@@ -294,17 +304,18 @@ func (o *Overlay) add(kind Kind, value, match, by string, at, until time.Time) (
 // SetReal sets resolved (RealPath) as the Real of the held block of kind on value, normalized, so the Set refuses
 // both spellings, and reports whether it changed the overlay. It only narrows, so it records no change: the block's
 // add has its line already, and a change carries no Real. It does nothing, and reports false, on a block the overlay
-// does not hold, on an exec or net block, on a resolved that is not a normalized path other than the value, and on a
-// block that already has a Real: a spelling is never dropped or replaced.
+// does not hold, on a block that has no folder or file to resolve (takesRealPath), on a resolved that is not a
+// normalized path of the value's own form other than the value, and on a block that already has a Real: a spelling is
+// never dropped or replaced.
 //
 // The writer adds the block with its value alone first, so it is in force at once, and resolves its real path after,
 // with a budget (RealPath), in a second Update.
 func (o *Overlay) SetReal(kind Kind, value, resolved string) bool {
 	v, err := Normalize(kind, value)
-	if err != nil || kind.Access() == 0 || resolved == "" {
+	if err != nil || !takesRealPath(kind, v) || resolved == "" {
 		return false
 	}
-	if r, err := Normalize(kind, resolved); err != nil || r != resolved || r == v {
+	if r, err := Normalize(kind, resolved); err != nil || r != resolved || r == v || folderOfPrograms(kind, r) != folderOfPrograms(kind, v) {
 		return false // not a spelling the Set could match: the value alone, as before Real
 	}
 	i := slices.IndexFunc(o.Blocks, func(e Entry) bool { return e.Key() == Key(kind, v) })
@@ -313,6 +324,18 @@ func (o *Overlay) SetReal(kind Kind, value, resolved string) bool {
 	}
 	o.Blocks[i].Real = resolved
 	return true
+}
+
+// folderOfPrograms reports whether a block of kind on value (normalized) is on every program beneath a folder.
+func folderOfPrograms(kind Kind, value string) bool {
+	return kind == KindExec && strings.HasPrefix(value, "/") && strings.HasSuffix(value, "/")
+}
+
+// takesRealPath reports whether a block of kind on value (normalized) is matched by a path that may lead elsewhere
+// through a link, so it may carry a Real: a path, read or write block, and a folder of programs. A program named by its
+// path is matched by its file's identity, under every name, and needs none.
+func takesRealPath(kind Kind, value string) bool {
+	return kind.Access() != 0 || folderOfPrograms(kind, value)
 }
 
 // laterEnd is the later of two block ends, where zero (no end) is the latest.
@@ -449,10 +472,15 @@ func (o *Overlay) Encode() ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// MinVersion is the lowest version that holds o: VersionWords when an entry is a command (IsWords), VersionLink when an
+// MinVersion is the lowest version that holds o: VersionExecReal when a folder of programs has a Real, VersionWords when an entry is a command (IsWords), VersionLink when an
 // entry has a Match, VersionReal when an entry has a Real, VersionModes when a change it lists is a lift or a restore, VersionTimed when an entry or a change has an until
 // or a from, Version otherwise.
 func (o *Overlay) MinVersion() int {
+	for _, e := range o.Blocks {
+		if e.Real != "" && folderOfPrograms(e.Kind, e.Value) {
+			return VersionExecReal
+		}
+	}
 	for _, e := range o.Blocks {
 		if e.IsWords() {
 			return VersionWords
@@ -516,16 +544,16 @@ func Decode(b []byte, run string) (*Overlay, error) {
 // a resume naming no block, and Paused agreeing with the last pause or resume the overlay still lists (or, when it
 // lists none and dropped none, false). From VersionTimed, an entry or a change may carry an until after its at, and an
 // entry a from before its until; from VersionModes, a change may be a lift (a fence kind, a MAC of 64 lower-case hex
-// digits) or a restore (a fence kind, no MAC and no until); from VersionReal, an entry may carry a real path; from
+// digits) or a restore (a fence kind, no MAC and no until); from VersionReal, a path, read or write entry may carry a real path, and from VersionExecReal a
+// folder of programs may; from
 // VersionLink, an exec entry on an absolute program path may carry the match MatchLink; from VersionWords, an exec entry may
-// be a command (IsWords). Nothing newer than its version
-// is accepted in a file.
+// be a command (IsWords). Nothing newer than its version is accepted in a file.
 func (o *Overlay) Validate(run string) error {
 	switch {
 	case o == nil:
 		return fmt.Errorf("%w: no overlay", ErrInvalid)
-	case o.V < Version || o.V > VersionWords:
-		return fmt.Errorf("%w: overlay version %d, want %d to %d", ErrInvalid, o.V, Version, VersionWords)
+	case o.V < Version || o.V > VersionExecReal:
+		return fmt.Errorf("%w: overlay version %d, want %d to %d", ErrInvalid, o.V, Version, VersionExecReal)
 	case run != "" && o.Run != run:
 		return fmt.Errorf("%w: overlay of run %q, want %q", ErrInvalid, o.Run, run)
 	case len(o.Blocks) > MaxBlocks:
@@ -682,15 +710,17 @@ func hexMAC(s string) bool {
 }
 
 // realOf checks an entry's Real: none, or, from VersionReal, on a path, read or write block a normalized path other
-// than its value.
+// than its value, and from VersionExecReal on a folder of programs another folder.
 func (o *Overlay) realOf(e Entry) error {
 	switch {
 	case e.Real == "":
 		return nil
-	case o.V < VersionReal:
+	case o.V < VersionReal || folderOfPrograms(e.Kind, e.Value) && o.V < VersionExecReal:
 		return fmt.Errorf("%w: %s carries a real path, which a version %d overlay cannot hold", ErrInvalid, e.Key(), o.V)
-	case e.Kind.Access() == 0:
-		return fmt.Errorf("%w: %s carries a real path, which only a path, read or write block may", ErrInvalid, e.Key())
+	case !takesRealPath(e.Kind, e.Value):
+		return fmt.Errorf("%w: %s carries a real path, which only a path, read or write block or a folder of programs may", ErrInvalid, e.Key())
+	case folderOfPrograms(e.Kind, e.Value) && !folderOfPrograms(e.Kind, e.Real):
+		return fmt.Errorf("%w: %s carries a real path that is no folder", ErrInvalid, e.Key())
 	case e.Real == e.Value:
 		return fmt.Errorf("%w: %s carries its own value as its real path", ErrInvalid, e.Key())
 	}

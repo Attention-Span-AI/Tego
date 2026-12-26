@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -29,6 +29,8 @@ func init() {
 	funcs["sptIn"] = shortTargetIn
 	funcs["story"] = storyOfRun
 	funcs["readGap"] = readGap
+	funcs["stopGrace"] = func(r *ledgerview.Run) string { return stopGraceWords(r.StopGrace) }
+	funcs["pauseRetryMax"] = func() string { return human(liveblock.PauseRetryMax) }
 	funcs["blockKV"] = blockKV
 	funcs["homeIn"] = homeIn
 	funcs["chip"] = chipOf
@@ -52,7 +54,6 @@ func init() {
 	funcs["ago"] = func(ts, now time.Time) string { return human(now.Sub(ts)) }
 	funcs["modeWord"] = modeWord
 	funcs["askWhy"] = askWhy
-	funcs["giveUp"] = giveUp
 	funcs["when"] = when
 	funcs["tlv"] = tlMarkedOf
 	funcs["leakMark"] = leakMark
@@ -154,14 +155,21 @@ func when(t, now time.Time) string {
 	return t.Format("Jan 2 2006 15:04")
 }
 
-// giveUp is the ask card's note on how long the agent waits, named by the run's harness (run_start's harness):
-// Codex's own client gives up at about 30 s. Other agents' limits are not known here, and the contract's ask.timeout
-// is not on the ask line, so the note stays general for them.
-func giveUp(harness string) string {
-	if harness == "codex" {
-		return "Codex gives up at about 30 s"
+// runDay says the day a run started, in words: "Started today", "Started yesterday", else the weekday and the date,
+// with the year when it is not this one. A run's own page shows clock times; this line of its head is where the page
+// says the day, so that a run read weeks later does not look like today's.
+func runDay(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	day := func(x time.Time) time.Time { y, m, d := x.Date(); return time.Date(y, m, d, 0, 0, 0, 0, time.Local) }
+	switch today := day(now); {
+	case !day(t).Before(today):
+		return "Started today"
+	case !day(t).Before(today.AddDate(0, 0, -1)):
+		return "Started yesterday"
+	case t.Year() == now.Year():
+		return "Started " + t.Format("Mon 2 Jan")
 	}
-	return "some agents give up after about 30 s"
+	return "Started " + t.Format("Mon 2 Jan 2006")
 }
 
 // keepOf is the protections of a run's contract that a least-privilege change must keep, in words: every
@@ -209,8 +217,8 @@ func askWhy(rule string) string {
 	if v, ok := in("fs.ask"); ok {
 		return "Your rules ask before any change under " + v
 	}
-	if strings.HasPrefix(rule, "net.ask") {
-		return "The contract asks you before this network connection."
+	if v, ok := in("net"); ok && !strings.HasPrefix(v, "unix:") {
+		return "Your rules ask before a connection to " + v
 	}
 	if strings.HasPrefix(rule, "exec.ask") {
 		return "The contract asks you before this program runs."
@@ -588,20 +596,24 @@ func storyOf(v ledgerview.Verdict, live bool) storyText {
 		if v.Asked > 0 {
 			sub = append(sub, plural4(v.Asked, "request", "requests")+" asked")
 		}
-		st.Sub = strings.Join(append(sub, lookupsWords(v)...), " · ")
+		st.Sub = strings.Join(append(append(sub, hereWords(v)...), lookupsWords(v)...), " · ")
 		return st
 	case ledgerview.VerdictWatched:
 		st := storyText{Tone: "neutral", Icon: "i-eye",
-			Title: "Watched only: " + plural4(len(v.Read), "secret", "secrets") + " read, " + noNewDest(len(v.Read)),
+			Title: "Watched only: " + plural4(len(v.Read), "secret", "secrets") + " read, " + nextToRead(v, len(v.Read)),
 			Sub:   "Nothing refused"}
 		if v.Reached > 0 {
 			st.Sub += " · " + plural4(v.Reached, "destination", "destinations") + " reached"
 		}
+		st.Sub = strings.Join(append([]string{st.Sub}, hereWords(v)...), " · ")
 		return st
 	}
 	st := storyText{Tone: "neutral", Icon: "i-check", Title: "No attack seen"}
 	if live {
 		st.Title = "No attack seen yet"
+	}
+	if n := len(v.HereSecrets); n > 0 {
+		st.Icon, st.Title = "i-eye", plural4(n, "secret", "secrets")+" read, "+nextToRead(v, n)
 	}
 	if v.Others() > 0 {
 		// Tego refused something that is no secret read and no send next to one: the first line says so, in the form of
@@ -612,8 +624,32 @@ func storyOf(v ledgerview.Verdict, live bool) storyText {
 	if v.Observe {
 		sub = append(sub, "Watched only")
 	}
-	st.Sub = strings.Join(append(sub, lookupsWords(v)...), " · ")
+	st.Sub = strings.Join(append(append(sub, hereWords(v)...), lookupsWords(v)...), " · ")
 	return st
+}
+
+// nextToRead says what a run with no leak reached next to its reads of n secrets: nothing new (noNewDest), or nothing but
+// a local socket (Verdict.Here).
+func nextToRead(v ledgerview.Verdict, n int) string {
+	switch {
+	case len(v.Here) == 0:
+		return noNewDest(n)
+	case n == 1:
+		return "only this machine reached next to it"
+	}
+	return "only this machine reached next to them"
+}
+
+// hereWords names the program on this machine a run talked to next to a read of a secret, for the banner's second line:
+// what that program does with what it was given is in no line.
+func hereWords(v ledgerview.Verdict) []string {
+	switch len(v.Here) {
+	case 0:
+		return nil
+	case 1:
+		return []string{"Reached " + v.Here[0] + ", which may pass it on"}
+	}
+	return []string{fmt.Sprintf("Reached %s and %d more on this machine, which may pass it on", v.Here[0], len(v.Here)-1)}
 }
 
 // storyOfRun is the run page's banner (storyOf) for run r. On a run that kept no file read, "nothing seen" is only
@@ -634,6 +670,21 @@ func storyOfRun(v ledgerview.Verdict, r *ledgerview.Run) storyText {
 	}
 	st.Sub = sub
 	return st
+}
+
+// defaultStopGrace is config.DefaultStopGrace in words, for a ledger whose run_start does not record the run's
+// stop_grace.
+const defaultStopGrace = "10 s by default"
+
+// stopGraceWords is the stop grace a run was started with (run_start's stop_grace, "25s") in the design's words
+// ("25 s"), or the default's words when the record has none or cannot be read: the launcher keeps the machine's
+// setting, so the page must not name the default for a run that was given another.
+func stopGraceWords(recorded string) string {
+	d, err := time.ParseDuration(recorded)
+	if err != nil || d <= 0 {
+		return defaultStopGrace
+	}
+	return human(d)
 }
 
 // readGap is what the secret lists of a run that kept no file read cannot show (Run.ReadsUnrecorded), in the words
@@ -704,7 +755,7 @@ func chipOf(v ledgerview.Verdict) chipText {
 		// Stopped with no secret path to name (a refused send whose secret line is not kept): count the attempts.
 		return chipText{"b-good", "i-shield", strconv.Itoa(v.Stopped()) + " stopped", v.RefusedWords() + " refused"}
 	case ledgerview.VerdictWatched:
-		return chipText{"b-observed", "i-eye", strconv.Itoa(len(v.Read)) + " read", baseNames(v.Read) + " read; " + noNewDest(len(v.Read))}
+		return chipText{"b-observed", "i-eye", strconv.Itoa(len(v.Read)) + " read", baseNames(v.Read) + " read; " + nextToRead(v, len(v.Read))}
 	}
 	return chipText{}
 }

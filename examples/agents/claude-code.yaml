@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Claude Code in print mode (`claude -p`) under tego (docs/FEATURES.md I3). For a person at a terminal
 # (the full-screen interface, a login, no wall or cost limit) copy
@@ -17,8 +17,8 @@
 # ANTHROPIC_BASE_URL, which tego sets in the agent's environment; the listener speaks TLS to the real
 # host, and every request is recorded as `ssl_request source=forwarder` (spec/record/v1/README.md, ssl_request).
 # The listener's port is the one route to api.anthropic.com: `net.allow` is present and empty, so a direct
-# connect around the forwarder is refused. Keep the section: a contract with no `net:` at all
-# restricts nothing (spec/policy/SEMANTICS.md §1).
+# connect around the forwarder is refused. A contract with no `net:` at all refuses the same (ADR 0179);
+# the empty section says so in the file, and `net: {mode: open}` would allow every destination.
 #
 # Why the permission mode: in print mode nobody is there to approve a tool call, so Claude Code refuses
 # every edit the prompt asks for unless the command says otherwise. `acceptEdits` lets the file tools edit

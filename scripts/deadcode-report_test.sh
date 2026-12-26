@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Report orchestration only: no Go download, compilation or workload execution.
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -41,8 +41,7 @@ fi
 mode=plain
 if [ "$#" -eq 4 ] && [ "$2" = -tags ]; then
     case $3 in
-    integration | tegobpf) mode=$3 ;;
-    integration,tegobpf) mode=integration-tegobpf ;;
+    integration) mode=$3 ;;
     *) exit 99 ;;
     esac
 elif [ "$#" -ne 2 ]; then exit 99
@@ -61,7 +60,7 @@ for test in cross-environment success failure install-failure ratchet-failure; d
     export DEADCODE_TEST_OUT="$work/$test"
     : >"$DEADCODE_TEST_CALLS"
     unset DEADCODE_TEST_FAIL DEADCODE_TEST_INSTALL_FAIL DEADCODE_TEST_RATCHET_FAIL
-    if [ "$test" = failure ]; then export DEADCODE_TEST_FAIL=arm64-integration-tegobpf; fi
+    if [ "$test" = failure ]; then export DEADCODE_TEST_FAIL=arm64-integration; fi
     if [ "$test" = ratchet-failure ]; then export DEADCODE_TEST_RATCHET_FAIL=1; fi
     if [ "$test" = install-failure ]; then export DEADCODE_TEST_INSTALL_FAIL=1; fi
     status=0
@@ -76,12 +75,12 @@ for test in cross-environment success failure install-failure ratchet-failure; d
     if [ "$test" = install-failure ]; then : >"$work/want"
     else
         for arch in amd64 arm64; do
-            for mode in plain integration tegobpf integration-tegobpf; do printf '%s %s\n' "$arch" "$mode"; done
+            for mode in plain integration; do printf '%s %s\n' "$arch" "$mode"; done
         done >"$work/want"
     fi
     cmp "$work/want" "$DEADCODE_TEST_CALLS"
     [ -s "$DEADCODE_TEST_OUT/report.md" ]
-    for profile in linux-{amd64,arm64}-{plain,integration,tegobpf,integration-tegobpf}; do
+    for profile in linux-{amd64,arm64}-{plain,integration}; do
         [ -f "$DEADCODE_TEST_OUT/$profile.json" ]
         [ -f "$DEADCODE_TEST_OUT/$profile.stderr" ]
         [ -f "$DEADCODE_TEST_OUT/$profile.status" ]
@@ -91,9 +90,9 @@ for test in cross-environment success failure install-failure ratchet-failure; d
         fi
     done
     if [ "$test" = failure ]; then
-        [ "$(cat "$DEADCODE_TEST_OUT/linux-arm64-integration-tegobpf.status")" = 23 ]
-        [ -s "$DEADCODE_TEST_OUT/linux-arm64-integration-tegobpf.stderr" ]
-        [ ! -s "$DEADCODE_TEST_OUT/linux-arm64-integration-tegobpf.json" ]
+        [ "$(cat "$DEADCODE_TEST_OUT/linux-arm64-integration.status")" = 23 ]
+        [ -s "$DEADCODE_TEST_OUT/linux-arm64-integration.stderr" ]
+        [ ! -s "$DEADCODE_TEST_OUT/linux-arm64-integration.json" ]
     fi
     # Existing evidence must survive a refused rerun unchanged.
     cp "$DEADCODE_TEST_OUT/report.md" "$work/report-before"

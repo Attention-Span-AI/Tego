@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -17,15 +17,7 @@ func (k *compiler) builtinRefusals() {
 	if k.o.observe {
 		return // record-only runs install no immutable enforcement state
 	}
-	uid := 0
-	if k.o.caller != nil {
-		uid = k.o.caller.UID
-	} else {
-		uid, _ = config.InvokingUID()
-	}
-	if k.o.ownerSet {
-		uid = k.o.ownerUID
-	}
+	uid := k.acc.agent
 	if k.o.socketUID >= 0 {
 		uid = k.o.socketUID
 	}
@@ -82,7 +74,7 @@ func (k *compiler) builtinRefusals() {
 		}
 		// A relative value is resolved against the working directory, and the folder it resolves to is a place Tego
 		// resolved: the FIFO check prints it where its message is about that folder (identity envtext.go, rule (c)).
-		p, ok := WalkedPath(k.asWalked(raw))
+		p, ok := k.walked(k.asWalked(raw))
 		if !ok {
 			// Only a value that is not an absolute clean path can fail here: an absolute clean path holds no ".." for
 			// WalkedPath to resolve (TestPlacedEnvValueAlwaysWalks). Such a value failed validation and is never
@@ -102,11 +94,14 @@ func (k *compiler) builtinRefusals() {
 	// Follow links now as well as checking the names at each operation. A moved
 	// target retains its identity in the supervisor and in the plane's rows.
 	b.Nodes = []string{"/mnt/wslg/PulseServer", "/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket", "/run/docker.sock", "/var/run/docker.sock", "/run/podman/podman.sock", "/var/run/podman/podman.sock", "/run/containerd/containerd.sock", "/var/run/containerd/containerd.sock"}
-	for _, root := range b.Runtime {
-		b.Nodes = append(b.Nodes, filepath.Join(root, "docker.sock"), filepath.Join(root, "podman/podman.sock"))
+	namedAgents := func(root string) {
 		for _, leaf := range []string{"gnupg/S.gpg-agent.ssh", "openssh_agent", "ssh-agent.socket", "keyring/ssh", "gcr/ssh"} {
 			b.PeerSockets = append(b.PeerSockets, filepath.Join(root, leaf))
 		}
+	}
+	for _, root := range b.Runtime {
+		b.Nodes = append(b.Nodes, filepath.Join(root, "docker.sock"), filepath.Join(root, "podman/podman.sock"))
+		namedAgents(root)
 	}
 	guardNames := map[string]bool{}
 	all := append(append(append(slices.Clone(b.Runtime), b.IPCDirs...), b.TegoDirs...), b.Nodes...)
@@ -118,6 +113,7 @@ func (k *compiler) builtinRefusals() {
 			case slices.Contains(b.Runtime, d):
 				if !slices.Contains(b.Runtime, resolved) {
 					b.Runtime = append(b.Runtime, resolved)
+					namedAgents(resolved)
 				}
 				tego := filepath.Join(resolved, RuntimeDirName)
 				if !slices.Contains(b.TegoDirs, tego) {

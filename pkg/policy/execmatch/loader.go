@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -21,6 +21,8 @@ type Loaded struct {
 	HasID bool
 	// Links is the walked program's link count, read as Facts.Links is; 0 when unknown.
 	Links uint64
+	// Deleted is read as Facts.ImageDeleted is.
+	Deleted bool
 	// Argv is the program's vector as the loader passes it: argv[0] (the operand, or --argv0's value), then the
 	// words after the operand.
 	Argv []string
@@ -146,6 +148,7 @@ func (f *Facts) loadedFacts() Facts {
 	lf := Facts{
 		NodeVersion: l.NodeVersion, Requested: base(l.Path), Path: l.Path, Image: l.Image, ID: l.ID, HasID: l.HasID,
 		Links: l.Links, Form: FormDirect, Argv: l.Argv, ArgvComplete: f.ArgvComplete,
+		ImageDeleted: l.Deleted, HardlinksProtected: f.HardlinksProtected,
 	}
 	if len(l.Argv) > 0 {
 		lf.Argv0 = l.Argv[0]

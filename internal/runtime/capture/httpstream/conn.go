@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package httpstream
 
@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/runtime/derive/sse"
 )
 
 // hstate is where one half of a connection stands (R10). A half is Idle before a message, reads its start
@@ -1332,12 +1334,21 @@ func (c *conn) flush(h *half) (*Message, error) {
 		msg, err := c.complete(h)
 		return msg, err
 	case h.state == hsBody || h.state == hsChunked:
-		h.truncated = true
+		// A client may leave once it has read an event stream's closing frame, before the body ends.
+		stream := h.msg.SSE
+		if !stream {
+			h.truncated = true
+		}
 		msg, err := c.complete(h)
 		if msg == nil && err == nil {
 			return nil, nil // a response passed over (pair), whose exchange is already counted
 		}
 		if err == nil {
+			// Truncated here is capture's own loss (a cut chunk, a bound, a decoder), which no frame makes good.
+			if stream && !msg.Truncated && sse.Ended(msg.Body) {
+				return msg, nil
+			}
+			msg.Truncated = true
 			err = fmt.Errorf("%w: body cut short on the %s half at close", ErrMalformed, h.dir)
 		}
 		return msg, err

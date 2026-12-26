@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && (amd64 || arm64)
 
@@ -164,6 +164,10 @@ func targetMain() int {
 		// An enforcing run's filter with its watch arm.
 		build = func() ([]bpf.Instruction, error) { return landlock.BuildFilterWatch(landlock.NativeArch()) }
 	}
+	if mode == modeAttrGuard || mode == modeAttrGuardOff || mode == modeBenchAttr {
+		// The filter of a run with a deny_write set, which notifies the attribute families.
+		build = func() ([]bpf.Instruction, error) { return landlock.BuildFilterAttrGuard(landlock.NativeArch()) }
+	}
 	insts, err := build()
 	if g := os.Getenv(helperFilterGate); g != "" {
 		insts, err = landlock.BuildFilterGate(landlock.NativeArch(), strings.Contains(g, "r"), strings.Contains(g, "w"))
@@ -235,6 +239,12 @@ func targetMain() int {
 		return emitReport(rep)
 	case modeDenyWrite, modeDenyWriteOff:
 		rep.Checks = denyWriteChecks()
+		return emitReport(rep)
+	case modeAttrGuard, modeAttrGuardOff:
+		rep.Checks = attrGuardChecks()
+		return emitReport(rep)
+	case modeBenchAttr, modeBenchAttrDirect:
+		rep.LoopOps, rep.LoopNS = targetAttrLoop()
 		return emitReport(rep)
 	case modeGateChmod, modeGateChmodOff:
 		rep.Checks = gateChmodChecks()
@@ -963,7 +973,7 @@ func startHarnessWith(t testing.TB, o harnessOpts) *harness {
 		set = dns.NewSet(nil, []netip.AddrPort{netip.MustParseAddrPort(resolverAddr)}, dns.Options{})
 	case modeExec, modeExecWalk:
 		rt = execRuleTable(fs, env)
-	case modeDenyWrite, modeDenyWriteOff:
+	case modeDenyWrite, modeDenyWriteOff, modeAttrGuard, modeAttrGuardOff, modeBenchAttr, modeBenchAttrDirect:
 		rt = denyWriteRuleTable(dir, mode)
 		set = dns.NewSet(nil, []netip.AddrPort{netip.MustParseAddrPort(resolverAddr)}, dns.Options{})
 	case modeGateChmod, modeGateChmodOff:

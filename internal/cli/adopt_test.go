@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -25,6 +25,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/policy/decide"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/watch/adopt"
 	"github.com/attention-span-ai/tego/internal/watch/procconn"
 	"github.com/attention-span-ai/tego/internal/watch/watcher"
@@ -395,11 +396,12 @@ func compileAdoptTable(t *testing.T, body string) *agent.RuleTable {
 }
 
 func TestUnenforceableForAdoptionNamesEachRule(t *testing.T) {
-	held := compileAdoptTable(t, "fs:\n  write: [\"{dir}/ws\", \"/dev/null\"]\n  deny_read: [\"{dir}/secret\"]\nexec:\n  allow: [\"/usr/bin/git\"]\n")
+	held := compileAdoptTable(t, "fs:\n  write: [\"{dir}/ws\", \"/dev/null\"]\n  deny_read: [\"{dir}/secret\"]\nexec:\n  allow: [\"/usr/bin/git\"]\nnet: {mode: open}\n")
 	if got := unenforceableForAdoption(held); len(got) != 0 {
 		t.Fatalf("a contract the plane holds whole was refused: %v", got)
 	}
 	for body, want := range map[string]string{
+		"exec:\n  allow: [\"/usr/bin/git\"]\n":       "net: with no net: section every connect but the models' hosts is refused (ADR 0179)",
 		"net:\n  allow: [\"tcp://127.0.0.1:443\"]\n": "net.allow tcp://127.0.0.1:443",
 		"net: {}\n":                                            "net: a net section refuses every connect",
 		"env:\n  set: {A: \"1\"}\n":                            "env: a running process's environment cannot be changed",
@@ -418,13 +420,13 @@ func TestUnenforceableForAdoptionNamesEachRule(t *testing.T) {
 			t.Errorf("%q: refused %q, want a line naming %q", body, got, want)
 		}
 	}
-	got := unenforceableForAdoption(compileAdoptTable(t, "limits:\n  memory: 1GiB\n  wall: 1h\n"))
+	got := unenforceableForAdoption(compileAdoptTable(t, "limits:\n  memory: 1GiB\n  wall: 1h\nnet: {mode: open}\n"))
 	if len(got) != 2 {
 		t.Errorf("two limits are two lines: %q", got)
 	}
 	// One line per command pattern, and a refused table is never one whose run_start would list exec.rules/argv as
 	// a best-effort cell nothing decides.
-	rt := compileAdoptTable(t, "exec:\n  allow: [\"/bin/sh\", \"/usr/bin/rm\"]\n  deny: [\"rm -r\", \"git push\"]\n  ask: [\"rm -f\"]\n")
+	rt := compileAdoptTable(t, "exec:\n  allow: [\"/bin/sh\", \"/usr/bin/rm\"]\n  deny: [\"rm -r\", \"git push\"]\n  ask: [\"rm -f\"]\nnet: {mode: open}\n")
 	if got := unenforceableForAdoption(rt); len(got) != 3 {
 		t.Errorf("three command patterns are three lines: %q", got)
 	}
@@ -832,7 +834,7 @@ func TestBoundaryAdoptionCompilesAgainstTheAgentOwnersHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(t.TempDir(), "boundary.yaml")
-	y := "version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: full\nfs:\n  write: [\"" + ws + "\"]\nexec:\n  allow: [\"/bin/sh\"]\n"
+	y := "version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: full\nfs:\n  write: [\"" + ws + "\"]\nexec:\n  allow: [\"/bin/sh\"]\nnet: {mode: open}\n"
 	if err := os.WriteFile(contract, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -903,6 +905,10 @@ func TestBoundaryAdoptionCompilesAgainstTheAgentOwnersHome(t *testing.T) {
 	if rt.Home != agentHome || a.home != agentHome {
 		t.Errorf("compiled against %q (recorded %q), want the owner's home %q, not the adopter's %q", rt.Home, a.home,
 			agentHome, m.Home)
+	}
+	// An adopted process has no no_new_privs, so a setuid program it starts gains that program's ids.
+	if !rt.AgentMayBeRoot() {
+		t.Error("an adoption's table says its agent, uid 1000, cannot hold root's ids")
 	}
 	covered, records := false, false
 	for _, r := range rt.FS {
@@ -992,7 +998,7 @@ func TestBoundaryAdoptionCompilesAgainstTheAgentOwnersHome(t *testing.T) {
 	for _, declared := range []string{"~/.tego", bareRecords, bareRecords + "/"} {
 		dc := filepath.Join(t.TempDir(), "declared.yaml")
 		dy := "version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: full\nfs:\n  write: [\"" + ws + "\"]\n  deny_read: [\"" +
-			declared + "\"]\nexec:\n  allow: [\"/bin/sh\"]\n"
+			declared + "\"]\nexec:\n  allow: [\"/bin/sh\"]\nnet: {mode: open}\n"
 		if err := os.WriteFile(dc, []byte(dy), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1730,9 +1736,7 @@ func TestExitWatchTakesTheEndOfTheWholeProcess(t *testing.T) {
 			agentsOpen = func() (watcher.Source, error) { return src, nil }
 			w := watchExit(p, root)
 			defer w.stop()
-			for deadline := time.Now().Add(2 * time.Second); src.pending() > 0 && time.Now().Before(deadline); {
-				time.Sleep(time.Millisecond) // the batches are read (a watch that stops reading leaves some)
-			}
+			testutil.Eventually(t, func() bool { return src.pending() == 0 }, "the watch has read the batches (a watch that stops reading leaves some)")
 			code, sig, ok := w.status()
 			if code != tc.code || sig != tc.sig || ok != tc.ok {
 				t.Fatalf("status = code %d signal %d ok %v, want code %d signal %d ok %v", code, sig, ok, tc.code, tc.sig, tc.ok)

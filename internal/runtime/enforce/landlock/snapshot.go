@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
 import (
+	"cmp"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -20,48 +21,81 @@ import (
 // which reasons on the contract's paths, answers allow. The snapshot never widens anything; it lets the record say
 // what happened instead of allow.
 //
-// It holds no descriptor: the ancestors' listings by name and the identity of every inode the ruleset grants READ_FILE
-// on. The ruleset's own references keep those inodes alive while the run's domain lives, so an identity in reads never
-// names another file during the run. It is immutable after Prepare and safe for concurrent use.
+// It holds no descriptor: the ancestors, and the identity of every inode the ruleset grants READ_FILE on, 16 bytes for
+// each enumerated name, in a sorted slice. The ruleset's own references keep those inodes alive while the run's domain
+// lives and their file system is mounted, and the launcher's descriptors keep it mounted: the ancestors', and that of
+// each sibling another file system is mounted at (listedDir.mountedAt). So an identity in reads never names another
+// file during the run. A name is kept only where a file system may
+// renumber the file under it (snapshotLevel.listed). It is immutable after Prepare and safe for concurrent use.
 type Snapshot struct {
-	levels map[string]snapshotLevel // enumerated ancestor -> its one listing at launch
-	reads  map[devIno]bool          // every held inode whose rule grants READ_FILE (true) or nothing to read (false)
+	levels map[string]snapshotLevel // each enumerated ancestor
+	reads  inodeSet                 // every inode a rule of which grants READ_FILE
+	held   inodeSet                 // every held inode whose rule grants nothing to read
 	lstat  func(path string, st *unix.Stat_t) error
 	// renumbers reports whether the file system at a path may give a file a new inode number without replacing it
 	// (an overlayfs copy-up, ADR 0010).
 	renumbers func(path string) bool
 }
 
-// snapshotLevel is one enumerated ancestor: every name its listing returned, and the names on the path to a target
-// (which the enumeration did not grant, and which the decision core already decides).
+// snapshotLevel is one enumerated ancestor.
 type snapshotLevel struct {
-	listed map[string]bool
+	// listed is the names its listing at launch gave for objects of a file system that may renumber them, sorted: the
+	// one case where Refuses asks for a name, not an identity. Empty on every other file system.
+	listed []string
+	// onPath is the names on the path to a target, which the enumeration did not grant and the decision core decides.
 	onPath map[string]bool
 }
 
-// noteLevel records one ancestor's listing as level took it.
-func (bd *builder) noteLevel(dir string, names []string, onPath map[string]bool) {
+// lists reports whether name was in the level's listing at launch, on a file system that may have renumbered it.
+func (l snapshotLevel) lists(name string) bool {
+	_, found := slices.BinarySearch(l.listed, name)
+	return found
+}
+
+// inodeSet is a sorted set of identities.
+type inodeSet []devIno
+
+func compareDevIno(a, b devIno) int {
+	if c := cmp.Compare(a.dev, b.dev); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ino, b.ino)
+}
+
+func (s inodeSet) has(id devIno) bool {
+	_, found := slices.BinarySearchFunc(s, id, compareDevIno)
+	return found
+}
+
+// noteLevel records one enumerated ancestor, with the names it keeps sorted.
+func (bd *builder) noteLevel(dir string, listed []string, onPath map[string]bool) {
 	if bd.levels == nil {
 		bd.levels = map[string]snapshotLevel{}
 	}
-	listed := make(map[string]bool, len(names))
-	for _, n := range names {
-		listed[n] = true
-	}
+	slices.Sort(listed)
 	bd.levels[dir] = snapshotLevel{listed: listed, onPath: onPath}
 }
 
 // snapshot is the run's Snapshot once every stage has held and unioned its rights, nil when no ancestor was
-// enumerated (nothing denied, or every target unenforced).
+// enumerated (nothing denied, or every target unenforced). A sibling a later stage holds too is in both sets where that
+// stage's own rule reads nothing; reads is asked first, as the kernel unions the two rules.
 func (bd *builder) snapshot() *Snapshot {
 	if len(bd.levels) == 0 {
 		return nil
 	}
-	reads := make(map[devIno]bool, len(bd.fds.ids))
-	for id, i := range bd.fds.ids {
-		reads[id] = bd.fds.open[i].Access&accessReadFile != 0
+	reads := make(inodeSet, 0, len(bd.granted)+len(bd.fds.open))
+	reads = append(reads, bd.granted...)
+	var held inodeSet
+	for i := range bd.fds.open {
+		if e := &bd.fds.open[i]; e.Access&accessReadFile != 0 {
+			reads = append(reads, e.id)
+		} else {
+			held = append(held, e.id)
+		}
 	}
-	return &Snapshot{levels: bd.levels, reads: reads, lstat: lstatNoAutomount, renumbers: onOverlay}
+	slices.SortFunc(reads, compareDevIno)
+	slices.SortFunc(held, compareDevIno)
+	return &Snapshot{levels: bd.levels, reads: slices.Compact(reads), held: held, lstat: lstatNoAutomount, renumbers: onOverlay}
 }
 
 // onOverlay reports whether path lies on an overlayfs, whose copy-up can renumber a non-directory (ADR 0010); a
@@ -135,15 +169,16 @@ func (s *Snapshot) Refuses(p string) bool {
 	if s.lstat(filepath.Join(level, name), &st) != nil {
 		return false
 	}
-	read, held := s.reads[devIno{dev: st.Dev, ino: st.Ino}]
-	if read || (!held && s.levels[level].listed[name] && st.Mode&unix.S_IFMT != unix.S_IFDIR && s.renumbers(filepath.Join(level, name))) {
+	id := devIno{dev: st.Dev, ino: st.Ino}
+	read := s.reads.has(id)
+	if read || (!s.held.has(id) && s.levels[level].lists(name) && st.Mode&unix.S_IFMT != unix.S_IFDIR && s.renumbers(filepath.Join(level, name))) {
 		return false
 	}
 	for cur := p; ; cur = filepath.Dir(cur) {
 		if err := s.lstat(cur, &st); err != nil || st.Mode&unix.S_IFMT == unix.S_IFLNK {
 			return false
 		}
-		if (cur == p && st.Mode&unix.S_IFMT == unix.S_IFDIR) || s.reads[devIno{dev: st.Dev, ino: st.Ino}] {
+		if (cur == p && st.Mode&unix.S_IFMT == unix.S_IFDIR) || s.reads.has(devIno{dev: st.Dev, ino: st.Ino}) {
 			return false
 		}
 		if cur == "/" {

@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,30 +20,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// compileDiagsWithin is compileWithin for a test that reads the diagnostics.
-func compileDiagsWithin(t *testing.T, f *fixture, c *Contract, limit time.Duration, extra ...CompileOption) (*RuleTable, []Diagnostic) {
-	t.Helper()
-	type result struct {
-		rt  *RuleTable
-		ds  []Diagnostic
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		rt, ds, err := Compile(c, f.machine, f.opts(extra...)...)
-		done <- result{rt, ds, err}
-	}()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("compile: %v\n%s", r.err, render(r.ds))
-		}
-		return r.rt, r.ds
-	case <-time.After(limit):
-		t.Fatalf("compile did not return within %s", limit)
-		return nil, nil
-	}
-}
+// The tests of this file compile with the fixture's own compile and no clock of their own. Before a compile's reads
+// of what an agent plants were bounded, a planted FIFO or lease made one hang, and each test here ran its compile
+// under a fixed 10 s; a test that only did much work then failed on a busy machine, for the machine's sake. A compile
+// that hangs now ends with the test binary's own timeout, which names the test it was in. Where the bound is itself
+// what a test holds (a call must not wait for something an agent holds), it is beforeTheLeaseBreaks.
 
 // leased writes a file and takes a write lease on it, as the owner of any file may (F_SETLEASE): the next
 // open of it for reading breaks the lease, and one without O_NONBLOCK waits for the break, lease-break-time,
@@ -109,7 +91,24 @@ func mqueueFile(t *testing.T) string {
 	return "/dev/mqueue/" + name
 }
 
-// within runs f and fails the test when it has not returned after 10 s.
+// beforeTheLeaseBreaks is how long a call that must not wait for something an agent holds is given before a test
+// says it waits. The one finite wait among the things these tests plant is a reader's open of a file under a write
+// lease, which the kernel ends after the lease-break time (45 s unless the machine says otherwise); a FIFO nobody
+// writes, /proc/kmsg and a pipe that answers EAGAIN block for ever. Two thirds of that time tells a call that waited
+// for the break from one that did not, and is no bound on work: a call that works returns in milliseconds and never
+// pays it, where a fixed few seconds failed a working call on a machine busy enough. It is this package's own
+// because pkg/spec imports nothing of internal/, its tests included, so the tree's wait ceiling is out of reach.
+func beforeTheLeaseBreaks() time.Duration {
+	wait := 45 * time.Second
+	if b, err := os.ReadFile("/proc/sys/fs/lease-break-time"); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 0 {
+			wait = time.Duration(n) * time.Second
+		}
+	}
+	return wait * 2 / 3
+}
+
+// within runs f and fails the test when it has not returned beforeTheLeaseBreaks: f waits for what an agent holds.
 func within(t *testing.T, what string, f func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -117,10 +116,11 @@ func within(t *testing.T, what string, f func()) {
 		defer close(done)
 		f()
 	}()
+	ceiling := beforeTheLeaseBreaks()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s did not return within 10 s", what)
+	case <-time.After(ceiling):
+		t.Fatalf("%s did not return within %s: it waits for something an agent can hold", what, ceiling)
 	}
 }
 
@@ -372,7 +372,7 @@ func TestExecPlantedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.plant(t, f, work)
-			_, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\n"+tc.yaml+"fs:\n  write: [\"work/\"]\n"), 10*time.Second)
+			_, ds := f.compile(f.load("version: 0\nname: t\n" + tc.yaml + "fs:\n  write: [\"work/\"]\n"))
 			want := filepath.Join(work, tc.file) + ": not a regular file (" + tc.why + ")"
 			if !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Code == CodeMalformedELF && strings.Contains(d.Message, want) }) {
 				t.Errorf("want a malformed-elf warning saying %q:\n%s", want, render(ds))
@@ -408,17 +408,10 @@ func TestExecKernelFileLinks(t *testing.T) {
 		}
 	}
 	c := f.load("version: 0\nname: t\ncommand: [\"./work/run\"]\nexec:\n  allow: [\"./work/tool\"]\nmcp:\n  - name: srv\n    command: [\"./work/srv\"]\nfs:\n  write: [\"work/\"]\n")
-	done := make(chan []Diagnostic, 1)
-	go func() {
-		_, ds, _ := Compile(c, f.machine, f.opts()...)
-		done <- ds
-	}()
 	var ds []Diagnostic
-	select {
-	case ds = <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("compile did not return within 10s")
-	}
+	within(t, "the compile of a contract whose programs are links to /proc/kmsg", func() {
+		_, ds, _ = Compile(c, f.machine, f.opts()...)
+	})
 	for _, name := range []string{"run", "tool", "srv"} {
 		want := filepath.Join(work, name) + " leads through the /proc path /proc/kmsg"
 		if !slices.ContainsFunc(ds, func(d Diagnostic) bool {
@@ -446,7 +439,7 @@ func TestExecNonDataFileLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"./work/run\"]\nexec:\n  allow: [\"./work/tool\"]\nmcp:\n  - name: srv\n    command: [\"./work/srv\"]\nfs:\n  write: [\"work/\"]\n"), 10*time.Second)
+	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"./work/run\"]\nexec:\n  allow: [\"./work/tool\"]\nmcp:\n  - name: srv\n    command: [\"./work/srv\"]\nfs:\n  write: [\"work/\"]\n"))
 	for _, name := range []string{"run", "tool", "srv"} {
 		want := filepath.Join(work, name) + ": on a file system not known to store data (sysfs, magic 0x62656572)"
 		// The fix names the file system as the mount table does, and says it is not on the list.
@@ -507,24 +500,43 @@ func plantGitDir(t *testing.T, f *fixture, gd string, value func(i int) string) 
 // under a second to tens of seconds or minutes: 16 values of about 4 KiB through a link loop from a thousand
 // worktrees (about 20 s), 16 values naming real directories 1500 levels deep from four hundred worktrees
 // (about 50 ms each, some five minutes), and two values of 250 KiB from a thousand worktrees (a minute or
-// more). Each must now compile within 10 s.
+// more). Each must now compile. A value whose walk passes through a link is charged to the search's link budget
+// (maxSearchLinks), so the two plants made of links hold one worktree fewer than that budget lets through, sixteen
+// walks through a link each (TestDenyWriteSearchLinkBudget holds the refusal past it).
 func TestDenyWriteProbeCost(t *testing.T) {
+	t.Parallel()
 	const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"
+	// Each worktree probes its 2*maxHooksValues values through its link: 15 worktrees make 240 walks, 16 short of
+	// the budget, so no walk the fixture's own folders add can tip the plant into a refusal.
+	const linkedWorktrees = maxSearchLinks/(2*maxHooksValues) - 1
 	loop := func(n int) string { return strings.TrimSuffix(strings.Repeat("l/", n), "/") }
+	// The cost is the thread's own time: by the wall clock of the scans' guard a busy machine would decide.
+	compile := func(t *testing.T, f *fixture) *RuleTable {
+		t.Helper()
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var before, after unix.Timespec
+		_ = unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &before)
+		rt, _ := f.compile(f.load(contract), countsDecide)
+		_ = unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &after)
+		cost := time.Duration(after.Nano() - before.Nano())
+		if t.Logf("compiled in %s", cost); cost > scanGuardTime {
+			t.Errorf("the compile costs more than its scans may take, %s", scanGuardTime)
+		}
+		return rt
+	}
 	t.Run("4 KiB values through a link loop", func(t *testing.T) {
 		f := newFixture(t)
 		work := filepath.Join(f.project, "work")
 		// config's values make a path past PATH_MAX from any worktree, config.worktree's one within it that
 		// passes 40 links: the kernel refuses the first with ENAMETOOLONG and the second with ELOOP.
-		loopWorktrees(t, f, work, 1000, func(i int) string {
+		loopWorktrees(t, f, work, linkedWorktrees, func(i int) string {
 			if i < maxHooksValues {
 				return loop(2040 - i)
 			}
 			return loop(1700 - i)
 		})
-		start := time.Now()
-		compileWithin(t, f, f.load(contract), 10*time.Second)
-		t.Logf("compiled in %s", time.Since(start))
+		compile(t, f)
 	})
 	t.Run("values of 250 KiB", func(t *testing.T) {
 		f := newFixture(t)
@@ -535,9 +547,7 @@ func TestDenyWriteProbeCost(t *testing.T) {
 			}
 			return loop(125<<10 - i)
 		})
-		start := time.Now()
-		compileWithin(t, f, f.load(contract), 10*time.Second)
-		t.Logf("compiled in %s", time.Since(start))
+		compile(t, f)
 	})
 	t.Run("values deep in real directories", func(t *testing.T) {
 		f := newFixture(t)
@@ -550,8 +560,8 @@ func TestDenyWriteProbeCost(t *testing.T) {
 		const levels = 1500
 		deepChain(t, filepath.Join(work, "deep"), levels)
 		deepValue := func(i int) string { return strings.TrimSuffix(strings.Repeat("d/", levels-i), "/") }
-		loopWorktrees(t, f, work, 400, deepValue)
-		for i := 0; i < 400; i++ {
+		loopWorktrees(t, f, work, linkedWorktrees, deepValue)
+		for i := 0; i < linkedWorktrees; i++ {
 			if err := os.Symlink("../deep/d", filepath.Join(work, "r"+strconv.Itoa(i), "d")); err != nil {
 				t.Fatal(err)
 			}
@@ -559,11 +569,10 @@ func TestDenyWriteProbeCost(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(work, "r0", deepValue(0))); err != nil {
 			t.Fatalf("the plant's deepest value must name a directory that exists: %v", err)
 		}
-		start := time.Now()
-		rt := compileWithin(t, f, f.load(contract), 10*time.Second)
-		t.Logf("compiled in %s", time.Since(start))
-		want := filepath.Join(work, "r0", deepValue(0))
-		if !slices.ContainsFunc(ordinaryDenyWriteRows(rt), func(r FSRule) bool { return r.Path == want }) {
+		// Every worktree's value leads there, and the row is spelled by the worktree made first (placeOrder). Those made in
+		// one tick of the clock are ordered by inode number, which the file system need not hand out in order.
+		want := filepath.Join(work, "deep", deepValue(0))
+		if !slices.ContainsFunc(ordinaryDenyWriteRows(compile(t, f)), func(r FSRule) bool { return r.Resolved == want }) {
 			t.Errorf("a hooks directory that exists, however deep, is still in the set")
 		}
 	})
@@ -599,18 +608,23 @@ func deepChain(t *testing.T, dir string, levels int) string {
 // deny_read entry resolved like any other (E8), and the scan finds them where the agent writes, so the
 // agent chooses both how many there are and where each link leads. Resolved with filepath.EvalSymlinks, a
 // thousand .env.<n> links into a directory 1500 levels deep cost about 50 ms each, near a minute of the
-// next compile. compiler.resolve is now the kernel's walk, and the compile must return within 10 s with
-// every link still a deny_read entry governing where it leads.
+// next compile. compiler.resolve is now the kernel's walk, and every link is a deny_read entry governing where it
+// leads: the scan's count decides what it covers, so every planted link is in the table however long the machine
+// takes (the scan's guard is out of reach here). As many links as the scan resolves are planted (envScanMaxLinks);
+// a thousand cost 26 s while each of the compile's walks from a path to the root cleaned the whole path at every
+// step, and cost 1 s since those walks are linear (fsplan.Lineage).
 func TestEnvScanPlantedLinks(t *testing.T) {
+	t.Parallel()
+	const planted = envScanMaxLinks
 	f := newFixture(t)
 	deep := deepChain(t, filepath.Join(f.root, "deep"), 1500)
-	for i := 0; i < 1000; i++ {
+	for i := 0; i < planted; i++ {
 		if err := os.Symlink(deep, filepath.Join(f.project, ".env."+strconv.Itoa(i))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	start := time.Now()
-	rt, ds := compileWithinDiags(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\n"), 10*time.Second)
+	rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\n"))
 	t.Logf("compiled in %s", time.Since(start))
 	n := 0
 	for _, r := range rt.FS {
@@ -618,11 +632,8 @@ func TestEnvScanPlantedLinks(t *testing.T) {
 			n++
 		}
 	}
-	// On a loaded machine the scan can reach envScanMaxTime first (398 of 1000 with the load average at 45).
-	// That cut is the designed answer only when it is said: the [unenforced] warning naming the
-	// scan's time limit. Silence with fewer than all of them is the failure.
-	if n != 1000 && !(n > 0 && hasEnvScanCut(ds)) {
-		t.Errorf("%d of the 1000 planted .env links are deny_read entries resolved to where they lead, and no warning says the scan was cut\n%s", n, render(ds))
+	if n != planted {
+		t.Errorf("%d of the %d planted .env links are deny_read entries resolved to where they lead\n%s", n, planted, render(ds))
 	}
 }
 
@@ -633,6 +644,7 @@ func TestEnvScanPlantedLinks(t *testing.T) {
 // must now be named with the cut, and a repository past the depth limit likewise; a tree that ends at the
 // depth limit leaves nothing unsearched and warns nothing.
 func TestDenyWriteCutSearchStillWarns(t *testing.T) {
+	t.Parallel()
 	const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"
 	warned := func(ds []Diagnostic, why string) bool {
 		return slices.ContainsFunc(ds, func(d Diagnostic) bool {
@@ -654,7 +666,7 @@ func TestDenyWriteCutSearchStillWarns(t *testing.T) {
 		}
 	}
 	rt, ds := f.compile(f.load(contract))
-	if len(ordinaryDenyWriteRows(rt)) != 0 {
+	if len(presentDenyWriteRows(rt)) != 0 {
 		t.Fatalf("the plant is past the budget, so the repository is not reached: %v", denyWritePaths(rt))
 	}
 	if !warned(ds, "ran out of its budget") {
@@ -709,7 +721,10 @@ func TestEnvScanBounded(t *testing.T) {
 	}
 	var envs []string
 	var cut bool
-	allocs := testing.AllocsPerRun(1, func() { envs, cut, _, _ = envFiles([]string{f.project}, time.Now().Add(time.Hour), nil) })
+	allocs := testing.AllocsPerRun(1, func() {
+		found := envFiles(nil, []string{f.project}, scanGuard{}, nil)
+		envs, cut = found.files, found.cut
+	})
 	t.Logf("%.0f allocations", allocs)
 	if !cut {
 		t.Error("a scan that left entries unread must say so")
@@ -728,7 +743,8 @@ func TestEnvScanBounded(t *testing.T) {
 	}
 	// Without the plant the scan reads everything and says nothing.
 	g := newFixture(t)
-	envs, cut, _, _ = envFiles([]string{g.project}, time.Now().Add(time.Hour), nil)
+	found := envFiles(nil, []string{g.project}, scanGuard{}, nil)
+	envs, cut = found.files, found.cut
 	if cut || !slices.Equal(envs, []string{filepath.Join(g.project, ".env")}) {
 		t.Errorf("envFiles = %v, cut %v; want the project's .env alone, uncut", envs, cut)
 	}
@@ -739,6 +755,7 @@ func TestEnvScanBounded(t *testing.T) {
 // many budgets. Four entries of 4100 planted directories spend four entries' worth of directories examined;
 // the fifth entry's search then finds no budget left, says so, and does not reach the repository beneath it.
 func TestDenyWriteWholeCompileBudget(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	var yaml strings.Builder
 	yaml.WriteString("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [")
@@ -757,12 +774,13 @@ func TestDenyWriteWholeCompileBudget(t *testing.T) {
 	last := "e" + strconv.Itoa(maxSearchWhole+1)
 	gitRepo(t, f, filepath.Join(f.project, last, "sub", "real"))
 	yaml.WriteString("\"" + last + "/\"]\n")
-	// This pins the shared operation budget, so the search's wall-clock limits are put out of reach: whether the 16,000
-	// directories are examined before the 4 s the compile shares runs out is the machine's speed, and a starved one
-	// would then say the time ran out where this test asks for the count. The time limits have their own tests
-	// (TestDenyWriteSearchTime, TestDenyWriteSearchTimeWhole), which keep the real ones. The 10 s below is the hang
-	// guard of compileDiagsWithin, never what the compile is held to.
-	rt, ds := compileDiagsWithin(t, f, f.load(yaml.String()), 10*time.Second, withSearchTimes(time.Hour, time.Hour))
+	// This pins the shared operation budget, and the fixture's compile has the search's guard out of reach: how long
+	// the 16,000 directories take to examine is the machine's speed, and the count is what this test asks for. The
+	// guard has its own test (TestAScanOutOfTimeRefusesTheCompile).
+	c := f.load(yaml.String())
+	start := time.Now()
+	rt, ds := f.compile(c)
+	t.Logf("compiled in %s", time.Since(start))
 	if slices.Contains(denyWritePaths(rt), filepath.Join(f.project, last, "sub", "real", ".git", "hooks")) {
 		t.Errorf("the last entry's search ran within a budget the compile had spent: %v", denyWritePaths(rt))
 	}
@@ -775,32 +793,6 @@ func TestDenyWriteWholeCompileBudget(t *testing.T) {
 	}
 }
 
-// chainPlant makes the costliest walk the kernel takes: dir/deep/d/.../d, as deep as PATH_MAX allows, whose
-// deepest directory (bottom) holds 39 links L1..L39, each Li naming bottom/L(i+1) by its absolute path and
-// L39 naming dir/deep, so bottom/L1/x walks the chain of directories 40 times, 40 being the most links one
-// walk follows. It returns bottom and logs what one walk of bottom/L1/x costs here.
-func chainPlant(t *testing.T, dir string) string {
-	t.Helper()
-	deep := filepath.Join(dir, "deep")
-	bottom := deepChain(t, deep, (pathMax-64-len(deep))/2)
-	for i := 1; i <= 39; i++ {
-		target := filepath.Join(bottom, "L"+strconv.Itoa(i+1))
-		if i == 39 {
-			target = deep
-		}
-		if err := os.Symlink(target, filepath.Join(bottom, "L"+strconv.Itoa(i))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var st unix.Stat_t
-	start := time.Now()
-	if err := unix.Lstat(filepath.Join(bottom, "L1", "x"), &st); !errors.Is(err, unix.ENOENT) {
-		t.Fatalf("the chain must walk to its end and find nothing there: %v", err)
-	}
-	t.Logf("one walk through the chain: %s", time.Since(start))
-	return bottom
-}
-
 // cutBy reports whether ds hold an unenforced warning about the write entry declared as entry that says
 // why, the text limitNote or undone gives.
 func cutBy(ds []Diagnostic, entry, why string) bool {
@@ -810,97 +802,57 @@ func cutBy(ds []Diagnostic, entry, why string) bool {
 	})
 }
 
-// TestDenyWriteSearchTime is the bound on what R20's search costs as a whole, not per operation: its budget
-// counts probes, and the kernel's walk of one path follows up to 40 links of up to 4095 bytes each, so each
-// core.hooksPath value naming a path through a chain of 39 links 1980 directories deep made one probe about
-// 10 ms. 16 such values probed from each of a thousand planted worktrees took compile two minutes, within the
-// budget, whether the values were absolute (one path, probed again from each worktree, since it does not
-// exist) or relative, a different path from each worktree through its own link into the chain. The search's
-// time limit now cuts it: compile returns within 10 s, and the entry's warning says the time ran out.
-func TestDenyWriteSearchTime(t *testing.T) {
-	const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"
-	for _, tc := range []struct {
-		name  string
-		plant func(t *testing.T, f *fixture, work, bottom string)
-	}{
-		{"absolute values from a thousand worktrees", func(t *testing.T, f *fixture, work, bottom string) {
-			loopWorktrees(t, f, work, 1000, func(i int) string { return filepath.Join(bottom, "L1", "f"+strconv.Itoa(i)) })
-		}},
-		{"relative values, a different path from each worktree", func(t *testing.T, f *fixture, work, bottom string) {
-			loopWorktrees(t, f, work, 1000, func(i int) string { return "d/L1/f" + strconv.Itoa(i) })
-			for i := 0; i < 1000; i++ {
-				if err := os.Symlink(bottom, filepath.Join(work, "r"+strconv.Itoa(i), "d")); err != nil {
-					t.Fatal(err)
-				}
+// TestDenyWriteSearchOutOfTime is what R20's search does when its clock ends. Its budget counts probes, and the
+// kernel's walk of one path follows up to 40 links of up to 4095 bytes each, so each core.hooksPath value naming a
+// path through a chain of 39 links 1980 directories deep made one probe about 10 ms, and 16 such values probed from
+// each of a thousand planted worktrees took compile two minutes, within the budget. The search runs under the scans'
+// guard, one clock for all the write entries: when it ends the compile is refused, at the write entry the search was
+// in and once, and no entry's set is given short. (Until 2026-12-18 a limit of 2 s an entry and 4 s for all of them
+// cut the search, and the compile went on with a warning and the targets it had reached.)
+func TestDenyWriteSearchOutOfTime(t *testing.T) {
+	f := newFixture(t)
+	for _, e := range []string{"e1", "e2", "e3"} {
+		gitRepo(t, f, filepath.Join(f.project, e))
+	}
+	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"e1/\", \"e2/\", \"e3/\"]\n")
+	rt, ds, err := Compile(c, f.machine, f.opts(guardOver)...)
+	if err == nil || rt != nil {
+		t.Fatalf("a search out of time gave a table (%v) and the error %v: want no table and a refusal\n%s", rt != nil, err, render(ds))
+	}
+	var said []string
+	for _, d := range ds {
+		if strings.Contains(d.Message, "the built-in deny_write search") && strings.Contains(d.Message, "time limit") {
+			if !d.IsError() {
+				t.Errorf("a search out of time is said in a warning, as a set cut short: %s", d.Message)
 			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
-			work := filepath.Join(f.project, "work")
-			if err := os.Mkdir(work, 0o755); err != nil {
+			said = append(said, d.Message)
+		}
+	}
+	if len(said) != 1 || !strings.Contains(said[0], `fs.write "e1/"`) {
+		t.Errorf("the refusal is said once, at the entry the search was in when its time ended (e1/): %q", said)
+	}
+}
+
+// TestDenyWriteFixedTargetsFirst is R20's order within a write entry's budget: the targets whose number is fixed
+// whatever the agent plants are probed before the walks it can make as long as it likes, so a plant that spends the
+// entry's budget in a walk does not drop them. A repository's own core.hooksPath directory was probed only after the
+// walk of its .git/modules/, and the global config's for it after that, so directories planted there, past what one
+// search examines, dropped src/.husky and src/.githooks; and the enclosing repository's core.hooksPath was taken up
+// only after the walk beneath an entry that is not a repository, so directories planted beneath frontend/ dropped
+// frontend/.husky, the target Husky's monorepo layout puts there, and left the set empty. Each must be named, with
+// the cut still said. The cut is the count's (4096 directories examined), reached by plain directories: what the
+// search covers does not depend on the clock.
+func TestDenyWriteFixedTargetsFirst(t *testing.T) {
+	t.Parallel()
+	const cut = "the search for repositories and submodules beneath it ran out of its budget"
+	plant := func(t *testing.T, dir string) {
+		t.Helper()
+		for i := 0; i < maxSearchDirs+100; i++ {
+			if err := os.MkdirAll(filepath.Join(dir, "p"+strconv.Itoa(i)), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			tc.plant(t, f, work, chainPlant(t, work))
-			start := time.Now()
-			rt, ds := compileDiagsWithin(t, f, f.load(contract), 10*time.Second)
-			t.Logf("compiled in %s", time.Since(start))
-			if !cutBy(ds, "work/", "ran out of its time limit, "+maxSearchTime.String()) {
-				t.Errorf("the entry's warning must say its search ran out of time:\n%s", render(ds))
-			}
-			// What the search reached before the limit is still named.
-			if !slices.Contains(denyWritePaths(rt), filepath.Join(work, "g", "config")) {
-				t.Errorf("the planted git directory's config, probed first, is in the set: %v", denyWritePaths(rt))
-			}
-		})
-	}
-}
-
-// TestDenyWriteSearchTimeWhole pins the time all write entries share: two entries over the plant spend it,
-// each its own limit and then what is left of the whole, and a third entry, a real repository, finds none
-// left for its submodules and says so. Its own .git's hooks and config are still named: every entry's fixed
-// targets are probed before any entry's walk, so the first two entries' plants cannot spend the time they
-// need (it got nothing when each entry's search ran whole, one after the other).
-func TestDenyWriteSearchTimeWhole(t *testing.T) {
-	f := newFixture(t)
-	for _, e := range []string{"e1", "e2"} {
-		work := filepath.Join(f.project, e)
-		if err := os.Mkdir(work, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		bottom := chainPlant(t, work)
-		loopWorktrees(t, f, work, 400, func(i int) string { return filepath.Join(bottom, "L1", "f"+strconv.Itoa(i)) })
-	}
-	e3 := filepath.Join(f.project, "e3")
-	gitRepo(t, f, e3)
-	start := time.Now()
-	rt, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"e1/\", \"e2/\", \"e3/\"]\n"), 10*time.Second)
-	t.Logf("compiled in %s", time.Since(start))
-	if !cutBy(ds, "e1/", "ran out of its time limit") {
-		t.Errorf("the first entry spends its own time:\n%s", render(ds))
-	}
-	shared := "ran out of the time limit all write entries share, " + maxSearchTimeWhole.String()
-	if !cutBy(ds, "e3/", shared) || cutBy(ds, "e3/", "ran out of its time limit") {
-		t.Errorf("the third entry must say the shared time ran out, and only that:\n%s", render(ds))
-	}
-	for _, want := range []string{filepath.Join(e3, ".git", "hooks"), filepath.Join(e3, ".git", "config")} {
-		if !slices.Contains(denyWritePaths(rt), want) {
-			t.Errorf("the third entry's own %s must be named before the other entries' walks spend the time: %v", want, denyWritePaths(rt))
 		}
 	}
-}
-
-// TestDenyWriteFixedTargetsFirst is R20's order within the time limit, which made a small plant enough to
-// cut the search where the budget needed a thousand: the targets whose number is fixed whatever the agent
-// plants came after walks it can make as long as it likes. A repository's own core.hooksPath directory was
-// probed only after the walk of its .git/modules/, and the global config's for it after that, so a hundred
-// planted git directories there, each setting 16 values through the 39-link chain, spent the time and
-// dropped src/.husky and src/.githooks; and the enclosing
-// repository's core.hooksPath was taken up only after the walk beneath an entry that is not a repository, so
-// .git files planted beneath frontend/, each naming a gitdir through the chain, dropped frontend/.husky,
-// the target Husky's monorepo layout puts there, and left the set empty. Each must now be named, with the
-// cut still said.
-func TestDenyWriteFixedTargetsFirst(t *testing.T) {
 	t.Run("a repository's core.hooksPath before its submodules", func(t *testing.T) {
 		f := newFixture(t)
 		src := filepath.Join(f.project, "src")
@@ -912,18 +864,10 @@ func TestDenyWriteFixedTargetsFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		bottom := chainPlant(t, src)
-		for m := 0; m < 100; m++ {
-			mod := "m" + strconv.Itoa(m)
-			plantGitDir(t, f, filepath.Join(src, ".git", "modules", mod), func(i int) string {
-				return filepath.Join(bottom, "L1", mod+"f"+strconv.Itoa(i))
-			})
-		}
-		start := time.Now()
-		rt, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"), 10*time.Second)
-		t.Logf("compiled in %s", time.Since(start))
-		if !cutBy(ds, "src/", "the search for repositories and submodules beneath it ran out of its time limit") {
-			t.Fatalf("the plant must spend the search's time for this test to say anything:\n%s", render(ds))
+		plant(t, filepath.Join(src, ".git", "modules"))
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"))
+		if !cutBy(ds, "src/", cut) {
+			t.Fatalf("the plant must spend the entry's budget for this test to say anything:\n%s", render(ds))
 		}
 		for _, want := range []string{filepath.Join(src, ".husky"), filepath.Join(src, ".githooks"), filepath.Join(src, ".git", "hooks"), filepath.Join(src, ".git", "config")} {
 			if !slices.Contains(denyWritePaths(rt), want) {
@@ -940,19 +884,10 @@ func TestDenyWriteFixedTargetsFirst(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(front, ".husky", "_"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		bottom := chainPlant(t, front)
-		for i := 0; i < 800; i++ {
-			p := filepath.Join(front, "p"+strconv.Itoa(i))
-			if err := os.Mkdir(p, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			f.file(filepath.Join(p, ".git"), "gitdir: "+filepath.Join(bottom, "L1", "g"+strconv.Itoa(i))+"\n", 0o644)
-		}
-		start := time.Now()
-		rt, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"mono/frontend/\"]\n"), 10*time.Second)
-		t.Logf("compiled in %s", time.Since(start))
-		if !cutBy(ds, "mono/frontend/", "the search for repositories and submodules beneath it ran out of its time limit") {
-			t.Fatalf("the plant must spend the search's time for this test to say anything:\n%s", render(ds))
+		plant(t, front)
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"mono/frontend/\"]\n"))
+		if !cutBy(ds, "mono/frontend/", cut) {
+			t.Fatalf("the plant must spend the entry's budget for this test to say anything:\n%s", render(ds))
 		}
 		if !slices.Contains(denyWritePaths(rt), filepath.Join(front, ".husky")) {
 			t.Errorf("the enclosing repository's hooks directory must be named before the walk beneath the entry: %v", denyWritePaths(rt))
@@ -960,67 +895,14 @@ func TestDenyWriteFixedTargetsFirst(t *testing.T) {
 	})
 }
 
-// TestDenyWriteFixedPassCut pins the fixed pass's own limit and its note. The fixed targets are probed for
-// every write entry before any walk, and are still charged to the time all entries share, since a contract
-// can hold thousands of entries (E24) and each root name the agent links into the 39-link chain makes a probe
-// cost a walk of it. When earlier entries' fixed passes spend that time, a later entry's own repository is
-// not probed, and its warning must say which part of its search was cut: its root and its repository's
-// hooks and config, not only the repositories beneath it. The first entry links nothing into the chain, so its
-// fixed pass runs in time however slow the machine is: with its root names linked too, its 15 probes cost 15
-// walks of the chain, which a loaded machine slows past the entry's own 2 s (a walk of 120 ms in a KVM guest
-// with four busy loops a CPU), and the check that its fixed pass is not said to be cut then failed
-// for the machine's sake.
-func TestDenyWriteFixedPassCut(t *testing.T) {
-	f := newFixture(t)
-	bottom := chainPlant(t, f.project)
-	var yaml strings.Builder
-	yaml.WriteString("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [")
-	for e := 0; e < 150; e++ {
-		entry := filepath.Join(f.project, "w"+strconv.Itoa(e))
-		if e == 0 {
-			if err := os.Mkdir(entry, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			yaml.WriteString("\"w0/\", ")
-			continue
-		}
-		for _, n := range denyWriteAtRoot {
-			p := filepath.Join(entry, n.name)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(bottom, "L1", "x"), p); err != nil {
-				t.Fatal(err)
-			}
-		}
-		yaml.WriteString("\"w" + strconv.Itoa(e) + "/\", ")
-	}
-	real := filepath.Join(f.project, "zreal")
-	gitRepo(t, f, real)
-	yaml.WriteString("\"zreal/\"]\n")
-	start := time.Now()
-	_, ds := compileDiagsWithin(t, f, f.load(yaml.String()), 10*time.Second)
-	t.Logf("compiled in %s", time.Since(start))
-	if !cutBy(ds, "zreal/", "the search of the names at its root and of the hooks directories and configs of the repository it is or lies in "+
-		"ran out of the time limit all write entries share") {
-		t.Errorf("the last entry's warning must say its fixed targets were cut:\n%s", render(ds))
-	}
-	if !cutBy(ds, "w0/", "the search for repositories and submodules beneath it ran out of the time limit all write entries share") ||
-		cutBy(ds, "w0/", "the search of the names at its root") {
-		// w0's fixed pass ran in time; only its walk, which came after every fixed pass, found none left.
-		t.Errorf("the first entry's fixed pass ran in time and must not be said to be cut:\n%s", render(ds))
-	}
-}
-
 // TestDenyWriteWalkCutByAnotherEntry pins that one write entry's limits do not
 // become another's. The first entry reaches the second entry's git directory
 // through a planted .git file. A cut walk must be cached for that first entry,
 // then retried for the second entry, including the submodule's hooks.
-// Set the exhausted budget/deadline directly: a costly symlink plant made this
-// regression depend on scheduling within the separate four-second whole-search
-// deadline. TestDenyWriteSearchTime{,Whole} retain the real elapsed-time bounds.
+// The exhausted budget is set directly. (The search's clock is one for all
+// entries and refuses the compile, so no entry inherits or escapes it.)
 func TestDenyWriteWalkCutByAnotherEntry(t *testing.T) {
-	for _, limit := range []string{"budget", "time"} {
+	for _, limit := range []string{"budget"} {
 		t.Run(limit, func(t *testing.T) {
 			f := newFixture(t)
 			e2 := filepath.Join(f.project, "e2")
@@ -1034,7 +916,7 @@ func TestDenyWriteWalkCutByAnotherEntry(t *testing.T) {
 			}
 			f.file(filepath.Join(e1, ".git"), "gitdir: "+gd+"\n", 0o644)
 			var probed []string
-			s := &denySearch{probe: func(path, _ string) { probed = append(probed, path) }, known: map[fileID]*gitDirInfo{}, proc: true}
+			s := &denySearch{probe: func(path, _, _ string, _, _ bool) int { probed = append(probed, path); return 0 }, known: map[fileID]*gitDirInfo{}, proc: true}
 			first, second := &entrySearch{}, &entrySearch{}
 			s.resume(first)
 			dirs := s.gitDirs(e1)
@@ -1047,12 +929,7 @@ func TestDenyWriteWalkCutByAnotherEntry(t *testing.T) {
 			}
 			in := infos[0]
 			want := cutBudget
-			if limit == "time" {
-				s.entryEnd = time.Now().Add(-time.Second)
-				want = cutTime
-			} else {
-				s.entry.entries = maxSearchEntries
-			}
+			s.entry.entries = maxSearchEntries
 			s.modules(gd, in)
 			if in.cuts&want == 0 || !in.walked || in.walkedIn != first {
 				t.Fatalf("first walk must be cut and cached: %+v", in)
@@ -1089,7 +966,7 @@ func TestDenyWriteReadCutReadAgain(t *testing.T) {
 	f := newFixture(t)
 	gd := filepath.Join(f.project, "g")
 	plantGitDir(t, f, gd, func(i int) string { return "/hooks" + strconv.Itoa(i) })
-	s := &denySearch{probe: func(string, string) {}, known: map[fileID]*gitDirInfo{}, proc: true}
+	s := &denySearch{probe: func(string, string, string, bool, bool) int { return 0 }, known: map[fileID]*gitDirInfo{}, proc: true}
 	first, second := &entrySearch{}, &entrySearch{}
 	s.resume(first)
 	s.entry.bytes = maxSearchBytes - 16 // less than either config holds
@@ -1105,52 +982,22 @@ func TestDenyWriteReadCutReadAgain(t *testing.T) {
 	}
 }
 
-// TestEnvScanTime is the bound on resolving what R6's .env scan finds: each .env file becomes a deny_read
-// entry resolved by the kernel's walk (E8), and the agent chooses how many there are (up to 50000 found
-// names) and where each links. Ten thousand .env.<n> links into the 39-link chain cost the next compile
-// minutes. The scan and the resolution now stop at the scan's time limit and say so; the project's own .env
-// files, which are not links, are resolved before any link, so the plant does not push them out of the list.
-func TestEnvScanTime(t *testing.T) {
-	f := newFixture(t)
-	bottom := chainPlant(t, f.root)
-	for i := 0; i < 10000; i++ {
-		if err := os.Symlink(filepath.Join(bottom, "L1", "x"+strconv.Itoa(i)), filepath.Join(f.project, ".env."+strconv.Itoa(i))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	app := filepath.Join(f.project, "zz-app")
-	if err := os.Mkdir(app, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.file(filepath.Join(app, ".env"), "SECRET=2", 0o600)
-	start := time.Now()
-	rt, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\n"), 10*time.Second)
-	t.Logf("compiled in %s", time.Since(start))
-	if !slices.ContainsFunc(ds, func(d Diagnostic) bool {
-		return d.Code == CodeUnenforced && strings.Contains(d.Message, ".env files under "+f.project) &&
-			strings.Contains(d.Message, "ran out of its time limit, "+envScanMaxTime.String()) && strings.Contains(d.Message, "not yet resolved")
-	}) {
-		t.Errorf("compile must say the .env scan ran out of time:\n%s", render(ds))
-	}
-	for _, want := range []string{filepath.Join(f.project, ".env"), filepath.Join(app, ".env")} {
-		if !slices.ContainsFunc(rt.FS, func(r FSRule) bool { return r.Kind == FSDenyRead && r.Path == want }) {
-			t.Errorf("the project's own %s is not a deny_read entry: the planted links pushed it out", want)
-		}
-	}
-}
-
 // TestDenyWriteUnreadableFiles is R20's other silent cut: a git config, config.worktree, .git file or
 // commondir the search found but could not read was taken as saying nothing, so a core.hooksPath in it, or
 // the git directory it names, left the set with no word said. An agent makes one unreadable while the next
 // compile runs (a write lease it holds through an O_RDONLY open, which the supervisor allows, as root too) or
 // before it (chmod 000, which no tier's supervisor is notified of), and restores it after. The warning must
-// now name the file and why; with nothing else in the set, the entry gets a warning of its own. A directory
+// now name the file and why, in a warning of the entry's own (a .git file it could not read stays in the set
+// itself, since git reads it again once it can). A directory
 // its owner made unsearchable hides the repositories beneath it the same way, and is named the same way; and
 // without /proc, through which every probe and read goes, every entry says the search resolved nothing.
 func TestDenyWriteUnreadableFiles(t *testing.T) {
+	// A file of the user's own the agent made unreadable refuses the compile (refused, TestOwnPlaceListedOrReadRefuses);
+	// another account's is a note the entry's warning names (others).
 	unreadable := []struct {
 		name, why string
 		make      func(t *testing.T, p string) bool
+		refused   func(ds []Diagnostic, p string) bool
 	}{
 		{"chmod 000", "permission denied", func(t *testing.T, p string) bool {
 			if os.Geteuid() == 0 {
@@ -1162,10 +1009,17 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
 			return true
-		}},
+		}, func(ds []Diagnostic, p string) bool { return ownPlaceRefusal(ds, p, "chmod u+r") != nil }},
 		{"a write lease held", "a lease or a lock is held on it", func(t *testing.T, p string) bool {
 			return leaseOn(t, p)
-		}},
+		}, func(ds []Diagnostic, p string) bool { return refusedNaming(ds, p, "compile again") }},
+	}
+	others := asAnotherAccount
+	refusedFor := func(t *testing.T, f *fixture, contract, p string, refused func([]Diagnostic, string) bool) {
+		t.Helper()
+		if rt, ds, err := Compile(f.load(contract), f.machine, f.opts()...); err == nil || rt != nil || !refused(ds, p) {
+			t.Fatalf("a file of this user's that could not be read, %s, compiled (error %v), or was refused without naming it:\n%s", p, err, render(ds))
+		}
 	}
 	for _, u := range unreadable {
 		t.Run("config, "+u.name, func(t *testing.T) {
@@ -1184,7 +1038,9 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 			if !u.make(t, config) {
 				t.SkipNow()
 			}
-			rt, ds := compileDiagsWithin(t, f, f.load(contract), 10*time.Second)
+			refusedFor(t, f, contract, config, u.refused)
+			others(t)
+			rt, ds := f.compile(f.load(contract))
 			if slices.Contains(denyWritePaths(rt), filepath.Join(src, ".husky")) {
 				t.Fatalf("the config was read after all: %v", denyWritePaths(rt))
 			}
@@ -1192,7 +1048,7 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 				t.Errorf("the entry's warning must name the config it could not read, and why:\n%s", render(ds))
 			}
 		})
-		t.Run(".git file, "+u.name+", nothing else in the set", func(t *testing.T) {
+		t.Run(".git file, "+u.name+", nothing it names in the set", func(t *testing.T) {
 			f := newFixture(t)
 			gd := filepath.Join(f.project, "gd")
 			for _, d := range []string{"objects", "refs"} {
@@ -1209,18 +1065,21 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 			dotgit := filepath.Join(wt, ".git")
 			f.file(dotgit, "gitdir: ../gd\n", 0o644)
 			const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"wt/\"]\n"
-			if rt, _ := f.compile(f.load(contract)); !slices.Equal(denyWritePaths(rt), []string{filepath.Join(wt, ".husky")}) {
-				t.Fatalf("before the plant the linked worktree's hooks path is the set: %v", denyWritePaths(rt))
+			if rt, _ := f.compile(f.load(contract)); !slices.Equal(denyWritePaths(rt), []string{dotgit, filepath.Join(wt, ".husky")}) {
+				t.Fatalf("before the plant the .git file and the linked worktree's hooks path are the set: %v", denyWritePaths(rt))
 			}
 			if !u.make(t, dotgit) {
 				t.SkipNow()
 			}
-			rt, ds := compileDiagsWithin(t, f, f.load(contract), 10*time.Second)
-			if len(ordinaryDenyWriteRows(rt)) != 0 {
-				t.Fatalf("the .git file was read after all: %v", denyWritePaths(rt))
+			refusedFor(t, f, contract, dotgit, u.refused)
+			others(t)
+			// The .git file stays held, read or not: git reads it again once it can.
+			rt, ds := f.compile(f.load(contract))
+			if got := denyWritePaths(rt); !slices.Equal(got, []string{dotgit}) {
+				t.Fatalf("the .git file was read after all, or is no longer held: %v", got)
 			}
-			if !cutBy(ds, "wt/", "named nothing beneath it, but it could not read "+dotgit+" ("+u.why+")") {
-				t.Errorf("an entry with nothing in the set must still name the .git file it could not read:\n%s", render(ds))
+			if !cutBy(ds, "wt/", "it could not read "+dotgit+" ("+u.why+")") {
+				t.Errorf("the entry must still name the .git file it could not read:\n%s", render(ds))
 			}
 		})
 	}
@@ -1240,12 +1099,32 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(team, 0o755) })
-		rt, ds := compileDiagsWithin(t, f, f.load(contract), 10*time.Second)
-		if len(ordinaryDenyWriteRows(rt)) != 0 {
+		// The folder is this user's own: only its owner can make it searchable again, so the compile is refused
+		// (TestLockedFolderRefuses).
+		if rt, ds, err := Compile(f.load(contract), f.machine, f.opts()...); err == nil || rt != nil || lockedRefusal(ds, team) == nil {
+			t.Fatalf("a folder of this user's that may not be searched compiled (error %v):\n%s", err, render(ds))
+		}
+		// Another account's, which this user can neither list nor search: nothing beneath it is reachable to the agent,
+		// so it is no note, and only a root-tier prediction hears of it (TestRootCutDenyWriteSearch).
+		others(t)
+		rt, ds := f.compile(f.load(contract))
+		if len(presentDenyWriteRows(rt)) != 0 {
 			t.Fatalf("the directory was searched after all: %v", denyWritePaths(rt))
 		}
-		if !cutBy(ds, "src/", "it could not read "+team+" (a directory it could not open: permission denied)") {
-			t.Errorf("the entry must name the directory it could not open:\n%s", render(ds))
+		if slices.ContainsFunc(ds, func(d Diagnostic) bool { return strings.Contains(d.Message, "could not read "+team) }) {
+			t.Errorf("another account's folder this user may not search is no note:\n%s", render(ds))
+		}
+		// One this user may search but not list: a repository beneath it is still reached by its name, so the entry's
+		// warning names it.
+		if err := os.Chmod(team, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		rt, ds = f.compile(f.load(contract))
+		if len(presentDenyWriteRows(rt)) != 0 {
+			t.Fatalf("the directory was listed after all: %v", denyWritePaths(rt))
+		}
+		if !cutBy(ds, "src/", "it could not read "+team+" (another account's directory it may search but not list: names inside it are still reachable by name)") {
+			t.Errorf("the entry must name the directory it could not list:\n%s", render(ds))
 		}
 	})
 	t.Run("no /proc", func(t *testing.T) {
@@ -1255,8 +1134,8 @@ func TestDenyWriteUnreadableFiles(t *testing.T) {
 		saved := procSelfFD
 		procSelfFD = filepath.Join(f.root, "no-proc", "self", "fd") + "/"
 		t.Cleanup(func() { procSelfFD = saved })
-		rt, ds := compileDiagsWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"), 10*time.Second)
-		if len(ordinaryDenyWriteRows(rt)) != 0 {
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"))
+		if len(presentDenyWriteRows(rt)) != 0 {
 			t.Fatalf("without /proc nothing is resolved, so nothing is in the set: %v", denyWritePaths(rt))
 		}
 		if !cutBy(ds, "src/", "/proc is not mounted") {
@@ -1290,12 +1169,28 @@ func TestDataFSList(t *testing.T) {
 	}
 }
 
-// hasEnvScanCut is whether ds carries the [unenforced] warning the .env scan writes when it runs out of time.
-func hasEnvScanCut(ds []Diagnostic) bool {
-	for _, d := range ds {
-		if d.Code == CodeUnenforced && strings.Contains(d.Message, "ran out of its time limit") {
-			return true
-		}
+// TestExecSetuidUnreadableSaysWhy: a setuid program that may be started but not read (NixOS's /run/wrappers/bin/sudo is
+// -r-s--x--x root) gave only "make it a readable regular file" at rules check; the run said why. Both say it now
+// (round ten, C12). The file here is the same shape owned by the test's user, whose own read bit is off.
+func TestExecSetuidUnreadableSaysWhy(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file with no read bit")
 	}
-	return false
+	f := newFixture(t)
+	work := filepath.Join(f.project, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sudo := filepath.Join(work, "sudo")
+	if err := os.WriteFile(sudo, []byte("\x7fELF"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sudo, 0o111|fs.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"./work/sudo\"]\nexec:\n  allow: [\"./work/sudo\"]\nfs:\n  write: [\"work/\"]\n"))
+	want := sudo + " is a setuid program, which you may start but not read"
+	if !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Code == CodeSetuidUnreadable && strings.Contains(d.Message, want) }) {
+		t.Errorf("want a setuid-unreadable warning that says %q:\n%s", want, render(ds))
+	}
 }

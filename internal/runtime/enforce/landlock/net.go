@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -22,10 +22,11 @@ type netRule struct {
 
 // netRules is R6/R21/R22. A contract without a net: section restricts nothing: no net right is
 // handled and no rule is built. Otherwise every distinct declared port becomes one rule (deduplicated
-// by port: the kernel rule cannot see the host), the resolver port joins whenever any host/cidr entry
-// exists, and explicit listener declarations add their selected bind rights. Without listener declarations,
-// BIND_TCP is never granted and BIND_UDP is granted on port 0 only (a UDP client's explicit bind to an ephemeral
-// port, R22). Below ABI 4 no rule exists at all (E4). unix: entries go to unixEntry.
+// by port: the kernel rule cannot see the host), the resolver port joins where the run's decision allows its
+// resolver (resolverAllowed), with or without an entry, and explicit listener declarations add their selected bind
+// rights. Without listener declarations, BIND_TCP is never granted and BIND_UDP is granted on port 0 only (a UDP
+// client's explicit bind to an ephemeral port, R22). Below ABI 4 no rule exists at all (E4). unix: entries go to
+// unixEntry.
 func (bd *builder) netRules() error {
 	if !bd.netRestricted {
 		// The unix-only state (ADR 0070) handles RESOLVE_UNIX with no net right: tego's own endpoints, the unix: grants
@@ -63,7 +64,8 @@ func (bd *builder) netRules() error {
 			return fmt.Errorf("%w: net rule %q: unknown proto %q", ErrRulesetBuild, r.Raw, r.Proto)
 		}
 	}
-	if inet {
+	resolver := bd.resolverAllowed()
+	if resolver {
 		ports[resolverPort] |= accessNetConnectTCP | accessNetConnectSendUDP
 	}
 	// Explicit listener declarations add only the selected transport's bind
@@ -85,10 +87,10 @@ func (bd *builder) netRules() error {
 	if bd.profile.Net&(accessNetConnectTCP|accessNetConnectSendUDP) == 0 {
 		return nil // ABI < 4: the supervisor decides alone (E4)
 	}
-	if bd.rt.Listen == nil && inet && bd.profile.Net&accessNetBindUDP != 0 {
+	if bd.rt.Listen == nil && (inet || resolver) && bd.profile.Net&accessNetBindUDP != 0 {
 		// Handled at ABI ≥ 10, so a UDP client that binds before it sends (net.ListenUDP(":0"), a QUIC
-		// stack) would get EACCES from a refusal no layer records. Port 0 is the ephemeral range only: a fixed
-		// UDP port stays refused when no listener declaration grants it.
+		// stack, musl's resolver) would get EACCES from a refusal no layer records. Port 0 is the ephemeral range
+		// only: a fixed UDP port stays refused when no listener declaration grants it.
 		bd.net = append(bd.net, netRule{Access: accessNetBindUDP, Port: 0})
 	}
 	sorted := make([]int, 0, len(ports))
@@ -102,6 +104,14 @@ func (bd *builder) netRules() error {
 		}
 	}
 	return nil
+}
+
+// resolverAllowed reports whether the run's decision has the resolver exception (R14): the predicate that gives the
+// supervisor its resolver list, so the kernel layer never opens port 53 for a run whose lookups are refused
+// (net.dns.mode: off and broker). The port rule cannot see the address: which address on port 53 is reached stays the
+// supervisor's answer. A hand-built table without its Contract gets no implicit port.
+func (bd *builder) resolverAllowed() bool {
+	return bd.rt.Contract != nil && bd.rt.DNS.SystemResolvers()
 }
 
 // unixEntry: an abstract entry never has an fd or a kernel rule (seccomp + supervisor only);

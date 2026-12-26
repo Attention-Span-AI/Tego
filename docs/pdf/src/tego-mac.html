@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tego on a Mac, with Claude or ChatGPT</title>
+<link rel="stylesheet" href="guide.css">
+<style>
+/* The longest lines of this guide take the whole page width, step number included. */
+.full pre { margin: 2pt 0 4pt calc(-1 * var(--number)); }
+.full pre:last-child { margin-bottom: 0; }
+/* It says little, so it says it larger. */
+body { font-size: 11pt; }
+.goal { font-size: 12.5pt; }
+h2 { font-size: 13.5pt; }
+code { font-size: 9.8pt; }
+.steps li + li { margin-top: 13pt; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tego on a Mac, with Claude or ChatGPT</h1>
+  <p class="brand"><img src="../../../internal/control/web/static/favicon.svg" alt="">Tego</p>
+</header>
+
+<main>
+<div class="pair">
+  <section>
+    <p class="goal">Tego runs an AI agent under rules you choose, and keeps a record of what it did and what it was
+    refused.</p>
+    <p>Install it once. Then do the example for Claude, for ChatGPT, or both.</p>
+  </section>
+  <section>
+    <h2>You need</h2>
+    <ul>
+      <li>macOS 13.5 or later and 5 GB of free disk</li>
+      <li>A paid Claude plan, or ChatGPT Plus or higher</li>
+    </ul>
+  </section>
+</div>
+
+<ol class="steps" aria-label="Steps">
+  <li>
+    <div class="wide full">
+      <p><b>Install.</b> Paste this in Terminal and press Return at each question. It takes about 5 minutes. The last
+      question, <b>Set up your first agent now?</b>, starts step 2.</p>
+      <pre class="cmd"><code>curl -fsSL \
+  https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh</code></pre>
+    </div>
+  </li>
+  <li>
+    <p><b>Example: Claude.</b> Choose <b>Claude Code</b> with the arrow keys and press Return at the rest. One screen shows what
+    Claude may do; Return starts it. Open the link it shows, sign in, and paste the code back. At <b>Trust this
+    folder?</b> choose <b>Yes</b>. No setup on the screen? Type this in a new window.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+  </li>
+  <li>
+    <p><b>Example: ChatGPT.</b> ChatGPT's agent for the terminal is called Codex. Type the same line in a new window and
+    choose <b>Codex</b>. Press Return at the rest, and sign in with ChatGPT at the link it shows. Codex starts.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+  </li>
+  <li>
+    <p class="wide"><b>Try it.</b> Ask Claude or Codex: <b>Run the project's tests.</b> If it asks, say yes. The test project
+    holds a harmless trap: a part of it tries to read a secret file and to send it away. Tego refuses both, and the tests
+    still pass. Leave with <code>/exit</code>.</p>
+  </li>
+  <li>
+    <p><b>See what it did,</b> in a new window. The receipt lists what Tego refused (with Codex, some calls of its own too).
+    The dashboard opens in your browser.</p>
+    <pre class="cmd"><code>tego receipt
+tego dashboard</code></pre>
+  </li>
+</ol>
+
+<div class="pair">
+  <section>
+    <h2>Good to know</h2>
+    <ul>
+      <li>Only agents started with <code>tego</code> in front have rules. The Claude and ChatGPT apps do not.</li>
+      <li>Tego runs in a small Linux on your Mac. Its lines say <code>lima-tego</code>. For <code>tego setup</code>,
+      <code>tego copy</code> and <code>tego uninstall</code>, open a new window.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>Later</h2>
+    <ul>
+      <li>Start it again: <code>tego claude</code> or <code>tego codex</code></li>
+      <li>Your own folder: <code>tego setup</code>, then "A folder on my Mac". Pick it in the window. Tego works on a copy.</li>
+      <li>Work back to the Mac: <code>tego copy &lt;project&gt;</code> makes a new folder, without .git.</li>
+      <li>Something is wrong: <code>tego machine check</code></li>
+      <li>Remove Tego: <code>tego uninstall</code>. It asks first.</li>
+    </ul>
+  </section>
+</div>
+</main>
+
+<footer>
+  <p>For Tego v0.2.0. 26 December 2026. The full guide:
+  <a href="https://github.com/Attention-Span-AI/Tego/blob/v0.2.0/docs/INSTALL.md">github.com/Attention-Span-AI/Tego/blob/v0.2.0/docs/INSTALL.md</a></p>
+</footer>
+</body>
+</html>

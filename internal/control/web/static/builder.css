@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Builder interiors only. Shell geometry and tokens belong to phone.css. */
 .builder-cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-4); align-items:start; }
 .builder-cols > *, .builder-edit, .builder-source { min-width:0; }
@@ -43,7 +43,9 @@
 }
 @media(forced-colors:active) { .builder-changed,.kd label:has(input:checked) { border:2px solid CanvasText; } }
 
-@media(min-width:901px) { .builder-yaml::details-content { content-visibility:visible; display:block; } }
+/* From 901 px the YAML is always shown, so it is no disclosure there: its summary is left out and the same words stand as the panel's head. */
+.builder-yaml-head { display:none; }
+@supports selector(::details-content) { @media(min-width:901px) { .builder-yaml::details-content { content-visibility:visible; display:block; } .builder-yaml > summary { display:none; } .builder-yaml-head { display:flex; } } }
 .builder-page { min-width:0; overflow-wrap:anywhere; }
 .builder-page .code-i { white-space:normal; overflow-wrap:anywhere; }
 .builder-page .builder-lines code { font-size:inherit; white-space:inherit; background:transparent; padding:0; }
@@ -141,3 +143,9 @@
 .ln-status { display:block; margin-top:var(--space-1); font-size:var(--text-xs); font-variant-numeric:tabular-nums; }
 /* A phone shows the status line and no gutter: the narrow editor keeps its width for the text. */
 @media(max-width:600px) { .ln-gutter { display:none; } .ln-wrap > textarea { border-radius:var(--radius); margin-left:0 !important; width:100% !important; } }
+/* A phone folds each preset's description behind its own disclosure, so the form's first screen is the choices; the
+   preset's name stays in view. Checkboxes and radios are drawn at the size the other pages draw them. */
+@media screen and (max-width: 600px) {
+ .builder-page input[type="checkbox"], .builder-page input[type="radio"] { flex: 0 0 24px; width: 24px; height: 24px; }
+ .builder-page .nw-what > summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--c-text2); font-size: 13px; cursor: pointer; }
+}

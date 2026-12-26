@@ -1,12 +1,13 @@
 # Bounded contract helper cost
 
-Fix round 3, 2026-11-12. The filesystem was healthy; the shared host was loaded by
-other release jobs. These are component command measurements, not isolated-machine
+Measured on 2026-11-12. The filesystem was healthy; the shared machine was busy with
+other jobs. These are component command measurements, not isolated-machine
 benchmarks or actual CLI executable timings. No product binary ran on the host.
-Actual stopped-mount and credential acceptance remains a **MERGE BLOCKER**, **owed
-in a guest**: [runnable recipe](contracts-stuck-mount.md).
+The same with a stopped mount and with other accounts has not been run yet:
+[the recipe](contracts-stuck-mount.md).
 
-The before source is round 2, `065d458d9`. The historical round-3 reuse source is `60d056094`. Fix round 4 changes caller-context transport and page scopes; this table has not been rerun on round 4.
+"Before" is the code that started a new pair of helpers for each rules file, "reuse" the code that keeps one pair
+for the whole command. How pages share a helper was changed after that, and this table was not measured again.
 Normal, non-race test binaries call production `Discover` and `PrintList`, with a
 fresh caller process per command and real own-image launcher/worker execs. Every
 entry has a distinct valid source. Fixture creation and snapshots precede a shared
@@ -59,13 +60,13 @@ ceiling, not an arbitrary-load availability or memory guarantee. The largest
 sampled ordinary aggregate worker RSS was 338,644 KiB for sixteen workers. Linear
 projection for 32 ordinary workers is about 661 MiB. It is an estimate: 128 MiB
 frames and decoded policies can require more memory. No 32-worker real stuck-mount
-resource claim is made before the owed guest proof.
+resource claim is made before that recipe has run.
 
 | New refusal | Person-facing words after the cannot-tell prefix | Ordinary system behavior |
 | --- | --- | --- |
 | Shared capacity held by 32 active or abandoned workers | `32 filesystem helpers are still alive in this uid and network namespace; retry after the mounts recover` | No new worker starts. CLI entries are incomplete, exit 125; dashboard entries stay listed with changes disabled. Sixteen healthy commands do not exhaust this budget. Healthy active workers release slots when they finish. A stuck abandoned worker keeps its slot until recovery or abort. |
 | Reservation or descriptor failure | `reserve filesystem helper: too many open files` (EMFILE example; the OS error is preserved) | No worker or request is trusted. An ordinary system with available descriptors does not take this refusal. Fix the resource failure before retrying. |
-| Credentials differ after exec | `filesystem helper credentials differ after exec` | No request bytes or path are delivered. Same-credential ordinary exec proceeds; unexpected authority changes refuse. Actual root/sudo/other-uid execution is owed in a guest. |
+| Credentials differ after exec | `filesystem helper credentials differ after exec` | No request bytes or path are delivered. Same-credential ordinary exec proceeds; unexpected authority changes refuse. Not yet run as root, through sudo or as another account in a virtual machine. |
 
 Predictable reservation names permit denial by squatting, never reply injection.
 Tests cover sixteen healthy sessions, reuse, retained reservations, reservation
@@ -73,7 +74,7 @@ failure, changed authority before request delivery, empty environment between
 requests, private late replies and abandoned pipe-waiter cleanup. Host stand-ins
 are not the real stopped-mount acceptance.
 
-Fix round 4 separately measures actual process starts per page request. The test
+A later measurement counts the processes each page request starts. The test
 image records each launcher and worker PID at initialization, including processes
 which exit before the response. The before control restores the separate feed,
 reference and bootstrap scopes with a source overlay; other context fixes remain.
@@ -97,10 +98,10 @@ groups fail at runtime with their fixes removed. Targeted race checks also cover
 request cancellation, memo ownership and guide compiler-context parity. A blocked
 abandoned worker can remain until recovery; its shared reservation remains held.
 
-Fix round 5 adds a copy-only exchange before the Rules source check. Both exchanges share one worker
+A copy-only exchange comes before the Rules source check. Both exchanges share one worker
 and one overall deadline. The first exchange parses only recorded text, without compiler probes or a fresh enforcement claim; the
 second compiles once on the healthy path so matching source positions remain available. The recorded
 text must finish loading before a blocked source can be tolerated.
 `TestInForceSourceTransportTimeoutKeepsRecordedRules` counts one launcher and one worker with an actual
 blocked descriptor read; `TestRecordedPageUsesOneHelper` checks the healthy HTTP paths. This does not
-rerun the historical timing matrix or prove a real stopped mount; that remains owed in a guest.
+rerun the timing table above or prove a real stopped mount; that recipe has not run yet.

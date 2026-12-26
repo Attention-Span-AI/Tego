@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -116,6 +116,7 @@ func TestAskReadCompilesAsAHeldDenyRead(t *testing.T) {
 // fs.ask_read holds a read at tier landlock only: a contract pinned to a root tier, or left to a machine whose
 // highest tier is one, is refused rather than compiled into denies that never ask.
 func TestAskReadRefusedAtTiersThatCannotHoldARead(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	secret := filepath.Join(f.root, "token")
 	f.file(secret, "real", 0o600)
@@ -152,6 +153,7 @@ func TestAskReadRefusedAtTiersThatCannotHoldARead(t *testing.T) {
 
 // The conflicts fs.ask_read has with the other fs entries, each decided at compile.
 func TestAskReadConflictsAreDecidedAtCompile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	vault := filepath.Join(f.root, "vault")
 	inner := filepath.Join(vault, "inner")

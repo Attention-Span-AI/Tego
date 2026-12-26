@@ -5,7 +5,9 @@ What each workflow does, for someone changing one or reading a red check.
 All of them run on GitHub-hosted runners (`ubuntu-24.04`, and `ubuntu-24.04-arm` for one job). Each job has a timeout,
 reads the repository with a read-only `GITHUB_TOKEN` unless it says otherwise, pins every action by commit SHA
 (Dependabot proposes the updates, `.github/dependabot.yml`) and builds with one exact Go release, set in `GO_VERSION`.
-A Go patch release is taken by editing that line in `ci.yml`, `fuzz.yml`, `vm-matrix.yml` and `release.yml` together.
+A Go patch release is taken by editing that line in every workflow that has it, together with `go.mod`'s `toolchain` line.
+What starts by the clock starts by itself only in this repository; in a fork, start `fuzz.yml`, `chrome-matrix.yml` or
+`exit-model.yml` by hand.
 
 ## ci.yml
 
@@ -16,36 +18,21 @@ push to the default branch is never cancelled.
 | Job | What it checks |
 |---|---|
 | `build-test` | gofmt, `go vet` (plain and with the build tags), golangci-lint, the SPDX check, `tools/rulecheck`, `govulncheck`, the shell-script self-tests, the unit tests held to `test/unit-skips.txt` by `scripts/skipgate.sh`, and every package's unprivileged integration tests. Three jobs (`build-test-checks`, `build-test-unit`, `build-test-integration`) and `build-test`, which passes only when all three did; a failed unit or integration job keeps its `go test -json` stream as an artifact |
-| `build-test-arm64` | The arm64 build with its BPF objects, the unit tests, every BPF program through the verifier as root, and the first runs of the decision plane on an arm64 kernel |
+| `build-test-arm64` | The arm64 build and the unit tests |
 | `scripts-and-workflows` | shellcheck over every tracked shell script, actionlint over the workflows and release workflow security tests |
-| `bpf-gen` | The committed BPF objects are exactly what the pinned clang makes of `bpf/` |
-| `bpf-load` | Every BPF program loads, and the tier-2 backend decides, on the runner's kernel, as root |
 | `bench-gate` | The hot paths' benchmarks against the base commit's (`scripts/bench-gate.sh`), plus the absolute timing budgets (`scripts/timing-budgets.sh`) |
-| `root-suites` | Every privileged test suite, as root on the runner through `sudo` (`test/vm/root-suites.sh`), in the parallel `root-suites-shard` jobs; `root-suites` passes only when every shard passed and the root-only tests of `test/vm/root-must-pass.txt` passed in them |
 | `race` | The unit and unprivileged integration tests under the race detector, in shuffled order, in shards of two flavors each (the unit run, and the `-tags integration` run, which leaves out the packages the tag changes nothing in: `scripts/tag-twins.py`) |
 | `reproducible` | The release target built twice, at two paths with two build caches; the bytes of `tego` and `tego-control` for linux/amd64 must match |
 | `coverage` | Per-package coverage, uploaded as an artifact (report only); its integration run leaves out the packages the tag changes nothing in |
 | `deadcode-report` | Every function the shipped binaries cannot reach is classified in `tools/deadcode-allow.txt`; an unclassified one or a stale entry fails the job |
 | `chrome-tests` | The dashboard's tests in a real headless Chrome (`go test -tags chrome`, through `scripts/chrome-tests.sh`); a skip, or a runner without the browser, fails the job |
-
-**`root-suites` runs on every pull request**, a fork's included,
-and on a push to `main`, and the main ruleset requires it, so a change is merged only after the privileged suites
-pass. It runs the change's code as root, as `bpf-load` and `build-test-arm64` do: a pull request runs its own copy of
-these files, and a fork's code is held by the runner, a fresh VM with no secrets and a read-only token, and by
-GitHub's approval of a first-time contributor's run. Its shards' runners cost nothing on a public repository's hosted runners. Locally, `make vm-root-test` runs them in a KVM guest.
+| `node-options` | The rules for Node's own options against the two Node builds they are written for, each started for real |
 
 **`bench-gate` runs on a shared runner.** Its absolute timing budgets assume nothing else is running, and shared runners
 are noisy. The budgets are figures on a developer's machine, and a hosted runner makes a system call at two to three
 times its cost, so the job holds the two exec cases whose cost is a few system calls and that missed their limits there
 to twice their figures (`scripts/timing-budgets.sh --hosted`), and compares the exec path with the base commit's
 (`BenchmarkExecCommandCost`) for a smaller regression. Treat a failure as a prompt to re-run and look, not as proof.
-
-## vm-matrix.yml
-
-Boots KVM guests on a matrix of kernels and runs `tego doctor`, the kill tests, the BPF load tests and the tier-3 suites on
-each. **It runs by hand only** (`workflow_dispatch`), not on a schedule and not on tags. The guests need `/dev/kvm`
-read-write for the runner user; the workflow's first step tries to open it with a udev rule, and fails the row by name
-when it cannot. Whether a hosted runner allows that has not been shown yet, so check the first rows before relying on it.
 
 ## container.yml
 
@@ -56,6 +43,13 @@ smoke test and the dashboard service inside it. See `docs/user/container.md`.
 
 Nightly, and on demand: every `Fuzz*` target in the tree for ten minutes each, with the generated corpus carried from night
 to night. Scheduled workflows pause after 60 days without repository activity (a GitHub rule).
+
+## chrome-matrix.yml
+
+Weekly, and on demand: the eleven browser matrix tests (every page at every width, theme and script setting, about 40
+minutes) that `ci.yml`'s `chrome-tests` job leaves out, as `scripts/chrome-tests.sh --full`. Run it by hand before a
+release. `docs/testing/what-runs-where.md` lists what else runs outside the pull request job, and what runs nowhere on its
+own.
 
 ## release.yml
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -21,7 +21,7 @@ type keyInjector interface {
 	// check decides one request, before its body is read and before any hold or upstream contact, and again after
 	// every hold: the second grant is the one inject uses. false means it answered the request itself, and forward
 	// ends there.
-	check(l *Listener, w http.ResponseWriter, r *http.Request, pid int, via *routeChoice) (keyGrant, bool)
+	check(l *Listener, w http.ResponseWriter, r *http.Request, pid int, via *routeChoice, askID string) (keyGrant, bool)
 	// inject applies check's grant to out, the outbound copy of the request, and returns the request to send; never
 	// to r.Header, which the record, the retry key and the ask read.
 	inject(l *Listener, out *http.Request, g keyGrant, r *http.Request, pid int, via *routeChoice) *http.Request

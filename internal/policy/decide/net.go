@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -65,7 +65,7 @@ func evalNet(rt *agent.RuleTable, a agent.Action, tier backend.Tier, datagram bo
 			}
 		}
 	}
-	if b := rt.Builtins; b != nil && proto != agent.ProtoUnix && proto != "udp" && (a.Port == int(b.ServePort) || a.Port == 8484) {
+	if b := rt.Builtins; b != nil && proto != agent.ProtoUnix && proto != "udp" && b.SurfacePort(a.Port) {
 		if ip, err := netip.ParseAddr(host); err == nil && (ip.Unmap().IsLoopback() || ip.IsUnspecified()) {
 			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.BuiltinTegoSurface, Reason: record.ReasonNetNotAllowed}
 		}
@@ -258,6 +258,32 @@ func matchNet(rt *agent.RuleTable, host string, port int, proto string) (int, bo
 	return first, first >= 0
 }
 
+// AskRow is the net.ask row that covers host:port on proto, by name, address or range, or nil: a connect there that
+// nothing admits is put to a person (the supervisor's netAskScope). host is a name or an address, not a unix path.
+func AskRow(rt *agent.RuleTable, host string, port int, proto string) *agent.NetRule {
+	host = agent.CanonicalHost(host)
+	addr, err := netip.ParseAddr(host)
+	for i := range rt.NetAsk {
+		if r := &rt.NetAsk[i]; r.Proto != agent.ProtoUnix && netCovers(r, host, addr, err == nil, port, proto) {
+			return r
+		}
+	}
+	return nil
+}
+
+// named reports whether an entry of net.allow or net.ask names host:port for TCP or for UDP.
+func named(rt *agent.RuleTable, host string, port int) bool {
+	for _, proto := range []string{agent.ProtoTCP, agent.ProtoUDP} {
+		if i, ok := matchNet(rt, host, port, proto); ok && rt.Net[i].Verdict == agent.VerdictAllow {
+			return true
+		}
+		if AskRow(rt, host, port, proto) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // netCovers reports whether one entry covers host:port on proto (matchNet).
 func netCovers(r *agent.NetRule, host string, addr netip.Addr, isAddr bool, port int, proto string) bool {
 	if r.Proto == "unix" || proto == "unix" {
@@ -287,7 +313,8 @@ func netCovers(r *agent.NetRule, host string, addr netip.Addr, isAddr bool, port
 // emptiedByR18 reports whether a host entry was left with no address because every one it resolved to is
 // in a class R18 refuses.
 func emptiedByR18(r *agent.NetRule) bool {
-	return r.FiltersResolved() && len(r.IPs) == 0 && len(r.Denied) > 0
+	// FiltersResolved last: it parses the host, which allocates for every name, and a refusal asks this of every entry.
+	return len(r.IPs) == 0 && len(r.Denied) > 0 && r.FiltersResolved()
 }
 
 // emptiedCandidate reports whether a host entry R18 emptied names host (a name, not an address) on port
@@ -433,8 +460,8 @@ func UnresolvedHosts(rt *agent.RuleTable, host string, port int, proto string) [
 	return out
 }
 
-// evalGuard refuses known model identities even when net.allow names them. An unallowed destination on a
-// remote named model's port is refused independently of DNS. Explicit allowances may admit an unknown
+// evalGuard refuses known model identities even when net.allow names them. A destination the contract does not
+// name (named) on a remote named model's port is refused independently of DNS. Explicit allowances may admit an unknown
 // address, but the runtime still refuses one its model lookup or fresh local-address enumeration identifies
 // as the model. This pure evaluator cannot discover DNS aliases or the host's assigned interfaces; an
 // unallowed literal on a local/literal model's port remains conservatively unresolved.
@@ -478,6 +505,9 @@ func evalGuard(rt *agent.RuleTable, host string, port int, proto string, explici
 			// This pure function cannot classify the host's assigned interface addresses.
 			unresolved = true
 		}
+	}
+	if (guardedPort != nil || unresolved) && named(rt, h, port) {
+		return agent.EvalResult{}, false
 	}
 	if guardedPort != nil {
 		return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.ModelPortRule(*guardedPort), Reason: record.ReasonNetNotAllowed}, true

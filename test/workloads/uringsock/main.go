@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command uringsock is a workload for the decision plane's socket_create (ADR 0018 (5)) and for
 // cgroup/sock_create (ADR 0018 PR 2): it makes one socket through io_uring's IORING_OP_SOCKET, which no seccomp filter

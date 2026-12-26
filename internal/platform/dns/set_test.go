@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package dns
 
@@ -144,8 +144,9 @@ func TestMatch(t *testing.T) {
 	}
 }
 
-// TestRefreshReplacesAndKeepsStale is R8/R8a/E29: a successful lookup replaces the address set, a failing
-// one keeps the previous one and leaves the entry due so the next tick retries.
+// TestRefreshReplacesAndKeepsStale is R8/R8a/E29: a successful lookup replaces the latest answer, and the
+// address it no longer answers goes when its time is up (ADR 0176); a failing one keeps the previous answer
+// and leaves the entry due so the next tick retries.
 func TestRefreshReplacesAndKeepsStale(t *testing.T) {
 	lk := newLookup()
 	lk.answers["api.example.com"] = [][]netip.Addr{addrs("203.0.113.5")}
@@ -173,11 +174,12 @@ func TestRefreshReplacesAndKeepsStale(t *testing.T) {
 	if err := s.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s.Match(netip.MustParseAddrPort("93.184.216.34:443"), "tcp") != nil {
-		t.Error("the old address still matches after a successful re-resolution")
-	}
 	if s.Match(netip.MustParseAddrPort("203.0.113.5:443"), "tcp") == nil {
 		t.Error("the new address does not match")
+	}
+	now = now.Add(KeepEarlier) // the old address was last answered at the start
+	if s.Match(netip.MustParseAddrPort("93.184.216.34:443"), "tcp") != nil {
+		t.Error("the old address still matches after a successful re-resolution and its time")
 	}
 
 	// A failing lookup keeps what the rule has (R8a).
@@ -211,6 +213,43 @@ func TestRefreshEmptyAnswerKeepsStale(t *testing.T) {
 	}
 	if s.Match(netip.MustParseAddrPort("10.0.0.1:443"), "tcp") == nil {
 		t.Error("an empty answer emptied the address set")
+	}
+}
+
+// TestRefreshAdmitsAHostCompileCouldNotResolve: a host entry compile left with no address and no lookup time (an
+// offline compile, or the default net: section's models: host that did not resolve, which compile only warns about:
+// "a run admits it once a later lookup of the name answers") admits nothing, is due at once, stays due while the
+// name fails, and is admitted by the first lookup that answers.
+func TestRefreshAdmitsAHostCompileCouldNotResolve(t *testing.T) {
+	lk := newLookup()
+	lk.setErr("model.example.com", errors.New("SERVFAIL"))
+	now := time.Now()
+	rule := hostRule("model.example.com", 443)
+	rule.Raw = "model.example.com:443"
+	s := NewSet([]agent.NetRule{rule}, nil, Options{Lookup: lk, Now: func() time.Time { return now }, MinTTL: time.Second})
+	dst := netip.MustParseAddrPort("203.0.113.9:443")
+	if s.Match(dst, "tcp") != nil {
+		t.Fatal("an entry with no resolved address matches")
+	}
+	if !s.Due() {
+		t.Fatal("an entry that was never resolved is not due")
+	}
+	if err := s.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.Match(dst, "tcp") != nil || !s.Due() {
+		t.Fatalf("after a failed lookup: matches %v, due %v; want no match and due again", s.Match(dst, "tcp") != nil, s.Due())
+	}
+	lk.setErr("model.example.com", nil)
+	lk.answers["model.example.com"] = [][]netip.Addr{addrs("203.0.113.9")}
+	if err := s.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Match(dst, "tcp"); m == nil {
+		t.Fatal("the first lookup that answered does not admit the host's address")
+	}
+	if s.Match(netip.MustParseAddrPort("203.0.113.9:80"), "tcp") != nil || s.Due() {
+		t.Error("the entry admits another port, or is still due after its lookup answered")
 	}
 }
 
@@ -372,6 +411,7 @@ func TestResolverAddrsSnapshot(t *testing.T) {
 // run start refused, with EPERM, each connect to an address a host rotated to while the supervisor and the
 // ledger said allowed. A literal address, a cidr and a unix entry are never
 // re-resolved and come back as given; so does an entry that is not where NewSet found it; base is not touched.
+// The address the name answered two minutes before is among them until its time is up (ADR 0176).
 func TestRefreshedFollowsTheLiveSet(t *testing.T) {
 	lk := newLookup()
 	lk.answers["api.example.com"] = [][]netip.Addr{addrs("203.0.113.5", "::ffff:203.0.113.6")}
@@ -396,7 +436,7 @@ func TestRefreshedFollowsTheLiveSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Refreshed(base)
-	if want := addrs("203.0.113.5", "203.0.113.6"); !slices.Equal(got[3].IPs, want) || !got[3].ResolvedAt.Equal(now) {
+	if want := addrs("93.184.216.34", "203.0.113.5", "203.0.113.6"); !slices.Equal(got[3].IPs, want) || !got[3].ResolvedAt.Equal(now) {
 		t.Fatalf("host entry after a refresh: %v at %v, want %v at %v", got[3].IPs, got[3].ResolvedAt, want, now)
 	}
 	for i := range 3 {
@@ -414,8 +454,8 @@ func TestRefreshedFollowsTheLiveSet(t *testing.T) {
 	}
 }
 
-// TestChangedCountsOnlyNewAddresses: Changed is the counter a kernel copy of the set follows, so it moves only
-// when a lookup brings a different address set, never for the same answer again or for a failed lookup (R8a).
+// TestChangedCountsOnlyNewAddresses: Changed moves only when a lookup brings a different answer, never for the
+// same answer again or for a failed lookup (R8a).
 func TestChangedCountsOnlyNewAddresses(t *testing.T) {
 	lk := newLookup()
 	lk.answers["api"] = [][]netip.Addr{addrs("93.184.216.34"), addrs("93.184.216.34"), addrs("203.0.113.5")}

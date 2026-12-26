@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """List the golden-file updates scripts/regen.sh runs, one line per Go package.
 
 A golden is rewritten by a test run with an update flag (flag.Bool("update...")) or an environment variable

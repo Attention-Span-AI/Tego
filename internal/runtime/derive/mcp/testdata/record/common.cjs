@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 const { createRequire } = require('module');
 // MCP_SDK_DIR holds: npm install @modelcontextprotocol/sdk@1.17.0 zod@3.23.8
 const r = createRequire(process.env.MCP_SDK_DIR + '/package.json');

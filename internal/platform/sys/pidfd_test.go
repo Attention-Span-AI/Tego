@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sys
 
@@ -140,6 +140,35 @@ func TestWaitPidfdStopped(t *testing.T) {
 	}
 	if _, reaped, err := WaitPidfd(pidfd, false); err != nil || !reaped {
 		t.Fatalf("the zombie was not left to reap: reaped=%v err=%v", reaped, err)
+	}
+}
+
+// WaitStopped blocks for the stop, reports it once, goes on to the child's end, and leaves that to be reaped.
+func TestWaitStopped(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "kill -TSTP $$; kill -STOP $$; exit 7")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	for _, want := range []syscall.Signal{syscall.SIGTSTP, syscall.SIGSTOP} {
+		if sig, err := WaitStopped(cmd.Process.Pid); err != nil || sig != want {
+			t.Fatalf("a stop: %v %v, want %v", sig, err, want)
+		}
+		if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if sig, err := WaitStopped(cmd.Process.Pid); err != nil || sig != 0 {
+			t.Fatalf("an ended child: %v %v, want 0 nil", sig, err)
+		}
+	}
+	if err := cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 7 {
+		t.Fatalf("the child was not left to reap: %v", err)
+	}
+	if _, err := WaitStopped(cmd.Process.Pid); !errors.Is(err, unix.ECHILD) {
+		t.Fatalf("a reaped child = %v, want ECHILD", err)
 	}
 }
 

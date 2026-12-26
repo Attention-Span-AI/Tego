@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A minimal agent on system Python + httpx: one model call, one file write, one tool exec, one refused write.
 
 Run under `tego run` with examples contracts. The model call goes to TEGO_TEST_MODEL_URL when it is set, else to

@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -211,9 +212,87 @@ func TestCheckCitedTests(t *testing.T) {
 	texts := map[string]string{
 		"a.md": "ok `TestReal` and `FuzzReal` and `TestCache*`\nbad `TestGone` here\nbad prefix `TestNothing*`\n`TestOld` was renamed\nR12 holds because `TestOldName` was written to pin it\nthe tests were `TestGone2`\n",
 	}
-	got := CheckCitedTests(texts, tests)
+	got := CheckCitedTests(texts, tests, nil)
 	if len(got) != 4 || got[0].Line != 2 || got[1].Line != 3 || got[2].Line != 5 || got[3].Line != 6 {
 		t.Errorf("findings = %v", got)
+	}
+}
+
+// TestCheckCitedTestsByPageKind: a page the lists mark checked is held to every test name it writes, backquoted or not,
+// and its history lines too; a page marked plan is not read; any other page is held to its backquoted names, a history
+// line excepted.
+func TestCheckCitedTestsByPageKind(t *testing.T) {
+	tests := map[string]string{"x_test.go": "package x\n\nfunc TestReal(t *testing.T) {}\nfunc FuzzReal(f *testing.F) {}\nfunc TestCachePart(t *testing.T) {}\n"}
+	body := "| G-1 | Area: TestReal; Area: TestGone |\n| G-2 | FuzzReal, TestCache*, FuzzGone and `TestGoneQuoted` |\n| G-3 | TestGoneHistory was renamed |\n"
+	texts := map[string]string{"a.md": body, "b.md": body, "c.md": body}
+	kinds := map[string]pageKind{"a.md": pageChecked, "c.md": pagePlan}
+	var lines []string
+	for _, f := range CheckCitedTests(texts, tests, kinds) {
+		lines = append(lines, fmt.Sprintf("%s:%d %s", f.Doc, f.Line, f.What))
+	}
+	want := []string{
+		"a.md:1 cites TestGone, which no test declares",
+		"a.md:2 cites FuzzGone, which no test declares",
+		"a.md:2 cites TestGoneQuoted, which no test declares",
+		"a.md:3 cites TestGoneHistory, which no test declares",
+		"b.md:2 cites TestGoneQuoted, which no test declares",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestPageListsHoldAClosedFolder: a folder with a list that says closed fails for a page on neither list, a listed page
+// that is not there and a line it cannot read; a list without closed leaves its folder's other pages alone.
+func TestPageListsHoldAClosedFolder(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("docs/closed/rulecheck-pages.txt", "# pages\nclosed\nchecked a.md\nplan b.md\nplan gone.md\nmaybe c.md\n")
+	for _, name := range []string{"a.md", "b.md", "new.md"} {
+		write("docs/closed/"+name, "x\n")
+	}
+	write("docs/open/rulecheck-pages.txt", "checked a.md\n")
+	write("docs/open/a.md", "x\n")
+	write("docs/open/other.md", "x\n")
+
+	kinds, findings := LoadPageLists(root)
+	var got []string
+	for _, f := range findings {
+		got = append(got, fmt.Sprintf("%s:%d %s", f.Doc, f.Line, f.What))
+	}
+	sort.Strings(got)
+	want := []string{
+		"docs/closed/new.md:0 is on no list: put it in rulecheck-pages.txt as checked or plan",
+		"docs/closed/rulecheck-pages.txt:5 gone.md is listed and is not there",
+		"docs/closed/rulecheck-pages.txt:6 is not blank, a comment, closed, checked <page> or plan <page>",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if kinds["docs/closed/a.md"] != pageChecked || kinds["docs/closed/b.md"] != pagePlan || kinds["docs/open/a.md"] != pageChecked || len(kinds) != 3 {
+		t.Errorf("kinds %v", kinds)
+	}
+}
+
+// TestTheBuiltInRefusalsRecordIsListedAsChecked: ADR 0113's Tests section names the tests that prove the built-in
+// refusals, and its folder cannot be closed (every other record is held to backquoted names), so the list line that holds
+// it to every name is read here: a list that loses it would drop the check without a word.
+func TestTheBuiltInRefusalsRecordIsListedAsChecked(t *testing.T) {
+	kinds, findings := LoadPageLists("../..")
+	if len(findings) != 0 {
+		t.Fatalf("page lists: %v", findings)
+	}
+	if k := kinds["docs/adr/0113-built-in-refusals-for-tego-surfaces.md"]; k != pageChecked {
+		t.Errorf("ADR 0113 is kind %v, want checked", k)
 	}
 }
 

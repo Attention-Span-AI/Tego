@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package pricetable
 
@@ -286,14 +286,28 @@ func (t *PriceTable) Cost(u ledger.TokenUsage) (float64, bool) {
 	if !ok {
 		return 0, false
 	}
+	input := p.InputPerMTok
+	if u.InputBound {
+		input = p.dearestInput()
+	}
 	const perM = 1e6
-	cost := float64(u.In)/perM*p.InputPerMTok +
+	cost := float64(u.In)/perM*input +
 		float64(u.Out)/perM*p.OutputPerMTok +
 		float64(u.CacheRead)/perM*p.CacheReadPerMTok +
 		float64(u.CacheWrite-oneHour)/perM*p.CacheWritePerMTok +
 		float64(oneHour)/perM*rate1h +
 		tools
 	return cost, true
+}
+
+// dearestInput is the highest rate an uncached input token of this model can be billed at: the input rate or a
+// cache write's.
+func (p ModelPrice) dearestInput() float64 {
+	rate := max(p.InputPerMTok, p.CacheWritePerMTok)
+	if p.CacheWrite1hPerMTok != nil {
+		rate = max(rate, *p.CacheWrite1hPerMTok)
+	}
+	return rate
 }
 
 // serverToolCost is the fees of the server-tool requests counted, and false when one with a positive count has
@@ -393,8 +407,12 @@ func (t *PriceTable) MaxCost(u ledger.TokenUsage) (float64, bool) {
 		tools += float64(n) * fee
 	}
 	oneHour := min(u.CacheWrite1h, u.CacheWrite)
+	input := top.InputPerMTok
+	if u.InputBound {
+		input = max(input, top.CacheWritePerMTok, top1h)
+	}
 	const perM = 1e6
-	total := float64(u.In)/perM*top.InputPerMTok +
+	total := float64(u.In)/perM*input +
 		float64(u.Out)/perM*top.OutputPerMTok +
 		float64(u.CacheRead)/perM*top.CacheReadPerMTok +
 		float64(u.CacheWrite-oneHour)/perM*top.CacheWritePerMTok +

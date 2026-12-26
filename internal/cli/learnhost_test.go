@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -201,8 +201,8 @@ func alma98Run(t *testing.T, root, project string, lookupOnly bool) string {
 // addresses: line and no warning, and neither learn's nor the watch's next: line offers --allow-host for a run that
 // only looked a name up. The run on the host it was learned on still reaches its resolver: the contract compiled,
 // decided as a run decides it (decide.EvaluateIn, in the env compile --test reads as a run reads it at start), allows
-// the query as net.resolver, and the contract keeps a TCP or UDP entry, beside which Landlock grants port 53
-// (TestLearnedLookupContractGetsPort53). A run whose resolver is another one, or whose contract
+// the query as net.resolver, and the contract keeps a TCP or UDP entry, beside which an older Tego's Landlock
+// rules grant port 53 too. A run whose resolver is another one, or whose contract
 // sets net.dns.mode off, is refused that address, which the entry learn used to keep admitted. The run that only
 // looked a name up has no other TCP or UDP entry, so its contract keeps the resolver as the address it is.
 func TestLearnDoesNotAskToNameTheMachinesResolver(t *testing.T) {
@@ -236,7 +236,7 @@ func TestLearnDoesNotAskToNameTheMachinesResolver(t *testing.T) {
 	}
 	resolverDecisions(t, rt, resolverAt, "")
 	if !hasIPRule(rt) {
-		t.Error("the saved contract has no TCP or UDP rule, so Landlock would grant no port 53")
+		t.Error("the saved contract has no TCP or UDP rule, so an older Tego's Landlock rules would grant no port 53")
 	}
 	if rule, ok := admits(rt, "tcp", netip.MustParseAddrPort("151.101.0.223:443")); !ok || rule != "tcp://pypi.org:443" {
 		t.Errorf("the saved contract does not admit pypi.org by name: %q", rule)
@@ -248,7 +248,7 @@ func TestLearnDoesNotAskToNameTheMachinesResolver(t *testing.T) {
 	if code != identity.ExitOK || strings.Contains(errs, "--allow-host") || strings.Contains(errs, "allowed by address") {
 		t.Errorf("a run that only looked a name up: exit %d\n%s", code, errs)
 	}
-	// Saved, its one entry is the resolver's address, kept so that Landlock grants port 53, and its next run's lookups
+	// Saved, its one entry is the resolver's address, kept for an older Tego's Landlock rules, and its next run's lookups
 	// reach the resolver over UDP and TCP.
 	if code, _, errs := run(t, "learn", short, "--save", "lookup"); code != identity.ExitOK {
 		t.Fatalf("a run that only looked a name up, --save lookup: exit %d\n%s", code, errs)
@@ -317,8 +317,8 @@ func resolverDecisions(t *testing.T, rt *agent.RuleTable, at netip.AddrPort, ent
 	}
 }
 
-// hasIPRule is whether rt has a TCP or UDP rule: the condition on which Landlock grants the resolver port 53 for TCP,
-// and for UDP at ABI 10 (internal/runtime/enforce/landlock netRules, R6).
+// hasIPRule is whether rt has a TCP or UDP rule: the condition on which the Landlock rules of a Tego from
+// before 2026-12-24 grant the resolver port 53 (enforce-landlock R6).
 func hasIPRule(rt *agent.RuleTable) bool {
 	return slices.ContainsFunc(rt.Net, func(r agent.NetRule) bool { return agent.IsIPProtocol(r.Proto) })
 }
@@ -498,8 +498,8 @@ func TestLearnAllowHostUsage(t *testing.T) {
 }
 
 // TestLearnNamesAllowHostWhereAddressesRemain: a proposal that allows addresses says on stderr which ones, and that
-// --allow-host names them, and its next: line to save it names --allow-host with the host in angle brackets, which
-// only the person knows; a watch's next: line does the same when its run reached addresses. A proposal with no address
+// --allow-host names them, and so does the sentence of its next: line, whose command runs as it stands (it held the
+// placeholder <host>, which a shell refuses); a watch's next: line does the same when its run reached addresses. A proposal with no address
 // says neither.
 func TestLearnNamesAllowHostWhereAddressesRemain(t *testing.T) {
 	root, _, _ := saveHarness(t, "")
@@ -519,7 +519,7 @@ func TestLearnNamesAllowHostWhereAddressesRemain(t *testing.T) {
 	for _, want := range []string{
 		"tego learn: warning: 5 addresses the run reached are allowed by address, not by name: tcp 104.20.23.154:443, udp 104.20.23.154:443, " +
 			"udp 172.66.147.243:443, udp [2606:4700:10::6814:179a]:443 and 1 more. Name each with --allow-host <host>, or a later run can be refused.\n",
-		"\nnext: " + learnNameHint + "\n  tego rules learn " + short + " --save myagent --allow-host <host>\n",
+		"\nnext: " + learnNameHint + "\n  tego rules learn " + short + " --save myagent\n",
 	} {
 		if !strings.Contains(errs, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errs)
@@ -529,13 +529,13 @@ func TestLearnNamesAllowHostWhereAddressesRemain(t *testing.T) {
 	code, _, errs = run(t, "learn", short, "--allow-host", "one.example:443")
 	if code != identity.ExitOK || !strings.Contains(errs, "tego learn: warning: 3 addresses the run reached are still allowed by address, not by name: "+
 		"udp 172.66.147.243:443, udp [2606:4700:10::6814:179a]:443, udp [2606:4700:10::ac42:93f3]:443.") ||
-		!strings.HasSuffix(errs, "  tego rules learn "+short+" --save myagent --allow-host one.example:443 --allow-host <host>\n") {
+		!strings.HasSuffix(errs, "  tego rules learn "+short+" --save myagent --allow-host one.example:443\n") {
 		t.Errorf("one name of several: exit %d\n%s", code, errs)
 	}
 
 	sum := &endSummary{root: root, machine: hintMachine(t)}
 	text, command := watchHint(tegoruntime.Result{RunID: id}, sum, "", project, true)
-	if text != watchNameHint || command != "tego rules learn "+short+" --save myagent --allow-host <host>" {
+	if text != watchNameHint || command != "tego rules learn "+short+" --save myagent" {
 		t.Errorf("watch hint for a run that reached addresses: %q %q", text, command)
 	}
 	if !runAddresses(t.Context(), sum, tegoruntime.Result{RunID: id}) {
@@ -587,7 +587,7 @@ func TestWatchNextReadsTheRecordOnlyForItsHint(t *testing.T) {
 	hintsAt(t, true, "on")
 	reads = 0
 	if text, command := watchNext(t.Context(), os.Stderr, res, &endSummary{root: root, machine: m}, "", project); reads != 1 ||
-		text != watchNameHint || !strings.HasSuffix(command, " --allow-host <host>") {
+		text != watchNameHint || strings.ContainsAny(command, "<>") {
 		t.Errorf("a record-only watch: %d reads, hint %q %q", reads, text, command)
 	}
 }

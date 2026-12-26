@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests bench-gate.sh's decision and its runs, with a stand-in for go whose test binaries print canned
 # benchmark output, so nothing is compiled or measured. Two fake trees stand in for the base and the head
@@ -500,8 +500,9 @@ for module in example.com/fork/tego github.com/attention-span-ai/tego; do
 	for c in 'script-4: B/op +10.53%' 'args16-4: B/op +16.16%' 'args128-4: B/op +17.42%'; do
 		expect "accepted steps: $c is a note ($module)" "^note $module/internal/runtime/supervisor ExecCommandCost/$c (p=0.000 n=10): over +10% (accepted step against f8efe5ca2ab8, ceiling +25%: $why)\$" "$tmp/out"
 	done
-	# The v0.1.3 entries apply here; the entries of another base (the Tick step, v0.2.0's) are named as not applying.
-	refuse "accepted steps: every entry applied ($module)" 'accepted step internal/runtime/supervisor [^:]*: does not apply\|did not occur' "$tmp/out"
+	# The v0.1.3 entries apply here; the entries of another base (v0.2.0's: the Tick step, the connect steps) are named as
+	# not applying.
+	refuse "accepted steps: every entry applied ($module)" 'accepted step internal/runtime/supervisor ExecCommandCost/[^:]*: does not apply\|did not occur' "$tmp/out"
 done
 
 # v0.2.0's entry, the watcher's Tick, against its base: the measured +31% and the hosted runners' +79% are notes, +130% fails over the ceiling.

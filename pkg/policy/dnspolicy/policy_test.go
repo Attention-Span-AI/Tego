@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package dnspolicy
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,25 @@ func TestQueryAdmissionNameBoundariesTypesAndOwnedDeclarations(t *testing.T) {
 		rule, ok := p.Match(tc.name, tc.typ)
 		if rule != tc.rule || ok != tc.ok {
 			t.Fatalf("%q TYPE%d = %s/%v, want %s/%v", tc.name, tc.typ, rule, ok, tc.rule, tc.ok)
+		}
+	}
+}
+
+func TestGrantIsThePolicyAsMatchReadsIt(t *testing.T) {
+	for _, tc := range []struct {
+		names, types []string
+		want         Grant
+	}{
+		{nil, nil, Grant{Every: true, Types: []string{"A", "AAAA"}}},
+		{[]string{"B.example.", "*.a.example", "a.example"}, []string{"TYPE15", "TYPE4711"}, Grant{Names: []string{"a.example", "b.example"}, Beneath: []string{"a.example"}, Types: []string{"MX", "TYPE4711"}}},
+		{[]string{}, []string{}, Grant{}},
+	} {
+		p, err := Compile(tc.names, tc.types)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Grant(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q %q: got %+v, want %+v", tc.names, tc.types, got, tc.want)
 		}
 	}
 }

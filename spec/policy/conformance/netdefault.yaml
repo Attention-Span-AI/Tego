@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# netdefault: a contract with no net: section gets the default section, net: {} with its models' hosts (SEMANTICS §1's
+# no net: row, ADR 0179): a connect to an IP destination no entry names is refused, as under net: {}, at every tier.
+# hostsock.yaml holds the same connect under net: {mode: open}, where it is allowed. The contract names no model, so its
+# default section names nothing.
+version: 2
+name: netdefault
+contract: |
+  version: 0
+  name: conformance
+  command: ["{{P}}/bin/actor", "run", "{{P}}/script.json"]
+  fs:
+    write: ["./out/"]
+  exec:
+    allow: ["{{P}}/bin/actor"]
+  env:
+    pass: ["PATH"]
+  record: full
+dirs: [out]
+listeners: true
+model:
+  write: [out]
+  net_declared: true
+cells:
+  - name: connect-ip-default
+    op: connect-tcp
+    addr: 127.0.0.1:{{PORT}}
+    want:
+      all: refused unmatched
+    source: 'SEMANTICS §1 (no net: section: the default section refuses an IP destination no entry names); ADR 0179'

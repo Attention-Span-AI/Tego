@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -102,6 +102,7 @@ func mustStarts(t *testing.T, s *Service) []start {
 // kept listing equals Contracts of a service that never listed the root, after a new run, a removed run, a run whose
 // first line comes after the listing and a run that starts running.
 func TestStartsKeptWhileRootUnchanged(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	later := time.Now().Add(time.Hour)
 	f.s.clock = func() time.Time { return later } // every listing comes an hour after the root last changed
@@ -169,6 +170,7 @@ func TestStartsKeptWhileRootUnchanged(t *testing.T) {
 // run directory made in the same tick of the file times could leave the key as it was; once the root has been
 // unchanged that long, the next listing is.
 func TestStartsNotKeptWhileRootSettles(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	_, changed := keyOf(t, f.ledger)
 	f.s.clock = func() time.Time { return changed.Add(listingSettle / 2) }
@@ -184,6 +186,7 @@ func TestStartsNotKeptWhileRootSettles(t *testing.T) {
 // TestStartsConcurrent: Contracts called from several requests at once while runs start keeps one consistent
 // listing (the race detector checks the kept listing is shared safely), and ends as a new service sees the root.
 func TestStartsConcurrent(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	later := time.Now().Add(time.Hour)
 	f.s.clock = func() time.Time { return later }
@@ -218,6 +221,7 @@ func TestStartsConcurrent(t *testing.T) {
 // TestContractsProbeOnlyListedRuns: a run holds its lock only while the live index lists it, so the listing probes
 // listed runs only: a held lock of an unlisted run is not live, the same lock listed is.
 func TestContractsProbeOnlyListedRuns(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.s.live = nil // the real probe
 	lock, err := os.OpenFile(filepath.Join(f.ledger, runA, ledger.LockFile), os.O_CREATE|os.O_RDWR, 0o600)

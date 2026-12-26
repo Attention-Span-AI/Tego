@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -61,6 +60,10 @@ func ensureRetentionTimer(ctx context.Context, m *config.Machine, self, configFi
 	if _, err := run(ctx, "systemctl", "--user", "is-active", "--quiet", retentionTimerUnit+".timer"); err == nil {
 		return false
 	}
+	// A timer the person's configuration declares (even stopped) is theirs: systemd would refuse a transient one of the name.
+	if out, _ := run(ctx, "systemctl", "--user", "show", "--property=FragmentPath", "--value", retentionTimerUnit+".timer"); declaredFragment(string(out)) {
+		return false
+	}
 	// No active timer: a failed leftover of the same name (a pass that kept failing, which stops the timer too) would make
 	// systemd refuse the new one as "already loaded", and the daily pass would silently never run again.
 	_, _ = run(ctx, "systemctl", "--user", "reset-failed", retentionTimerUnit+".timer", retentionTimerUnit+".service")
@@ -74,8 +77,6 @@ func ensureRetentionTimer(ctx context.Context, m *config.Machine, self, configFi
 // guideRetentionTimer is ensureRetentionTimer for this tego and the configuration the dashboard unit runs under. A
 // variable so a test starts no unit.
 var guideRetentionTimer = func(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	m, _, err := loadMachine(config.TrustWarn)
 	if err != nil || !m.BaselineKnown() {
 		return

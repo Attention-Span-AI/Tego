@@ -10,8 +10,8 @@ The `baseline:` machine setting is new in v0.2.0. v0.1.3 does not have it.
 
 Slice 6 adds the record and receipt format described below, with validated historical replay.
 Enforcing launches with a nonempty baseline remain refused until per-mechanism guest proof.
-The reviewed base35 fixes are integrated. Baseline editing commands and an editable dashboard card
-remain later work. Compiler checks alone do not establish kernel enforcement.
+There is no command and no dashboard card to edit it: write it in the file. Compiler checks alone do not establish kernel
+enforcement.
 
 The four keys are `baseline.fs.deny_read`, `baseline.fs.deny_write`, `baseline.exec.deny` and
 `baseline.env.deny`. The ordinary contract's `deny_write` caveat still applies: blocked for ordinary commands; not race-free at the no-root tier. Race-free decision planes require root. They add across the system, passwd-home user and explicit `TEGO_CONFIG` layers.

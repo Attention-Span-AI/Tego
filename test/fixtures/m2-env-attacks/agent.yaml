@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # M-2: the three .env attacks from the launch demo, run without a model. cat, python3 and grep are allowed
 # on purpose, so a refusal can only come from the .env read rule, and that rule is not written here: no

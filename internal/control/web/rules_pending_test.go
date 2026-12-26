@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -74,6 +74,7 @@ func TestPendingLiveStates(t *testing.T) {
 // that starts the next run; Apply now places the live block through the rule service and journals it, and the page
 // then says Requested (no launcher confirms it in this test). An ended run keeps the plain banner.
 func TestRulesPagePendingApplyNow(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	svc := s.cfg.Rules.(*rules.Service)
 	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))

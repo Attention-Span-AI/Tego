@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package identity
 
@@ -20,6 +20,8 @@ const (
 	EnvReason = "TEGO_REASON"
 	// EnvClaudeSettings names a claude-code run's provisioned Claude Code settings file (ADR 0063).
 	EnvClaudeSettings = "TEGO_CLAUDE_SETTINGS"
+	// EnvPiExtension names a pi run's provisioned Pi extension file (ADR 0181).
+	EnvPiExtension = "TEGO_PI_EXTENSION"
 
 	// EnvOTELResourceAttributes receives tego.run and tego.agent (R4).
 	EnvOTELResourceAttributes = "OTEL_RESOURCE_ATTRIBUTES"

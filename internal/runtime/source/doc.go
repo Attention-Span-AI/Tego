@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package source is the contract between a run and the producers it owns (ADR 0031 (b) step 1): Source and the
 // Sink it emits into, the RunRef that names the run, the Gap a source reports, the process stream a kernel

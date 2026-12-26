@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # fake-tego: a stand-in for the tego CLI in the action's offline tests. It answers the three read commands
 # collect.sh makes with files from $FAKE_TEGO_DATA, which hold real output of a governed run (testdata/README.md), and,

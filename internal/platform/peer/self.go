@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package peer
 
@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/platform/wslmarks"
 	"github.com/attention-span-ai/tego/internal/runscope"
 )
 
@@ -78,8 +78,8 @@ var machine = selfHost{
 	selfNS:     "/proc/self/ns/cgroup",
 	proc:       "/proc",
 	socket:     runscope.ManagerSocket,
-	release:    kernelRelease,
-	exists:     pathExists,
+	release:    wslmarks.Release,
+	exists:     wslmarks.Exists,
 	nsOwner:    (*sys.FD).NamespaceOwner,
 	uids:       unix.Getresuid,
 	permitted: func() (uint64, error) {
@@ -89,29 +89,8 @@ var machine = selfHost{
 	seccomp: sys.SeccompMode,
 }
 
-func kernelRelease() (string, error) {
-	var u unix.Utsname
-	if err := unix.Uname(&u); err != nil {
-		return "", err
-	}
-	return unix.ByteSliceToString(u.Release[:]), nil
-}
-
-// pathExists reports whether path is there, without following a final link. Anything but "no such file" counts as
-// there: the gate that asks fails closed.
-func pathExists(path string) bool {
-	var st unix.Stat_t
-	err := unix.Lstat(path, &st)
-	return err == nil || !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR)
-}
-
-// wslMarks are the files a WSL 2 distribution has: the folder of its launcher's sockets and the binfmt_misc entries
-// that hand Windows programs to its launcher. The two binfmt_misc entries are one mark (the same registration, made
-// early or late); the folder is another; the kernel release a third.
-var wslMarks = []string{"/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"}
-
 // Detection of WSL is asymmetric (ADR 0100), by facts and never by an environment
-// variable (wslMarkCount counts three independent marks):
+// variable (wslmarks.Count counts three independent marks):
 //   - any ONE mark is enough to hold or restrict: the gate withholds an outside answer, tego doctor and
 //     tego setup withhold WSL readiness (WSLGateHolds), compile refuses WSL's launcher sockets. A distribution with
 //     interop off may show its kernel release alone, and a mark that cannot be looked at counts as there, so a
@@ -123,31 +102,8 @@ var wslMarks = []string{"/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/pro
 // gives one mark and is held as WSL is (the fail-closed side).
 func (h selfHost) wslMarks() int {
 	release, err := h.release()
-	return wslMarkCount(release, err == nil, h.exists)
+	return wslmarks.Count(release, err == nil, h.exists)
 }
-
-// wslMarkCount counts the independent marks of WSL that hold: the kernel release names Microsoft or WSL (a release
-// that cannot be read counts as this mark), WSL's launcher folder is there, and one of WSL's binfmt_misc entries is
-// there. A mark whose file cannot be looked at counts as there (exists fails closed), so a refusal to look at one
-// file adds one mark, never two.
-func wslMarkCount(release string, releaseRead bool, exists func(string) bool) int {
-	n := 0
-	release = strings.ToLower(release)
-	if !releaseRead || strings.Contains(release, "microsoft") || strings.Contains(release, "wsl") {
-		n++
-	}
-	if exists(wslMarks[0]) {
-		n++
-	}
-	if exists(wslMarks[1]) || exists(wslMarks[2]) {
-		n++
-	}
-	return n
-}
-
-// WSLMarks is how many of WSL's marks hold on this machine (the kernel release, WSL's launcher folder, its binfmt_misc
-// entry); a mark that cannot be looked at counts. internal/platform/whereami tells a WSL distribution by any one of them.
-func WSLMarks() int { return machine.wslMarks() }
 
 // WSLGateHolds reports whether the gate holds an outside answer back here because of WSL: any one of WSL's marks holds
 // (the careful side), and the rule's relaxation on WSL does not apply (it needs two marks and this build's
@@ -317,7 +273,7 @@ func (k *selfReads) Withheld(first bool) (runscope.Cause, bool) { return k.host.
 // every fact supports is still not given, and the cause says why. first says the answer came from the kernel's
 // first cgroup namespace.
 //
-// Where any one of WSL's marks holds (detection is asymmetric, see wslMarks) every such answer is withheld,
+// Where any one of WSL's marks holds (detection is asymmetric, see wslmarks.Files) every such answer is withheld,
 // in the first cgroup namespace too, where a distribution with
 // isolateDistroCgroup=false sits: there the safety of an outside answer rests on a tego run refusing WSL's own
 // program launcher, through which a process inside a run could start one that is truly outside it, and that refusal

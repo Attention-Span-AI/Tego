@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -318,7 +318,7 @@ func TestRunStartJournalNotPrunedWithUnknownLayer(t *testing.T) {
 	}
 }
 
-// passUser is the user a test of a root pass's journal prune has invoke the pass: its uid, and the group it gives.
+// passUser is the user a test has invoke a root tego: its uid, and the group it gives.
 type passUser struct{ uid, gid int }
 
 // As root (the root suites, CI's root-suites job), a test of a root pass's journal prune hands the journal to a user of
@@ -345,7 +345,14 @@ func journalFor(t *testing.T, root string) passUser {
 		}
 		return passUser{uid: int(st.Uid), gid: int(st.Gid) + 1}
 	}
-	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+	return handOver(t, root)
+}
+
+// handOver, for a test that runs as root, makes dir and everything in it passUID's, in group foldersGID, lets that user
+// reach it (openWay), and returns that user.
+func handOver(t *testing.T, dir string) passUser {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -354,7 +361,7 @@ func journalFor(t *testing.T, root string) passUser {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openWay(t, filepath.Dir(root))
+	openWay(t, filepath.Dir(dir))
 	return passUser{uid: passUID, gid: passGID}
 }
 
@@ -385,10 +392,10 @@ func openWay(t *testing.T, dir string) {
 	}
 }
 
-// asRoot makes the rule-change journal's prune (journalOwner) read this process as root, invoked by u's uid, through
-// sudo when viaSudo, whose group is u's, and records the credentials runAs is asked to take, which it returns. As root
-// runAs takes them (sys.RunAs), and the prune runs as u; otherwise it runs the prune as this process, the user whose
-// journal it is.
+// asRoot makes what a root tego does for the person who invoked it (the journal's prune, journalOwner; the saved
+// sign-ins, asInvokingUser) read this process as root, invoked by u's uid, through sudo when viaSudo, whose group is
+// u's, and records the credentials runAs is asked to take, which it returns. As root runAs takes them (sys.RunAs), and
+// the work is done as u; otherwise it is done as this process, the user whose files they are.
 func asRoot(t *testing.T, u passUser, viaSudo bool) *[]sys.TaskCreds {
 	t.Helper()
 	asked := &[]sys.TaskCreds{}

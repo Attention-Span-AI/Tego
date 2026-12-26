@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # execrules: the command-rule grid of ADR 0048's P1 (C6) under a deny-list contract (no allow key: images
 # unrestricted, command rules apply, ADR 0048 (1)). At every tier the supervisor decides command rules on
 # the exec's copied facts, so a match of exec.deny, of exec.ask, or a constrained tool's unlisted invocation

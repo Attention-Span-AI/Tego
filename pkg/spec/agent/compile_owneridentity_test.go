@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 )
 
 func TestCompileKeepsOwnerDirectoryProtectionWithAnotherAnchor(t *testing.T) {
+	t.Parallel()
 	for _, link := range []string{"loop", "root"} {
 		t.Run(link, func(t *testing.T) {
 			f := newFixture(t)

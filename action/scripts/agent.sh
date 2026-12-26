@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 if [ "${1:-}" != --tego-ci-clean ]; then
   export JOB_PATH="$PATH" AGENT_HOME="$HOME"
 fi

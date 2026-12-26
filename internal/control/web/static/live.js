@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 (function () {
   'use strict';
   function ago() { // [data-ago]: "asked 8 s ago"; [data-since]: a run's time so far, in pages.go human()'s words
@@ -24,13 +24,17 @@
     initialAskKeys: initialNav ? initialNav.dataset.askKeys : '',
     hold: function (on) { if (!d.sig) return; navigating = on; if (on) navGen++; else if (again) refresh(); },
     after: function () { if (d.sig) findFeed(); ago(); }, // the new view's timeline and clocks
-    toast: toast
+    toast: toast,
+    paused: false, // pause.js: the lists and rows stand still; the banner and the waiting count do not
+    missed: false,
+    resume: function () { if (feed) more(); document.dispatchEvent(new CustomEvent('tego:changes')); document.dispatchEvent(new CustomEvent('tego:moved')); refresh(); }
   };
   (function () { // loaded from here, so every page's head still names live.js alone (theme_test, the locked goldens)
     var ps = document.createElement('script');
     ps.src = '/static/place.js';
     document.head.appendChild(ps);
     var gs = document.createElement('script'); gs.src = '/static/guide.js'; document.head.appendChild(gs);
+    var pz = document.createElement('script'); pz.src = '/static/pause.js'; document.head.appendChild(pz);
   })();
   if (!d.sig) return; // the answer to a form, an error page, a page with no live regions: nothing to follow
   var rows = null, feed = null;
@@ -86,7 +90,8 @@
     title(s.waiting);
     var moved = s.rev !== rev, cmoved = s.crev !== undefined && crev !== undefined && s.crev !== crev;
     if (s.crev !== undefined) { if (crev === undefined) renderedCrev = s.crev; crev = s.crev; }
-    if (cmoved) document.dispatchEvent(new CustomEvent('tego:changes')); // a rule changed: logs.js places the change rows
+    if (window.tegoLive.paused && (moved || cmoved)) { window.tegoLive.missed = true; document.dispatchEvent(new CustomEvent('tego:missed')); }
+    else if (cmoved) document.dispatchEvent(new CustomEvent('tego:changes')); // a rule changed: logs.js places the change rows
     if (s.sig === sig && !moved) {
       // A rule change moves only crev; a region left out (Logs' rows while the reader is lower down) is asked again too.
       if ((renderedSig !== sig || renderedRev !== rev || renderedCrev !== crev) && !regionRetry) refresh();
@@ -95,7 +100,7 @@
     sig = s.sig;
     rev = s.rev;
     refresh();
-    if (moved) { if (feed) more(); document.dispatchEvent(new CustomEvent('tego:moved')); } // and a page's own follower (logs.js)
+    if (moved && !window.tegoLive.paused) { if (feed) more(); document.dispatchEvent(new CustomEvent('tego:moved')); } // and a page's own follower (logs.js)
   }
   function poll() {
     fetch('/status.json', { credentials: 'same-origin', cache: 'no-store' })
@@ -148,7 +153,11 @@
     return !!s && !s.isCollapsed && s.rangeCount > 0 && el.contains(s.getRangeAt(0).commonAncestorContainer);
   }
   var askHeld = false;
+  // answered is the form of a request a person's answer was taken for: the held request is no longer theirs to use, so
+  // its band may change under the focus, which place.js's afterAnswer then puts on the next request or the heading.
+  var answered = null;
   function usingAsk(el) {
+    if (answered) return false;
     if ((el.dataset.live !== 'r-banner' && el.dataset.live !== 'content') || (navMode && el.dataset.live === 'content')) return false;
     return Array.from(el.querySelectorAll('#ask-banner,[data-approval-hold]')).some(function (band) {
       return band.getClientRects().length && (band.matches(':hover') || band.contains(document.activeElement));
@@ -237,6 +246,7 @@
     var top = window.scrollY < 120 && !/[?&]before=/.test(location.search), out = [];
     heldTop = false;
     document.querySelectorAll('[data-live]').forEach(function (el) {
+      if (window.tegoLive.paused && !/^r-(banner|nav)$/.test(el.dataset.live)) return;
       if (!el.hasAttribute('data-top') || top) out.push(el.dataset.live + ':' + (el.dataset.h || ''));
       else heldTop = true;
     });
@@ -273,7 +283,9 @@
         });
         ago(); // the region came with the time it was rendered at
         document.dispatchEvent(new CustomEvent('tego:merged')); // a page's own script (review.js) marks the new rows
-        if (had && had !== body && !had.isConnected) document.querySelector('main').focus({ preventScroll: true });
+        if (answered && !answered.isConnected) { answered = null; window.tegoLive.afterAnswer().focus({ preventScroll: true }); }
+        else if (had && had !== body && !had.isConnected) document.querySelector('main').focus({ preventScroll: true });
+        else if (had && had !== body && document.activeElement === body) had.focus({ preventScroll: true }); // its entry moved in a list that reordered
         if (retry) setTimeout(refresh, 2000);
         else { renderedSig = wantSig; renderedRev = wantRev; renderedCrev = wantCrev; }
         regionBackoff = 1000;
@@ -412,13 +424,17 @@
         });
       })
       .then(function (a) {
-        var own = /^\/(?!\/)/, to = a.ok && (a.go || (stop && path.replace(/\/stop$/, '')));
-        if (a.ok && own.test(a.here || '')) { history.replaceState(history.state, '', a.here); document.dispatchEvent(new CustomEvent('tego:here')); }
+        // go and here hold for an answer that is not ok too: a write whose answer was lost has a page that says what became of it.
+        var own = /^\/(?!\/)/, to = a.go || (a.ok && stop && path.replace(/\/stop$/, ''));
+        if (own.test(a.here || '')) { history.replaceState(history.state, '', a.here); document.dispatchEvent(new CustomEvent('tego:here')); }
+        if (a.ok && kind === 'answer') { answered = f; setTimeout(function () { if (answered === f) answered = null; }, 15000); }
         if (!to || !own.test(to)) return toast(a, kind);
         try { sessionStorage.setItem('tego-toast', JSON.stringify(a)); } catch (y) { /* the page opens without it */ }
         location.assign(to);
       })
-      .catch(function () { toast({ ok: false, text: 'Not done: the dashboard could not be reached.' }, kind); })
+      .catch(function () { // no reply: the post may have been taken, so this is no word that nothing was done
+        toast({ ok: false, text: 'No reply from the dashboard, so it is not known whether this was done. Look at the page before you try again.' }, kind);
+      })
       .then(function () {
         delete f.dataset.sending;
         btns.forEach(function (b) { b.disabled = false; });

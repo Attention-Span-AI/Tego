@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package measure
 
@@ -113,7 +113,7 @@ func ComputeAt(ctx context.Context, r *ledger.Reader, p Prices, nowMonoNS uint64
 		return nil, fmt.Errorf("measure: no ledger reader")
 	}
 	m := &measurer{rep: &Report{}, prices: p, prevWasGap: true}
-	for e, err := range r.Iter() {
+	for line, err := range r.Skims(readsPayload) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ledger.RecordDescription(r.Dir()), err)
 		}
@@ -121,9 +121,22 @@ func ComputeAt(ctx context.Context, r *ledger.Reader, p Prices, nowMonoNS uint64
 		if m.rep.Events%ctxEvery == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		e := line.Event
+		if e == nil {
+			e = line.Skim.FoldEvent()
+		}
 		m.take(e)
 	}
 	return m.report(nowMonoNS), nil
+}
+
+// readsPayload names the kinds whose payload ComputeAt reads. The rest still supply their common fields to the fold.
+func readsPayload(k record.Kind) bool {
+	switch k {
+	case record.KindExec, record.KindSSLResponse, record.KindDecision, record.KindRunEnd, record.KindAnswer:
+		return true
+	}
+	return false
 }
 
 // measurer is what ComputeAt learns from a run's lines, one line at a time.
@@ -161,13 +174,14 @@ func (m *measurer) take(e *record.Event) {
 	if e.Attr != nil && e.Attr.Step > rep.Steps {
 		rep.Steps = e.Attr.Step // R18
 	}
-	if e.Kind.IsAction() && e.Verdict == record.VerdictRefused {
+	// A refused line written on its own (keyring, mount family) is a refusal no action line counted; a refused line
+	// that mirrors a refused action before it is that action again (R19), and so is a later folder of a program search
+	// (mirror, Pairs.TakeLine). Every line goes through the pairing, whatever its kind.
+	l := m.pairs.TakeLine(e)
+	if e.Kind.IsAction() && e.Verdict == record.VerdictRefused && l.Tries < 2 {
 		rep.Refused++ // R19
 	}
-	// A refused line written on its own (keyring, mount family) is a refusal no action line counted; a refused line
-	// that mirrors a refused action before it is that action again (R19). Every line goes through the pairing,
-	// whatever its kind.
-	if mirrored := m.pairs.Take(e); e.Kind == record.KindRefused && !mirrored {
+	if e.Kind == record.KindRefused && !l.Mirror {
 		rep.Refused++
 	}
 	switch e.Kind {

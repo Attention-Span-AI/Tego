@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -642,7 +642,9 @@ func (a *adoption) prepareEnforcement(ctx context.Context) error {
 	}
 	h, err := r.deps.Enforce.Prepare(ctx, r.rt, ref)
 	if err != nil {
-		return fmt.Errorf("runtime: prepare %s: %w", r.deps.Enforce.Tier(), err)
+		// The same sentence as the run path's (run_setup.go): a program the contract names that the caller may start but
+		// not read (NixOS's setuid wrappers) is named, with what to do.
+		return explainPrepare(fmt.Errorf("runtime: prepare %s: %w", r.deps.Enforce.Tier(), err))
 	}
 	r.handle = h
 	if l, ok := h.(api.Listener); ok {

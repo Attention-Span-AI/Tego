@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -16,6 +16,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // forwarderVars are the base-URL variables every loopback capture source contributes, merged into the
@@ -48,46 +49,99 @@ func (r *runner) forwarderVars() map[string]string {
 	return out
 }
 
-// buildEnv resolves env.pass/deny/set into the base the identity set is applied to (R3 steps 1-2):
-// a nil pass-list inherits the launcher's environment, a non-nil one keeps exactly those names,
-// env.deny removes names in either case, and env.set is applied last.
+// builtEnv is filterEnv's result: the environment, and the launcher's variables left out because they look like
+// credentials (agent.RuleTable.DropsCredential), by name, sorted, each once.
+type builtEnv struct {
+	env     []string
+	dropped []string
+}
+
+// buildEnv is the environment filterEnv builds.
 func buildEnv(rt *agent.RuleTable, environ []string) []string {
+	return filterEnv(rt, environ).env
+}
+
+// filterEnv resolves env.pass/keep/deny/set into the base the identity set is applied to (R3 steps 1-2):
+// a nil pass-list inherits the launcher's environment less its runtime-reserved TEGO_* names (a pass list is cut
+// of them at compile time) and less the variables that look like credentials env.keep does not name, a non-nil one
+// keeps exactly its names and env.keep's, env.deny removes names in either case, and env.set is applied last. A
+// variable env.deny removes or env.set replaces is not counted as dropped.
+func filterEnv(rt *agent.RuleTable, environ []string) builtEnv {
 	denied := make(map[string]bool, len(rt.Deny))
 	for _, name := range rt.Deny {
 		denied[name] = true
 	}
 	pass := map[string]bool(nil)
 	if rt.Env != nil {
-		pass = make(map[string]bool, len(rt.Env))
-		for _, name := range rt.Env {
+		pass = make(map[string]bool, len(rt.Env)+len(rt.EnvKeep))
+		for _, name := range slices.Concat(rt.Env, rt.EnvKeep) {
 			pass[name] = true
 		}
 	}
-	out := make([]string, 0, len(environ)+len(rt.Set))
+	var b builtEnv
+	b.env = make([]string, 0, len(environ)+len(rt.Set))
 	for _, kv := range environ {
-		name, _, ok := strings.Cut(kv, "=")
+		name, value, ok := strings.Cut(kv, "=")
 		if !ok {
 			// An entry with no '=' is not a variable and has no name to match a rule against; it
 			// is carried through an inherited environment untouched and
 			// dropped by an explicit pass-list, which names variables only.
 			if pass == nil {
-				out = append(out, kv)
+				b.env = append(b.env, kv)
 			}
 			continue
 		}
-		if denied[name] || (pass != nil && !pass[name]) {
+		if denied[name] || (pass != nil && !pass[name]) || (pass == nil && strings.HasPrefix(name, agent.RuntimeReservedPrefix)) {
 			continue
 		}
-		out = append(out, kv)
+		if rt.DropsCredential(name, value) {
+			if _, set := rt.Set[name]; !set {
+				b.dropped = append(b.dropped, name)
+			}
+			continue
+		}
+		b.env = append(b.env, kv)
 	}
 	// In name order, so the agent's environ is the same on every run.
 	for _, name := range slices.Sorted(maps.Keys(rt.Set)) {
 		if denied[name] {
 			continue
 		}
-		out = setEnv(out, name, rt.Set[name])
+		b.env = setEnv(b.env, name, rt.Set[name])
 	}
-	return out
+	slices.Sort(b.dropped)
+	b.dropped = slices.Compact(b.dropped)
+	return b
+}
+
+// recordedEnvDropped is run_start's env_dropped and env_dropped_more for the names filterEnv dropped: the names a record
+// can hold, at most record.MaxEnvDropped, and the count of the rest. A name that is no variable name of the record's
+// pattern is counted, never written: the launcher's environment can hold any bytes before the '='.
+func recordedEnvDropped(dropped []string) ([]string, int) {
+	var names []string
+	more := 0
+	for _, n := range dropped {
+		if len(names) < record.MaxEnvDropped && record.IsEnvName(n) {
+			names = append(names, n)
+		} else {
+			more++
+		}
+	}
+	return names, more
+}
+
+// withNestedTegoNames sets, last, the TEGO_* names a tego started inside the run needs to read the same machine
+// config as its launcher: TEGO_CONFIG when the launcher has one, and the launcher's test-hook names in a test build.
+// It applies in both environment modes and replaces an env.set of the same name.
+func withNestedTegoNames(env, launcher []string) []string {
+	if cfg := lookupEnv(launcher, config.EnvConfigVar); cfg != "" {
+		env = setEnv(env, config.EnvConfigVar, cfg)
+	}
+	for _, kv := range launcherTestNames(launcher) {
+		name, value, _ := strings.Cut(kv, "=")
+		env = setEnv(env, name, value)
+	}
+	return env
 }
 
 // withoutWindowsInterop removes WSL's launch hint after the contract and
@@ -212,7 +266,9 @@ func resolveCommand(rt *agent.RuleTable, cmd []string) []string {
 	}
 	resolved := ""
 	for _, e := range rt.Exec {
-		if !e.IsDir && e.Path != "" && e.Basename == cmd[0] {
+		// A rule derived from a wrapper (ADR 0174 D3) is no name the author wrote: `tego run bash` beside [sh, gh] runs
+		// the PATH's bash, not gh's build bash.
+		if !e.IsDir && e.Path != "" && e.Basename == cmd[0] && e.Derived == nil {
 			resolved = e.Path
 			break
 		}

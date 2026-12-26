@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package handoff is the engine's one way to reach tego-control, the control binary (ADR 0100 (1b)).
 //
@@ -9,6 +9,9 @@
 // hands tego-control the soft RLIMIT_NOFILE tego started with), and Spawn starts it as a child. A write in place or a
 // rename after Open cannot change what runs, and an unpinned build, a root caller or a kernel that refuses an
 // executable memfd is refused with a reason code that maps to a pkg/spec/identity exit.
+//
+// The sealed copy names no folder, so both handoffs tell tego-control the file they copied it from (Environ,
+// CopiedFrom): the dashboard looks beside it for the tego a person types (ADR 0142).
 //
 // ProgramLine, RecordedProgram, SelfSum and PinnedSum are how a running dashboard and the next tego agree it is the same
 // program: the dashboard writes the SHA-256 of its own bytes into its log, and a later tego compares it with the hash

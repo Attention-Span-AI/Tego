@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -53,6 +53,7 @@ func shadowWarnings(t *testing.T, f *fixture, c *Contract, opts ...CompileOption
 // tego binary, so the next run ran its code outside any contract. R10 refuses an entry at or over tego or tego-control,
 // found as the running file or on the launcher's PATH, and one holding a name a walk to them reads.
 func TestCompileRefusesWritesOverTegosBinaries(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := ownInstall(f)
 	exe := filepath.Join(dir, "tego")
@@ -125,6 +126,7 @@ func TestCompileRefusesWritesOverALinkToTego(t *testing.T) {
 // directory, or one inside it that holds no name on the way, leaves tego where it is, and a compile not told of any
 // binary, a library's, refuses nothing.
 func TestCompileKeepsWritesBesideTegosBinaries(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := ownInstall(f)
 	exe := filepath.Join(dir, "tego")
@@ -146,6 +148,7 @@ func TestCompileKeepsWritesBesideTegosBinaries(t *testing.T) {
 // first lets the agent plant a tego that a person's next `tego` runs. The directory holds nothing of tego's, and an
 // activated .venv/bin is the common case, so the contract compiles, and the warning says what to change.
 func TestCompileWarnsAboutPATHBeforeTego(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := ownInstall(f)
 	out := filepath.Join(f.project, "out")
@@ -212,6 +215,7 @@ func fakeMountInfo(f *fixture, extra ...string) CompileOption {
 // second hard link, whose other name no table lists, refuses every entry that reaches its filesystem; and a mount
 // table that cannot be read refuses every write entry, since no comparison then shows one stays off tego.
 func TestCompileRefusesWritesOverTegosOtherNames(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := ownInstall(f)
 	exe := filepath.Join(dir, "tego")
@@ -307,6 +311,7 @@ func TestCompileRefusesWritesOverTegosOtherNames(t *testing.T) {
 // write entry, a second cgroup2 or proc mount there, and an entry inside such a mount are refused, at fs.write and
 // fs.ask alike, while an entry beside one stays legal. A table larger than compile reads refuses every write entry.
 func TestCompileRefusesWritesReachingAControlFilesystem(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	out := filepath.Join(f.project, "out")
 	cg := filepath.Join(out, "cg")
@@ -352,6 +357,7 @@ func TestCompileRefusesWritesReachingAControlFilesystem(t *testing.T) {
 // bind mount of the upper layer elsewhere, inside a write entry, is refused as the layer is; a layer on an unnamed
 // stacking filesystem warns about unplaced backing while protecting visible layers.
 func TestCompileHoldsTheLayerClosure(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	merged := filepath.Join(f.root, "merged", "bin")
 	upper := filepath.Join(f.root, "layers", "up")
@@ -398,6 +404,7 @@ func TestCompileHoldsTheLayerClosure(t *testing.T) {
 // directory, a grant over a mount that shows part of it, a grant inside a bind of the directory holding the chain anchor,
 // and a grant over or inside a bind of the ledger root's run directories are refused, as their originals are.
 func TestCompileHoldsProtectedDirectoriesThroughMounts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	profiles := filepath.Join(f.root, "srv", "profiles")
 	run := filepath.Join(f.ledger, "r-3f9c2a1b-0dllq06ts7400-k7m2pq")
@@ -476,6 +483,7 @@ func TestCompileHoldsProtectedDirectoriesThroughMounts(t *testing.T) {
 // TestCompileAllowsUnplacedLayers: absent host layer paths are a stated limit,
 // while a layer exposed through a visible mount still receives ordinary protection.
 func TestCompileAllowsUnplacedLayers(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	merged := filepath.Join(f.root, "merged", "bin")
 	out := filepath.Join(f.project, "out")
@@ -550,11 +558,38 @@ func TestCompileAllowsUnplacedLayers(t *testing.T) {
 		mi := fakeMountInfo(f, "2 1 0:40 / "+filepath.Dir(merged)+" rw - overlay overlay rw,lowerdir="+loop)
 		wantRefused(t, f, f.load(writeSection(out)), "cannot be examined", WithOwnBinaries(exe), mi)
 	})
+
+	// Round five (NixOS test machine): the refusal named no cause and no way out; a layer under /nix/ now gets the line that works.
+	t.Run("a layer under /nix/ names the overlay store and the setting", func(t *testing.T) {
+		loop := filepath.Join(f.root, "nix", ".ro-store")
+		if err := os.MkdirAll(filepath.Dir(loop), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loop, loop); err != nil {
+			t.Fatal(err)
+		}
+		mi := fakeMountInfo(f, "2 1 0:40 / "+filepath.Dir(merged)+" rw - overlay overlay rw,lowerdir="+loop)
+		_, ds, err := Compile(f.load(writeSection(out)), f.machine, f.opts(WithOwnBinaries(exe), mi)...)
+		if err == nil || !slices.ContainsFunc(ds, func(d Diagnostic) bool {
+			return d.Code == CodeContradiction && strings.Contains(d.Fix, "virtualisation.writableStore = false;")
+		}) {
+			t.Fatalf("the refusal does not name the setting (err=%v):\n%s", err, render(ds))
+		}
+	})
+	t.Run("a layer elsewhere gets no Nix hint", func(t *testing.T) {
+		loop := filepath.Join(f.root, "loop")
+		mi := fakeMountInfo(f, "2 1 0:40 / "+filepath.Dir(merged)+" rw - overlay overlay rw,lowerdir="+loop)
+		_, ds, _ := Compile(f.load(writeSection(out)), f.machine, f.opts(WithOwnBinaries(exe), mi)...)
+		if slices.ContainsFunc(ds, func(d Diagnostic) bool { return strings.Contains(d.Fix, "writableStore") }) {
+			t.Errorf("a hint about NixOS where the layer is not under /nix/:\n%s", render(ds))
+		}
+	})
 }
 
 // TestCompileHoldsWalkDirectoriesThroughMounts holds names read before symlinks and
 // before .. even when a write grant reaches their directory through another mount.
 func TestCompileHoldsWalkDirectoriesThroughMounts(t *testing.T) {
+	t.Parallel()
 	for _, beforeDotDot := range []bool{false, true} {
 		t.Run(fmt.Sprint("before-dotdot=", beforeDotDot), func(t *testing.T) {
 			f := newFixture(t)
@@ -648,7 +683,7 @@ func TestCompileLayerCandidatesAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(mt.layerCandidates("/missing-layer")); got != maxLayerPlaces+1 {
+	if got := len(mt.layerGuesses("/missing-layer")); got != maxLayerPlaces+1 {
 		t.Fatalf("collected %d candidates, want the refusal bound plus one (%d)", got, maxLayerPlaces+1)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package gaps summarises a run's gap events into the one line `tego status` and `tego drift`
 // print beside their verdicts (docs/FEATURES.md C8,
@@ -219,7 +219,7 @@ func Line(cs []Count) string {
 			detail = append(detail, SharedTracingWords(c.SharedSkipped, c.Why == SharedTracingUnavailable))
 		case RulesUncertain:
 			detail = append(detail, skipWordsOf([]Count{c}))
-		case Missed, Live, Capture, Price, Restored, Dropped, RoutesKept, TierBlind:
+		case Missed, Live, Capture, Price, Restored, Dropped, RoutesKept, ReasonUnavailable, TierBlind:
 			// no words beyond the counts below
 		}
 		if c.Lost > 0 {
@@ -249,8 +249,8 @@ func Line(cs []Count) string {
 
 // liveChanges are the whys of a gap what=enforce that record a person's live change to a running run, or what became
 // of one: a live block added, removed or ended, an Adjustable run's fence entry lifted, restored, ended or refused, a
-// pause or a resume (one the launcher could not put in force included), a live MCP tool switch and a model route
-// change. The record keeps them on gap lines (spec/record/v1), but they are operator actions, not coverage the run
+// pause or a resume (one the launcher could not put in force included), a live MCP tool switch, a model route
+// change and a decision about the answers kept across the agent's restarts. The record keeps them on gap lines (spec/record/v1), but they are operator actions, not coverage the run
 // lacked, so the views print them on their own "live changes:" line. live-block-unreadable (an overlay the launcher
 // could not read) and live-block-lost (changes whose lines are missing) are not here: they are gaps.
 var liveChanges = map[string]bool{
@@ -259,6 +259,7 @@ var liveChanges = map[string]bool{
 	record.GapLiveLiftExpired: true, record.GapLiveLiftRefused: true, record.GapRunPaused: true,
 	record.GapRunResumed: true, record.GapPauseFailed: true, record.GapResumeFailed: true,
 	record.GapMCPToolChanged: true, record.GapModelRouteChanged: true,
+	record.GapStandingCarried: true, record.GapStandingNotCarried: true, record.GapStandingForgotten: true,
 }
 
 // LiveChange reports whether a gap of what and why records a live change (liveChanges) rather than a gap in what the
@@ -310,6 +311,11 @@ const (
 	// read last stay in force, so no request went by a route no line put in force and no action went unrecorded; only a
 	// route change a person made meanwhile is not applied. A reader that does not know this why reads it as Missed.
 	RoutesKept
+	// ReasonUnavailable is a run whose agent was given no reason file (record.GapReasonUnavailable): a root launcher makes
+	// no runtime directory to put it in. The agent learns why a call was refused only from the error it got; the refusals
+	// are lines of the record as ever, so no action went unrecorded and the counts stand, and the record still names it. A
+	// reader that does not know this why reads it as Missed.
+	ReasonUnavailable
 	// TierBlind is the declared blind spot of an unprivileged tier (record.GapUnprivilegedTier): the run's reads of its
 	// protected or watched files are not lines of the record, allowed or refused, so a read the rules refused is not in
 	// the refusal count. It is a gap in the record and every reader keeps counting it as one (the lines are the same, the
@@ -340,6 +346,8 @@ func Classify(what, why string) Class {
 		return Dropped
 	case what == record.GapEnforce && why == record.GapModelRouteUnreadable:
 		return RoutesKept
+	case what == record.GapRecord && why == record.GapReasonUnavailable:
+		return ReasonUnavailable
 	case what == record.GapRecord && why == record.GapUnprivilegedTier:
 		return TierBlind
 	}
@@ -453,6 +461,28 @@ func TierBlindWordsFor(observe bool) string {
 	return record.UnprivilegedTierWords
 }
 
+// maxTierBlindPlaces is how many built-in places TierBlindPlacesWords names before it says how many more there are.
+const maxTierBlindPlaces = 6
+
+// TierBlindPlacesWords is what the closing summary and the receipt add to the tier's blind spot when the run's start line
+// (run_start.builtin_rows) names the built-in protected places in force on this machine: which they are, and that a read of
+// one is refused by the kernel and is not listed at this record level. It states protection, never a count of refusals:
+// at this level nothing counts a read the kernel refused (the record holds no line and no total for it), so a number
+// would be false. "" for no rows and for an observe run, which refuses nothing.
+func TierBlindPlacesWords(rows []string, observe bool) string {
+	if len(rows) == 0 || observe {
+		return ""
+	}
+	shown := rows
+	more := ""
+	if len(shown) > maxTierBlindPlaces {
+		more = fmt.Sprintf(" and %d more", len(shown)-maxTierBlindPlaces)
+		shown = shown[:maxTierBlindPlaces]
+	}
+	return "built-in protected places in force here: " + strings.Join(shown, ", ") + more +
+		"; a read of one is refused by the kernel and is not listed at this record level (--record full lists every read)"
+}
+
 // CaptureWords is the one sentence for n capture gap lines (Capture): model traffic tego could not read.
 func CaptureWords(n int) string {
 	return fmt.Sprintf("token counts may be low (%s)", plural(n, "capture gap"))
@@ -486,6 +516,18 @@ func RoutesKeptWords(n int) string {
 	return s + "; no action went unrecorded"
 }
 
+// ReasonUnavailableWords says the agent was given no reason file in n runs (ReasonUnavailable), in the words the receipt,
+// tego status, tego drift and the closing lines use. Only the reasons for refusals are missing: every refusal is a line.
+func ReasonUnavailableWords(n int) string {
+	// Both causes: a run started as root never has the folder, and a person's run has none without a usable
+	// XDG_RUNTIME_DIR (runtime.GapReasonUnavailable).
+	s := record.NoReasonFileLineWords + " (the run had no runtime folder for one, which a run started as root never has)"
+	if n > 1 {
+		s += fmt.Sprintf(" (%d runs)", n)
+	}
+	return s + "; no action went unrecorded"
+}
+
 // RestoredWords says how many of tego's own files had their owner's rights given back (Restored), in the words the
 // receipt and tego status use.
 func RestoredWords(n int) string {
@@ -508,7 +550,7 @@ func Words(cs []Count, cutOff bool) string {
 	if len(cs) == 0 && !cutOff {
 		return ""
 	}
-	var missed, lost, capture, price, restored, skipped, dropped, kept, tierBlind int
+	var missed, lost, capture, price, restored, skipped, dropped, kept, noReason, tierBlind int
 	var observed bool
 	var uncertain, unavailable, noTable bool
 	var rules []Count
@@ -537,6 +579,8 @@ func Words(cs []Count, cutOff bool) string {
 			dropped = addCount(dropped, c.Lost)
 		case RoutesKept:
 			kept = addCount(kept, c.Events)
+		case ReasonUnavailable:
+			noReason = addCount(noReason, c.Events)
 		case TierBlind:
 			tierBlind = addCount(tierBlind, c.Events)
 			observed = observed || c.Observe
@@ -589,6 +633,9 @@ func Words(cs []Count, cutOff bool) string {
 	}
 	if kept > 0 {
 		parts = append(parts, RoutesKeptWords(kept))
+	}
+	if noReason > 0 {
+		parts = append(parts, ReasonUnavailableWords(noReason))
 	}
 	return strings.Join(append(parts, live...), "; ")
 }

@@ -14,11 +14,11 @@ the advisory if you want that.
 
 ## Supported versions
 
-The latest release (the first is v0.1.0) and the `main` branch are supported.
+The latest release and the `main` branch are supported. The versions before v0.2.0 are outdated and get no repairs.
 
 ## Scope
 
-Tego runs a privileged supervisor that reads another process's memory and loads BPF. Treat these as the trusted
+Tego's supervisor runs outside the agent and reads the agent's memory. Treat these as the trusted
 computing base, and as the in-scope code for a report (the authoritative list is `docs/ARCHITECTURE.md` section 16,
 extended by `docs/adr/0031-tcb-dependency-rule-checked.md`):
 
@@ -40,13 +40,12 @@ extended by `docs/adr/0031-tcb-dependency-rule-checked.md`):
 - `pkg/policy/httppolicy`, `pkg/policy/dnspolicy`, `pkg/policy/gate`, `pkg/policy/fsplan` and `pkg/policy/mcptool`
   (the compiled policy the forwarder, the DNS broker, the supervisor, the Landlock builder and the MCP relay decide
   with; no I/O)
-- `internal/bpf` and `bpf/` (the BPF programs and their loader)
 
 The policy compiler, `pkg/spec/agent`, is outside the list: it makes no mutating syscall (`docs/p0/agent-contract.md`
 I6, checked by `TestCompileMakesNoMutatingSyscall`), though under `sudo "$(command -v tego)" run` it runs as root before launch.
 It joins the list when ADR 0031 (proposed) moves its I/O into a new internal/policy/compile package.
 
-**The privileged path** (ADR 0042). Tiers 2 and 3 run from a root launcher: `sudo "$(command -v tego)" run` runs the whole launcher
+**The privileged path** (ADR 0042). This edition runs agents without root. `tego run` typed with `sudo` runs the whole launcher
 as root for the whole run, so granting sudo for tego is granting root, and a sudoers entry limited to tego is not
 a supported boundary. A file-capability or setuid copy of tego, or a launcher holding a privileged capability
 without being root of the initial user namespace, is refused at start with exit 125

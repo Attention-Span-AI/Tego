@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -70,10 +70,14 @@ func TestGenericContractCarriesTheProgramExactly(t *testing.T) {
 		if !slices.Equal(back.Command, []string{program}) || back.Version != 0 || back.Record != "full" || !contractNameRE.MatchString(back.Name) {
 			t.Fatalf("%q: round trip = %+v\n%s", program, back, data)
 		}
-		for _, key := range []string{"fs:", "net:", "exec:", "limits:", "env:", "ask:"} {
+		for _, key := range []string{"fs:", "exec:", "limits:", "env:", "ask:"} {
 			if strings.Contains(string(data), key) {
 				t.Errorf("%q: the generic contract has %s: it must restrict nothing", program, key)
 			}
+		}
+		// With no net: section a contract refuses connects (ADR 0179): the generic one opens the network instead.
+		if back.Net.Mode != agent.NetModeOpen {
+			t.Errorf("%q: the generic contract's net is %+v, want mode: open: it must restrict nothing\n%s", program, back.Net, data)
 		}
 		path, cleanup, err := writeGenericContract(command)
 		if err != nil {

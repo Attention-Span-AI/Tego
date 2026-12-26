@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package socketpolicy is ADR 0018 (1)'s socket allowlist in Go: the one spelling of the table that the decision
 // core (compile --test's net.socket rows), internal/bpf (the recorder's reading of a cgroup/sock_create record) and

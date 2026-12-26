@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -157,6 +157,108 @@ func TestAskOpenPinsRealRegularAndAbsentLeaf(t *testing.T) {
 		if !errors.Is(e, unix.EOPNOTSUPP) {
 			t.Fatalf("special %s: %v", p, e)
 		}
+	}
+}
+
+// openPin and unlinkPin pin an open and an unlink of path for the task tid, as a held one is pinned, and return where the
+// pin lands.
+func openPin(tid int, path string, flags int) (string, error) {
+	h, err := sysKernel{}.PrepareAskOpen(pathQuery{tid: tid, dirfd: atFDCWD, path: path, joined: path}, flags)
+	if err != nil {
+		return "", err
+	}
+	return h.resolved, unix.Close(h.fd)
+}
+
+func unlinkPin(tid int, path string, _ int) (string, error) {
+	h, err := sysKernel{}.PrepareAskMutation(mutationQuery{op: record.FSUnlink, tid: tid, ends: []mutationEndQuery{{dirfd: atFDCWD, path: path}}})
+	if err != nil {
+		return "", err
+	}
+	return h.ends[0].path(), unix.Close(h.ends[0].dir)
+}
+
+// TestHeldPinsFollowLinksAsTheKernelDoes: a held request's pin follows a symlink only where the kernel follows it for the
+// task. A link fs.protected_symlinks refuses stops an open that ends in it, and is followed on the way to a name, an
+// open's or a mutation's. The follower is another uid than the link's owner in the walk's facts;
+// TestHeldRequestsFollowLinksAsTheKernelDoes has the kernel's own answers, as root.
+func TestHeldPinsFollowLinksAsTheKernelDoes(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "f")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, owner := linkInTmp(t, p)
+	folder, _ := linkInTmp(t, dir)
+	t.Cleanup(func() { followFactsNow = currentFollowFacts })
+	tid := selfTask(t)
+	for _, tc := range []struct {
+		name     string
+		pin      func(tid int, path string, flags int) (string, error)
+		path     string
+		follower uint32
+		want     string // where the pin lands; "" where it is refused
+		err      error
+	}{
+		{"open of another's link", openPin, file, owner + 1, "", unix.EACCES},
+		{"open of the follower's own link", openPin, file, owner, p, nil},
+		{"open through another's link", openPin, folder + "/f", owner + 1, p, nil},
+		{"mutation through another's link", unlinkPin, folder + "/f", owner + 1, p, nil},
+		{"mutation of another's link itself", unlinkPin, file, owner + 1, file, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			followFactsNow = func() *followFacts { return &followFacts{fsuid: tc.follower, protected: true} }
+			at, err := tc.pin(tid, tc.path, unix.O_WRONLY|unix.O_CREAT)
+			if !errors.Is(err, tc.err) || at != tc.want {
+				t.Fatalf("pinned %q (%v), want %q (%v)", at, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+// TestHeldPinsStopAtAnotherProcess: neither pin of a held request, an open's nor a mutation's, passes or ends in the
+// /proc entries of a process other than the task's own, and both pass the task's own.
+func TestHeldPinsStopAtAnotherProcess(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close() //nolint:errcheck // opened for its descriptor alone
+	self, other := selfTask(t), spawnTask(t, dir, file)
+	pid := "/proc/" + strconv.Itoa(other)
+	for _, tc := range []struct {
+		name string
+		pin  func(tid int, path string, flags int) (string, error)
+		tid  int
+		path string
+		want string // where the pin lands; "" where it stops at another process
+	}{
+		{"open through a cwd", openPin, self, pid + "/cwd/f", ""},
+		{"open through a cwd, to a missing name", openPin, self, pid + "/cwd/new", ""},
+		{"open through a root", openPin, self, pid + "/root" + p, ""},
+		{"open of a descriptor", openPin, self, pid + "/fd/3", ""},
+		{"open of a process's own file", openPin, self, pid + "/environ", ""},
+		{"mutation through a cwd", unlinkPin, self, pid + "/cwd/f", ""},
+		{"mutation through a thread's cwd", unlinkPin, self, pid + "/task/" + strconv.Itoa(other) + "/cwd/f", ""},
+		{"mutation in a process's own folder", unlinkPin, self, pid + "/environ", ""},
+		{"open through the task's own cwd", openPin, other, "/proc/self/cwd/f", p},
+		{"open of the task's own descriptor", openPin, other, pid + "/fd/3", p},
+		{"mutation through the task's own cwd", unlinkPin, other, pid + "/cwd/f", p},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at, err := tc.pin(tc.tid, tc.path, unix.O_WRONLY|unix.O_CREAT)
+			if tc.want == "" && !errors.Is(err, errAnotherProcess) || tc.want != "" && err != nil || at != tc.want {
+				t.Fatalf("pinned %q (%v), want %q", at, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -343,7 +445,7 @@ func TestAskHeldWithdrawnNotificationCannotReturnApproval(t *testing.T) {
 		}
 		return ask.Decision{Approved: true}, nil
 	}
-	d, e := l.askHeld(n, ask.Request{})
+	d, e := l.askHeldUnless(n, ask.Request{}, nil)
 	if e == nil || d.Approved || !n.gone {
 		t.Fatalf("stale approval %+v %v gone=%v", d, e, n.gone)
 	}

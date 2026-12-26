@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -29,6 +29,7 @@ import (
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	rtcgroup "github.com/attention-span-ai/tego/internal/runtime/cgroup"
 	"github.com/attention-span-ai/tego/internal/selftest"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/testutil/answertest"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -267,7 +268,7 @@ func TestScopePathsIgnorePATH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner != "/usr/bin/systemd-run" && runner != "/bin/systemd-run" {
+	if runner != "/usr/bin/systemd-run" && runner != "/bin/systemd-run" && runner != "/run/current-system/sw/bin/systemd-run" {
 		t.Fatal(runner)
 	}
 	exe, err := os.Executable()
@@ -321,7 +322,8 @@ func scopeProcessHelper(mode string) {
 		_ = scopeWriteMarker(filepath.Join(os.Getenv("SCOPE_EXPECT_CWD"), "proxy"), []byte(fmt.Sprint(os.Getpid())))
 		scopeCommandFor = func(string, ...string) *proc.Cmd { return proc.Command(os.Args[0]) }
 		p := scopePlan{Runner: "/usr/bin/systemd-run", Binary: "/proc/self/exe", Env: append(os.Environ(), "TEGO_SCOPE_TEST_HELPER="+childMode), Request: scopeRequest{Argv: []string{"tego", "run", "$HOME", "", string([]byte{0xff})}, Env: []string{"EXACT=caller", "INVOCATION_ID=original", "SCOPE_EXPECT_CWD=" + os.Getenv("SCOPE_EXPECT_CWD"),
-			"SCOPE_INTERRUPT_WAIT=" + os.Getenv("SCOPE_INTERRUPT_WAIT"), "SCOPE_FIRST_REACHES_LAUNCHER=" + os.Getenv("SCOPE_FIRST_REACHES_LAUNCHER")}}}
+			"SCOPE_INTERRUPT_WAIT=" + os.Getenv("SCOPE_INTERRUPT_WAIT"), "SCOPE_FIRST_REACHES_LAUNCHER=" + os.Getenv("SCOPE_FIRST_REACHES_LAUNCHER"),
+			"SCOPE_HELPER_BUDGET=" + os.Getenv("SCOPE_HELPER_BUDGET")}}}
 		code, err := executeUserScope(context.Background(), p, os.Stderr)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -476,9 +478,7 @@ func TestScopeProcessHandshake(t *testing.T) {
 func TestScopeProcessStatusAndStdio(t *testing.T) {
 	for _, mode := range []string{"success", "signal", "signal-term", "signal-pipe", "signal-prof", "signal-trap", "stdio"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd := exec.CommandContext(testutil.Context(t), os.Args[0])
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "TEGO_SCOPE_TEST_HELPER=proxy-"+mode, "SCOPE_EXPECT_CWD="+cmd.Dir)
 			cmd.Stdin = strings.NewReader("caller stdin")

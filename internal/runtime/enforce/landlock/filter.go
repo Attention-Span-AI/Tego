@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -205,16 +205,16 @@ type archTable struct {
 	Open     uint32  // flags in args[1]; noSyscall on arm64
 	OpenAt   uint32  // flags in args[2]
 	Truncate uint32  // path-based truncate(2): refused below ABI 3 (R2), notified from ABI 3 (R11)
-	// Chmod is the mode-change family, notified under record: full so the supervisor records it (R16), and
-	// under an fs.write gate so the supervisor scores it (R11): no Landlock ABI governs chmod, and no other
-	// tier-1 or tier-2 mechanism sees one.
+	// Chmod is the mode-change family, notified under record: full so the supervisor records it (R16), under an
+	// fs.write gate so the supervisor scores it (R11), and in a run with a deny_write set so the supervisor refuses
+	// one at or beneath a target (filterOpts.guardAttrs): no Landlock ABI governs chmod.
 	Chmod []sysNR
 	// Attr is the attribute-change families beside chmod: the extended-attribute calls that set or remove one
 	// (setxattr(2), removexattr(2), their l- and f- forms and the *at forms of 6.13) and the chown family. A POSIX
 	// ACL is the extended attribute system.posix_acl_access, and setting one rewrites the mode bits as chmod does;
-	// a chown gives the group bits to another group. They are notified under an fs.write gate only, so the
-	// supervisor scores each as a write (R11): no Landlock ABI governs either, and no other tier-1 or tier-2
-	// mechanism sees one. record: full does not notify them (its promise is reads, mmap and chmod).
+	// a chown gives the group bits to another group. They are notified under an fs.write gate, so the
+	// supervisor scores each as a write (R11), and in a run with a deny_write set, as Chmod is: no Landlock ABI
+	// governs either. record: full alone does not notify them (its promise is reads, mmap and chmod).
 	Attr                     []sysNR
 	Socket                   uint32 // socket(2), for the IPPROTO_MPTCP guard (E30) and the family allowlist (ADR 0018)
 	Pair                     uint32 // socketpair(2), for the family allowlist (ADR 0018)
@@ -236,6 +236,10 @@ type archTable struct {
 	Fcntl       uint32
 	// RootDeny is what the root-tier arm answers EPERM (ADR 0033): loading BPF or kernel code.
 	RootDeny []sysNR
+	// Attach is what the relay arm answers EPERM (filterOpts.relayGuard): ptrace(2), process_vm_readv(2),
+	// process_vm_writev(2) and pidfd_getfd(2), the calls that take over, read or copy the descriptors of another
+	// process of the run.
+	Attach []sysNR
 	// ClientDeny closes connected-socket import and listener creation for strict
 	// destination assurance; these syscalls need architecture-specific numbers.
 	ClientDeny []sysNR
@@ -336,6 +340,7 @@ var (
 		Unshare:     272, Clone: 56, Setns: 308,
 		RootDeny: []sysNR{{"bpf", 321}, {"init_module", 175}, {"finit_module", 313}, {"delete_module", 176},
 			{"kexec_load", 246}, {"kexec_file_load", 320}},
+		Attach:  []sysNR{{"ptrace", 101}, {"process_vm_readv", 310}, {"process_vm_writev", 311}, {"pidfd_getfd", 438}},
 		Prlimit: 302,
 		TaskArg0: []sysNR{{"sched_setparam", 142}, {"sched_setscheduler", 144}, {"sched_setaffinity", 203},
 			{"sched_setattr", 314}},
@@ -378,6 +383,7 @@ var (
 		Unshare:     97, Clone: 220, Setns: 268,
 		RootDeny: []sysNR{{"bpf", 280}, {"init_module", 105}, {"finit_module", 273}, {"delete_module", 106},
 			{"kexec_load", 104}, {"kexec_file_load", 294}},
+		Attach:  []sysNR{{"ptrace", 117}, {"process_vm_readv", 270}, {"process_vm_writev", 271}, {"pidfd_getfd", 438}},
 		Prlimit: 261,
 		TaskArg0: []sysNR{{"sched_setparam", 118}, {"sched_setscheduler", 119}, {"sched_setaffinity", 122},
 			{"sched_setattr", 274}},
@@ -397,18 +403,19 @@ func tableFor(arch Arch) (archTable, error) {
 }
 
 // BuildFilter is buildFilter for a kernel whose Landlock can deny truncation itself (ABI ≥ 3), with no
-// memfd, socket, signal, process-scope or root-tier arm. The one production caller is enforce.Observe, which
+// memfd, socket, signal, process-scope, root-tier or bpf arm. The one production caller is enforce.Observe, which
 // wants exactly this form: an observe run applies no Landlock ruleset and refuses nothing, so the truncation
 // arms have nothing to stand in for and the memfd arm — a creation-time refusal — has nothing it may refuse.
 // It carries R11c's bind arm, so that an observe run's lines name the run's own unix sockets as an enforcing
-// run would decide them rather than as foreign; the supervisor continues every bind there. frames
+// run would decide them rather than as foreign, and listen beside it: the record of a watched run says what its
+// programs listen on. The supervisor continues every bind and listen there. frames
 // installs R11d's pending-frame arms, which the caller sets where the run's contract decides datagrams
 // (agent.RuleTable.DecidesDatagrams), as Prepare does: the observe run's supervisor applies its pending-frame
 // decisions there, so without the arms its record would hold the addressed sends with MSG_MORE
 // an enforcing run refuses and miss the unaddressed ones, the cork, sendfile and splice.
 // An enforcing run goes through Prepare, which assembles the filterOpts its contract and probed kernel ask for.
 func BuildFilter(arch Arch, full, frames bool) ([]bpf.Instruction, error) {
-	return buildFilter(arch, filterOpts{full: full, abi: minTruncateABI, unixBinds: true, frames: frames})
+	return buildFilter(arch, filterOpts{full: full, abi: minTruncateABI, listenControl: true, frames: frames})
 }
 
 // filterOpts is everything a run's filter varies by.
@@ -424,6 +431,11 @@ type filterOpts struct {
 	// refuses, or holds only as a read, unless the record mode keeps reads.
 	askRead   bool
 	gateWrite bool // a write gate scores a mode or attribute change: the chmod and Attr families are notified under summary/off (R11)
+	// guardAttrs notifies the chmod and Attr families in a run whose table has a deny_write set
+	// (agent.RuleTable.ProtectsWrites), for the supervisor to refuse an attribute change at or beneath a target: no
+	// Landlock right covers one. A run whose plane decides attribute changes in the kernel leaves them out again
+	// (planeSkip.attrs).
+	guardAttrs bool
 	// watches installs the watch arm (R11e): inotify_add_watch, fanotify_mark and fcntl's F_NOTIFY are notified, for
 	// the supervisor to refuse a watch whose object the run withholds a read of. Every enforcing run
 	// sets it (Prepare); an observe run's filter (BuildFilter) does not, since its supervisor would continue every watch.
@@ -441,12 +453,19 @@ type filterOpts struct {
 	// signals installs the signal-scope arm (signalScopeTest): an enforcing run below minSignalScopeABI.
 	signals bool
 	// rootTier installs the root-tier arm (rootTierDenyTest): a run at tier cgroup or bpflsm.
-	rootTier  bool
-	strictNet bool
-	// listenControl notifies bind(2) and listen(2): every run with a net: section, a listener policy or none. With
+	rootTier bool
+	// relayGuard installs the relay arm (archTable.Attach, EPERM): a run that relays a stdio MCP server
+	// (agent.RuleTable.RelaysStdioServer), whose shim and server are processes of the run.
+	relayGuard bool
+	strictNet  bool
+	// listenControl notifies bind(2) and listen(2): every observe run, whose record says what its programs listen on
+	// (BuildFilter), and every run with a net: section, a listener policy or none. With
 	// none, a listen() with no bind takes an ephemeral port through the kernel's autobind, which never reaches
 	// security_socket_bind, so the BIND_TCP such a contract withholds cannot refuse it and the supervisor does (R6).
 	listenControl, listenersAllowed, ingress bool
+	// ownServers installs the own-servers arm (ownServersTest): a run whose contract lets the agent run TCP servers of
+	// its own (net.own_servers, agent.RuleTable.OwnServersAt).
+	ownServers bool
 	// unixBinds notifies bind(2) in the unix-only state too, where listenControl is off (R11c): the supervisor records
 	// the socket each pathname unix bind of the run names, which is what its implicit admit of a socket under a write
 	// entry is held to, and continues the bind. listenControl notifies bind already.
@@ -458,6 +477,11 @@ type filterOpts struct {
 	// procScope installs the process-scope arm (procScopeTest): every enforcing run, at every ABI, since no
 	// Landlock scope covers these calls.
 	procScope bool
+	// bpfDeny installs the bpf arm (bpfDenyTest): a run at tier landlock, which has no root-tier arm to answer bpf(2).
+	bpfDeny bool
+	// traceme installs the TRACEME arm (tracemeTest): every enforcing run. A run whose plane decides a TRACEME in
+	// the kernel leaves it out again (planeSkip.traceme).
+	traceme bool
 	// heldOpens answers the Landlock syscalls ENOSYS (landlockSet): a run whose contract has the open deputy complete
 	// its held opens (gate.completion: held, RuleTable.NeedsOpenDeputy). The deputy makes every held open in the run's
 	// own domain; a process that made one of its own beneath it would not be held to it for those opens.
@@ -477,10 +501,19 @@ type planeSkip struct {
 	// socket_recvmsg refuses a receive that carries a control buffer in the kernel. Only for a run with
 	// net.assurance: kernel, and only where the plane reports that hook attached.
 	recvmsg bool
+	// attrs leaves out the notifications guardAttrs adds: the plane's attribute hooks (planeAttrHooks) refuse a
+	// change at or beneath a deny_write target on the inode. record: full's chmod notifications and a write gate's
+	// stay.
+	attrs bool
+	// traceme leaves out the TRACEME arm's notification: the plane's ptrace_traceme hook refuses a tracer outside
+	// the run in the kernel.
+	traceme bool
 }
 
 // any reports whether the skip leaves out anything.
-func (p planeSkip) any() bool { return len(p.names) > 0 || p.writeOpens || p.truncate || p.recvmsg }
+func (p planeSkip) any() bool {
+	return len(p.names) > 0 || p.writeOpens || p.truncate || p.recvmsg || p.attrs || p.traceme
+}
 
 // Plane hook names, as bpf.PlaneHook.Name spells them (internal/bpf plane.go): this package does not import the
 // objects' bindings, so the names are the contract between the two.
@@ -497,7 +530,17 @@ const (
 	// HookSocketRecvmsg refuses a receive carrying a control buffer (ADR 0128): with it attached a
 	// net.assurance: kernel run's recvmsg is no longer answered ENOSYS by the filter.
 	HookSocketRecvmsg = "socket_recvmsg"
+	// HookPtraceTraceme refuses a PTRACE_TRACEME asked of a process outside the run: with it attached the filter
+	// no longer notifies the request.
+	HookPtraceTraceme = "ptrace_traceme"
 )
+
+// planeAttrHooks decide every attribute change the Chmod and Attr families make: a mode, an owner, an extended
+// attribute set or removed, and a POSIX ACL, which from 6.2 passes its own two hooks and not the xattr ones. A plane
+// without the ACL pair (an older kernel, where an ACL is an xattr write) keeps the notifications: nothing here can
+// tell that kernel from one where the pair did not attach, and the supervisor's refusal in front of the plane's is
+// what record: full has already.
+var planeAttrHooks = []string{"path_chmod", "path_chown", "inode_setxattr", "inode_removexattr", "inode_set_acl", "inode_remove_acl"}
 
 // planeDecided maps each fs mutation of the notify tables to the plane hooks that decide every form of it.
 // Unlinkat removes a directory under AT_REMOVEDIR, so it needs path_rmdir too; linkat's
@@ -521,7 +564,9 @@ var planeWriteOpenHooks = []string{HookFileOpen, HookPathMknod}
 
 // planeSkips is the notification set a run's loaded plane hooks decide in the kernel: each
 // fs mutation whose every form a loaded hook decides, the open family's write arm when file_open and path_mknod
-// are loaded, and truncate(2) when path_truncate is. Under record: full the open family stays whole (its
+// are loaded, truncate(2) when path_truncate is, the attribute families a deny_write set has notified when every
+// attribute hook is (planeAttrHooks), and a TRACEME when ptrace_traceme is. Under record: full the open family stays
+// whole (its
 // notifications are the record of reads too, and a full filter notifies every open), so creat and the write arm
 // are kept and only the other mutations are left out: the kernel recorder names each by its path on its own.
 // It is empty — every notification kept, fail closed — for a contract with fs ask entries
@@ -554,6 +599,8 @@ func planeSkips(hooks map[string]bool, full, ask bool) planeSkip {
 	}
 	p.writeOpens = !full && all(planeWriteOpenHooks)
 	p.truncate = hooks[HookPathTruncate]
+	p.attrs = all(planeAttrHooks)
+	p.traceme = hooks[HookPtraceTraceme]
 	return p
 }
 
@@ -650,6 +697,9 @@ func buildFilter(arch Arch, o filterOpts) ([]bpf.Instruction, error) {
 	if o.sourceRoute {
 		prog = append(prog, sourceRouteTest(t.Setsockopt)...)
 	}
+	if o.ownServers {
+		prog = append(prog, ownServersTest(t.Setsockopt)...)
+	}
 	if o.frames {
 		prog = append(prog, frameTests(t)...)
 	}
@@ -666,6 +716,17 @@ func buildFilter(arch Arch, o filterOpts) ([]bpf.Instruction, error) {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: 438, SkipFalse: 1}, bpf.RetConstant{Val: retNotify})
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: t.Ioctl, SkipFalse: 4}, bpf.LoadAbsolute{Off: offArg0 + argSize, Size: 4}, bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.TIOCGPTPEER, SkipFalse: 1}, bpf.RetConstant{Val: retNotify}, bpf.LoadAbsolute{Off: offNR, Size: 4})
 	}
+	if o.relayGuard {
+		// The relay's shim and server are processes of the run, in the agent's own Landlock domain and with its uid,
+		// so the kernel's ptrace access check admits the agent to them under Yama 0 and 1. Every call that would take
+		// one over or copy its sockets is refused here, for every process of the run, before the agent exists: no
+		// tracer can then exist inside the run, so none is inherited by a shim at its fork either (ADR 0126,
+		// "Amendment 2026-12-21"). A scalar syscall number, so race-free; the supervisor, which reads the agent's
+		// memory with process_vm_readv and copies its sockets with pidfd_getfd, is not under this filter.
+		for _, s := range t.Attach {
+			prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: s.NR, SkipFalse: 1}, bpf.RetConstant{Val: retEPERM})
+		}
+	}
 	prog = append(prog, terminalInjectionTest(t.Ioctl)...)
 	prog = append(prog, mptcpSocketTest(t.Socket)...)
 	if sa.Restricted {
@@ -678,6 +739,9 @@ func buildFilter(arch Arch, o filterOpts) ([]bpf.Instruction, error) {
 	if o.procScope {
 		prog = append(prog, procScopeTest(t)...)
 	}
+	if o.traceme && !o.plane.traceme {
+		prog = append(prog, tracemeTest(t.ptrace())...)
+	}
 	// Every filter: an observe run's supervisor continues what it notifies (R30), so the arm refuses only where
 	// something is enforced.
 	prog = append(prog, namespaceTest(t)...)
@@ -688,6 +752,9 @@ func buildFilter(arch Arch, o filterOpts) ([]bpf.Instruction, error) {
 			}
 			prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: s.NR, SkipFalse: 1}, bpf.RetConstant{Val: retEPERM})
 		}
+	}
+	if o.bpfDeny {
+		prog = append(prog, bpfDenyTest(t)...)
 	}
 	switch m {
 	case MemfdSealed:
@@ -702,16 +769,20 @@ func buildFilter(arch Arch, o filterOpts) ([]bpf.Instruction, error) {
 		// it (and refuses one that reaches a deny_write target), as an O_TRUNC open is.
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: t.Truncate, SkipFalse: 1}, bpf.RetConstant{Val: retNotify})
 	}
-	if full || gateWrite {
-		// record: full records a mode change (CAPABILITIES "record reads, mmap, chmod"); no fs rule below tier
-		// 3 refuses one. An fs.write gate scores one as a write and refuses it above its threshold (supervisor
+	// A deny_write set has the supervisor refuse an attribute change at or beneath a target (recordAttr): each family
+	// names its file by a pathname in the agent's memory or by a descriptor, so the filter cannot decide one and
+	// notifies every call, where no plane decides them in the kernel.
+	guardAttrs := o.guardAttrs && !o.plane.attrs
+	if full || gateWrite || guardAttrs {
+		// record: full records a mode change (CAPABILITIES "record reads, mmap, chmod"). An fs.write gate scores one
+		// as a write and refuses it above its threshold (supervisor
 		// gateFS), so it keeps the notification under summary/off too: a gate's enabled action kinds retain
 		// their notifications, and the verdict does not depend on the record level.
 		for _, s := range t.Chmod {
 			prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: s.NR, SkipFalse: 1}, bpf.RetConstant{Val: retNotify})
 		}
 	}
-	if gateWrite {
+	if gateWrite || guardAttrs {
 		// An ACL set through setxattr rewrites the mode bits a chmod would, and a chown hands the group bits to
 		// another group: the write gate scores both families as writes too (supervisor recordAttr), or a gate that
 		// refused `chmod 755 ../outside/f` let `setfacl -m u::rwx,g::r-x,o::r-x ../outside/f` make the same change
@@ -944,6 +1015,42 @@ func tcpULPTest(nr uint32) []bpf.Instruction {
 	}
 }
 
+// SOL_SOCKET and the options at it, and TCP_FASTOPEN_CONNECT at SOL_TCP, that ownServersTest notifies.
+const (
+	solSocket          = 1
+	soReusePort        = 15
+	soBindToDevice     = 25
+	soBindToIfindex    = 62
+	tcpFastOpenConnect = 30
+)
+
+// ownServersTest notifies the socket options that would break what net.own_servers rests on (ADR 0206), in a run that
+// has it; the supervisor decides each on its duplicate of the socket (ownOption), since a filter cannot tell a TCP
+// socket from another and the key restricts no other:
+//   - SO_REUSEPORT: with it on both, a server of the run and a program outside it could listen on one port, and each
+//     would get some of the other's connections.
+//   - SO_BINDTODEVICE, SO_BINDTOIFINDEX: a connect to 127.0.0.1 on a socket bound to a network card leaves the machine.
+//   - TCP_FASTOPEN_CONNECT: connect() then sends nothing, and the first write opens the connection, after the check of
+//     who listens there.
+//
+// The level and the option are ints: the low 32 bits of their registers are what the kernel reads.
+func ownServersTest(nr uint32) []bpf.Instruction {
+	return []bpf.Instruction{
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: nr, SkipFalse: 11},
+		bpf.LoadAbsolute{Off: offArg(1), Size: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: solSocket, SkipFalse: 4},
+		bpf.LoadAbsolute{Off: offArg(2), Size: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: soReusePort, SkipTrue: 5},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: soBindToDevice, SkipTrue: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: soBindToIfindex, SkipTrue: 3, SkipFalse: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: solTCP, SkipFalse: 3},
+		bpf.LoadAbsolute{Off: offArg(2), Size: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: tcpFastOpenConnect, SkipFalse: 1},
+		bpf.RetConstant{Val: retNotify},
+		bpf.LoadAbsolute{Off: offNR, Size: 4},
+	}
+}
+
 // socketAllowTest admits socket(2) and socketpair(2) by an allowlist of what the network rules govern
 // (ADR 0018), and notifies every other triple to the supervisor, whose handler refuses and records it.
 //
@@ -1027,6 +1134,23 @@ func socketAllowTest(socketNR, pairNR uint32, icmp bool) []bpf.Instruction {
 // or load kernel code. Docker's default profile refuses the same calls. They are confinement, like the
 // io_uring and openat2 ENOSYS arms, not policy verdicts: an errno in the filter itself, which holds with a dead
 // supervisor, and no ledger line.
+
+// bpfDenyTest answers bpf(2) EPERM at tier landlock (ADR 0033, "Amendment 2026-12-22"): the root-tier arm's answer for
+// the one call of its set the kernel admits without a capability. kernel.unprivileged_bpf_disabled refuses an
+// unprivileged task only the creation of a map and the load of a program; a lookup, update or delete on a map needs a
+// usable descriptor alone, and BPF_OBJ_GET of a pin needs inode permission, which Landlock does not see. A process of
+// a run that inherited a map descriptor or was passed one could so read and change the map, and each such call holds
+// off the tracing programs of the CPU it runs on (ADR 0148 decision 6). Module and kexec loading need a capability no
+// process of a tier-1 run can hold (no_new_privs is mandatory there and the launch drops to empty sets), so the arm
+// names bpf alone. The number is the root-tier list's; like that arm it is a scalar test, with no ledger line.
+func bpfDenyTest(t archTable) []bpf.Instruction {
+	for _, s := range t.RootDeny {
+		if s.Name == "bpf" {
+			return []bpf.Instruction{bpf.JumpIf{Cond: bpf.JumpEqual, Val: s.NR, SkipFalse: 1}, bpf.RetConstant{Val: retEPERM}}
+		}
+	}
+	return nil
+}
 
 // signalScopeTest stands in for LANDLOCK_SCOPE_SIGNAL below Landlock ABI 6 (R7). With no
 // signal scope, an agent at tier 1 shares its launcher's uid and could kill(2) it, SIGSTOP it (every
@@ -1159,6 +1283,43 @@ func procScopeTest(t archTable) []bpf.Instruction {
 	}
 	// Every path of a matched block returns, so a syscall that matched none leaves A holding its number.
 	return prog
+}
+
+// ptrace(2)'s number on each architecture, and its PTRACE_TRACEME request.
+const (
+	x86Ptrace, arm64Ptrace = 101, 117
+	ptraceTraceme          = 0
+)
+
+// ptrace is ptrace(2)'s number on t's architecture.
+func (t archTable) ptrace() uint32 {
+	if t.Arch == ArchARM64 {
+		return arm64Ptrace
+	}
+	return x86Ptrace
+}
+
+// tracemeTest notifies ptrace(PTRACE_TRACEME), and the supervisor refuses one whose caller's parent is no process
+// of the run. Landlock's ptrace scope keeps a process of the run from attaching to one outside it, and admits the
+// other direction: a TRACEME makes the caller's parent its tracer, and a confined child may ask an unconfined parent.
+// The parent of the run's first process is the launcher, and an orphan's is the subreaper above the run, neither of
+// which asked for a tracee: its waits then report the caller's stops, and a stop it does not answer holds the caller
+// until it is killed. A decision plane refuses the request in the kernel (ptrace_traceme); below one only this arm
+// sees it. A TRACEME inside the run, a debugger's child asking the debugger, is continued.
+//
+// Only this request is notified: it is a scalar in args[0], a long, so both halves are compared and every other
+// ptrace call (which the domain's scope decides) costs no notification. The decision is the caller's parent at the
+// time the supervisor reads it; a parent that exits before the kernel runs the call leaves the caller reparented.
+func tracemeTest(nr uint32) []bpf.Instruction {
+	return []bpf.Instruction{
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: nr, SkipFalse: 6},
+		bpf.LoadAbsolute{Off: offArg(0), Size: 4}, // long request: low half
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: ptraceTraceme, SkipFalse: 3},
+		bpf.LoadAbsolute{Off: offArg(0) + 4, Size: 4}, // high half
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: 0, SkipFalse: 1},
+		bpf.RetConstant{Val: retNotify},
+		bpf.LoadAbsolute{Off: offNR, Size: 4},
+	}
 }
 
 // memfdSealTest refuses memfd_create(2) with EACCES unless its flags set MFD_NOEXEC_SEAL and leave

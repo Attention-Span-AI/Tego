@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -19,8 +19,8 @@ import (
 )
 
 // TestHarnessUnplacedBackingDoesNotRefuseRun replays captured tables through Run and the product's provisioner
-// registry for every harness kind. Claude Code (also detected from auto) needs an exact-argv hook grant, reaches
-// hookScan.under, and loses only the provision with its warning. This build has no Codex or generic provisioner;
+// registry for every harness kind. Claude Code (also detected from auto) and Pi each need an exact-argv hook grant,
+// reach hookScan.under, and lose only the provision with its warning. This build has no Codex or generic provisioner;
 // none skips provisioning altogether. The backend stops before any child or kernel enforcement starts.
 func TestHarnessUnplacedBackingDoesNotRefuseRun(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -39,7 +39,7 @@ func TestHarnessUnplacedBackingDoesNotRefuseRun(t *testing.T) {
 				t.Run(string(name), func(t *testing.T) {
 					t.Setenv("XDG_RUNTIME_DIR", privateTempDir(t))
 					m, _, root := startupFixture(t)
-					commandName := map[harness.Name]string{harness.Auto: "claude", harness.ClaudeCode: "claude", harness.Codex: "codex", harness.Generic: "agent", harness.None: "sh"}[name]
+					commandName := map[harness.Name]string{harness.Auto: "claude", harness.ClaudeCode: "claude", harness.Codex: "codex", harness.Pi: "pi", harness.Generic: "agent", harness.None: "sh"}[name]
 					out, command := filepath.Join(root, "out"), filepath.Join(root, commandName)
 					if err := os.Mkdir(out, 0o700); err != nil {
 						t.Fatal(err)
@@ -92,12 +92,12 @@ func TestHarnessUnplacedBackingDoesNotRefuseRun(t *testing.T) {
 					if !errors.Is(err, errStopAtPrepare) || b.got == nil {
 						t.Fatalf("Run did not reach enforcement after harness provisioning: %v", err)
 					}
-					needsHook := name == harness.Auto || name == harness.ClaudeCode
+					needsHook := name == harness.Auto || name == harness.ClaudeCode || name == harness.Pi
 					if needsHook {
 						if lookups != 1 || provisions != 1 || scans != 1 {
 							t.Fatalf("product hook scan not reached: lookups=%d provisions=%d mount reads=%d, want 1 each", lookups, provisions, scans)
 						}
-						if len(warned) != 1 || !strings.HasPrefix(warned[0], WarnHarnessHookRefused+": harness claude-code is not provisioned:") ||
+						if len(warned) != 1 || !strings.HasPrefix(warned[0], WarnHarnessHookRefused+": harness "+string(name.Resolve(command))+" is not provisioned:") ||
 							!strings.Contains(warned[0], "harness-hook-writable, rule exec.harness-hook:") ||
 							!strings.Contains(warned[0], exe+" lies on "+layout.unplaced+", which shows another tree's files by names the mount table does not give") ||
 							!strings.HasSuffix(warned[0], "the agent learns of refusals through TEGO_REASON only") {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -390,6 +390,16 @@ type PlaneKeyed = cgroupenforce.PlaneKeyed
 func (h cgroupHandle) DenyReadFrozen() []string {
 	if f, ok := h.inherited.(interface{ DenyReadFrozen() []string }); ok {
 		return f.DenyReadFrozen()
+	}
+	return nil
+}
+
+// LinkExemptions are the files the inherited tier-1 ruleset holds although they have several names
+// (landlock.Handle.LinkExemptions, ADR 0174 D5): a root tier installs that ruleset as composed, so run_start names
+// them at every tier that builds one.
+func (h cgroupHandle) LinkExemptions() []agent.LinkExemption {
+	if f, ok := h.inherited.(interface{ LinkExemptions() []agent.LinkExemption }); ok {
+		return f.LinkExemptions()
 	}
 	return nil
 }

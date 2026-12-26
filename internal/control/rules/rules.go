@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -64,6 +64,9 @@ type Service struct {
 	// use, kept for the service's life.
 	AckKey  []byte
 	ackOnce sync.Once
+	// Exchange, when set, stands in for the bounded helper's exchange (pathcheck.Call), so that a test can lose the
+	// answer of a write that was made; production never sets it.
+	Exchange func(ctx context.Context, op string, in, out any) error
 
 	// Test seams: a run directory's liveness, a running run's held reads, a live block's placement, and a run's live
 	// facts (runact.StartFacts); a live block's removal and a run's live block keys now (lift.go); the clock a
@@ -78,11 +81,17 @@ type Service struct {
 	overlay    func(run string) map[string]liveblock.Own
 	clock      func() time.Time
 	hostBudget time.Duration
+	// factsWithin is draftcompile.Request.FactsWithin for the requests that ask for facts; production leaves it zero.
+	factsWithin  time.Duration
+	undoCompared func() // called by Revert between its comparison and its write
 
 	mu      sync.Mutex
 	cache   map[string]start // run_start by run id (contracts.go)
 	listing *listing         // the ledger root's last listing, kept while the root's key stays the same (contracts.go)
 	feed    *feedCache       // the last rule-change feed read (feed.go)
+
+	undoMu   sync.Mutex
+	undoWord map[string]undoMemo // the direction an Undo was last shown with, by the two texts and the context (undodir.go)
 
 	readMu sync.Mutex
 	reads  map[string]readMemo // each contract's guarded-read view by path, while the file looks the same (contracts.go)

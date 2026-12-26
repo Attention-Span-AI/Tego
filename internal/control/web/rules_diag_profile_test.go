@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -15,6 +15,7 @@ import (
 // A compile diagnostic that lies in a profile the contract extends names the profile, its file and its line, where the
 // page used to show the bare compiler text with no line and no link: the person could not tell which file to open.
 func TestRawEditorNamesTheProfileFileAndLineOfADiagnostic(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	profiles := filepath.Join(t.TempDir(), "profiles")
 	if err := os.MkdirAll(profiles, 0o700); err != nil {

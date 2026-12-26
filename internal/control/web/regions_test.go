@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -118,6 +118,7 @@ func TestRegionsInPages(t *testing.T) {
 // page's own templates (escaped agent text, the form token), behind the same Host and cookie checks; unchanged, it
 // answers nothing.
 func TestRegionRequest(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	mono := youngRun(t, root, harmRun) // so its Receipt moves only by its time taken, a clock, for a minute
 	s := newServer(t, root)

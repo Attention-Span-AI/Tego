@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -118,7 +118,7 @@ func Alternate(ctx context.Context, root, run, askID, path string, always bool) 
 	defer func() { _ = alt.f.Close() }()
 	d, err := askclient.Alternate(ctx, dir, target.PID(), askID, named, alt, always)
 	if err != nil {
-		return Answered{}, err
+		return Answered{}, noReply(err)
 	}
 	return Answered{Run: run, Decision: d, Word: alternateWord(d, always)}, nil
 }

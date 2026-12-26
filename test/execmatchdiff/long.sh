@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 set -eu
 : "${EXECMATCH_SCRATCH:?set EXECMATCH_SCRATCH under your task scratch}"
 # GO_CHECK names the Go command for every step. It may name a wrapper that runs
@@ -41,6 +41,13 @@ full_sweeps() {
  done
  unset TEGO_EXECMATCH_PREFIX_SHARD
 }
+if [ "${1:-}" = --classes ]; then
+ # The comparison classes of GAPS C72 (classes_test.go) over every command and option, with open prefixes on every
+ # route. Serial; the Go deadline is raised because the sweep is longer than go test's 10 minutes.
+ export TEGO_EXECMATCH_LONG=1
+ step classes run_go test -p 1 -count=1 -v -timeout 3h -run '^TestClass' ./test/execmatchdiff
+ exit
+fi
 if [ "${1:-}" = --sweeps-internal ]; then
  export TEGO_EXECMATCH_LONG=1
  full_sweeps

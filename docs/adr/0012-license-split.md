@@ -1,6 +1,6 @@
 # ADR 0012: Apache-2.0, with `bpf/` dual GPL-2.0-only OR BSD-2-Clause
 
-Status: accepted 2026-09-21.
+Status: accepted 2026-09-21; the root licence is superseded by ADR 0184 (2026-12-17: AGPL-3.0-only). What this ADR decides for `bpf/`, the generated headers and the objects stands; where it says the Apache-2.0 binary and Apache-2.0 for the Go tests under `bpf/tests`, read AGPL-3.0-only from ADR 0184 on.
 Decision: root `LICENSE` is Apache-2.0 for everything except `bpf/`, which is dual `GPL-2.0-only OR BSD-2-Clause`; every `.bpf.c` defines `char _license[] SEC("license") = "Dual BSD/GPL";` and starts with the matching SPDX header. SPDX header on every source file, checked in CI; `bpf/include/vmlinux.h` and bpf2go output exempt; DCO sign-off in CONTRIBUTING.
 Why: `kernel/bpf/bpf_lsm.c` refuses non-GPL-compatible LSM programs at load, and kfuncs and `bpf_probe_read_*` are GPL-only; the BSD option lets bpf2go embed the objects and generated types in the Apache-2.0 binary, as Tetragon and Cilium do.
 Consequence: decided before the first `.bpf.c`; `internal/bpf/doc.go` states the derivation; the licence line is in the README.

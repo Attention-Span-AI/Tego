@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package drift
 
@@ -268,18 +268,31 @@ func ComputeCtx(ctx context.Context, r *ledger.Reader, rt *agent.RuleTable) (*Re
 	}
 	t := newRunTally(rt)
 	lines := 0
-	for e, err := range r.Iter() {
+	for line, err := range r.Skims(readsPayload) {
 		if err != nil {
 			return nil, fmt.Errorf("drift: %w: %w", ErrRead, err)
 		}
 		if lines++; lines%ctxEvery == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		e := line.Event
+		if e == nil {
+			e = line.Skim.FoldEvent()
+		}
 		if err := t.take(e); err != nil {
 			return nil, err
 		}
 	}
 	return t.report(rt), nil
+}
+
+// readsPayload names the kinds whose payload ComputeCtx reads. The rest still supply their common fields to the tally.
+func readsPayload(k record.Kind) bool {
+	switch k {
+	case record.KindRunStart, record.KindGap, record.KindMCP, record.KindSSLRequest, record.KindExec, record.KindFS:
+		return true
+	}
+	return false
 }
 
 // flagged accumulates one of R17a's lists: the first maxFlagged images it is given, each with its execs by verdict,
@@ -682,6 +695,9 @@ func (b *buckets) declareNet(rt *agent.RuleTable) {
 	for _, r := range rt.Listen {
 		b.entry(SectionNet, r.RuleName(), true)
 	}
+	if rt.OwnServers {
+		b.entry(SectionNet, agent.OwnServersRule, true)
+	}
 	for _, rule := range rt.HTTP.RuleNames() {
 		b.entry(SectionNet, rule, true)
 	}
@@ -827,6 +843,8 @@ func (b *buckets) count(s Section, rule string, v record.Verdict) {
 	if rule == "" {
 		rule = UnmatchedRule
 	}
+	// A note a line's rule carries (a folder listed, an O_PATH open) does not make it another entry.
+	rule = strings.TrimSuffix(strings.TrimSuffix(rule, record.DirNamesSuffix), agent.OPathSuffix)
 	if to := b.alias[s][rule]; to != "" {
 		if c := b.counts[s][rule]; c == nil || !c.Declared {
 			rule = to

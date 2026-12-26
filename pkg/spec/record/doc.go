@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package record is the wire format of one run's audit trail: the frozen v1 schema of spec/record/v1 and its
 // canonical JSON-lines codec.

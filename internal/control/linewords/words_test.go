@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package linewords
 
@@ -186,13 +186,36 @@ func TestWho(t *testing.T) {
 		"uid:1000 pid:51234 dashboard relay": "alice, from the dashboard in a browser on another system (through its relay)",
 		"uid:1001 pid:1 cli":                 "user 1001, from the command line",
 		"service:deploy-nightly-triage":      "the service deploy-nightly-triage",
-		"standing:q-1":                       "an earlier answer for the rest of this run",
+		"standing:q-1":                       StandingBy,
 		"human":                              "human",
 		"uid:1000 pid:4035742 always":        "alice",
 		"uid:1000 pid:4035742 somewhere":     "alice (somewhere)",
 	} {
 		if got := Who(by, names); got != want {
 			t.Errorf("Who(%q) = %q, want %q", by, got, want)
+		}
+	}
+}
+
+// TestOpenFlagsByArchitecture: arm64 numbers O_DIRECTORY and O_NOFOLLOW its own way, and 0o200000 and 0o400000 are
+// O_DIRECT and O_LARGEFILE there, which get no word.
+func TestOpenFlagsByArchitecture(t *testing.T) {
+	for _, tc := range []struct {
+		arch  string
+		flags int64
+		want  string
+	}{
+		{"amd64", 0o200000, "read, a folder (65536)"},
+		{"amd64", 0o400000, "read, no symbolic link (131072)"},
+		{"arm64", 0o40000, "read, a folder (16384)"},
+		{"arm64", 0o100000, "read, no symbolic link (32768)"},
+		{"arm64", 0o200000, "read (65536)"},
+		{"arm64", 0o400000, "read (131072)"},
+		{"amd64", 0o20200001, "write, a folder, an unnamed temporary file (4259841)"},
+		{"arm64", 0o20040001, "write, a folder, an unnamed temporary file (4210689)"},
+	} {
+		if got := openFlagsOn(tc.arch, tc.flags); got != tc.want {
+			t.Errorf("openFlagsOn(%s, %#o) = %q, want %q", tc.arch, tc.flags, got, tc.want)
 		}
 	}
 }
@@ -250,5 +273,14 @@ func TestLiveWordsMatchTegoStatus(t *testing.T) {
 		if page, _ := GapWhy(why); page != status {
 			t.Errorf("%s: the page says %q, tego status %q", why, page, status)
 		}
+	}
+}
+
+// TestRenameReasonCoversAFolderGivenADependencyFolderName: the refusal of a rename is not only one outside the folders
+// the agent may change: a folder inside the project renamed to target (cargo's staging folder) is refused too.
+func TestRenameReasonCoversAFolderGivenADependencyFolderName(t *testing.T) {
+	got, ok := Reason("rename-outside-contract")
+	if !ok || !strings.Contains(got, "outside the folders the agent may change") || !strings.Contains(got, "a folder to a dependency folder's name or beneath one") {
+		t.Errorf("rename-outside-contract = %q, %v", got, ok)
 	}
 }

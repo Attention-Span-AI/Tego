@@ -27,7 +27,7 @@ Network: Where the agent can connect.
   Cannot connect anywhere else.
 
 Settings it gets: Environment variables the agent starts with, by name. Values are never shown here.
-  Gets every variable in your shell, secrets included.
+  Gets every variable in your shell except those that look like credentials (keys, tokens, passwords), which are removed before it starts.
 
 Limits: When the run is stopped or slowed down.
   No limits of its own: this computer's defaults apply.

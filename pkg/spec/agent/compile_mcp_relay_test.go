@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -39,7 +39,7 @@ net:
 }
 
 // TestMCPRelayWarnings: a relayed stdio server under an exec.allow list is told to admit the tego binary, and a
-// relayed url server with no net: section is told it can be reached around the relay.
+// relayed url server under net: {mode: open} is told it can be reached around the relay.
 func TestMCPRelayWarnings(t *testing.T) {
 	f := newFixture(t)
 	_, ds := f.compile(f.load(`version: 0
@@ -47,6 +47,7 @@ name: t
 command: ["python"]
 fs:
   write: ["./out/"]
+net: {mode: open}
 exec:
   allow: ["python"]
 mcp:
@@ -61,7 +62,7 @@ mcp:
 	if !strings.Contains(out, "`tego mcp relay`, which exec.allow must admit") {
 		t.Errorf("no exec.allow warning for the relayed stdio server:\n%s", out)
 	}
-	if !strings.Contains(out, "with no net: section every destination is admitted") {
+	if !strings.Contains(out, "net: {mode: open} admits every destination") {
 		t.Errorf("no net: warning for the relayed url server:\n%s", out)
 	}
 }

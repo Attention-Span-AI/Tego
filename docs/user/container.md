@@ -1,7 +1,6 @@
 # Run agents under Tego in a container
 
-From v0.1.1, every release tag publishes `ghcr.io/attention-span-ai/tego` for Linux amd64 and arm64 (v0.1.0 has no
-image; build it yourself as below), built from this repository's
+Every release publishes `ghcr.io/attention-span-ai/tego` for Linux amd64 and arm64, built from this repository's
 `examples/container/Dockerfile`. The [install guide](https://github.com/Attention-Span-AI/Tego/blob/main/docs/INSTALL.md#run-in-a-container)
 shows how to verify a release's image digest and run it. The image holds `tego` and `tego-control` as static
 binaries, an entrypoint that prepares the container for `tego run`, and an example agent.
@@ -81,7 +80,7 @@ The `binaries` target is the two binaries on an empty base, for an agent image o
 `tego serve` refuses a `tego-control` whose hash is not the one it was built with. Your image then needs what this
 page says the entrypoint does, or that entrypoint itself.
 
-The base images are pinned by digest (`golang:1.27.4-trixie`, the Go of `go.mod`, and `debian:trixie-slim`), and
+The base images are pinned by digest (`golang:1.27.5-trixie`, the Go of `go.mod`, and `debian:trixie-slim`), and
 Dependabot proposes their updates.
 
 Published images copy the original release binaries after signature, checksum, reproduction and control-pin checks.
@@ -128,15 +127,11 @@ found in `/init`, where the runtime puts it beside PID 1, and joins the subtree 
 
 ## Tiers inside a container
 
-Tego's three tiers need different things from the host and from
-the container. Only tier landlock has been tried in the image; the table says what each of the others would
-need and that no run has shown it working.
+This is what tier landlock, the one in this edition, needs from the host and from the container.
 
 | Tier | Host | Container | State |
 | ---- | ---- | --------- | ----- |
 | landlock (1) | Linux 5.14 or later (`cgroup.kill`), Landlock in the LSM list (ABI 2 or later), cgroup v2, Yama `ptrace_scope` 0 or 1 | compose.yaml's agent service: private cgroup namespace; `SYS_ADMIN`, `SYS_PTRACE`, `CHOWN`, `SETUID`, `SETGID`, `SETPCAP` for the entrypoint; `apparmor=unconfined` where AppArmor runs; `no-new-privileges` | CI runs `tego machine check --require landlock`, `tego machine test` and a hello run in it |
-| cgroup (2) | The same, plus BPF (`CONFIG_BPF_SYSCALL`, BTF) and fanotify | `tego` itself as root with `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`, and a seccomp profile and AppArmor that let `bpf(2)` and `fanotify_init(2)` through: in practice a privileged container | Not shown to work. The entrypoint's `TEGO_LAUNCHER=root` is an experiment CI runs, report-only |
-| bpflsm (3) | `bpf` in the kernel's active LSM list, which only the host's boot line sets | Everything tier 2 needs. BPF LSM programs attach to the whole kernel and pick their runs by cgroup, so a container allowed to load them has power over the host | Not shown to work; same experiment |
 
 ### Tier landlock: each setting and what it buys
 
@@ -167,7 +162,8 @@ On Docker's defaults (no capability added, `docker-default`), the entrypoint say
 and `tego run` refuses before it starts the agent, exit 125:
 `<contract>: no enforcement tier available on this machine [tier-unavailable] missing for landlock: cgroupv2: cgroup: no delegated cgroup v2 subtree for uid 10001 (tried /sys/fs/cgroup/user.slice/user-10001.slice/user@10001.service): statfs(...): no such file or directory; fix: in a container there is no systemd to delegate a cgroup subtree: Tego needs what the example image's entrypoint and examples/container/compose.yaml give it: ...`.
 The reason is the one the entrypoint printed above it. Tego knows it is in a container from `/.dockerenv` (Docker),
-`/run/.containerenv` (Podman) or a `container` variable in process 1's environment, none of which a host has, and
+`/run/.containerenv` (Podman), a `container` variable in process 1's environment, or, in a Kubernetes pod, the service
+account folder or `KUBERNETES_SERVICE_HOST` in process 1's environment, none of which a host has, and
 where systemd runs as process 1 (LXC, systemd-nspawn) it keeps the host's advice, which is true there. In a container
 the `fix:` names the same things this page does: the delegated cgroup subtree the entrypoint makes (`cgroup: private`
 and `SYS_ADMIN` to remount `/sys/fs/cgroup` read-write), `apparmor=unconfined` where AppArmor runs, and the kernel's
@@ -176,7 +172,7 @@ report, and never tell you to edit a systemd unit or a WSL setting here. `tego s
 session, which a container does not have: it refuses under its own name, says so, and points to the same settings
 and to `tego run`. Started as root, which is a container's default user, it says that Tego does not judge root there and that an ordinary
 user inside the container is what works (the image's entrypoint makes one, and `docker run --user` or compose's `user:` starts as one),
-not the sentence for WSL and `sudo`. A Kubernetes pod under containerd has none of the three marks and so keeps the host's words. Were the
+not the sentence for WSL and `sudo`. Were the
 cgroup there, `clone3` would fail with `ENOSYS` and tego says so, naming the outer seccomp profile (moby#42680).
 `--privileged` works around all of it and gives the container everything; it is not what this image asks for.
 
@@ -220,15 +216,14 @@ comparison by device and inode. Established absence or a nonregular protected ta
 identity read error, failed holding-mount lookup, mount-ID mismatch or missing identity refuses reaching write
 and ask grants. Unlinked directories retain alias uncertainty for read-denial startup. Doctor names the mount
 and says it cannot tell whether the folder is visible under another name, while retaining known alias warnings.
-A former unlinked name is never used to infer a path alias. Nspawn and both chroot runtime checks are owed in a guest.
+A former unlinked name is never used to infer a path alias. Systemd-nspawn and the two chroot layouts have not been tried.
 The placed-root container fixture keeps all 19 baseline
 contracts; the workspace-volume fixture warns on exactly 11 of them. Without a storage mount meeting a grant
 there is no backing warning; an ordinary overlay grant can still print a separate mount advisory. Runtime
 tables replay 2026-11-12 captures from Docker 29.1.3 (overlay2 and its default containerd image store),
 containerd 2.2.1, and rootless Podman 4.9.3 with fuse-overlayfs 1.13 on kernel 6.8.0-147-generic.
 Containerd's relative lowers keep absolute upper/work; the real FUSE type is `fuse.fuse-overlayfs`.
-These are compilation checks; this branch's real container reruns are
-owed in a guest; GAPS C65 records this limit.
+These check the compilation. The containers themselves have not been run again with this version (GAPS C65).
 
 ### A secret inside the work folder
 
@@ -339,17 +334,6 @@ kernel log for this decision: the boot line does not say which modules started, 
 are fixed when the kernel is built and TOMOYO shows no label there, and the kernel log can be restricted or overwritten.
 The note at launch names what each way answered, and offers only the options that exist for that answer.
 
-### Tiers that need root
-
-Both root tiers need `tego` to run as root (`sudo "$(command -v tego)" run` on a
-host) with `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`, and attach BPF programs whose reach is the kernel, not the
-container. A container that can run them can change the host, so treat it as the host. `TEGO_LAUNCHER=root` makes
-the entrypoint keep `tego` root with the container's capabilities, empty the namespace root into `/init` with its
-controllers on (a root `tego` makes `tego.slice` there), and name the `tego` user in `SUDO_UID` so the agent runs as
-that user. CI tries it in a `--privileged` container with `tego machine check --require cgroup` and a hello run at each root
-tier, report-only. Until such a run has passed, run the root tiers on the host itself (`sudo "$(command -v tego)" run`), not in a
-container.
-
 ## The ledger and the chain anchor
 
 Each run's record is a hash chain in the ledger, and its last hash is appended to the chain anchor,
@@ -429,13 +413,30 @@ What the dashboard service can and cannot do in its container:
 - A rule change writes the contract file. The example contract is in the image, read-only; mount your contracts
   from a volume or a host folder to change them from the dashboard.
 
-## Podman and Kubernetes
+## In a Kubernetes pod
+
+Tego runs in a pod at tier landlock, and only in a pod that is given more than most are. Tried on 2026-12-03 with the image of
+v0.2.0-rc.6, built from this repository's Dockerfile, on one Ubuntu 24.04 node (kernel 6.8) with k3s 1.37 and containerd 2.3:
+
+| The pod | What happened |
+| ------- | ------------- |
+| Kubernetes' defaults; a namespace at the Pod Security level `restricted` or `baseline`; only the seccomp setting changed | Tego does not run: the pod's own cgroup is read-only (`no delegated cgroup subtree`) |
+| The six capabilities of compose.yaml (`SYS_ADMIN`, `SYS_PTRACE`, `CHOWN`, `SETUID`, `SETGID`, `SETPCAP`), in a namespace at the level `privileged`, with the image's own entrypoint | Works: the rules hold and the record verifies, also from a second pod on the same volume |
+| The same with a read-only root file system and volumes in memory on `/run` and `/tmp`; as a Job that keeps its record on a volume; with the rules file from a ConfigMap; with a memory limit down to 40Mi | Works |
+| `privileged: true` | Refused: containerd gives such a pod the node's cgroup namespace (Docker's `--privileged` does not) |
+| `command:` in the pod's file | Does not run: it replaces the image's entrypoint, which prepares the cgroup. Put your command in `args:` |
+
+- What the capabilities are for: [each setting and what it buys](#tier-landlock-each-setting-and-what-it-buys). The entrypoint
+  drops all of them before it starts `tego`, so neither `tego` nor the agent holds one.
+- Keep the record on volumes, as compose.yaml does: `/var/lib/tego/runs` for the ledger and `/home/tego/.tego` for the anchor
+  it is checked against. Without them both go with the pod.
+
+Not tried: CRI-O, nodes with SELinux, arm64, more than one node.
+
+## Podman
 
 Not tried. Podman reads compose.yaml (`podman compose`); its default seccomp profile, its cgroup mount and its
-`--cgroupns` default may differ from Docker's, and `tego machine check` in the container says what is missing. On
-Kubernetes the agent container needs what compose.yaml's agent service has: a private cgroup namespace (the default
-with cgroup v2 and containerd), the six capabilities, a seccomp profile that allows `clone3` and `pidfd_getfd`, and
-AppArmor that allows the remount, with a `securityContext` that starts the entrypoint as root.
+`--cgroupns` default may differ from Docker's, and `tego machine check` in the container says what is missing.
 
 ## What is verified, and what is not
 
@@ -468,9 +469,8 @@ rename; a project on the overlay itself is refused at launch. No Docker containe
 
 Not verified anywhere yet: the remount and the delegation inside a real Docker container (CI is the first run); the
 entrypoint's mount of securityfs and the held opens that then work, on Debian 12 and 13 under Docker's defaults (a guest
-run is owed), and the bind of the host's list under `docker-default`;
-Podman, Kubernetes, SELinux hosts and arm64 images; the dashboard's changes and live-run actions from its container;
-running tego as root in a container (`TEGO_LAUNCHER=root`).
+run is still missing), and the bind of the host's list under `docker-default`;
+Podman, SELinux hosts and arm64 images; the dashboard's changes and live-run actions from its container.
 
 ## When it does not work
 
@@ -481,15 +481,9 @@ running tego as root in a container (`TEGO_LAUNCHER=root`).
 | `... is not a cgroup v2 hierarchy` | A cgroup v1 or hybrid host | Boot the host with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) |
 | `tego run: ... clone3 is being filtered` | The seccomp profile refuses `clone3` | `CAP_SYS_ADMIN` in the container, or a profile that allows it |
 | `the host's security modules could not be read (lsm_list_modules(2) ...); a file open that tego checks and makes for the agent is refused ...` or `held-label-unavailable` in the record | The container can read neither `lsm_list_modules(2)` (Docker's default seccomp profile refuses it or does not know it; kernels before 6.8 lack it) nor `/sys/kernel/security/lsm` (a container's own `/sys` has no securityfs), and no list was handed in or the one named was refused (the note says why: another boot, writable by the agent, not root's, and so on) | [Held file opens and the list of security modules](#held-file-opens-and-the-list-of-security-modules): run the image's entrypoint as root with compose.yaml's settings, or bind the host's list |
+| `tego machine check`: `pidfd_getfd(2) is refused to this process` | Docker's default seccomp profile allows that call only in a container with `SYS_PTRACE` | compose.yaml's `cap_add`, or `docker run --cap-add SYS_PTRACE` |
 | `tego machine check --verbose`: `FAIL landlock` | The host kernel has no Landlock in its LSM list | Add `landlock` to the host's `lsm=` boot line |
 | `tego machine check --verbose`: `yama ptrace_scope=2 without CAP_SYS_PTRACE` | The host's Yama setting | Set the host's `kernel.yama.ptrace_scope` to 1 |
 | `held-read stable identities/replacement events unavailable on filesystem 0x794c7630` | A secret the agent's write entry holds (a `.env` in the project) lies on the container's own layer (overlayfs, `0x794c7630`) or another unsupported filesystem | Put the project on a named volume or a bind mount of a local folder ([A secret inside the work folder](#a-secret-inside-the-work-folder)) |
 | The dashboard says 403 to your browser | The image's `tego` uid is not yours | Build with `TEGO_UID=$(id -u) TEGO_GID=$(id -g)` |
 | `tego machine check --verbose`: `warn dashboard: the kernel answers no TCP socket lookup` | The host has not loaded `inet_diag` and `tcp_diag`; tego-control refuses every dashboard action until it is loaded | On the host: `sudo modprobe tcp_diag` (and add it to /etc/modules-load.d) |
-
-
-Root tiers, which need root, also require the kernel's initial process-id namespace, as the backends already do. A
-container with a private process-id namespace cannot use cgroup or bpflsm solely by adding capabilities or `bpf`
-to the LSM list. Doctor names that reason before loading root-tier probes. Auto may select landlock when its
-other requirements pass; an explicitly selected root tier refuses. This does not relax the separate private-cgroup-
-namespace guard on person-facing setup, approvals, scans or dashboard access.

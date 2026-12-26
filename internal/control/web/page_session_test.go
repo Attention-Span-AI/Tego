@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -22,14 +22,35 @@ import (
 	"github.com/attention-span-ai/tego/internal/guide"
 	"github.com/attention-span-ai/tego/internal/guide/guidetest"
 	procfs "github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 type helperStarts struct{ Launcher, Worker int }
 
-// pageHelperCount observes actual own-image launcher and worker starts, including
-// processes which exit before the response. It does not sample a process list.
+// pageHelperCount is helperRoles for a page a person asks for: any other role fails the test.
 func pageHelperCount(t *testing.T) func() helperStarts {
+	t.Helper()
+	roles := helperRoles(t)
+	return func() helperStarts {
+		var starts helperStarts
+		for role, n := range roles() {
+			switch role {
+			case "launcher":
+				starts.Launcher = n
+			case "worker":
+				starts.Worker = n
+			default:
+				t.Fatalf("unknown helper process role %q", role)
+			}
+		}
+		return starts
+	}
+}
+
+// helperRoles observes actual own-image helper starts by role (contracts.HelperMain's), including processes which
+// exit before the response. It does not sample a process list.
+func helperRoles(t *testing.T) func() map[string]int {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -44,21 +65,14 @@ func pageHelperCount(t *testing.T) func() helperStarts {
 			t.Error(err)
 		}
 	})
-	return func() helperStarts {
+	return func() map[string]int {
 		entries, err := os.ReadDir(marker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var starts helperStarts
+		starts := map[string]int{}
 		for _, entry := range entries {
-			switch {
-			case strings.HasPrefix(entry.Name(), "launcher-"):
-				starts.Launcher++
-			case strings.HasPrefix(entry.Name(), "worker-"):
-				starts.Worker++
-			default:
-				t.Fatalf("unknown helper process role %q", entry.Name())
-			}
+			starts[entry.Name()[:strings.LastIndexByte(entry.Name(), '-')]]++
 		}
 		return starts
 	}
@@ -195,13 +209,28 @@ func TestOverviewGuideStopsWithRequest(t *testing.T) {
 	}
 }
 
+// workerStopped reports whether a worker of this test image has stopped itself (stopOnceReady), as its state says.
+func workerStopped(executable string) bool {
+	paths, _ := filepath.Glob(executable + ".pid.*")
+	for _, path := range paths {
+		pid, err := strconv.Atoi(strings.TrimPrefix(path, executable+".pid."))
+		if err != nil {
+			continue
+		}
+		if state, err := procfs.New().Stat(pid); err == nil && state.State == 'T' {
+			return true
+		}
+	}
+	return false
+}
+
 // A started feed has the same request lifetime as source checks. Stopping the
 // own-image worker proves HTTP return without waiting for its default deadline;
 // a kernel-blocked filesystem worker remains owed in a guest.
 func TestFeedHelperStopsWithRequest(t *testing.T) {
 	f := newRulesFix(t)
 	f.s.cfg.Rules = &rules.Service{Ledger: f.root, Home: f.home}
-	marker := helperHangMarker(t)
+	marker := helperMarker(t, ".hang") // the checks keep the whole run's time: only the cancellation ends the handler
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -213,51 +242,50 @@ func TestFeedHelperStopsWithRequest(t *testing.T) {
 	before := handlerGoroutines()
 	done := make(chan struct{})
 	go func() { defer close(done); f.s.ServeHTTP(response, request) }()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		// The stopped workers are ended until the handler is done: a handler that its request's end does not end waits
+		// for its worker, and this cleanup would wait with it until the test binary's alarm, which leaves the worker.
+		cancel()
+		_ = os.Remove(marker)
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(20 * time.Millisecond):
+				_ = endHelpers(0)
+			}
+		}
+	}()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Observe the actual stopped worker before cancelling, so process startup
 	// time cannot decide whether this test exercised an abandoned exchange.
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	startup := time.NewTimer(5 * time.Second)
-	defer startup.Stop()
-	stopped := false
-	for !stopped {
-		paths, err := filepath.Glob(executable + ".pid.*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, path := range paths {
-			pid, err := strconv.Atoi(strings.TrimPrefix(path, executable+".pid."))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state, err := procfs.New().Stat(pid); err == nil && state.State == 'T' {
-				stopped = true
-				break
+	// How long a worker takes to start is not what is checked: the wait ends
+	// with the worker's stop, or with the handler if that came first.
+	quit := make(chan struct{})
+	defer close(quit)
+	outcome := make(chan string, 1)
+	go func() {
+		for !workerStopped(executable) {
+			select {
+			case <-done:
+				outcome <- "handler ended before its worker was stopped"
+				return
+			case <-quit:
+				return
+			case <-time.After(5 * time.Millisecond):
 			}
 		}
-		if stopped {
-			break
-		}
-		select {
-		case <-done:
-			t.Fatal("handler ended before its worker was stopped")
-		case <-startup.C:
-			t.Fatal("no worker reached the stopped state")
-		case <-ticker.C:
-		}
+		outcome <- ""
+	}()
+	if msg := testutil.Await(t, outcome, "a worker of the feed is stopped"); msg != "" {
+		t.Fatal(msg)
 	}
+	// With the location's own budget out of reach, only the cancellation can end the handler now.
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Error("feed continued after request cancellation")
-		<-done
-	}
+	testutil.Await(t, done, "the feed ends once its request is cancelled")
 	if after := handlerGoroutines(); after != before {
 		t.Errorf("handler goroutines before=%d after=%d", before, after)
 	}

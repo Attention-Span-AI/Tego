@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -54,6 +54,9 @@ type hoursData struct {
 	Rows, More []hourBar
 	From, To   time.Time
 	Now        time.Time
+	// ReadsNote is the receipt's sentence for a run whose refused reads leave no line (ledgerview.ReceiptRefusedWordsRuns),
+	// "" when every run records them.
+	ReadsNote string
 	// LogsHref lists the period's refused lines in Logs.
 	LogsHref string
 	// Lower says a count is a lower bound (RefusalCounts.Lower) and Records the complete records that settle it.
@@ -145,6 +148,7 @@ func hoursOf(snap *ledgerview.Snapshot, span string, now time.Time) hoursData {
 			d.More = append(d.More, d.Bars[i])
 		}
 	}
+	d.ReadsNote = ledgerview.ReceiptRefusedWordsRuns(snap.Runs, d.Total)
 	d.Chart = hoursChart(d.Bars, d.Peak, d.Week)
 	if d.Week {
 		d.Days = daysOf(d.Bars, now)

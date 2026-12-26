@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Hosted WSL proof: a real terminal, user scope, sample run and refusal record."""
 import base64
 import fcntl
@@ -38,6 +38,15 @@ def number_of(label):
     return pick
 
 
+# The guide's questions in the order they come, each with its answer; internal/cli/hosted_drivers_test.go holds them to the
+# guide's own.
+GUIDE = [(b'Which agent do you want to supervise?', number_of(b'Another program')),
+         (b'What command starts it?', b'python3 tests/test_notes.py\n'),
+         (b'Which project should python3 work in?', b'1\n'),
+         (b'Enter starts it', b'c\n'),
+         (b'What do you want to change?', number_of(b"Don't start now"))]
+
+
 def terminal():
     master, slave = pty.openpty()
     def session():
@@ -46,10 +55,7 @@ def terminal():
     env = dict(os.environ, TERM='dumb', NO_COLOR='1', HISTFILE='/dev/null')
     child = subprocess.Popen([ENTRY, encoded(['setup'])], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=session)
     os.close(slave)
-    answers = [(b'Which agent do you want to supervise?', number_of(b'Another program')),
-               (b'What command starts it?', b'python3 tests/test_notes.py\n'),
-               (b'Which project should python3 work in?', b'1\n'),
-               (b'Which rules should python3 follow?', b'1\n')]
+    answers = list(GUIDE)
     output = b''
     deadline = time.monotonic()+90
     try:
@@ -78,8 +84,8 @@ def terminal():
         if child.poll() is None:
             try: child.wait(timeout=max(1.0, deadline-time.monotonic()))
             except subprocess.TimeoutExpired: raise RuntimeError('guide timed out at '+repr(answers[:1]))
-        if child.wait()!=0 or answers or b'Ready' not in output or b'2/4  Login' not in output:
-            raise RuntimeError('four-step guide did not complete')
+        if child.wait()!=0 or answers or b'Ready' not in output or b'under these rules:' not in output:
+            raise RuntimeError('the guide did not complete')
     finally:
         if child.poll() is None:
             os.killpg(child.pid,signal.SIGKILL);child.wait()
@@ -88,7 +94,7 @@ def terminal():
 
 def main():
     terminal()
-    print('CHECK: four guide steps and Ready panel completed', flush=True)
+    print('CHECK: the guide, its start screen and Ready panel completed', flush=True)
     # The entry point itself reads /proc/self/cgroup after systemd-run; also
     # measure it from the command invoked in that same scope.
     result = subprocess.run([ENTRY,encoded(['doctor'])], text=True, capture_output=True)

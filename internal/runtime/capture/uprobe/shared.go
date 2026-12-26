@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -36,9 +36,9 @@ import (
 // <pins>/<hash>/uprobes/<dev>-<ino>-<build id>/<n>, and holds the library's lock in the state directory,
 // bpf-<hash>-lib-<dev>-<ino>-<build id>.lock, shared for as long as it wants them. A run that finds the pins
 // complete, and running this build's programs over its pinned maps, adopts them and places nothing. A complete
-// set that is not (one pinned before the build's maps were re-created) is never adopted: individual probes are
-// placed again when no other run holds the library, and the library is refused while one does (adoptProbes); a
-// multi pair is refused (adoptMulti). The run that leaves last (its exclusive attempt on the lock
+// set that is not (one pinned before the build's maps were re-created) is never adopted, individual probes
+// (adoptProbes) and a multi pair (adoptMulti) alike: it is replaced when no other run holds the library, and the
+// library is refused while one does (replaceUnproved). The run that leaves last (its exclusive attempt on the lock
 // succeeds) stamps the lock's mtime and hands the removal to a process of its own (DetachCommand), which waits
 // out ProbeGrace from that stamp and then, if no run holds the library, moves the directory aside
 // (detaching-<...>, a rename, under the exclusive lock) and unpins it, which is what detaches. No removal is on
@@ -134,7 +134,7 @@ func (s *sharedAttacher) AttachBinary(path string, id identity, probes []Probe) 
 	dir := filepath.Join(s.root, UprobePinDir, key)
 	release := &libHold{f: hold, job: job, detach: s.detach}
 	if plan, err := planMulti(probes); err == nil {
-		links, adopted, err := s.adoptMulti(dir, path, plan)
+		links, adopted, err := s.adoptMulti(dir, path, plan, hold)
 		if err != nil {
 			_ = hold.Close()
 			return nil, err
@@ -277,10 +277,7 @@ var loadPinnedProbe = func(path string) (io.Closer, error) { return link.LoadPin
 // one pinned before the build's maps were re-created (a build removal that failed part way at the probes, or a
 // removal made by hand) runs programs over a run set that names no run of the build now, and adopted, as it was
 // on its count alone, it left the run's TLS captured by nothing, with no gap to say so. Such a set is never
-// adopted, and never left in use with a second set beside it (adoptMulti's rule): when no run but this one holds
-// the library (aloneOnLibrary), nothing captures through it, so it is unpinned for this run to place its own;
-// while another run holds it, the library is refused, a gap that says why, as a multi pair is refused that this
-// run cannot prove is the build's.
+// adopted (replaceUnproved).
 func (s *sharedAttacher) adoptProbes(dir string, probes []Probe, hold *os.File) ([]io.Closer, bool, error) {
 	links, ok := adoptLinks(dir, len(probes))
 	if !ok {
@@ -290,16 +287,23 @@ func (s *sharedAttacher) adoptProbes(dir string, probes []Probe, hold *os.File) 
 	if why == "" {
 		return links, true, nil
 	}
+	return nil, false, s.replaceUnproved(dir, links, hold,
+		fmt.Sprintf("the %d probes pinned at %s are not this build's (%s)", len(probes), dir, why))
+}
+
+// replaceUnproved clears dir of links, a complete set pinned for a library that this run did not prove is the
+// build's (what says so), for this run to place its own. A set in use is never left beside a second one, which could
+// capture a call twice (ADR 0026 (7)): when no run but this one holds the library (aloneOnLibrary), nothing captures
+// through the set, so it is unpinned; while another run holds the library, or when the lock does not tell, the
+// library is refused, a gap that says why, and the set stays pinned.
+func (s *sharedAttacher) replaceUnproved(dir string, links []io.Closer, hold *os.File, what string) error {
 	alone, err := aloneOnLibrary(hold)
 	if err != nil || !alone {
 		closeProbes(links)
 		if err != nil {
-			return nil, false, fmt.Errorf("%w: the probes pinned at %s are not this build's (%s): library lock: %w",
-				ErrAttachFailed, dir, why, err)
+			return fmt.Errorf("%w: %s: library lock: %w", ErrAttachFailed, what, err)
 		}
-		return nil, false, fmt.Errorf(
-			"%w: the probes pinned at %s are not this build's (%s), and another run holds the library",
-			ErrAttachFailed, dir, why)
+		return fmt.Errorf("%w: %s, and another run holds the library", ErrAttachFailed, what)
 	}
 	// Unpinned while this run still holds them, the probes go at its close rather than at the bpf filesystem's
 	// later release of the pins, so they are off the library before this run's own are placed (enforce/cgroup's
@@ -307,12 +311,10 @@ func (s *sharedAttacher) adoptProbes(dir string, probes []Probe, hold *os.File) 
 	err = removePinTree(dir)
 	closeProbes(links)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: unpin the probes at %s, which are not this build's (%s): %w",
-			ErrAttachFailed, dir, why, err)
+		return fmt.Errorf("%w: %s, and could not be unpinned: %w", ErrAttachFailed, what, err)
 	}
-	s.logf("uprobe: the %d probes pinned at %s were not this build's (%s); placing this run's own",
-		len(probes), dir, why)
-	return nil, false, nil
+	s.logf("uprobe: %s; placing this run's own", what)
+	return nil
 }
 
 // probeLinksDiffer says why links, a complete set pinned for a library, are not this build's individual probes

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // hooksTarget expands "~" and "~/" to the home directory, as git does, and leaves "~user" unresolved rather
-// than taking it as a directory of that name in the worktree.
+// than taking it as a directory of that name in the worktree; placed (asGitWalks, here with no ".." to walk) and
+// read as Husky's (huskyDir), each is the hooks directory the set holds.
 func TestHooksTargetTilde(t *testing.T) {
 	for _, tc := range []struct{ v, want string }{
 		{"~", "/home/me"},
@@ -21,8 +21,17 @@ func TestHooksTargetTilde(t *testing.T) {
 		{"h", "/w/h"},
 		{"/abs/h", "/abs/h"},
 		{".husky/_", "/w/.husky"},
+		{"./.husky//_/", "/w/.husky"},
 	} {
-		if got := hooksTarget(tc.v, "/w", "/home/me"); got != tc.want {
+		got := hooksTarget(tc.v, "/w", "/home/me")
+		if got != "" {
+			placed, err := outsideCompile.asGitWalks(got)
+			if err != nil {
+				t.Fatalf("asGitWalks(%q): %v", got, err)
+			}
+			got = huskyDir(placed)
+		}
+		if got != tc.want {
 			t.Errorf("hooksTarget(%q) = %q, want %q", tc.v, got, tc.want)
 		}
 	}
@@ -36,7 +45,7 @@ func TestDenyWriteOtherUsersHooksPathIsUnenforced(t *testing.T) {
 	gitRepo(t, f, src)
 	f.file(filepath.Join(src, ".git", "config"), "[core]\n\thooksPath = ~bob/h\n", 0o644)
 	const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"
-	rt, ds := compileDiagsWithin(t, f, f.load(contract), 10*time.Second)
+	rt, ds := f.compile(f.load(contract))
 	for _, p := range denyWritePaths(rt) {
 		if strings.Contains(p, "~bob") {
 			t.Errorf("the value was taken literally: %s is in the set", p)

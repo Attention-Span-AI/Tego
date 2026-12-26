@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,9 @@ type options struct {
 	fresh    bool
 	existing bool
 	noCreate bool
+	// segmentBytes asks for a split record: a run with no record file yet is written as segments, rotated at this
+	// size (WithSegmentBytes).
+	segmentBytes int64
 }
 
 // WithAnchor replaces the default chain anchor, <ledger_root>/../chain.log (DefaultAnchorPath).
@@ -91,6 +95,13 @@ func WithExistingRunDir() Option { return func(o *options) { o.existing = true }
 // and a release of an adoption from its record. A file made there leaves `tego gc`'s or a test's RemoveAll with a
 // directory that is not empty, and the empty ledger it makes reads as a run never started.
 func WithExistingFiles() Option { return func(o *options) { o.noCreate = true } }
+
+// WithSegmentBytes makes a run that has no record file yet a split run: its record is the segment files
+// events.000000.jsonl, events.000001.jsonl, ... and no events.jsonl, and the Writer starts the next segment before
+// the first line written once the current one holds n bytes (ADR 0170). Whether a run is split is decided here, at
+// Open, and never changes: a directory that already holds events.jsonl stays one file whatever n is, and one that
+// holds segments stays split (rotating at n, or not rotating when n is 0). n of 0 or less leaves a new run one file.
+func WithSegmentBytes(n int64) Option { return func(o *options) { o.segmentBytes = n } }
 
 // Writer is the single writer of one run directory for the run's lifetime (§3). It owns the events and lock
 // file descriptors, closed only by Close; it is safe for concurrent Append calls within one process, though the
@@ -133,11 +144,16 @@ type Writer struct {
 	// orphanGap says this Writer wrote the orphaned run's gap (Close), so a Close retried after a refused run_end
 	// does not write a second one.
 	orphanGap bool
-	// size is how many bytes of events.jsonl are whole lines. A write that leaves part of a line on disk
-	// is cut back to it, so the next line starts on a line boundary and the Writer goes on (E6).
+	// size is how many bytes of the run's record are whole lines, over all its segments: what record.max_run_bytes
+	// is compared against.
 	size int64
-	// truncate cuts events.jsonl to a length; it is the file's Truncate, a field so a test can make it fail.
+	// segSize is how many bytes of the file events is are whole lines. A write that leaves part of a line on disk
+	// is cut back to it, so the next line starts on a line boundary and the Writer goes on (E6).
+	segSize int64
+	// truncate cuts the file events is to a length; it is that file's Truncate, a field so a test can make it fail.
 	truncate func(int64) error
+	// segmentation is how the record is split (rotate.go); the zero value is a run that is one file.
+	segmentation
 	// mirrorFD is a directory the run's own processes can read, where last-refusal.json is written as well,
 	// or nil (MirrorLastRefusal). The ledger root is read-denied to the agent, so a
 	// harness inside the run reads its refusal there (spec/reason/REASON-CHANNEL.md §2).
@@ -242,21 +258,19 @@ func openWriter(dir string, d *sys.FD, handTo owner, handOK bool, run record.Run
 		w.closeDirs()
 		return nil, err
 	}
-	if !o.fresh {
-		// A fresh run directory was just found empty. Any other may hold a split run's segments, which this Writer
-		// neither appends to nor resumes (refuseSplit): it must not write events.jsonl beside them.
-		if err := refuseSplit(d, dir); err != nil {
-			w.release()
-			w.closeDirs()
-			return nil, err
-		}
-	}
-	if err := w.openFiles(!o.noCreate); err != nil {
+	plan, err := planRecord(d, dir, o.fresh, o.segmentBytes)
+	if err != nil {
 		w.release()
 		w.closeDirs()
 		return nil, err
 	}
-	if err := w.resume(); err != nil {
+	w.startSegmentation(plan, o.segmentBytes)
+	if err := w.openFiles(plan, !o.noCreate); err != nil {
+		w.release()
+		w.closeDirs()
+		return nil, err
+	}
+	if err := w.resume(plan); err != nil {
 		w.release()
 		w.closeDirs()
 		return nil, err
@@ -323,11 +337,11 @@ const freshLockWait = 50 * time.Millisecond
 // lockOpened runs between the lock file's open and its flock; a test takes a probe's hold there.
 var lockOpened = func(string) {}
 
-// openFiles opens events.jsonl O_WRONLY|O_CREAT|O_APPEND 0600 (I1: the only writing open of that path in the
-// package and it always carries O_APPEND) and creates blobs/, both in the run directory's descriptor. With create
-// false neither is made (WithExistingFiles).
-func (w *Writer) openFiles(create bool) error {
-	f, _, err := openFileAt(w.dirFD, w.dir, EventsFile, unix.O_WRONLY|unix.O_APPEND, create)
+// openFiles opens the file the record is appended to, events.jsonl or the last segment (plan), O_WRONLY|O_CREAT|O_APPEND
+// 0600 (I1: the only writing opens of the record and they always carry O_APPEND) and creates blobs/, both in the run
+// directory's descriptor. With create false neither is made (WithExistingFiles).
+func (w *Writer) openFiles(plan recordPlan, create bool) error {
+	f, _, err := openFileAt(w.dirFD, w.dir, plan.appendName(), unix.O_WRONLY|unix.O_APPEND, create)
 	if err != nil {
 		return fmt.Errorf("ledger: open events: %w", err)
 	}
@@ -373,110 +387,70 @@ func sweepRunTemps(at *sys.FD, dir string) int {
 	return n
 }
 
-// resume continues an existing ledger. It walks the complete lines to recover seq, prev and whether run_start
-// and run_end were written, then discards an unterminated tail that does not decode and terminates one that
-// does. Under the exclusive lock
+// resume continues an existing ledger. It walks the complete lines, over every segment of a split run, to recover seq,
+// prev and whether run_start and run_end were written, then discards an unterminated tail that does not decode and
+// terminates one that does. Under the exclusive lock
 // the torn bytes were never a line any reader could see, so truncating them changes no id and no anchor; the
 // resumed chain then records the loss as a gap event (what=record). A ledger that already ended is refused.
-func (w *Writer) resume() error {
+//
+// A split run is read segment by segment (resumeSegment). The torn-tail rules are for the last one, the file a
+// crashed Writer was appending to: an empty last segment, which a crash between creating it and writing its first
+// line leaves, is reused, and a first line that did not finish is cut. A segment before the last that does not end in
+// a newline was not left by a crash and is refused: cutting it would leave a hole.
+func (w *Writer) resume(plan recordPlan) error {
 	st, err := w.events.Stat()
 	if err != nil {
 		return fmt.Errorf("ledger: stat events: %w", err)
 	}
-	w.size = st.Size()
-	if st.Size() == 0 {
+	w.segSize, w.size = st.Size(), st.Size()
+	var scan resumeScan
+	var tail segmentScan
+	if n := len(plan.files); n > 1 {
+		for i, name := range plan.files[:n-1] {
+			sealed, err := w.resumeSegment(&scan, name, nil, plan.files[i+1])
+			if err != nil {
+				return err
+			}
+			w.size += sealed.size
+		}
+	}
+	if st.Size() > 0 {
+		if tail, err = w.resumeSegment(&scan, plan.appendName(), st, ""); err != nil {
+			return err
+		}
+	}
+	if w.size == 0 {
 		return nil
 	}
-	// events is O_WRONLY, so scanning needs a descriptor of its own, and it must be of the same file.
-	rf, _, err := openFileAt(w.dirFD, w.dir, EventsFile, unix.O_RDONLY, false)
-	if err != nil {
-		return fmt.Errorf("ledger: resume: %w", err)
-	}
-	defer func() { _ = rf.Close() }()
-	if rst, err := rf.Stat(); err != nil || !os.SameFile(rst, st) {
-		return fmt.Errorf("ledger: resume: %s changed while it was being opened", rf.Name())
-	}
-	var chain record.Chain
-	var tornBytes int64
-	ended, unterminated := false, false
-	for l, err := range scanLines(rf) {
-		if err != nil {
-			return fmt.Errorf("ledger: resume: %w", err)
-		}
-		if !l.terminated {
-			if !wholeLine(l.data) {
-				tornBytes = int64(len(l.data))
-				break
-			}
-			unterminated = true
-		}
-		if ended {
-			return ErrRunEnded // a line after run_end: the run is closed, and this file is not the Writer's
-		}
-		e, err := chain.Add(l.data)
-		if err != nil {
-			return fmt.Errorf("ledger: resume: %w", err)
-		}
-		// A digest-valid prefix may still belong to another run or violate
-		// the event/whole-run invariants Verify checks. Refuse it before
-		// restoring a terminator, cutting a torn tail or publishing an anchor.
-		if e.Kind == record.KindRunStart {
-			if w.minor, err = e.RunStartMinor(); err != nil {
-				return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
-			}
-			w.floor = e.RunStartFloor()
-		}
-		if err := e.ValidateAt(w.minor); err != nil {
-			return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
-		}
-		if err := e.ValidateFloor(w.floor); err != nil {
-			return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
-		}
-		if e.Run != w.ref.ID {
-			return fmt.Errorf("ledger: resume: %w: %w: line %d is run %q, resuming %q", ErrUnverified,
-				ErrRunMismatch, e.Seq, e.Run, w.ref.ID)
-		}
-		if (e.Seq == 0) != (e.Kind == record.KindRunStart) {
-			return fmt.Errorf("ledger: resume: %w: line %d is %s: run_start is the first line and only the first",
-				ErrUnverified, e.Seq, e.Kind)
-		}
-		switch e.Kind {
-		case record.KindRunStart:
-			w.started = true
-		case record.KindRefused:
-			// The reason file's refusals counts the run's refused lines, not this Writer's: it only grows across a
-			// resume, and the ring, empty here, lists the ones after (the rest Since reports as not listed).
-			w.refusal.count++
-		}
-		ended = e.Kind == record.KindRunEnd
-	}
-	if ended {
+	if scan.ended {
 		return ErrRunEnded
 	}
-	w.seq, w.prevID = chain.Len(), chain.Head()
+	w.seq, w.prevID = scan.chain.Len(), scan.chain.Head()
 	// The dead writer's lines name blobs this store never saw written, and Put's Has short-circuit will not
 	// queue them either: Close makes all of them durable (one syncfs), so no reference the resumed ledger
 	// anchors is durable before the blob it names (R6).
 	w.blobs.overflow = true
-	if tornBytes == 0 {
+	if tail.tornBytes == 0 {
 		// The tail decoded, so it is a whole line that lost only its terminator: a crash during write(2) can
 		// take the last byte as readily as any other. An id covers the line's bytes as the reader takes them,
 		// without the newline, so writing the newline back restores the file's line boundary and changes no id
 		// and no content. Skipping it would leave the next Append starting at the end of the file and running
 		// its JSON onto the unterminated line, putting two events on one physical line that decodes as
 		// neither, which no truncation can later undo (E8).
-		if unterminated {
+		if tail.unterminated {
 			if _, err := w.events.Write([]byte{'\n'}); err != nil {
 				return fmt.Errorf("ledger: terminate resumed line: %w", err)
 			}
+			w.segSize++
 			w.size++
 		}
 		return nil
 	}
-	if err := w.events.Truncate(st.Size() - tornBytes); err != nil {
+	if err := w.events.Truncate(st.Size() - tail.tornBytes); err != nil {
 		return fmt.Errorf("ledger: discard torn tail: %w", err)
 	}
-	w.size = st.Size() - tornBytes
+	w.segSize -= tail.tornBytes
+	w.size -= tail.tornBytes
 	if !w.started {
 		return nil // the torn line was run_start itself: a fresh run
 	}
@@ -485,6 +459,102 @@ func (w *Writer) resume() error {
 		return err
 	}
 	return w.append(&gap)
+}
+
+// resumeScan is what resume carries from one segment to the next.
+type resumeScan struct {
+	chain record.Chain
+	ended bool
+}
+
+// segmentScan is what resumeSegment learned of one file: its size, and, for the last segment, the tail it ends in:
+// bytes that do not decode (tornBytes), or a whole line without its newline (unterminated).
+type segmentScan struct {
+	size         int64
+	tornBytes    int64
+	unterminated bool
+}
+
+// resumeSegment walks the lines of the record file name into scan, checking each as Verify does. last is the file
+// stat of the segment events is, which the descriptor opened here must be (nil for an earlier segment, whose tail
+// must be a whole line: next names the segment after it).
+func (w *Writer) resumeSegment(scan *resumeScan, name string, last os.FileInfo, next string) (segmentScan, error) {
+	rf, _, err := openFileAt(w.dirFD, w.dir, name, unix.O_RDONLY, false)
+	if err != nil {
+		return segmentScan{}, fmt.Errorf("ledger: resume: %w", err)
+	}
+	defer func() { _ = rf.Close() }()
+	rst, err := rf.Stat()
+	if err != nil || (last != nil && !os.SameFile(rst, last)) {
+		return segmentScan{}, fmt.Errorf("ledger: resume: %s changed while it was being opened", rf.Name())
+	}
+	got := segmentScan{size: rst.Size()}
+	for l, err := range scanLines(rf) {
+		if err != nil {
+			return segmentScan{}, fmt.Errorf("ledger: resume: %w", err)
+		}
+		if !l.terminated {
+			if last == nil {
+				return segmentScan{}, fmt.Errorf("ledger: resume: %w: %s does not end in a newline and %s follows it: not a tail "+
+					"a crash leaves, so it is not cut", ErrUnverified, name, next)
+			}
+			if !wholeLine(l.data) {
+				got.tornBytes = int64(len(l.data))
+				break
+			}
+			got.unterminated = true
+		}
+		if scan.ended {
+			return segmentScan{}, ErrRunEnded // a line after run_end: the run is closed, and this file is not the Writer's
+		}
+		if err := w.resumeLine(scan, l.data); err != nil {
+			return segmentScan{}, err
+		}
+	}
+	return got, nil
+}
+
+// resumeLine adds one complete line to the chain and applies what the Writer keeps of it.
+func (w *Writer) resumeLine(scan *resumeScan, data []byte) error {
+	e, err := scan.chain.Add(data)
+	if err != nil {
+		return fmt.Errorf("ledger: resume: %w", err)
+	}
+	// A digest-valid prefix may still belong to another run or violate
+	// the event/whole-run invariants Verify checks. Refuse it before
+	// restoring a terminator, cutting a torn tail or publishing an anchor.
+	if e.Kind == record.KindRunStart {
+		if w.minor, err = e.RunStartMinor(); err != nil {
+			return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
+		}
+		w.floor = e.RunStartFloor()
+	}
+	if err := e.ValidateAt(w.minor); err != nil {
+		return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
+	}
+	if err := e.ValidateFloor(w.floor); err != nil {
+		return fmt.Errorf("ledger: resume: %w: line %d: %w", ErrUnverified, e.Seq, err)
+	}
+	if e.Run != w.ref.ID {
+		return fmt.Errorf("ledger: resume: %w: %w: line %d is run %q, resuming %q", ErrUnverified,
+			ErrRunMismatch, e.Seq, e.Run, w.ref.ID)
+	}
+	if (e.Seq == 0) != (e.Kind == record.KindRunStart) {
+		return fmt.Errorf("ledger: resume: %w: line %d is %s: run_start is the first line and only the first",
+			ErrUnverified, e.Seq, e.Kind)
+	}
+	switch e.Kind {
+	case record.KindRunStart:
+		w.started = true
+	case record.KindRefused:
+		// The reason file's refusals counts the run's refused lines, not this Writer's: it only grows across a
+		// resume, and the ring, empty here, lists the ones after (the rest Since reports as not listed).
+		if toldInReasonFile(e) {
+			w.refusal.count++
+		}
+	}
+	scan.ended = e.Kind == record.KindRunEnd
+	return nil
 }
 
 // copyContract writes contract.yaml, best-effort and never fatal (§3): a failure is logged, not returned.
@@ -510,7 +580,7 @@ func (w *Writer) Seq() uint64 {
 	return w.seq
 }
 
-// Size returns how many bytes of events.jsonl are whole lines.
+// Size returns how many bytes of the run's record are whole lines, over all its segments.
 func (w *Writer) Size() int64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -629,6 +699,13 @@ func (w *Writer) encode(e *record.Event) (line []byte, minor int, err error) {
 			return nil, 0, fmt.Errorf("ledger: append seq %d: %w", e.Seq, err)
 		}
 	}
+	// A ledger below the revision that has ask_id writes its lines without it, and its readers join an ask to its line by
+	// the old guess, so a run that went on in an older ledger is never refused for a field its revision lacks.
+	if minor < record.MinorAskResolverPath {
+		if err = e.DropAskID(); err != nil {
+			return nil, 0, fmt.Errorf("ledger: append seq %d: %w", e.Seq, err)
+		}
+	}
 	if line, err = e.MarshalLineAt(minor); err != nil {
 		return nil, 0, fmt.Errorf("ledger: append seq %d: %w", e.Seq, err)
 	}
@@ -650,6 +727,7 @@ func (w *Writer) encode(e *record.Event) (line []byte, minor int, err error) {
 
 // writeLine writes line, e as encode encoded it, as the next line, and advances the chain; w.mu must be held.
 func (w *Writer) writeLine(e *record.Event, line []byte, minor int) error {
+	w.rotateIfDue()
 	// R4: the whole line in one Write; os.File retries a short write(2) on the unwritten suffix and reports
 	// io.ErrShortWrite only when the kernel accepted fewer bytes with no error (E5).
 	n, err := w.out.Write(line)
@@ -669,6 +747,7 @@ func (w *Writer) writeLine(e *record.Event, line []byte, minor int) error {
 		return fmt.Errorf("ledger: write seq %d: %w", e.Seq, err)
 	}
 	w.size += int64(len(line))
+	w.segSize += int64(len(line))
 	w.seq++
 	w.prevID = e.ID
 	if e.Kind == record.KindRunStart {
@@ -680,9 +759,9 @@ func (w *Writer) writeLine(e *record.Event, line []byte, minor int) error {
 	return nil
 }
 
-// cutTornLine truncates events.jsonl back to its last whole line (w.size); w.mu must be held.
+// cutTornLine truncates the file events is back to its last whole line (w.segSize); w.mu must be held.
 func (w *Writer) cutTornLine() error {
-	if err := w.truncate(w.size); err != nil {
+	if err := w.truncate(w.segSize); err != nil {
 		return fmt.Errorf("ledger: cut a partial line: %w", err)
 	}
 	return nil
@@ -690,11 +769,18 @@ func (w *Writer) cutTornLine() error {
 
 // refusalWindow is how often last-refusal.json is rewritten at most. A refused line posts itself as the
 // latest and returns; the file is written off Append's path, at once when the last write is older than the
-// window, else when the window ends, with whichever refusal is latest by then. Written per line, a refusal
-// flood (the agent chooses the refusal rate) cost a create, write and rename per line, twice with the
+// window (and for the few right behind it, see wait and refusalBurst), else when the window ends, with whichever
+// refusal is latest by then. Written per line, a refusal flood (the agent chooses the refusal rate) cost a create, write and rename per line, twice with the
 // mirror, on the pipeline goroutine under w.mu: Append went from 22 µs to 100 µs on tmpfs and 400 µs on
 // ext4, and the ledger's throughput fell 3.7x.
 const refusalWindow = 10 * time.Millisecond
+
+// refusalBurst is how many writes of the reason file a refusal may start at once after a quiet window, before the
+// window holds the next. The measured call draws two refusals (a Write's refused open, then its refused unlink, ADR 0063
+// R7); four leaves room for a call that draws more. A flood costs at most refusalBurst+1 writes in any one window, and
+// at the worst, with posts spaced to find the bucket refilled each window, about refusalBurst per window; each write
+// (encode, mirror, run directory) is 0.1 to 0.4 ms on the timer's goroutine and none on Append's.
+const refusalBurst = 4
 
 // lastRefusal is last-refusal.json's latest-wins writer, in the reason file's v1 shape
 // (pkg/spec/reason, ADR 0061). What its readers (a harness polling TEGO_REASON after the refusal it saw) may rely
@@ -715,16 +801,19 @@ const refusalWindow = 10 * time.Millisecond
 // buffer, reused from one refusal to the next, when it fits, so the steady state allocates nothing. The write that
 // next lists a refusal decodes it, once, and keeps its fields cut (reason.Refusal.Cut) for the writes after.
 type lastRefusal struct {
-	mu      sync.Mutex // guards ring, next, n, count, waiting, dirty, armed, last and done
+	mu      sync.Mutex // guards ring, next, n, count, waiting, dirty, armed, last, tokens and done
 	ring    [reason.RingSize]refusalSlot
-	next    int       // the slot the next refusal takes
-	n       int       // slots that hold a refusal
-	count   uint64    // the run's refused lines, those a resumed ledger held and those posted since: the file's refusals
-	waiting int       // bytes of the ring's long payloads (refusalSlot.long), at most maxWaitingBytes
-	dirty   bool      // a refusal was posted since the file was last written
-	armed   bool      // a flush is scheduled
-	last    time.Time // when the file was last written
-	done    bool      // Close or Abandon has flushed; nothing is written after
+	next    int                             // the slot the next refusal takes
+	n       int                             // slots that hold a refusal
+	count   uint64                          // the run's refused lines told in the file (toldInReasonFile), those a resumed ledger held and those posted since: the file's refusals
+	waiting int                             // bytes of the ring's long payloads (refusalSlot.long), at most maxWaitingBytes
+	dirty   bool                            // a refusal was posted since the file was last written
+	armed   bool                            // a flush is scheduled
+	last    time.Time                       // when the file was last written
+	tokens  int                             // writes still allowed at once before the window holds the next one (wait)
+	clock   func() time.Time                // nil: time.Now; set by a test
+	timer   func(d time.Duration, f func()) // nil: time.AfterFunc; set by a test
+	done    bool                            // Close or Abandon has flushed; nothing is written after
 	// dirFile is the newest file the mirror got and the run directory's copy has not, nil when there is none; under
 	// mu. A write of the run directory's copy takes it, so that copy is never older than the one it replaces.
 	dirFile []byte
@@ -769,9 +858,37 @@ const maxSlotPayload = 32 << 10
 // the ring and that write hold at most twice this much.
 const maxWaitingBytes = MaxLineBytes
 
+// maxLookupPayload is the longest refused payload that can be a user database socket's: the paths of
+// record.UserDatabaseSockets are short, so a longer payload is never decoded to find out (a target is a string the
+// agent chose), and is told.
+const maxLookupPayload = 1024
+
+// toldInReasonFile reports whether the reason file lists and counts the refused line e. It leaves out a refused connect
+// to a user database socket (record.UserDatabaseSockets: the name-service daemon's socket (nscd, NixOS's nsncd), SSSD's
+// user and group pipe, systemd's user database): the C library opens them on its own for nearly every program, the
+// model did not ask for the connect and cannot act on a sentence about it, and the library falls back by itself. Told
+// still: a refused connect to D-Bus (the system bus, a user's session bus) or to systemd-resolved, which is often why a
+// tool the model ran failed, a refused DNS query, any other refused connect and every refused file operation. The
+// ledger line, its record, the receipt and the dashboard are unchanged; so the file's refusals count is the refusals
+// told, not the run's refused lines. Only a payload that names a "unix:" target and is short is decoded, so the
+// decision costs a refusal flood nothing.
+func toldInReasonFile(e *record.Event) bool {
+	if len(e.Payload) > maxLookupPayload || !bytes.Contains(e.Payload, []byte(`"unix:`)) {
+		return true
+	}
+	var p record.RefusedPayload
+	if json.Unmarshal(e.Payload, &p) != nil {
+		return true
+	}
+	return !(strings.HasPrefix(p.Target, "unix:") && record.IsUserDatabaseSocket(p.Target))
+}
+
 // post makes e the latest refusal, in the ring's next slot, and schedules the file's write; w.mu is held, e's
 // seq, ts and pid are the line's (append), and nothing here touches a file or decodes the payload.
 func (r *lastRefusal) post(w *Writer, e *record.Event) {
+	if !toldInReasonFile(e) {
+		return
+	}
 	var long []byte
 	if len(e.Payload) > maxSlotPayload {
 		long = append([]byte(nil), e.Payload...) // a copy of its own, as every refusal had before the ring
@@ -805,7 +922,42 @@ func (r *lastRefusal) post(w *Writer, e *record.Event) {
 		return
 	}
 	r.armed = true
-	time.AfterFunc(max(0, refusalWindow-time.Since(r.last)), func() { w.flushRefusal(false) })
+	r.after(r.wait(), func() { w.flushRefusal(false) })
+}
+
+// wait is how long the write that post just armed waits: r.mu is held, and no write was pending. The reason file has a
+// bucket of refusalBurst tokens. A post that finds the last write at least one window old refills it, so a call's
+// refusals after a quiet moment are written at once, one write each while a token lasts: a Write's refused open and its
+// refused unlink, and a few more when a call draws them, so a hook running right after any of them finds it listed.
+// Without a token the write waits for the window to end, counted from the last write, whatever the bucket holds
+// later: a flood costs about one write per window plus the bucket's refusalBurst, and no more than refusalBurst+1 in
+// any one window. The write is still off Append's path: this only picks when the timer's goroutine runs it.
+func (r *lastRefusal) wait() time.Duration {
+	since := r.now().Sub(r.last)
+	if since >= refusalWindow {
+		r.tokens = refusalBurst
+	}
+	if r.tokens > 0 {
+		r.tokens--
+		return 0
+	}
+	return refusalWindow - since
+}
+
+// now and after are the clock and the timer, replaceable by a test so the window is counted, not waited for.
+func (r *lastRefusal) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
+}
+
+func (r *lastRefusal) after(d time.Duration, f func()) {
+	if r.timer != nil {
+		r.timer(d, f)
+		return
+	}
+	time.AfterFunc(d, f)
 }
 
 // release lets go of s's long payload, which s no longer needs: r.mu is held.
@@ -870,7 +1022,7 @@ func (w *Writer) flushRefusal(final bool) {
 	count, dirty := r.count, r.dirty
 	if dirty {
 		recent = r.snapshot()
-		r.last = time.Now()
+		r.last = r.now()
 	}
 	r.dirty, r.armed, r.done = false, false, final
 	r.mu.Unlock()
@@ -1179,6 +1331,7 @@ func (w *Writer) finish(e *record.Event, line []byte, minor int) error {
 	if berr != nil {
 		berr = fmt.Errorf("ledger: fsync blobs: %w", berr)
 	}
+	berr = errors.Join(berr, w.syncErr)
 	if serr := w.events.Sync(); serr != nil {
 		return errors.Join(berr, fmt.Errorf("ledger: fsync events: %w", serr))
 	}
@@ -1204,18 +1357,12 @@ var fsyncDir = func(d *sys.FD) error { return d.Fsync() }
 // syncDirs fsyncs the run directory open at d and its parent, the ledger root it is in now. The parent's
 // descriptor is strict: fsync first, then a close whose error is reported.
 func syncDirs(d *sys.FD) error {
-	ignore := func(err error) error {
-		if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EROFS) {
-			return nil
-		}
-		return err
-	}
-	err := ignore(fsyncDir(d))
+	err := ignoreUnsyncableDir(fsyncDir(d))
 	p, perr := sys.Strict(d.Openat("..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0))
 	if perr != nil {
 		return errors.Join(err, perr)
 	}
-	return errors.Join(err, ignore(fsyncDir(p)), p.Close())
+	return errors.Join(err, ignoreUnsyncableDir(fsyncDir(p)), p.Close())
 }
 
 // release closes the events file and the lock (flock(LOCK_UN) then close). Errors here are logged: the data

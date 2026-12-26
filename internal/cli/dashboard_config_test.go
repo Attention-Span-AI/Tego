@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -40,18 +40,8 @@ func TestDashboardConfigurationBoundToReuse(t *testing.T) {
 	}
 	s = dashboardStandIn(t)
 	// This test also checks the unit's argv, without starting a unit or either binary.
-	bin := t.TempDir()
-	args := filepath.Join(bin, "args")
-	t.Setenv("DASHBOARD_ARGS", args)
-	for name, text := range map[string]string{
-		"systemctl":   "exit 0\n",
-		"systemd-run": "printf '%s\\n' \"$@\" > \"$DASHBOARD_ARGS\"\nprintf '%s\\n' '" + s.URL + "/?t=0123abcd'\n",
-	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	dir, _ := managerStandIn(t, "printf '%s\\n' \"$@\" > args\nprintf '%s\\n' '"+s.URL+"/?t=0123abcd'\n"+whileActive)
+	args := filepath.Join(dir, "args")
 	if got := guideDashboard(context.Background(), f.Home, io.Discard); got == "" {
 		t.Fatal("configured dashboard did not start")
 	}
@@ -104,10 +94,10 @@ func TestDashboardConfigurationLayers(t *testing.T) {
 				if _, _, _, err := dashboardConfiguration(); err == nil {
 					t.Fatal("unknown system layer was treated as an authenticated configuration")
 				}
-				if probeDashboard(link) {
+				if probeDashboard(t.Context(), link) {
 					t.Fatal("unknown system layer reused a dashboard link")
 				}
-			} else if !probeDashboard(link) {
+			} else if !probeDashboard(t.Context(), link) {
 				t.Fatal("loaded configuration does not match itself")
 			}
 			b, err := os.ReadFile(paths[layer])
@@ -117,7 +107,7 @@ func TestDashboardConfigurationLayers(t *testing.T) {
 			if err := os.WriteFile(paths[layer], append(b, []byte("limits: {tokens: 20}\n")...), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if probeDashboard(link) {
+			if probeDashboard(t.Context(), link) {
 				m, ds, e := loadMachine(config.TrustWarn)
 				t.Fatalf("dashboard with stale %s configuration was reused; tokens=%+v diags=%v error=%v", layer, m.Limits.Tokens, ds, e)
 			}

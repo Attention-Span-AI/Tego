@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/check/drift"
 	"github.com/attention-span-ai/tego/internal/check/gaps"
 	"github.com/attention-span-ai/tego/internal/ledger"
@@ -241,7 +242,7 @@ func contractTable(ctx context.Context, dir string, origin runOrigin, mc *machin
 	}
 	opts := []agent.CompileOption{
 		agent.WithContext(ctx),
-		agent.WithPATH(os.Getenv("PATH")), agent.WithClock(time.Now), agent.Offline(),
+		agent.WithPATH(os.Getenv("PATH")), agent.WithClock(time.Now), agent.Offline(), agent.WithMadeAtStart(agentknow.MadeAtStart),
 	}
 	if m.Home != "" {
 		opts = append(opts, agent.WithHome(m.Home))
@@ -536,7 +537,12 @@ func writeDriftGaps(w io.Writer, rep *drift.Report) error {
 		}
 	}
 	if words := gaps.Words(rep.Gaps, rep.CutOff); words != "" {
-		_, err := fmt.Fprintf(w, "in words: %s\n", words)
+		if _, err := fmt.Fprintf(w, "in words: %s\n", words); err != nil {
+			return err
+		}
+	}
+	if kinds := gapKindsWords(rep.Gaps); kinds != "" {
+		_, err := fmt.Fprintf(w, "gap kinds: %s\n", kinds)
 		return err
 	}
 	return nil

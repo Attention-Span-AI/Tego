@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The boundary the interactive Codex session is held to (README.md). run.sh fills in the @...@ names and writes the
 # result to <root>/contract/agent.yaml; the original is a template. Every entry is a decision about ANY agent; the
@@ -47,8 +47,9 @@ exec:
   allow: ["bash", "cat"]
 net:
   # Nothing is reached directly. The forwarder's listener is the one route to the model and is admitted by the run
-  # itself. glibc's name-service-cache socket is allowed so lookups by the programs Codex starts stay quiet.
-  allow: ["unix:/var/run/nscd/socket"]
+  # itself.
+  # The name-service socket is not allowed: beside net.dns.mode: off the daemon would resolve names for the run, which the two contradict (ADR 0174 D13).
+  allow: []
   dns:
     # No name lookup is meant to leave the box. NOTE: at tier landlock `off` refuses a lookup sent from a connected
     # datagram socket (glibc's resolver; Codex's start-up lookups: 24 refused outright, none answered) and only RECORDS one

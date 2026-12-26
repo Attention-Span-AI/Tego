@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -62,13 +62,18 @@ func TestMCPHTTPServerCompilesNetRule(t *testing.T) {
 	}
 }
 
-// TestMCPHTTPServerWithoutNetSection: with no net: section every destination is admitted already (SEMANTICS §1), so
-// nothing is derived and the table stays unrestricted.
+// TestMCPHTTPServerWithoutNetSection: under net: {mode: open} every destination is admitted already (SEMANTICS §1),
+// so nothing is derived and the table stays unrestricted; with no net: section the default one (ADR 0179) derives
+// each url server's rule, as any net: section does.
 func TestMCPHTTPServerWithoutNetSection(t *testing.T) {
 	f := newFixture(t)
-	rt, _ := f.compile(f.load(strings.Replace(mcpHTTPContract, "net:\n  allow: [\"api.anthropic.com:443\"]\n", "", 1)))
+	rt, _ := f.compile(f.load(strings.Replace(mcpHTTPContract, "net:\n  allow: [\"api.anthropic.com:443\"]\n", "net: {mode: open}\n", 1)))
 	if !rt.NetUnrestricted() || len(rt.Net) != 0 {
 		t.Fatalf("unrestricted %v, net %+v", rt.NetUnrestricted(), rt.Net)
+	}
+	rt, _ = f.compile(f.load(strings.Replace(mcpHTTPContract, "net:\n  allow: [\"api.anthropic.com:443\"]\n", "", 1)))
+	if rt.NetUnrestricted() || !slices.ContainsFunc(rt.Net, func(r NetRule) bool { return r.MCP == "search" }) {
+		t.Fatalf("the default section: unrestricted %v, net %+v", rt.NetUnrestricted(), rt.Net)
 	}
 }
 
@@ -129,6 +134,7 @@ func TestMCPHTTPServerDerivesTCPOnly(t *testing.T) {
 // answers such a connect unmatched, which is where the run's supervisor asks (ask_connect.go),
 // rather than allow mcp[<name>].
 func TestMCPHTTPServerUnderAWiderAsk(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, ask string }{
 		{"cidrs", `["tcp://10.0.0.0/8:443", "tcp://127.0.0.0/8:3001"]`},
 		{"an address", `["tcp://10.0.0.5:443", "tcp://127.0.0.1:3001"]`},

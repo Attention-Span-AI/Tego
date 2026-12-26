@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package hostaddr snapshots the addresses assigned in the caller's network namespace and, for a snapshot that reads
 // them, what the kernel's routing tables send to this host besides them (LocalTable: the `local`, `broadcast` and

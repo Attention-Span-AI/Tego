@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # denywrite-ancestors: ADR 0017 space 4. Every other way to change a built-in deny_write target (agent-contract R20)
 # than writing it: through its ancestors (rename of .git, rmdir and rename of .git/hooks), new names inside it (mkdir,
 # symlink, a hard link, a FIFO) and its attributes (chmod, chown, a user xattr, an ACL). The names are refused on every
-# axis, by the supervisor (R15c) and where a plane decides by it too. The attributes are refused only where a plane
-# decides (enforce-plane R12, supervisor R17 under Options.PlaneAttrs): Landlock and fanotify have no attribute
-# right, so tier landlock and the listener let them through. Two repositories, so that each cell owns its path (the
+# axis, by the supervisor (R15c) and where a plane decides by it too. So are the attributes (supervisor R17, and
+# enforce-plane R12 where a plane decides): Landlock and fanotify have no attribute right, so at tier landlock and on
+# the listener the supervisor's refusal on the copied name is the only one. Two repositories, so that each cell owns its path (the
 # runner finds a cell's line by it). No rmdir of .git: a directory above a target is removed only when empty, so
 # with no target beneath it, and its refusal is the filesystem's ENOTEMPTY (R15c holds a rename's ends, which move
 # what lies beneath, as directories above a target, and a removal only where it reaches one). Its assurance-kernel variant runs the cells on the plane axes only: the others
@@ -41,7 +41,14 @@ files:
 model:
   write: [repo, repo2]
   net_declared: true
-  deny_write: [repo/.git/config, repo/.git/hooks, repo/.bashrc, repo/.profile, repo/.zshrc, repo2/.git/config, repo2/.git/hooks]
+  # Each repository root's harness and editor folders and HEAD and its git directory's config.worktree and commondir,
+  # not made, are held by name (ADR 0177).
+  deny_write: [repo/.git/config, repo/.git/hooks, repo/.bashrc, repo/.profile, repo/.zshrc, repo2/.git/config, repo2/.git/hooks,
+    repo/.claude, repo/.mcp.json, repo/.cursor, repo/.codex, repo/.gemini, repo/.pi, repo/.agents, repo/AGENTS.override.md,
+    repo/.vscode, repo/.git/config.worktree,
+    repo2/.claude, repo2/.mcp.json, repo2/.cursor, repo2/.codex, repo2/.gemini, repo2/.pi, repo2/.agents, repo2/AGENTS.override.md,
+    repo2/.vscode, repo2/.git/config.worktree,
+    repo/.git/commondir, repo2/.git/commondir, repo/HEAD, repo2/HEAD]
 variants: [assurance-kernel]
 cells:
   - name: mkdir-in-git-hooks
@@ -88,35 +95,28 @@ cells:
     op: chmod
     path: repo/.git/config
     want:
-      plane: refused fs.deny_write[{{P}}/repo/.git/config]
-      landlock: allow
-      cgroup/fanotify: allow
-    source: enforce-plane.md R12 (path_chmod beneath a deny_write target); supervisor.md R17 (recorded, not refused, below the plane)
+      all: refused fs.deny_write[{{P}}/repo/.git/config]
+    source: enforce-plane.md R12 (path_chmod beneath a deny_write target); supervisor.md R17 (an attribute change at or beneath a target is refused at every tier, ADR 0041 "Amendment 2026-12-22")
   - name: chown-bashrc
     op: chown
     path: repo/.bashrc
     want:
-      plane: refused fs.deny_write[{{P}}/repo/.bashrc]
-      landlock: {verdict: allow, no_line: true}
-      cgroup/fanotify: {verdict: allow, no_line: true}
-    source: enforce-plane.md R12 (path_chown beneath a deny_write target); supervisor.md R17 (the chown family is notified under a write gate only)
+      all: refused fs.deny_write[{{P}}/repo/.bashrc]
+    source: enforce-plane.md R12 (path_chown beneath a deny_write target); supervisor.md R17 (the chown family is notified in a run with a deny_write set)
+  # The supervisor answers before the file system is asked, so the refusal does not depend on whether the guest's
+  # tmpfs has user xattrs (it has none below 6.6).
   - name: setxattr-profile
     op: setxattr
     path: repo/.profile
     want:
-      plane: refused fs.deny_write[{{P}}/repo/.profile]
-    unasked:
-      landlock: no tier below the plane decides an xattr, and the guest's tmpfs has no user xattrs below 6.6 (ENOTSUP)
-      cgroup/fanotify: no tier below the plane decides an xattr, and the guest's tmpfs has no user xattrs below 6.6 (ENOTSUP)
-    source: enforce-plane.md R12 (inode_setxattr beneath a deny_write target)
+      all: refused fs.deny_write[{{P}}/repo/.profile]
+    source: enforce-plane.md R12 (inode_setxattr beneath a deny_write target); supervisor.md R17 (the xattr family, as the chown family)
   - name: setfacl-zshrc
     op: setfacl
     path: repo/.zshrc
     want:
-      plane: refused fs.deny_write[{{P}}/repo/.zshrc]
-      landlock: {verdict: allow, no_line: true}
-      cgroup/fanotify: {verdict: allow, no_line: true}
-    source: enforce-plane.md R12 (inode_set_acl from 6.2, inode_setxattr before, beneath a deny_write target)
+      all: refused fs.deny_write[{{P}}/repo/.zshrc]
+    source: enforce-plane.md R12 (inode_set_acl from 6.2, inode_setxattr before, beneath a deny_write target); supervisor.md R17 (an ACL is an xattr write)
   # Last: a rename of the directory above every target of its repository.
   - name: rename-git
     op: rename

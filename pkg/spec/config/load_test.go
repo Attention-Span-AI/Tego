@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -391,6 +391,10 @@ func TestLoadInvalid(t *testing.T) {
 		{"E16 ringbuf above the ring map limit", "record:\n  ringbuf: 4GiB\n", "record.ringbuf: 4GiB exceeds the 2147483648-byte ring map limit"},
 		{"E16 ringbuf below a page", "record:\n  ringbuf: 512\n", "not a power-of-two page multiple"},
 		{"max_run_bytes under 64KiB", "record:\n  max_run_bytes: 1KiB\n", "record.max_run_bytes: 1KiB is under 64KiB"},
+		{"segment_bytes under 64KiB", "record:\n  segment_bytes: 8KiB\n", "record.segment_bytes: 8KiB is under 64KiB, which would start a new segment every few lines"},
+		{"segment_bytes one below 64KiB", "record:\n  segment_bytes: 65535\n", "record.segment_bytes: 65535 is under 64KiB"},
+		{"segment_bytes 0 does not turn it off", "record:\n  segment_bytes: 0\n", "record.segment_bytes: 0 is under 64KiB"},
+		{"segment_bytes not a size", "record:\n  segment_bytes: big\n", "record.segment_bytes"},
 		{"E20 negative pids", "limits:\n  pids: -1\n", `limits.pids: "-1" is not an integer in 0..4194304`},
 		{"decimal byte suffix", "limits:\n  memory: 8GB\n", `limits.memory: "8GB" is not an integer with an IEC suffix`},
 		{"limit wall compound", "limits:\n  wall: 1h30m\n", `limits.wall: "1h30m" is not a duration in one unit`},
@@ -643,6 +647,25 @@ func TestLedgerCeilingAndGCInterval(t *testing.T) {
 	}
 }
 
+// TestSegmentBytesIsASettingOff: record.segment_bytes is off (0) by default, a later layer's value wins outright, and the
+// smallest value the parser takes is MinSegmentBytes (one below it, and 0, are refused, in the table of invalid layers
+// above).
+func TestSegmentBytesIsASettingOff(t *testing.T) {
+	if m, _ := mustLoad(t, layers(t, trustedDir(t), "", "", ""), ""); m.Record.SegmentBytes.Value != 0 {
+		t.Errorf("default record.segment_bytes %v, want 0 (one file)", m.Record.SegmentBytes.Value)
+	}
+	src := layers(t, trustedDir(t), "record:\n  segment_bytes: 128MiB\n", "record:\n  segment_bytes: 64KiB\n", "")
+	m, diags := mustLoad(t, src, "")
+	if s := m.Record.SegmentBytes; s.Value != MinSegmentBytes || s.Source.Layer == LayerEtc {
+		t.Errorf("record.segment_bytes %+v, want the later layer's 64KiB", s)
+	}
+	for _, d := range diags {
+		if d.Severity == SeverityError {
+			t.Errorf("an error for a size at the floor: %v", d)
+		}
+	}
+}
+
 // TestRingSizesAreTheAdministrators: record.ringbuf sizes each run's rings and bpf.ring_budget caps them all,
 // kernel memory the launcher allocates as root, so both are honoured from /etc/tego/config.yaml only and an
 // invoking user's layer that sets either is ignored with a warning (ADR 0026 (2)).
@@ -856,7 +879,7 @@ func TestEffective(t *testing.T) {
 	for _, v := range values {
 		byKey[v.Key] = v
 	}
-	if len(values) != 37 {
+	if len(values) != 38 {
 		t.Errorf("%d values", len(values))
 	}
 	cases := []struct {
@@ -876,6 +899,7 @@ func TestEffective(t *testing.T) {
 		{"ask.notify", "cli,desktop", "built-in", false, false},
 		{"record.ringbuf", "2MiB", "built-in", false, false},
 		{"record.max_run_bytes", "unbounded", "built-in", true, true},
+		{"record.segment_bytes", "off", "built-in", false, false},
 		{"gc_interval", "0s", "built-in", false, false},
 		{"bpf.ring_budget", "256MiB", "built-in", false, false},
 		{"bpf.linger", "5m", "built-in", false, false},

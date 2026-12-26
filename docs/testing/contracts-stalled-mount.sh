@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Owed in a guest. Never execute this entry point on the host.
 set -eu
 [ "${TEGO_DISPOSABLE_HOST:-}" = kvm ]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -452,6 +452,109 @@ func TestAdoptProbesUnpinsASetNotTheBuildsAndKeepsTheHold(t *testing.T) {
 	defer func() { _ = f.Close() }()
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
 		t.Fatalf("this run holds the library exclusively after the question: %v", err)
+	}
+}
+
+// pairStub is one link of a pinned multi pair: a link.Link whose info is its stub's type, or an error when the stub
+// has none.
+type pairStub struct {
+	link.Link
+	*pinnedStub
+}
+
+func (p pairStub) Close() error { return p.pinnedStub.Close() }
+
+func (p pairStub) Info() (*link.Info, error) {
+	if p.facts.typ == 0 {
+		return nil, errors.New("no link info")
+	}
+	return &link.Info{Type: p.facts.typ}, nil
+}
+
+// pinPair lays two links of type typ out at dir as a multi pair is pinned, which this run, without the dispatchers,
+// cannot prove is the build's.
+func (k *adoptionKernel) pinPair(t *testing.T, dir string, typ link.Type) []*pinnedStub {
+	t.Helper()
+	pair := k.pinSet(t, dir, libraryProbes()[:2], k.ownProgram)
+	for _, l := range pair {
+		l.facts.typ = typ
+	}
+	load := loadPinnedProbe
+	loadPinnedProbe = func(path string) (io.Closer, error) {
+		c, err := load(path)
+		if err != nil {
+			return nil, err
+		}
+		return pairStub{pinnedStub: c.(*pinnedStub)}, nil
+	}
+	pinnedLinkFacts = func(c io.Closer) (linkFacts, error) {
+		info, err := c.(link.Link).Info()
+		if err != nil {
+			return linkFacts{}, err
+		}
+		return linkFacts{typ: info.Type}, nil
+	}
+	return pair
+}
+
+// TestAMultiPairNotProvedIsReplacedOnlyWhenNoOtherRunHoldsIt: a multi pair this run cannot prove is the build's is
+// unpinned, for this run to place its own, when no other run holds the library, and refused with the reason while one
+// does. A pair whose links the kernel does not describe may be a pair in use, so it asks the lock as well. The
+// stand-in kernel refuses a placement, so the first attach still fails, with the placement's error.
+func TestAMultiPairNotProvedIsReplacedOnlyWhenNoOtherRunHoldsIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		typ  link.Type
+		held bool
+	}{
+		{"nobody else holds it", link.UprobeMultiType, false},
+		{"another run holds it", link.UprobeMultiType, true},
+		{"nobody else holds it, its links not described", 0, false},
+		{"another run holds it, its links not described", 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			probes := libraryProbes()
+			k := newAdoptionKernel(t, probes)
+			s, lib, id, dir := k.adoptionFixture(t)
+			pair := k.pinPair(t, dir, c.typ)
+			var other *os.File
+			if c.held {
+				other = holdLibrary(t, s, id)
+			}
+			links, err := s.AttachBinary(lib, id, probes)
+			if err == nil {
+				closeProbes(links)
+				t.Fatal("adopted a pair it cannot prove")
+			}
+			if !errors.Is(err, ErrAttachFailed) {
+				t.Errorf("AttachBinary: %v, want an attach failure", err)
+			}
+			for i, l := range pair {
+				if !l.closed {
+					t.Errorf("link %d is still open", i)
+				}
+			}
+			entries, readErr := os.ReadDir(dir)
+			if c.held {
+				if !strings.Contains(err.Error(), "another run holds the library") {
+					t.Errorf("AttachBinary: %v, want the library refused while another run holds it", err)
+				}
+				if readErr != nil || len(entries) != 2 {
+					t.Errorf("the pair another run holds was changed: %v %v", entries, readErr)
+				}
+				_ = other.Close()
+			} else {
+				if !strings.Contains(err.Error(), probes[0].String()) {
+					t.Errorf("AttachBinary: %v, want the failure of placing %s", err, probes[0])
+				}
+				if !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("the pair is still pinned at %s: %v %v", dir, entries, readErr)
+				}
+			}
+			if !lockFree(t, s, id) {
+				t.Error("the failed attach kept a hold on the library")
+			}
+		})
 	}
 }
 

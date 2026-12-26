@@ -1,5 +1,9 @@
 # Backend capability matrix (spec v0)
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 At the root tiers, preemptible kernels can skip tracing callbacks before run membership is checked. The record gap
 `bpf-trampoline-miss/shared-build` counts skipped executions of the build's shared recorder programs during the run;
 it includes other runs and ungoverned tasks, and is not an exact per-run lost-record count. One skipped callback can
@@ -23,7 +27,9 @@ and `false` for the rows whose contract fields this binary refuses as not yet su
 container rows). This table describes the tier and keeps those rows. `status <run>`
 prints the run's line with the absent rows by name; the gap report lists what was absent.
 The container rows describe the backend design, not accepted contract features. The ask row is true only when
-the run starts its authenticated broker and notification supervisor. Safe regular-file open, ordinary TCP and unix
+the run starts its authenticated broker and notification supervisor, which only a run whose rules ask does, so
+`status <run>` and the dashboard's This machine page say that beside an absent `ask`: it is no limit of the machine
+(amended 2026-12-26). Safe regular-file open, ordinary TCP and unix
 connect approval completion are implemented (a unix connect is relayed as the agent to the place its `net.ask`
 `unix:` entry names, whatever name reaches it, supervisor R11c, 2026-10-19; at tiers 2 and 3 an abstract name also needs the run's kernel
 to admit that one connect, and is refused `ask-unavailable` before anyone is asked where it cannot), and so is UDP
@@ -52,7 +58,7 @@ only to compiled `net.http` policy whose declared forwarder listeners actually s
 `net.assurance: kernel` additionally requires the strict client socket import/listener filter. The socket-family
 row (ADR 0018) is the run's too: under a `net:` section it is true when every socket the run can make is one the
 allowlist admits, decided in the kernel on every path (the inherited seccomp arm with io_uring refused, plus
-`cgroup/sock_create` at the root tiers, or a plane mode's `socket_create`), and a run with no `net:` section has it
+`cgroup/sock_create` at the root tiers, or a plane mode's `socket_create`), and a run under `net: {mode: open}` has it
 false, since no socket family is refused there (SEMANTICS §1; the unix-only state of ADR 0070 refuses destinations,
 not families); `net.assurance: kernel` requires it too. That includes a socket
 turned into another family after it is made: `TCP_ULP` is refused by the seccomp arm on `setsockopt(2)` and, at the
@@ -72,7 +78,7 @@ one. `observe` is a run mode (record only), not a tier.
 | unix sockets | seccomp connect; `RESOLVE_UNIX` on ABI ≥ 9 | `cgroup/connect_unix` on 6.7+, seccomp below | in-kernel, resolved path |
 | ask (pause for a human) | yes (seccomp; file reads too, `fs.ask_read`) | yes (no held read: `fs.ask_read` is refused) | yes (no held read: `fs.ask_read` is refused) |
 | record exec, write-open, connect | yes (seccomp supervisor, advisory against a hostile process) | yes (eBPF) | yes |
-| record reads, mmap, chmod | only with `record: full` (slow) | yes; tracing callbacks can be skipped on preemptible kernels | yes; tracing callbacks can be skipped on preemptible kernels |
+| record reads, mmap, chmod | reads only with `record: full` (slow); a chmod, chown or xattr change under `summary` too | yes; tracing callbacks can be skipped on preemptible kernels | yes; tracing callbacks can be skipped on preemptible kernels |
 | capture model traffic | forwarder | uprobes and forwarder | uprobes and forwarder |
 | log allowed actions with the rule matched | seccomp-visible kinds only | all | all |
 | adopted containers (daemon-created cgroups) | no: boundary events, API record, gaps | network and record yes; files by fanotify; `ask` refused inside | yes, plus delete/rename per cgroup; `ask` refused inside |
@@ -87,9 +93,9 @@ one. `observe` is a run mode (record only), not a tier.
 | gate fs mutation | best-effort (unlink, rename, link, symlink, mkdir, mknod, truncate, chmod, chown and xattr changes, ACLs included, scored on copied names and continued; timestamps are not scored; no kernel layer evaluates a gate predicate) | best-effort (unlink, rename, link, symlink, mkdir, mknod, truncate, chmod, chown and xattr changes, ACLs included, scored on copied names and continued; timestamps are not scored; no kernel layer evaluates a gate predicate) | best-effort (unlink, rename, link, symlink, mkdir, mknod, truncate, chmod, chown and xattr changes, ACLs included, scored on copied names and continued; timestamps are not scored; no kernel layer evaluates a gate predicate) |
 | gate exec | best-effort (copied image path and argv, continued; an ask-range score is refused) | conditional (held to the scored image and argv by the plane's exec pins where doctor's exec pin cell passes; otherwise best-effort: copied image path and argv, continued; an ask-range score is refused) | conditional (held to the scored image and argv by the plane's exec pins where doctor's exec pin cell passes; otherwise best-effort: copied image path and argv, continued; an ask-range score is refused) |
 | gate net completion | yes on IP-domain sockets (performed on the duplicate with the scored address); addressed unix datagrams remain best-effort; enforcing Unix stream connects use the held-inode relay (ADR 0113) | yes on IP-domain sockets (performed on the duplicate with the scored address); addressed unix datagrams remain best-effort; enforcing Unix stream connects use the held-inode relay (ADR 0113) | yes on IP-domain sockets (performed on the duplicate with the scored address); addressed unix datagrams remain best-effort; enforcing Unix stream connects use the held-inode relay (ADR 0113) |
-| protected write targets | best-effort (the supervisor refuses write-opens and mutations on copied pathnames, not chmod, chown or xattr changes; `fs.assurance: kernel` refuses the run) | conditional (a decision plane, `lsm` or `fmod_ret`, by inode, chmod included; best-effort on the fanotify listener, as at tier 1) | yes, by inode (decision plane `lsm`), chmod included (`path_chmod`) |
+| protected write targets | best-effort (the supervisor refuses write-opens, mutations and chmod, chown and xattr changes on copied pathnames; `fs.assurance: kernel` refuses the run) | conditional (a decision plane, `lsm` or `fmod_ret`, by inode, chmod included; best-effort on the fanotify listener, as at tier 1) | yes, by inode (decision plane `lsm`), chmod included (`path_chmod`) |
 | sockets outside the net rules' families refused | yes, under a `net:` section (seccomp allowlist on socket(2) and socketpair(2), `TCP_ULP` refused on setsockopt(2); io_uring refused) | yes, under a `net:` section (seccomp allowlist and `TCP_ULP` arm; `cgroup/sock_create` for inet sockets and `cgroup/setsockopt` for `TCP_ULP` on any path; the plane's `socket_create` for every family with a mode) | yes, under a `net:` section (seccomp allowlist and `TCP_ULP` arm; the plane's `socket_create` for every family, io_uring included; `cgroup/sock_create`; `cgroup/setsockopt` for `TCP_ULP` on any path) |
-| host daemon sockets refused with no net: section | yes, by the supervisor (every connect relayed; a datagram it cannot relay is best effort below Landlock ABI 9, `host_sockets/datagram`) | best-effort for the general host-socket policy (`host_sockets/root-tier`); ADR 0113's fixed refusals additionally use Unix kernel programs and the native peer plane where available | best-effort for the general host-socket policy (`host_sockets/root-tier`); ADR 0113's fixed refusals additionally use Unix kernel programs and the native peer plane where available |
+| host daemon sockets refused under net: {mode: open} | yes, by the supervisor (every connect relayed; a datagram it cannot relay is best effort below Landlock ABI 9, `host_sockets/datagram`) | best-effort for the general host-socket policy (`host_sockets/root-tier`); ADR 0113's fixed refusals additionally use Unix kernel programs and the native peer plane where available | best-effort for the general host-socket policy (`host_sockets/root-tier`); ADR 0113's fixed refusals additionally use Unix kernel programs and the native peer plane where available |
 | deny read nested in a write entry | enforced (held), including launch-pinned targets under another name | yes (the fanotify listener by path, or a decision plane by inode; the nearest entry wins) | yes, by inode (decision plane `lsm`), the nearest entry wins |
 | deny read of a secret made during the run | enforced (held) | conditional: the plane modes' name check (ADR 0043), for a file created directly at a covered name; the fanotify fallback refuses opens and, best effort, mutations; held reads under `fs.reads: held` (ADR 0069) | yes: the plane's name check (ADR 0043), for a file created directly at a covered name beneath each scope; not one reached through a temporary name, a held descriptor or an agent-made symlink; held reads under `fs.reads: held` (ADR 0069) |
 | deny read of a nested secret moved or hard-linked | enforced (held): launch-pinned identities, and files put at protected names later; a change that cannot be followed refuses held reads until restart | conditional (a decision plane refuses a rename or link out of a `deny_read` tree; on the fanotify listener the supervisor refuses one on copied names, best effort) | yes: a rename or link out of a `deny_read` tree is refused (REFER) |
@@ -167,7 +173,9 @@ holds, and so does a file a deny_read name rule covers that was made during the 
 declared glob). Since 2026-11-03, retained launch identities also refuse a nested target renamed or hard-linked to
 another name (`fs.deny_read.moved`); a file put at a protected name later is pinned in turn, and a change that cannot be
 followed refuses held reads until restart. This row covers
-launch-nested targets, not every future name-only match outside the watched targets. The static cells say what the tier does under the default; a run's `run_start`
+launch-nested targets, not every future name-only match outside the watched targets. Since 2026-12-25 the supervisor of
+such a run also refuses, best effort, the rename or hard link that would give a file its rules hide a name they do not
+hide, so a later run does not read it there; the row's value does not depend on it. The static cells say what the tier does under the default; a run's `run_start`
 capability line sets `fs.deny_read.nested`, `fs.deny_read.created_later` and `fs.deny_read.moved` (and `fs.deny_read`) true only where the
 run held its reads and its deputy served it, so `fs.reads: direct`, or a run with no nested target, reads false at
 tier landlock. At the root tiers the kernel refuses a nested target itself, and a file made later by ADR 0043's
@@ -197,7 +205,8 @@ protected-write-targets row is true exactly where a plane mode decides the run (
 adoption alike (amended 2026-10-16: an adoption claimed it nowhere), and `doctor` answers tier cgroup's
 conditional cell from this machine's plane probe. No earlier row moved (R23).
 
-The host-daemon-sockets row (ADR 0070, 2026-10-24) is the run's: `true` when the contract has no `net:` section and
+The host-daemon-sockets row (ADR 0070, 2026-10-24) is the run's: `true` when the contract says `net: {mode: open}`
+(ADR 0179; a contract with no `net:` section gets the default section, which decides unix destinations by its entries) and
 no `host_sockets: true`, the supervisor started and the tier is landlock, where every connect and every addressed
 datagram the supervisor can reproduce is performed on its own copy of the socket, behind the abstract-socket scope
 (ABI 6) and `RESOLVE_UNIX` (ABI 9); what it continues is `best_effort` `host_sockets/datagram`. At tiers cgroup and
@@ -242,9 +251,25 @@ was attributed by its bind's name, and an ordering the run controls admitted a f
 
 A content-selected ELF loader with multiple hardlinks is refused when an enforced `deny_read` directory exists,
 because another link could name its unenumerated contents. Use a dedicated single-link loader outside write and
-deny paths; this can require de-duplicating an optimized Nix loader. Ordinary single-link loaders and multiple-link
-loaders with no ambiguous directory denials still work. Explicit grants and general filesystem aliases retain their
-separate boundaries; a loader grant no longer silently bypasses this check.
+deny paths. Ordinary single-link loaders and multiple-link loaders with no ambiguous directory denials still work.
+Explicit grants and general filesystem aliases retain their separate boundaries; a loader grant no longer silently
+bypasses this check. Amended 2026-12-09 (ADR 0174 D5), at every tier (each composes this Landlock ruleset): a loader
+of an optimised Nix store is held when it lies beneath `/nix/store` on that directory's own mount (statx mount id), the
+file system is a local disk by its statfs magic (ext4, xfs, btrfs, zfs, bcachefs, f2fs; not overlay, FUSE or a
+network file system), it is owned by uid 0 with tego in the initial user namespace, it has no group or other write
+bit and no set-id bit, it is world-readable, and no enforced `deny_read` directory resolves at or beneath
+`/nix/store`; the check against a `deny_read` file's own inode runs first, and any failing condition refuses as before,
+naming it. Each held file is in `run_start.link_exemptions`. The harness hook's program and loader with several links
+are granted when the agent cannot write them (root-owned, no group or other write bit, initial user namespace, the
+agent cannot be root). The command-rule identity of a multiply linked file and the one-name check of an alternate are
+unchanged.
+
+An `exec.allow` entry written as a bare name whose file is a Nix store wrapper (ADR 0174 D3) derives exact-file exec
+rules (never a tier-3 name row) for the wrapper's `#!` interpreter and its makeWrapper or makeCWrapper target, at
+most three files deep, only through a chain of root-owned directories and links, a general interpreter only beside an
+`exec.allow` name of its kind, never past an `exec.deny` of it or of its kind. The derived rules are ordinary exec
+rules at every tier: Landlock holds each file and its loader, the supervisor and the tier-2 listener match its path,
+the plane keys its inode. A program a wrapper starts later by name is not derived.
 
 Egress enforcement is destination-based. Declared `net.listen`, `net.ingress` and `net.limits` additionally
 provide listener admission, root-tier ingress filtering and run-scoped kernel budgets when their required
@@ -254,6 +279,16 @@ validation. The cooperating DNS broker is separately authenticated and applies d
 Allowed UDP can carry QUIC. With `net.dns.max_stale`, failed refresh expires last-good address admission at the
 configured bound, counted from tego's fixed 60s re-resolution TTL rather than a record TTL; omitted `max_stale` retains historical last-good addresses. Established transports and reply
 tracking have separate lifetimes; address expiry does not promise their revocation.
+A successful refresh does not drop the addresses it no longer answers at once: a host name admits each for five minutes
+after the last lookup that answered it, or for the 60s plus `max_stale` where that is less, at most 32 per entry and 256
+over a run's `net.allow` entries and its MCP servers' `url` entries, its `net.ask` entries having their own 256 (ADR
+0176; SEMANTICS §5). The supervisor applies that time at each decision in every tier; the root tiers' rows follow it at
+the launcher's next 5s check, later while that check's lookups wait on a resolver that does not answer, or while the
+rows cannot be rewritten (tego's own log warns).
+*Added 2026-12-25:* an address no entry holds, on a port an entry gives a host name, has that port's names looked up
+before it is refused; the call waits 2s at most, and at the root tiers the rows have the answer before it goes on. The
+contract's names are also looked up when a program is about to ask the machine's resolver, which waits 250ms at most (ADR
+0176, note of that date).
 
 Tier 3 is built through step E. A run gets it (`tego run --tier bpflsm`, or auto as root) where
 `bpf` is an active LSM and the decision plane's LSM mode passes doctor's probe: the tier-2 backend with the plane in LSM
@@ -265,7 +300,11 @@ when their loaded hooks and recorders cover the action (§2.13, §2.15); exec de
 kernel when both pinned exec-result hooks and the ready recorder provide complete coverage (§2.19). Missing coverage
 retains supervisor enforcement and recording. UDP by destination is tier 2's `cgroup/sendmsg` at tier 3 too: the plane's
 `socket_sendmsg` decides only `AF_UNIX` datagrams. `deny chmod` is no at every tier: `path_chmod` refuses a mode
-change beneath a `deny_write` target only, not under the contract's write rules. The `compile --test` bpflsm
+change beneath a `deny_write` target only, not under the contract's write rules. Below a plane (tier `landlock`, and
+tier `cgroup` on the fanotify listener) the supervisor refuses a chmod, chown or xattr change, a POSIX ACL included,
+at or beneath a `deny_write` target on the copied pathname or on the file the descriptor's link names: the row
+`protected write targets`, best effort like its other refusals there (ADR 0041, "Attribute changes of a deny_write
+target are refused without a plane, 2026-12-22"). The `compile --test` bpflsm
 column reads plane rows for filesystem, exec and exec.map actions, with `decision_plane: lsm`, `fs.link`
 (`path_link`) and `fs.attr` (the attribute hooks) included (amended 2026-10-16, ADR 0017 (b)), composed with the
 Landlock floor every tier keeps (a `#!` script's `EXECUTE`, and from 2026-10-17 a link's and a rename's `REFER`: the
@@ -283,7 +322,15 @@ this table (FEATURES E54's 2026-10-05 note; `bpf/decide_control.h`, `decide_sock
 keyring access unless the contract says `keyring: true`; and, under a `net.listen` section, `socket_bind` (Unix
 names) and `socket_listen` admit only the declared listeners. The fanotify fallback has none of them. The `bpf`
 and ptrace hooks are a second layer: the seccomp filter's root-tier arm already answers `bpf(2)` with EPERM
-(ADR 0033), and every tier's Landlock domain already scopes ptrace (ARCHITECTURE §11).
+(ADR 0033), and every tier's Landlock domain already scopes ptrace (ARCHITECTURE §11). At tier `landlock` the
+filter answers `bpf(2)` with EPERM too, with no ledger line (ADR 0033, "Amendment 2026-12-22"): there it is the only
+layer of Tego's, in front of the kernel's own `kernel.unprivileged_bpf_disabled`. A `PTRACE_TRACEME` asked of a
+parent outside the run, which the Landlock scope admits, is refused below a plane too (tier `landlock`, and tier
+`cgroup` on the fanotify fallback): the filter notifies that one request and the supervisor refuses it with EACCES
+and a `process-scope` line when the caller's parent is no process of the run, best effort on the parent it reads
+(ADR 0041, "A TRACEME asked of a parent outside the run is refused without a plane, 2026-12-22"). In a run that relays
+a stdio MCP server the filter answers every ptrace call first, at every tier: `EPERM`, a TRACEME asked inside the run
+included, with no ledger line (ADR 0126, amendment of 2026-12-21).
 
 Race-free ask needs 5.14 (`ADDFD` + `SEND`) and 5.6 (`pidfd_getfd`); older kernels hold and refuse instead of
 completing. Rows for ABI 8–11 are untested until a 7.2+ kernel joins `test/vm`. `doctor` prints this table with the

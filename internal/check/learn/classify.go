@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -6,8 +6,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-
-	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // runtimeDirRE is a path under a user's runtime directory, /run/user/<uid> (/var/run is a link to /run).
@@ -47,12 +45,31 @@ func dangerous(sock string) string {
 	case !abstract && (sshAgentDirRE.MatchString(name) || base == "openssh_agent" || base == "ssh-agent.socket" ||
 		strings.HasSuffix(name, "/keyring/ssh") || strings.HasSuffix(name, "/gcr/ssh")):
 		return "an SSH agent, which signs with keys the agent cannot read"
+	case !abstract && base == "socket" && path.Base(path.Dir(name)) == "daemon-socket" && isNixOrGuixState(path.Dir(path.Dir(name))):
+		return "the Nix daemon, which builds and downloads as root outside the run's rules (a trusted Nix user is root through it), with none of it in the record"
+	case !abstract && (name == "/var/run/nscd/socket" || name == "/run/nscd/socket"):
+		return nameServiceWhy
+	case !abstract && name == "/var/lib/sss/pipes/nss":
+		return "SSSD's user and group service (like the name-service daemon's socket: " + nameServiceWhy + ")"
 	case base == "docker.sock":
 		return "the Docker daemon, root-equivalent"
 	case base == "podman.sock" || base == "containerd.sock":
 		return "a container daemon, root-equivalent"
 	}
 	return ""
+}
+
+// nameServiceWhy is why the name-service daemon's socket is never proposed. A program asks it first for every lookup and falls
+// back to its own resolver when refused, so a recording cannot tell a lookup that needed the daemon from one that did not, and an
+// entry for it lets the run ask the daemon about any user, group or host name (ADR 0174 D13): a choice for the person, who adds it
+// by hand when an account or a host the run needs comes from a directory or the local network.
+const nameServiceWhy = "the name-service daemon's socket: programs fall back to their own lookup when it is refused, and an entry for it lets the run ask the daemon about any user, group or host name, which `tego rules check` says; add it by hand if an account or a host the run needs comes from a directory or the local network"
+
+// isNixOrGuixState is a daemon's state folder, the one that holds daemon-socket: /nix/var/nix, /var/guix, or a folder
+// of either name where NIX_STATE_DIR or Guix's state directory was moved. The same socket shapes agent.hostSockets names.
+func isNixOrGuixState(dir string) bool {
+	b := path.Base(dir)
+	return b == "nix" || b == "guix"
 }
 
 // Suspicious pathname shapes overlap built-in refusals, but a recording does not
@@ -88,22 +105,21 @@ func (l *Learner) builtinRefused(sock string) string {
 func (l *Learner) classifyUnix(dst string) (entry, note string, left *Excluded) {
 	sock, ok := strings.CutPrefix(dst, "unix:")
 	if !ok || sock == "" || sock == "@" {
-		return "", "", &Excluded{What: record.Printable(dst), Why: "not a socket path or abstract name"}
+		return "", "", &Excluded{What: dst, Why: "not a socket path or abstract name"}
 	}
-	shown := record.Printable(dst)
 	if why := dangerous(sock); why != "" {
-		return "", "", &Excluded{What: shown, Why: why}
+		return "", "", &Excluded{What: dst, Why: why}
 	}
 	abstract := strings.HasPrefix(sock, "@")
 	if why := l.builtinRefused(sock); !abstract && why != "" {
-		return "", "", &Excluded{What: shown, Why: why}
+		return "", "", &Excluded{What: dst, Why: why}
 	}
 	created := !abstract && l.touched[path.Clean(sock)]
 	if !plain(sock) {
-		return "", "", &Excluded{What: shown, Why: "the name is not a plain path (a control or pattern character in it)"}
+		return "", "", &Excluded{What: dst, Why: "the name is not a plain path (a control or pattern character in it)"}
 	}
 	if !abstract && !path.IsAbs(sock) {
-		return "", "", &Excluded{What: shown, Why: "not an absolute path"}
+		return "", "", &Excluded{What: dst, Why: "not an absolute path"}
 	}
 	if created {
 		note = "a socket the run created"

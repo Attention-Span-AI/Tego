@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # denywrite-alias: a contract's own fs.deny_write file entry (ADR 0071) reached through a hard link made before the run,
 # and a file beneath its directory entry reached the same way (review RDW-2: compile records such a file,
 # RuleTable.DenyWriteLinked, and the plane keys its inode). The plane keys both inodes, so it refuses the write under

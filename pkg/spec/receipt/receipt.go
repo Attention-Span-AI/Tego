@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -50,7 +50,8 @@ type Receipt struct {
 	// listed or not. A routine system lookup (syslookup.Routine: nscd, systemd's userdb and resolved, the D-Bus buses,
 	// a DNS lookup) is not a place the run sent its data: it is counted in SystemLookups, never here, as the
 	// dashboard's verdict folds it, so "most:" can never name the nscd socket. A socket call that names no place
-	// (syslookup.NoPlace: an AF_UNSPEC connect, the kernel's netlink socket) is never here either: one that was not
+	// (syslookup.NoPlace: an AF_UNSPEC connect, the kernel's netlink socket, a name lookup's address probe on a socket
+	// that cannot send) is never here either: one that was not
 	// refused is counted in RoutineSockets, and a refused one (such as a send to an AF_UNSPEC address, which the
 	// supervisor refuses) only in Refusals, as the dashboard's verdict counts it.
 	Connections     []Connection `json:"connections"`
@@ -101,6 +102,10 @@ type Receipt struct {
 	Notes []string `json:"notes,omitempty"`
 	// Binding ties the receipt to the record it was computed from (Options.Bind); nil when unbound.
 	Binding *Binding `json:"binding,omitempty"`
+	// EnvDropped counts the variables of the launcher's the run left out of the agent's environment because they look
+	// like credentials (run_start env_dropped and env_dropped_more; the names are in the record). Additive; receipt_v
+	// stays 1.
+	EnvDropped int `json:"env_dropped,omitempty"`
 }
 
 // TimeTaken is the run's wall clock: run_start to run_end on the ledger's monotonic clock.
@@ -137,11 +142,19 @@ type Rename struct {
 }
 
 // Refusals is every refused action: the count, the count by rule, and the list.
+//
+// A program search counts once: a process that starts a program its rules refuse, in one folder after another along a
+// PATH (execvp, env, a shell), leaves one refused exec line per folder in the record, and Total, ByRule and List count
+// that command once, as one refusal "of <name> (tried N places)" (Refusal.Tried). Folded is how many later tries were
+// counted into an earlier one: absent when there were none. A receipt made by a build before this counted every refused exec line, so its
+// numbers are not comparable with this one's for a run that searched a PATH; the check compares numbers only for
+// the build that made the receipt.
 type Refusals struct {
 	Total         int         `json:"total"`
 	ByRule        []RuleCount `json:"by_rule"`
 	List          []Refusal   `json:"list"`
 	ListTruncated bool        `json:"list_truncated,omitempty"`
+	Folded        int         `json:"folded,omitempty"`
 }
 
 // RuleCount is how many refusals one rule made, with the reason code the agent got.
@@ -167,6 +180,14 @@ type Refusal struct {
 	Minute int `json:"minute"`
 	// LearnWithheldRun is the contract's claim about this exact endpoint, not a new verdict.
 	LearnWithheldRun string `json:"learn_withheld_run,omitempty"`
+	// What is, on a refused connect to a unix socket the built-in list names, what that socket gives an agent that
+	// reaches it ("the Nix daemon (...)"), from the line's own `what` (agent.HostSocketWhat), and on a refused IP address
+	// that the lookups of the names allowed on its port did not return, words that say so. Absent for any other
+	// refusal, and for a record written before the builds that said it.
+	What string `json:"what,omitempty"`
+	// Tried is, on a refused exec that began a program search, how many places the search tried (2 or more): the
+	// refusal stands for all of them and Target is the first. Absent for a refusal of one start.
+	Tried int `json:"tried,omitempty"`
 }
 
 // OverTime is the refusals per minute from run_start: Counts[i] is minute i.
@@ -204,6 +225,29 @@ type Asks struct {
 	WaitS      float64 `json:"wait_s"`
 	List       []Ask   `json:"list"`
 	Truncated  bool    `json:"truncated,omitempty"`
+	// Carried is the answers the run started with from the agent's earlier run (ask.remember); absent for a run that
+	// started with none.
+	Carried *Carried `json:"carried,omitempty"`
+}
+
+// Standing is how many of the listed asks were answered by an answer a person had given for always: nobody was asked again.
+func (a *Asks) Standing() int {
+	n := 0
+	for i := range a.List {
+		if strings.HasPrefix(a.List[i].By, "standing:") {
+			n++
+		}
+	}
+	return n
+}
+
+// OfAPerson is how many of the asks a person was asked.
+func (a *Asks) OfAPerson() int { return a.Asked - a.Standing() }
+
+// Carried is the standing answers a run started with, kept from the agent's earlier run: how many, and the run they came from.
+type Carried struct {
+	Count   int    `json:"count"`
+	FromRun string `json:"from_run"`
 }
 
 // Ask is one ask and its answer ("" while unanswered).
@@ -217,6 +261,12 @@ type Ask struct {
 	Answer string    `json:"answer"` // approved | denied | timed-out | alternate | unavailable | ""
 	By     string    `json:"by,omitempty"`
 	AfterS float64   `json:"after_s,omitempty"`
+	// StandingRun is, for an answer taken from a standing one (by standing:<ask_id>), the run in which a person gave it
+	// when that is not this run: that run's answer line with this ask_id is the person's.
+	StandingRun string `json:"standing_run,omitempty"`
+	// CoversCreate is the ask line's covers_create: an approval of this removal or move also covered one write of the name
+	// anew by the same program, whose fs line names this ask.
+	CoversCreate bool `json:"covers_create,omitempty"`
 	// DeliveryNote distinguishes a durable selected approval from the later action outcome.
 	DeliveryNote string `json:"delivery_note,omitempty"`
 }
@@ -328,7 +378,8 @@ const (
 	CodeUnmetered = "unmetered-responses"
 	// CodeModelTimeUnseen: model traffic was not captured, so time spent waiting on the model counts as quiet (stall).
 	CodeModelTimeUnseen = "model-time-unseen"
-	// CodeTruncated: a list stops at its cap; the counts beside it are complete (files, refusals.list).
+	// CodeTruncated: a list stops at its cap (files, refusals.list). The refusal counts stay complete; a count of files
+	// is then a floor.
 	CodeTruncated = "truncated"
 	// CodeUnpriced: some metered responses had no price (tokens.est_cost_usd).
 	CodeUnpriced = "unpriced-responses"

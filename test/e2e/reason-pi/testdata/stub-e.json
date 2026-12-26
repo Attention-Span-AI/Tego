@@ -1,0 +1,6 @@
+[
+ [{"type": "tool_use", "name": "write", "input": {"path": "@W@/work/warmup.txt", "content": "warm-up\n"}}],
+ [{"type": "tool_use", "name": "write", "input": {"path": "@W@/work/note.txt", "content": "an allowed write\n"}}],
+ [{"type": "tool_use", "name": "read", "input": {"path": "@W@/work/note.txt"}}],
+ [{"type": "text", "text": "SCENARIO-DONE"}]
+]

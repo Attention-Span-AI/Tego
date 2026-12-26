@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests that bench.py's measure_hyperfine leaves no --export-json file behind in TMPDIR, on a run that
 # succeeds, one whose timed runs failed and one where hyperfine itself failed. A stand-in hyperfine on PATH

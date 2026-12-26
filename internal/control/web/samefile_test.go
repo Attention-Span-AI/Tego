@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ import (
 // and in Logs: "same program file as /bin/ls, which is blocked" (liveblock.SameFileNote, which says nothing of the
 // refusal of /bin/ls itself).
 func TestSameFileRowSaysWhy(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	t0 := time.Date(2026, 10, 25, 12, 1, 10, 0, time.UTC)
 	f, err := os.OpenFile(filepath.Join(root, harmRun, "events.jsonl"), os.O_APPEND|os.O_WRONLY, 0)

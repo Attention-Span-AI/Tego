@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -45,7 +45,11 @@ func LandlockRuleset(rt *agent.RuleTable, a agent.Action) agent.EvalResult {
 // rule matched it, since it is allowed only once the entry is lifted (ADR 0125 decision 9). A Locked table (no
 // RuleTable.Live) is answered exactly as before.
 func evaluate(rt *agent.RuleTable, a agent.Action, tier backend.Tier, held bool) agent.EvalResult {
-	return fenceNamed(rt, a, evaluateTable(rt, a, tier, held))
+	res := evaluateTable(rt, a, tier, held)
+	if held { // the Landlock ruleset alone (LandlockRuleset) does not ask the git directories: the supervisor does
+		res = gitDirLinked(rt, a, tier, res)
+	}
+	return fenceNamed(rt, a, res)
 }
 
 // fenceNamed names res after the fence entry a reaches when rt is Adjustable and res allows a (evaluate). Evaluate and
@@ -326,6 +330,10 @@ func evalRename(rt *agent.RuleTable, a agent.Action, tier backend.Tier) agent.Ev
 		if m, refused := names.MoveRefused(src, dst); refused && obj == objDir {
 			return nameMoveRefusal(names, m)
 		}
+	}
+	// So it is at tier landlock in a run that holds its reads, on the held reads' own rules.
+	if r, refused := heldMoveRefusal(rt, a, src, dst, tier, func() (*FSIndex, *HeldReadIndex) { return NewFSIndex(rt), NewHeldReadIndex(rt) }); refused {
+		return r
 	}
 	if res := evalFS(rt, agent.ActionFSRename, src, tier, obj); res.Verdict != agent.VerdictAllow {
 		return res

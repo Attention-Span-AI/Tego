@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -18,6 +18,7 @@ import (
 )
 
 func TestMoreGuideDestinationExposesEveryGuideState(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{guidetest.Fresh, guidetest.Finished} {
 		for _, checked := range []bool{false, true} {
 			t.Run(name+"/checked="+map[bool]string{false: "no", true: "yes"}[checked], func(t *testing.T) {

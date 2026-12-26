@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -340,15 +340,16 @@ func (c *compiled) liveCommands(s *liveblock.Set) (*liveWordsIndex, []liveblock.
 
 // liveWords is an exec's decision under the live command-word blocks: one this loop would continue is refused when the
 // matcher the blocks make refuses it. d is the decision so far and cmd what the run's own command rules read of the exec
-// (zero when it has none). ok is false when the notification is gone.
-func (l *Loop) liveWords(c *compiled, n *notif, r *reader, q pathQuery, raw string, img execImage, argvAddr uint64, d execDecision, cmd execCommand) (_ execDecision, ok bool) {
+// (zero when it has none). read is the vector the blocks' matcher decided on, which a pin must hold too (heldRead); ok
+// is false when the notification is gone.
+func (l *Loop) liveWords(c *compiled, n *notif, r *reader, q pathQuery, raw string, img execImage, argvAddr uint64, d execDecision, cmd execCommand) (_ execDecision, read heldRead, ok bool) {
 	s := c.blocks()
 	if !s.HasWords() || !d.answer.cont {
-		return d, true
+		return d, heldRead{}, true
 	}
 	ix, on := c.liveCommands(s)
 	if ix == nil {
-		return d, true
+		return d, heldRead{}, true
 	}
 	refuseAs := func(rule string) execDecision {
 		return execDecision{rule: rule, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
@@ -356,7 +357,7 @@ func (l *Loop) liveWords(c *compiled, n *notif, r *reader, q pathQuery, raw stri
 	if ix.err != nil {
 		// The text of a block this build does not read as a command: it cannot be matched, so it is held as what it names
 		// first, fail closed, and the person unblocks it.
-		return refuseAs(on[0].Rule()), true
+		return refuseAs(on[0].Rule()), heldRead{}, true
 	}
 	var res execCommand
 	if cmd.facts != nil && cmd.complete {
@@ -366,18 +367,19 @@ func (l *Loop) liveWords(c *compiled, n *notif, r *reader, q pathQuery, raw stri
 		var alive bool
 		res, alive = l.decideCommandWith(ix.lc.Index, c, n, r, q, raw, img, argvAddr, false)
 		if !alive {
-			return d, false
+			return d, heldRead{}, false
 		}
 	}
+	read = heldRead{argv: res.argv, complete: res.complete}
 	if !res.refuses() {
-		return d, true
+		return d, read, true
 	}
 	if p := res.res.Pattern; res.res.Outcome == execmatch.OutcomeRefused && p != nil {
 		if v, found := ix.lc.ValueOf(p); found {
 			if e, held := s.WordOn(liveblock.Key(liveblock.KindExec, v)); held {
-				return refuseAs(e.Rule()), true
+				return refuseAs(e.Rule()), read, true
 			}
 		}
 	}
-	return commandDecision(res), true
+	return commandDecision(res), read, true
 }

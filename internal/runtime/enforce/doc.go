@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package enforce declares the enforcement Backend and Handle interfaces where they are consumed
 // and selects the backend a run uses.

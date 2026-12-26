@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -266,6 +266,56 @@ func TestCheckPlaneFill(t *testing.T) {
 	}
 	if err := checkPlaneFill(plan, okResults(plan)[:2], rows); err == nil {
 		t.Error("a short result list passed")
+	}
+}
+
+// TestCheckPlaneFillTakesTwoNamesOfOneTarget: a row the kernel left out because its inode has one passes when both hold a
+// deny_write target and answer alike; it fails when they answer differently, when the row the kernel names was not
+// written at that inode (a mounted root's carries another row's position), and for a row that holds no target. Both paths
+// are reported keyed.
+func TestCheckPlaneFillTakesTwoNamesOfOneTarget(t *testing.T) {
+	const target = decide.PlaneProtected | decide.PlaneRenameRefused
+	for _, tc := range []struct {
+		name          string
+		first, second decide.PlaneRow
+		mutate        func([]ebpfbindings.PlaneFillRow)
+		want          string
+	}{
+		{"one answer", decide.PlaneRow{Kind: target}, decide.PlaneRow{Kind: target}, func([]ebpfbindings.PlaneFillRow) {}, ""},
+		{"a refused read at one", decide.PlaneRow{Kind: target}, decide.PlaneRow{Kind: target | decide.PlaneReadDeny},
+			func([]ebpfbindings.PlaneFillRow) {}, "the same inode as /w/a"},
+		{"no target", decide.PlaneRow{Kind: decide.PlaneReadDeny}, decide.PlaneRow{Kind: decide.PlaneReadDeny},
+			func([]ebpfbindings.PlaneFillRow) {}, "the same inode as /w/a"},
+		{"the other row at another inode", decide.PlaneRow{Kind: target}, decide.PlaneRow{Kind: target},
+			func(g []ebpfbindings.PlaneFillRow) { g[1].OtherRule = 2 }, "the same inode as /w/other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.first.Path, tc.second.Path = "/w/a", "/w/b"
+			rows := &decide.PlaneRows{FS: []decide.PlaneRow{tc.first, tc.second, {Path: "/w/other", Kind: target}}}
+			held := map[string]int{"/w/a": 10, "/w/b": 11, "/w/other": 12}
+			id := &fakeIdentity{fds: map[int][3]uint64{10: {30, 7, 101}, 11: {30, 7, 101}, 12: {30, 7, 102}},
+				paths: map[string][2]uint64{"/w/a": {7, 101}, "/w/b": {7, 101}, "/w/other": {7, 102}}}
+			plan, err := planPlaneFill(rows, 0, 9, heldOf(held), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := okResults(plan)
+			got[1].Status, got[1].OtherRule = ebpfbindings.PlaneFillDup, 0
+			tc.mutate(got)
+			err = checkPlaneFill(plan, got, rows)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("two names of one target: %v", err)
+				}
+				if k := plan.keyed(); len(k) != 3 || k[1] != (PlaneKeyed{Path: "/w/b", Dev: 7, Ino: 101}) {
+					t.Errorf("keyed %+v, want both names", k)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one naming %q", err, tc.want)
+			}
+		})
 	}
 }
 

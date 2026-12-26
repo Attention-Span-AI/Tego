@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Destructive reproductions stay entirely inside a throwaway copy of the demo.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

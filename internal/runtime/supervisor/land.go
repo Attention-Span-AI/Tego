@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -115,7 +115,7 @@ func landUnix(task taskView, p string) (l agent.UnixLanding, walked bool, err er
 // made.
 func predictUnix(task taskView, p string) (l agent.UnixLanding, walked bool, err error) {
 	q := pathQuery{tid: task.tid, dirfd: atFDCWD, path: p, joined: cleanPath(p), predict: true}
-	w := &execWalk{q: q, root: task.root, noMagic: true, follow: landFollowFacts()}
+	w := &execWalk{q: q, root: task.root, noMagic: true, follow: followFactsNow()}
 	fd, err := w.walk(task.root)
 	if errors.Is(err, unix.EACCES) {
 		w = &execWalk{q: q, root: task.root, noMagic: true}
@@ -146,11 +146,6 @@ func isSocketFD(fd int) bool {
 	var st unix.Stat_t
 	return unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFSOCK
 }
-
-// landFollowFacts are the facts predictUnix holds each link it follows to: this process's (currentFollowFacts). A test
-// sets another follower's, as fs.protected_symlinks refuses a link to a follower that owns neither it nor its sticky
-// directory, which an unprivileged test cannot make the kernel do.
-var landFollowFacts = currentFollowFacts
 
 // unixWalkOf classes a failed unix walk by the run's own two answers to it: a datagram's refusal (unixLandedRefusal:
 // unix-absent for a name that names nothing, path-unreliable for every other failure) and a relayed connect's outcome

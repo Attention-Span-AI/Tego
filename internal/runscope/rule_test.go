@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runscope
 
@@ -125,8 +125,8 @@ func TestAnswerZeroValueIsInside(t *testing.T) {
 	}
 	// A malformed answer (a verdict past the three, an unknown with no cause) is no outside and still has words.
 	for _, a := range []Answer{{verdict: Outside + 1}, {verdict: Unknown}} {
-		if a.Outside() || Why(a) == "" || SaysGoverned(a) {
-			t.Errorf("malformed answer %+v: Outside() %v, words %q, governed %v", a, a.Outside(), Why(a), SaysGoverned(a))
+		if a.Outside() || WhyWith(a, Words{}) == "" || SaysGoverned(a) {
+			t.Errorf("malformed answer %+v: Outside() %v, words %q, governed %v", a, a.Outside(), WhyWith(a, Words{}), SaysGoverned(a))
 		}
 	}
 }
@@ -572,7 +572,7 @@ func TestCauseWords(t *testing.T) {
 		if c == CauseGoverned || strings.HasPrefix(string(c), "path-") {
 			a.verdict = Inside
 		}
-		w := Why(a)
+		w := WhyWith(a, Words{})
 		if causeWords[c] == "" || !strings.Contains(w, causeWords[c]) || !strings.Contains(w, syscall.ENOENT.Error()) {
 			t.Errorf("cause %q: words %q", c, w)
 		}
@@ -586,10 +586,10 @@ func TestCauseWords(t *testing.T) {
 			t.Errorf("cause %q: PlainFirst = %v", c, PlainFirst(a))
 		}
 	}
-	if w := Why(Answer{verdict: Outside}); w != "" {
+	if w := WhyWith(Answer{verdict: Outside}, Words{}); w != "" {
 		t.Errorf("outside has words: %q", w)
 	}
-	if w := Why(Answer{}); w == "" || SaysGoverned(Answer{}) {
+	if w := WhyWith(Answer{}, Words{}); w == "" || SaysGoverned(Answer{}) {
 		t.Errorf("the zero answer: words %q, governed %v; want words and not governed", w, SaysGoverned(Answer{}))
 	}
 	if !strings.Contains(causeWords[CauseSystemUnproven], "this kind of system has not been proven") ||

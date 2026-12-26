@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,10 +12,13 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/doctor"
 	"github.com/attention-span-ai/tego/internal/platform/dns"
 	"github.com/attention-span-ai/tego/internal/policy/decide"
@@ -170,11 +173,12 @@ func parseTierList(s string) ([]backend.Tier, error) {
 // autoSet is every enforcement tier a run of an auto contract by this process can get (doctor.AutoTiers): those
 // this binary constructs (enforce.Buildable), tier cgroup and above only as root, tier bpflsm only with bpf in the
 // LSM list, with the built tiers it leaves out. Compile resolves auto to the highest of them, compile --test answers
-// in each, and its header names the built tiers left out (ADR 0019). Only the preconditions no probe changes are
-// read: compile loads no program and needs no privilege, so a tier whose functional probes fail here is still
-// answered for, which errs toward reporting a difference, never toward certifying a refusal. Reading the build alone,
-// a tegobpf build run by a normal user compiled an auto contract at tier bpflsm and refused its fs.ask_read for a
-// tier no run of that user gets. A variable so tests can describe another build and machine.
+// in each, and its header names the built tiers left out (ADR 0019). This is the preconditions alone, which load no
+// program and need no privilege, for the callers that advise (init, learn, rule, the dashboard's contract list): a tier
+// whose functional probes fail here is still answered for, which errs toward reporting a difference, never toward
+// certifying a refusal. Reading the build alone, a tegobpf build run by a normal user compiled an auto contract at
+// tier bpflsm and refused its fs.ask_read for a tier no run of that user gets. A variable so tests can describe
+// another build and machine.
 var autoSet = doctor.AutoTiers
 
 // builtTiers is the tiers an auto run by this process can get (autoSet), the set every compile passes to
@@ -182,16 +186,31 @@ var autoSet = doctor.AutoTiers
 func builtTiers() []backend.Tier { return autoSet().Tiers }
 
 // pidNamespaceTierDiagnostics keeps a context exclusion separate from the build inventory. WithTiers carries the
-// usable set into the pure compiler; its generic missing-build warning is inaccurate for these built root tiers.
+// usable set into the pure compiler; its generic missing-build warning is inaccurate for a root tier this binary builds
+// but this process is left without. Without root the check cannot know whether a run of the contract is refused: a run
+// as root may start it, so the warning says the level is checked only with sudo, and never that every run is refused.
 func pidNamespaceTierDiagnostics(rt *agent.RuleTable, ds []agent.Diagnostic, available doctor.AutoSet) []agent.Diagnostic {
-	if rt == nil || !slices.Contains(available.NeedPIDNamespace, rt.Tier) {
+	if rt == nil {
+		return ds
+	}
+	var message, fix string
+	switch {
+	case slices.Contains(available.NeedPIDNamespace, rt.Tier):
+		message = fmt.Sprintf("pinned tier %s requires the kernel's first process-id namespace; every run of this contract is refused", rt.Tier)
+		fix = "use tier landlock here, or run the root tier from the kernel's first process-id namespace"
+	case slices.Contains(available.NeedRoot, rt.Tier):
+		message = fmt.Sprintf("pinned tier %s needs root: it is checked only when run as root (with sudo), so this check cannot say whether a run of this contract is refused", rt.Tier)
+		fix = "run the same command as root (with sudo) to see this level's findings, or use tier landlock, which needs no root"
+	case slices.Contains(available.NeedBPFLSM, rt.Tier):
+		message = fmt.Sprintf("pinned tier %s is built into this tego but unavailable on this machine; tego doctor names why, and every run of this contract is refused", rt.Tier)
+		fix = "run tego doctor to see why this machine does not offer the tier, or pin a tier it offers"
+	default:
 		return ds
 	}
 	out := slices.Clone(ds)
 	for i, d := range out {
 		if d.Code == backend.CodeTierUnavailable && d.Severity == agent.SeverityWarning && d.Tier == "" {
-			out[i].Message = fmt.Sprintf("pinned tier %s requires the kernel's first process-id namespace; every run of this contract is refused", rt.Tier)
-			out[i].Fix = "use tier landlock here, or run the root tier from the kernel's first process-id namespace"
+			out[i].Message, out[i].Fix = message, fix
 		}
 	}
 	return out
@@ -199,13 +218,17 @@ func pidNamespaceTierDiagnostics(rt *agent.RuleTable, ds []agent.Diagnostic, ava
 
 // checkOptions is what `tego compile` hands Compile: the caller's environment and the tiers this binary builds.
 func checkOptions(ctx context.Context, m *config.Machine, req compileRequest, set doctor.AutoSet, pred *rootPrediction) []agent.CompileOption {
-	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithEnviron(launchEnviron()), agent.WithClock(time.Now), agent.WithTiers(set.Tiers...)}
+	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithEnviron(launchEnviron()), agent.WithClock(time.Now), agent.WithTiers(set.Tiers...), agent.WithMadeAtStart(agentknow.MadeAtStart)}
 	// Prediction describes the requested tier, rather than this caller's launch privileges.
 	// Keep WithTiers and Reach unchanged: they still describe what this caller can launch.
 	rootTier := func(t backend.Tier) bool { return t == backend.TierCgroup || t == backend.TierBPFLSM }
 	if slices.ContainsFunc(req.tiers, rootTier) || slices.ContainsFunc(set.Tiers, rootTier) ||
 		slices.ContainsFunc(set.NeedRoot, rootTier) || slices.ContainsFunc(set.NeedBPFLSM, rootTier) || slices.ContainsFunc(set.NeedPIDNamespace, rootTier) {
 		opts = append(opts, agent.WithNamePrediction(pred.cutTable))
+	}
+	// Columns for root tiers alone: what this user may not list there is root's to list, an unknown, not this user's error.
+	if len(req.tiers) > 0 && !slices.ContainsFunc(req.tiers, func(t backend.Tier) bool { return !rootTier(t) }) {
+		opts = append(opts, agent.RootTiersOnly())
 	}
 	if req.resolver != nil {
 		opts = append(opts, agent.WithResolver(req.resolver))
@@ -259,12 +282,12 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 		return identity.ExitError // R25: Tego's own error (I/O on a config layer)
 	}
 	if _, rerr := enterProject(path, m); rerr != nil {
-		printRefusedName(stderr, "tego rules check", rerr)
+		printRefusedName(stderr, "tego rules check", path, m, rerr)
 		return identity.ExitFinding
 	}
 	ref, rerr := resolveContract(path, false, m)
 	if rerr != nil {
-		printRefusedName(stderr, "tego rules check", rerr)
+		printRefusedName(stderr, "tego rules check", path, m, rerr)
 		return identity.ExitFinding // R25: a finding, as a missing contract file is
 	}
 	c, ds, err := ref.load(profileSources(m))
@@ -279,7 +302,7 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 	}
 	set := autoSet()
 	pred := &rootPrediction{rerun: rerunArgs(path, req)}
-	opts := checkOptions(ctx, m, req, set, pred)
+	opts := append(checkOptions(ctx, m, req, set, pred), ref.otherWork(m))
 	rt, ds, err := agent.Compile(c, m, opts...)
 	if ctx.Err() != nil {
 		message(stderr, "", 0, 0, "tego compile: interrupted", codeIO)
@@ -296,6 +319,8 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 		return loadFailed(stderr, label, ds, err)
 	}
 	warnCostUnpriced(stderr, label, rt, m)
+	noteHeldNotThere(stderr, rt)
+	noteHeldPlaces(stderr, rt)
 	// The decision plane's keyed-inode cap and this launcher's descriptor cap
 	// (§2.4 condition 7): a table over either is refused at a pinned bpflsm, never truncated, and an auto run of it is
 	// given tier cgroup.
@@ -305,6 +330,12 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 			return identity.ExitFinding // R25: compile found an error
 		}
 	}
+	rows := enforce.NetRowDiagnostics(rt, label, testEnv(rt, m).Resolvers)
+	_ = agent.WriteDiagnostics(stderr, rows)
+	if slices.ContainsFunc(rows, agent.Diagnostic.IsError) {
+		return identity.ExitFinding // R25: a start would refuse it over these rows
+	}
+	warnScriptRefusal(stderr, label, rt, ds)
 	if req.merged {
 		return printMerged(stdout, stderr, c)
 	}
@@ -325,6 +356,17 @@ func runCompile(ctx context.Context, path string, req compileRequest, stdout, st
 	return identity.ExitOK
 }
 
+// warnScriptRefusal says, in the run's own words, that tego run will not start over a script's interpreter. Where
+// compile has said so itself, of an exec.allow entry ([interpreter]), nothing is added.
+func warnScriptRefusal(stderr io.Writer, label string, rt *agent.RuleTable, ds []agent.Diagnostic) {
+	if slices.ContainsFunc(ds, func(d agent.Diagnostic) bool { return d.Code == agent.CodeInterpreter }) {
+		return
+	}
+	if err := enforce.ScriptRefusal(rt); err != nil {
+		messageWrapped(stderr, label, 0, 0, "warning: tego run will not start: "+err.Error(), codeRun)
+	}
+}
+
 // printMerged writes the merged contract's canonical form, the bytes contract_hash is the sha256 of (R13), and
 // nothing else, so `tego compile --merged agent.yaml | sha256sum` is the run's contract_hash.
 func printMerged(stdout, stderr io.Writer, c *agent.Contract) int {
@@ -337,6 +379,74 @@ func printMerged(stdout, stderr io.Writer, c *agent.Contract) int {
 		return identity.ExitError // R25: Tego's own error
 	}
 	return identity.ExitOK
+}
+
+// codeHeldNotThere marks the notes of the places held while they are not there.
+const codeHeldNotThere = "held-not-there"
+
+// noteHeldNotThere says, once per write entry, which places beneath it the built-in deny_write set holds while they are
+// not there yet (ADR 0177): a run refused making one is told how to lift it, by naming that place in fs.write. Under
+// fs.assurance: kernel compile's own finding names them (unenforced), so the note is left out. A contract's own
+// fs.deny_write entry that is not there is noted at tier bpflsm alone, where compile has no warning about it: a name
+// typed wrong would otherwise hold a place nobody meant and leave the meant one open, with no word.
+func noteHeldNotThere(stderr io.Writer, rt *agent.RuleTable) {
+	for _, r := range rt.DenyWrite {
+		if rt.Tier != backend.TierBPFLSM || !r.IsDeclaredDenyWrite() || !r.Missing || len(r.Names) == 0 {
+			continue
+		}
+		what := "a run may not make it"
+		if held := heldWhole(r); held != "" {
+			what = "a run may not make " + held + " or anything beneath it"
+		}
+		messageWrapped(stderr, "", 0, 0, "note: fs.deny_write "+strconv.Quote(r.Raw)+": "+r.Path+" is not there yet, and "+what+
+			"; check the spelling if you meant a place that is there", codeHeldNotThere)
+	}
+	if rt.FilesystemAssurance() == agent.FSAssuranceKernel {
+		return
+	}
+	var order []string
+	places := map[string][]string{}
+	raws := map[string]string{}
+	for _, r := range rt.DenyWrite {
+		if !r.BuiltIn || r.BuiltinRule != "" || !r.Missing || len(r.Names) == 0 {
+			continue
+		}
+		at := ""
+		for i := range rt.FS {
+			w := &rt.FS[i]
+			if w.Kind == agent.FSWrite && agent.Covers(w.Canonical(), filepath.Dir(r.Names[0].Path)) && len(w.Canonical()) > len(at) {
+				at, raws[w.Canonical()] = w.Canonical(), w.Raw
+			}
+		}
+		if at == "" {
+			continue
+		}
+		if _, ok := places[at]; !ok {
+			order = append(order, at)
+		}
+		place := r.Path
+		if held := heldWhole(r); held != "" {
+			place += " (held at " + held + " with all that lies beneath it)"
+		}
+		places[at] = append(places[at], place)
+	}
+	for _, at := range order {
+		messageWrapped(stderr, "", 0, 0, "note: fs.write "+strconv.Quote(raws[at])+": the built-in deny_write set holds "+
+			strings.Join(places[at], ", ")+", not made yet, since each runs code outside the run once made: the run is "+
+			"refused making them, in the kernel where a decision plane decides it and best effort at tier landlock and on "+
+			"tier cgroup's listener; to let it make one, name that place itself in fs.write", codeHeldNotThere)
+	}
+}
+
+// heldWhole is the name r holds with all beneath it when that is not r's own place, "" when it is: a folder held for a
+// name too long for the plane, a file where the way needs a folder, or the first name not there above the place.
+func heldWhole(r agent.FSRule) string {
+	for _, n := range r.Names {
+		if n.Missing && n.Path != filepath.Clean(r.Resolved) && n.Path != filepath.Clean(r.Path) {
+			return n.Path
+		}
+	}
+	return ""
 }
 
 // warnCostUnpriced warns that a cost_usd budget never trips on this machine, where no price table loads: a
@@ -818,7 +928,7 @@ func printFrozen(w io.Writer, rt *agent.RuleTable) error {
 	if len(dirs) == 0 {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "note      %s\n", record.Printable(tegoruntime.FrozenNote(dirs, 0, "a run")))
+	_, err := fmt.Fprintln(w, fitTerminal(w, "note      "+record.Printable(tegoruntime.FrozenNote(dirs, 0, "a run"))))
 	return err
 }
 
@@ -907,15 +1017,24 @@ type Table struct {
 	// and why, and the deny_read targets inside write entries by rule.
 	Reads TableReads  `json:"reads"`
 	Exec  []TableExec `json:"exec"`
-	// ExecUnrestricted and NetUnrestricted are true for a contract with no exec: or no net: section, which
-	// SEMANTICS §1 reads as unrestricted: the entry lists alone (the command, or none) read like a section
-	// that refuses everything else.
+	// ExecUnrestricted is true for a contract with no exec: section and NetUnrestricted for one with net: {mode: open}
+	// (ADR 0179), which SEMANTICS §1 reads as unrestricted: the entry lists alone (the command, or none) read like a
+	// section that refuses everything else.
 	ExecUnrestricted bool `json:"exec_unrestricted"`
 	// ExecCommands are the command patterns (ADR 0048 (9)), each with its row and exact reading; absent when the
 	// contract names none.
 	ExecCommands    []TableExecCommand `json:"exec_commands,omitempty"`
 	Net             []TableNet         `json:"net"`
 	NetUnrestricted bool               `json:"net_unrestricted"`
+	// NetDefault is true for a contract with no net: section, whose net entries are the default section's (ADR 0179):
+	// Tego's own endpoints and the models: hosts the agent connects to itself.
+	NetDefault bool `json:"net_default"`
+	// NetListen is the declared net.listen entries, each in a destination's shape: absent when the contract declares
+	// no list (which adds no restriction), [] for an explicit empty one, which refuses every new bind.
+	NetListen []TableNet `json:"net_listen,omitzero"`
+	// NetOwnServers is net.own_servers: true as the contract has it (ADR 0206), absent without it. At a root tier it does
+	// nothing, and a warning says so.
+	NetOwnServers bool `json:"net_own_servers,omitempty"`
 	// HostSocketsRefused is ADR 0070's unix-only state (agent.RuleTable.HostSocketsRefused): no net: section and no
 	// host_sockets: true, so the IP side is unrestricted (net_unrestricted) and a unix socket the run did not bind is
 	// refused, rule host-sockets. False under a net: section, which decides every destination, and under the opt-out.
@@ -925,6 +1044,10 @@ type Table struct {
 	EnvPass []string          `json:"env_pass"`
 	EnvDeny []string          `json:"env_deny"`
 	EnvSet  map[string]string `json:"env_set"`
+	// EnvKeep is env.keep as the table holds it, [] when empty; EnvFilter is how a run chooses the variables the agent
+	// inherits: pass, credentials (every one but those that look like credentials) or whole (SEMANTICS §9).
+	EnvKeep   []string `json:"env_keep"`
+	EnvFilter string   `json:"env_filter"`
 	// Machine is every effective machine config value with its source.
 	Machine []TableMachineValue `json:"machine"`
 	// Harness is the harness a run of the table is provisioned for: auto resolved from the
@@ -1102,13 +1225,18 @@ func tableJSON(rt *agent.RuleTable) Table {
 		Reads:            tableReads(rt),
 		Exec:             []TableExec{},
 		Net:              tableNet(rt),
+		NetListen:        tableListen(rt),
+		NetOwnServers:    rt.OwnServers,
 		ExecUnrestricted: rt.ExecUnrestricted(),
 		NetUnrestricted:  rt.NetUnrestricted(),
-		// The unix half of a contract with no net: section (ADR 0070).
+		NetDefault:       rt.Contract.NetDefaulted(),
+		// The unix half of a contract with net: {mode: open} (ADR 0070).
 		HostSocketsRefused: rt.HostSocketsRefused(),
 		EnvPass:            rt.Env,
 		EnvDeny:            append([]string{}, rt.Deny...),
 		EnvSet:             map[string]string{},
+		EnvKeep:            append([]string{}, rt.EnvKeep...),
+		EnvFilter:          rt.EnvFilter(),
 	}
 	if rt.Baseline != nil && rt.Baseline.Applied && len(rt.Baseline.Entries) > 0 {
 		t.EffectiveHash = hex.EncodeToString(rt.EffectiveHash[:])
@@ -1179,6 +1307,23 @@ func tableNet(rt *agent.RuleTable) []TableNet {
 		n := TableNet{Raw: r.Raw, Host: r.Host, Port: r.Port, Proto: r.Proto, Static: r.Static, Rule: r.RuleName()}
 		for _, ip := range r.IPs {
 			n.IPs = append(n.IPs, ip.String())
+		}
+		rows = append(rows, n)
+	}
+	return rows
+}
+
+// tableListen is the declared listeners, one row each as tableNet's: the bind address as host, the port, and static,
+// since a bind grant names a literal address. nil for a contract that declares no list.
+func tableListen(rt *agent.RuleTable) []TableNet {
+	if rt.Listen == nil {
+		return nil
+	}
+	rows := []TableNet{}
+	for _, r := range rt.Listen {
+		n := TableNet{Raw: r.Raw, Proto: r.Proto, Rule: r.RuleName()}
+		if r.Proto != agent.ProtoUnix {
+			n.Host, n.Port, n.Static = r.Address.String(), int(r.Port), true
 		}
 		rows = append(rows, n)
 	}

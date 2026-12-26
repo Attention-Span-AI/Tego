@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -17,6 +16,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -53,8 +53,8 @@ func cmdUpdate() Command {
 				message(stderr, "", 0, 0, "tego update: takes no arguments", codeUsage)
 				return identity.ExitUsage
 			}
-			if h := setupHost(); h != hostLinux {
-				message(stderr, "", 0, 0, "tego update: this is Tego's Linux inside "+strings.TrimPrefix(h.returnTo(), "your ")+"; to update Tego, run the install line again in a terminal on "+h.returnTo(), codeUsage)
+			if why := updateElsewhere(setupHost()); why != "" {
+				message(stderr, "", 0, 0, "tego update: "+why, codeUsage)
 				return identity.ExitUsage
 			}
 			if !check {
@@ -74,14 +74,25 @@ func cmdUpdate() Command {
 	}
 }
 
+// updateElsewhere is why tego update does not replace the Tego of a Linux that Tego's installer made on a Mac or on Windows:
+// the install line there updates that Linux and its own command together. It is "" where this Linux updates itself.
+func updateElsewhere(h guideHost) string {
+	if h != hostMac && h != hostWindows {
+		return ""
+	}
+	return "this is Tego's Linux inside " + h.returnTo() + "; to update Tego, run the install line again in a terminal on " + h.returnTo()
+}
+
 // updateEnv is everything runUpdate touches, so a test runs it with a build, a program and an installer of its own.
 type updateEnv struct {
 	version string // the running build's version
 	self    string // the running tego's path, links resolved
 	home    string
-	in      io.Reader
-	out     io.Writer
-	errOut  io.Writer
+	// nix is how the Nix store program at self was installed; NotStore for a program outside the store.
+	nix    nixos.Method
+	in     io.Reader
+	out    io.Writer
+	errOut io.Writer
 	// interactive says a person can answer; color is whether the output is a terminal.
 	interactive bool
 	color       bool
@@ -184,12 +195,20 @@ func runUpdate(ctx context.Context, e *updateEnv) int {
 	g := newWalk(e.in, e.out, e.color)
 	g.col = colTop
 	g.dcol = colTop + "  " // this screen has no step column: two levels, two and four spaces in
-	rd := bufio.NewReader(e.in)
-	if e.in == nil {
-		rd = bufio.NewReader(strings.NewReader(""))
-	}
+	answers := newLineAnswers(e.in)
 	if e.want != "" && !releaseVersion.MatchString(e.want) {
 		g.bad("--version " + e.want + " is not a release name: write it like v0.2.0, or v0.2.0-rc.5 for a release candidate")
+		return identity.ExitUsage
+	}
+	if e.nix != nixos.NotStore {
+		// A program in the Nix store is updated by the configuration that put it there: the installer's line would write a
+		// second copy into ~/.local/bin beside it, and the store file cannot be replaced.
+		g.bad("This tego (" + orUnknown(e.version) + ") is installed by Nix, so tego update does not apply to it.")
+		g.detail(e.nix.UpdateHow())
+		for _, l := range e.nix.UpdateLines() {
+			g.cmd(l)
+		}
+		g.top("Nothing was changed.")
 		return identity.ExitUsage
 	}
 	tag := e.version
@@ -260,14 +279,15 @@ func runUpdate(ctx context.Context, e *updateEnv) int {
 	g.line("")
 	if older {
 		// An older release's installer may not ask, so tego does, and Enter is not a yes.
+		answers.dropTyped()
 		fmt.Fprintf(e.out, "%sInstall the older %s over %s? Type yes to do it: ", colTop, e.want, tag)
-		answer, _ := rd.ReadString('\n')
+		answer, _ := answers.line()
 		if strings.TrimSpace(answer) != "yes" {
 			g.top("Nothing was changed.")
 			return identity.ExitOK
 		}
 	} else {
-		ok, err := askYesNo(rd, e.out, "Run it now?", true)
+		ok, err := askYesNo(answers, e.out, "Run it now?", true)
 		if err != nil || !ok {
 			g.top("Nothing was changed.")
 			return identity.ExitOK
@@ -327,12 +347,9 @@ func realUpdateEnv(stdout, stderr io.Writer) (*updateEnv, error) {
 	if euid == 0 {
 		return nil, errNoRootUpdate
 	}
-	home, err := config.PasswdHome(euid)
-	if err != nil || !filepath.IsAbs(home) {
-		home = os.Getenv("HOME")
-		if !filepath.IsAbs(home) {
-			return nil, errUpdateNoHome
-		}
+	home, ok := invokingHome(euid)
+	if !ok {
+		return nil, errUpdateNoHome
 	}
 	self, _ := os.Executable()
 	if r, err := filepath.EvalSymlinks(self); err == nil {
@@ -342,7 +359,7 @@ func realUpdateEnv(stdout, stderr io.Writer) (*updateEnv, error) {
 	tty := guideInteractive(stdout)
 	tools := &installerTools{environ: os.Environ()}
 	return &updateEnv{
-		version: buildInfo(debug.ReadBuildInfo).Tego, self: self, home: home,
+		version: buildInfo(debug.ReadBuildInfo).Tego, self: self, home: home, nix: nixos.HowInstalled(self, home),
 		in: os.Stdin, out: stdout, errOut: stderr, interactive: tty, color: tty,
 		environ:        os.Environ(),
 		fetchInstaller: tools.fetchInstaller, runInstaller: tools.runInstaller,
@@ -489,7 +506,7 @@ func (t *installerTools) fetchInstaller(ctx context.Context, url string) ([]byte
 		return nil, err
 	}
 	got := &capWriter{max: installerScriptMax}
-	c := proc.Command(curl, "-fsSL", "--", url)
+	c := proc.Command(curl, "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--", url)
 	c.Env = append(append([]string(nil), t.environ...), "PATH="+absolutePath(envValue(t.environ, "PATH")))
 	c.Stdout = got
 	c.Stderr = t.stderr
@@ -545,13 +562,13 @@ func realRunningRuns(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, snaps, err := allSessions(ctx, m)
-	if err != nil && len(snaps) == 0 {
+	_, sessions, err := allSessions(ctx, m)
+	if err != nil && len(sessions) == 0 {
 		return nil, err
 	}
 	var out []string
-	for _, s := range snaps {
-		if sessionRunning(s) {
+	for _, s := range sessions {
+		if s.running() {
 			out = append(out, s.Agent+" ("+s.Run+")")
 		}
 	}

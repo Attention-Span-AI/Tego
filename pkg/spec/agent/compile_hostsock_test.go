@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -10,9 +10,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 // mkSocket makes a unix socket node at root+p, as a daemon's bind would.
@@ -34,13 +34,14 @@ func mkSocket(t *testing.T, root, p string) {
 // (host-sockets), so nothing is warned; and a machine with none of those sockets still warns the opt-out, saying so.
 // A socket-named file that is not a socket is not reported.
 func TestHostSocketsWarning(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	mkSocket(t, f.root, "/run/user/4242/bus")
 	mkSocket(t, f.root, "/var/run/docker.sock")
 	mkSocket(t, f.root, "/tmp/.X11-unix/X0")
 	f.file(filepath.Join(f.root, "run", "user", "4242", "openssh_agent"), "not a socket", 0o600)
 
-	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n")
+	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n")
 	_, ds := f.compile(c)
 	var got []Diagnostic
 	for _, d := range ds {
@@ -63,12 +64,13 @@ func TestHostSocketsWarning(t *testing.T) {
 	if d.Severity != SeverityWarning || !strings.Contains(d.Fix, "net:") || !strings.Contains(d.Fix, "unix:") || d.Line != 4 {
 		t.Errorf("want a warning at the key whose fix is a net: section with a unix: entry: %+v", d)
 	}
-	if _, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\n")); hasCode(ds, CodeHostSockets) {
+	if _, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\n")); hasCode(ds, CodeHostSockets) {
 		t.Errorf("without host_sockets: true the run refuses the daemon sockets, so nothing is warned:\n%s", render(ds))
 	}
 
 	for _, contract := range []string{
 		"version: 0\nname: t\ncommand: [\"python\"]\nnet: {}\nhost_sockets: true\n",
+		"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n", // the default section (ADR 0179)
 		"version: 0\nname: t\ncommand: [\"python\"]\nnet:\n  allow: [\"127.0.0.1:8080\"]\n",
 	} {
 		if _, ds := f.compile(f.load(contract)); hasCode(ds, CodeHostSockets) {
@@ -77,9 +79,32 @@ func TestHostSocketsWarning(t *testing.T) {
 	}
 
 	quiet := newFixture(t)
-	if _, ds := quiet.compile(quiet.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n")); !strings.Contains(render(ds), "none of the well-known daemon sockets exists") {
+	if _, ds := quiet.compile(quiet.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n")); !strings.Contains(render(ds), "none of the well-known daemon sockets exists") {
 		t.Errorf("no daemon socket exists: the opt-out is still warned, saying none was found:\n%s", render(ds))
 	}
+}
+
+// TestHostSocketsOfTheAgentsUID: the sockets the host_sockets warning lists in a per-user runtime folder are the
+// agent's, the uid the compile names (WithOwnerUID: tego adopt --uid), not those of the user who started tego.
+func TestHostSocketsOfTheAgentsUID(t *testing.T) {
+	f := newFixture(t)
+	invoking, _ := config.InvokingUID()
+	agent := invoking + 7
+	mine, theirs := "/run/user/"+strconv.Itoa(agent)+"/bus", "/run/user/"+strconv.Itoa(invoking)+"/bus"
+	mkSocket(t, f.root, mine)
+	mkSocket(t, f.root, theirs)
+	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n"),
+		withHostSocketProbe(f.root, -1), WithOwnerUID(agent))
+	for _, d := range ds {
+		if d.Code != CodeHostSockets {
+			continue
+		}
+		if !strings.Contains(d.Message, mine+": ") || strings.Contains(d.Message, theirs+": ") {
+			t.Errorf("the warning lists the invoking user's sockets, not the agent's (%s): %s", mine, d.Message)
+		}
+		return
+	}
+	t.Fatalf("no %s warning:\n%s", CodeHostSockets, render(ds))
 }
 
 // TestHostSocketsX11Planted: /tmp is writable by every user, so what stands at /tmp/.X11-unix can be anyone's.
@@ -95,7 +120,7 @@ func TestHostSocketsX11Planted(t *testing.T) {
 		t.Fatal(err)
 	}
 	mkSocket(t, f.root, "/run/user/4242/bus")
-	compileWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n"), 10*time.Second)
+	f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n"))
 
 	g := newFixture(t)
 	mkSocket(t, g.root, "/elsewhere/X0")
@@ -106,7 +131,7 @@ func TestHostSocketsX11Planted(t *testing.T) {
 		t.Fatal(err)
 	}
 	mkSocket(t, g.root, "/run/user/4242/bus")
-	if _, ds := g.compile(g.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n")); strings.Contains(render(ds), "X0: the X server") {
+	if _, ds := g.compile(g.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n")); strings.Contains(render(ds), "X0: the X server") {
 		t.Errorf("a link at /tmp/.X11-unix must not be followed:\n%s", render(ds))
 	}
 }
@@ -136,7 +161,7 @@ func TestHostSocketsX11ManyNames(t *testing.T) {
 	}
 	f.file(filepath.Join(tmp, ".X11-unix", "X5"), "not a socket", 0o644)
 	mkSocket(t, f.root, "/tmp/.X11-unix/X99")
-	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n"))
+	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n"))
 	msg := render(ds)
 	for _, want := range []string{"/tmp/.X11-unix/X0: the X server", "/tmp/.X11-unix/X99: the X server"} {
 		if !strings.Contains(msg, want) {
@@ -148,20 +173,23 @@ func TestHostSocketsX11ManyNames(t *testing.T) {
 	}
 }
 
-// TestHostSocketsUnixOnlyState is ADR 0070's compile half: a contract with no net: section is in the unix-only state
-// (HostSocketsRefused) and its IP destinations stay unrestricted (NetUnrestricted); host_sockets: true lifts it
-// (HostSocketsOpened); a net: section is in neither, whatever host_sockets says; and a profile cannot lift it for the
-// contract that extends it (stricter false > true: profile-cannot-loosen at the profile's line). A table with no
-// Contract, or none at all, is in neither.
+// TestHostSocketsUnixOnlyState is ADR 0070's compile half: a contract with net: {mode: open} (ADR 0179) is in the
+// unix-only state (HostSocketsRefused) and its IP destinations stay unrestricted (NetUnrestricted); host_sockets: true
+// lifts it (HostSocketsOpened); a net: section, the default one of a contract with none included, is in neither,
+// whatever host_sockets says; and a profile cannot lift it for the contract that extends it (stricter false > true:
+// profile-cannot-loosen at the profile's line). A table with no Contract, or none at all, is in neither.
 func TestHostSocketsUnixOnlyState(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		yaml            string
 		refused, opened bool
 	}{
-		{"version: 0\nname: t\ncommand: [\"python\"]\n", true, false},
-		{"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: false\n", true, false},
-		{"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n", false, true},
+		{"version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\n", true, false},
+		{"version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\nhost_sockets: false\n", true, false},
+		{"version: 0\nname: t\ncommand: [\"python\"]\n", false, false},
+		{"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: false\n", false, false},
+		{"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n", false, true},
 		{"version: 0\nname: t\ncommand: [\"python\"]\nnet: {}\n", false, false},
 		{"version: 0\nname: t\ncommand: [\"python\"]\nnet: {}\nhost_sockets: true\n", false, false},
 	} {
@@ -180,7 +208,7 @@ func TestHostSocketsUnixOnlyState(t *testing.T) {
 
 	src := writeProfile(t, f, "opens-sockets", "host_sockets: true\n")
 	path := filepath.Join(f.project, "agent.yaml")
-	f.file(path, "version: 0\nname: a\nextends: opens-sockets\ncommand: [python]\n", 0o644)
+	f.file(path, "version: 0\nname: a\nextends: opens-sockets\ncommand: [python]\nnet: {mode: open}\n", 0o644)
 	c, ds, err := Load(path, src)
 	if err != nil {
 		t.Fatalf("load: %v\n%s", err, render(ds))
@@ -191,7 +219,7 @@ func TestHostSocketsUnixOnlyState(t *testing.T) {
 	if rt, _ := f.compile(c); !rt.HostSocketsRefused() {
 		t.Error("the contract extending the profile must stay in the unix-only state")
 	}
-	f.file(path, "version: 0\nname: a\nextends: opens-sockets\ncommand: [python]\nhost_sockets: true\n", 0o644)
+	f.file(path, "version: 0\nname: a\nextends: opens-sockets\ncommand: [python]\nhost_sockets: true\nnet: {mode: open}\n", 0o644)
 	if c, ds, err = Load(path, src); err != nil || !c.HostSockets {
 		t.Fatalf("the top-level contract's own host_sockets: true opens them: %v %v\n%s", c != nil && c.HostSockets, err, render(ds))
 	}
@@ -202,10 +230,11 @@ func TestHostSocketsUnixOnlyState(t *testing.T) {
 // those tiers carry a kernel program for it, and run_start's best_effort lists host_sockets/root-tier at those tiers alone. Tier landlock
 // lists nothing, and neither does a contract that opted out or has a net: section.
 func TestHostSocketsRootTierBestEffort(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	roots := WithTiers(backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM)
 	const msg = "best effort at the root tiers for aliases and unsupported datagrams"
-	rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\n"), roots)
+	rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\nnet: {mode: open}\n"), roots)
 	if !strings.Contains(render(ds), msg) || !hasCode(ds, CodeUnenforced) {
 		t.Errorf("a run that may land at tier cgroup must be told %q:\n%s", msg, render(ds))
 	}
@@ -234,12 +263,12 @@ func TestHostSocketsRootTierBestEffort(t *testing.T) {
 	if got := rt.BestEffortCellsFor(connect, EvalResult{Verdict: VerdictRefused, Rule: HostSocketsRule}, backend.TierLandlock); slices.Contains(got, BestEffortHostSocketsRoot) {
 		t.Errorf("compile --test's landlock column: %v", got)
 	}
-	if _, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ntier: landlock\n"), roots); strings.Contains(render(ds), msg) {
+	if _, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ntier: landlock\nnet: {mode: open}\n"), roots); strings.Contains(render(ds), msg) {
 		t.Errorf("a run held at tier landlock is told of the root tiers:\n%s", render(ds))
 	}
-	// An --observe run refuses nothing (tego watch's generic contract has no net: section), so it is told of no refusal:
-	// as root the note sat under watch's "No rule refuses anything" (internal/cli TestWatchSpeaksAsWatch).
-	const auto = "version: 0\nname: t\ncommand: [\"python\"]\n"
+	// An --observe run refuses nothing, so it is told of no refusal: as root the note sat under watch's "No rule
+	// refuses anything" (internal/cli TestWatchSpeaksAsWatch).
+	const auto = "version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\n"
 	if _, ds := f.compile(f.load(auto), roots); !strings.Contains(render(ds), msg) {
 		t.Errorf("an auto run that may land at a root tier must be told %q:\n%s", msg, render(ds))
 	}
@@ -247,8 +276,9 @@ func TestHostSocketsRootTierBestEffort(t *testing.T) {
 		t.Errorf("an --observe run is told of a host-sockets refusal it never makes:\n%s", render(ds))
 	}
 	for _, yaml := range []string{
-		"version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\nhost_sockets: true\n",
+		"version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\nhost_sockets: true\nnet: {mode: open}\n",
 		"version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\nnet: {}\n",
+		"version: 0\nname: t\ncommand: [\"python\"]\ntier: cgroup\n",
 	} {
 		rt, ds := f.compile(f.load(yaml), roots)
 		if strings.Contains(render(ds), msg) || slices.Contains(rt.BestEffortCellsAt(backend.TierCgroup, ""), BestEffortHostSocketsRoot) {
@@ -267,6 +297,7 @@ func TestHostSocketWhat(t *testing.T) {
 		"/tmp/.X11-unix/X0":            "the X server, which takes keystrokes into every other window",
 		"/run/user/1001/bus":           "",
 		"/home/u/project/app.sock":     "",
+		NixDaemonSocket:                NixDaemonWhat,
 	} {
 		if got := HostSocketWhat(p, "/run/user/1000"); got != want {
 			t.Errorf("HostSocketWhat(%q) = %q, want %q", p, got, want)
@@ -278,8 +309,9 @@ func TestHostSocketWhat(t *testing.T) {
 // supervisor continues rather than relays (ADR 0070), in run_start's best_effort and in compile --test's column for a
 // datagram it admits; a refused datagram, a connect, the opt-out and a net: section rest on no such cell.
 func TestHostSocketsDatagramBestEffort(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
-	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\n"), WithTiers(backend.TierLandlock))
+	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\n"), WithTiers(backend.TierLandlock))
 	if !slices.Contains(rt.BestEffortCellsAt(backend.TierLandlock, ""), BestEffortHostSocketsDatagram) {
 		t.Errorf("tier landlock: best_effort %v lacks %s", rt.BestEffortCellsAt(backend.TierLandlock, ""), BestEffortHostSocketsDatagram)
 	}
@@ -299,12 +331,23 @@ func TestHostSocketsDatagramBestEffort(t *testing.T) {
 		t.Errorf("every connect is relayed: %v", got)
 	}
 	for _, yaml := range []string{
-		"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n",
+		"version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n",
 		"version: 0\nname: t\ncommand: [\"python\"]\nnet: {}\n",
+		"version: 0\nname: t\ncommand: [\"python\"]\n",
 	} {
 		rt, _ := f.compile(f.load(yaml), WithTiers(backend.TierLandlock))
 		if slices.Contains(rt.BestEffortCellsAt(backend.TierLandlock, ""), BestEffortHostSocketsDatagram) {
 			t.Errorf("%q is not in the unix-only state", yaml)
+		}
+	}
+}
+
+// The name-service cache is a known host socket with a sentence that says it is routine (round seven, B), at both spellings
+// a system uses for it.
+func TestHostSocketWhatNamesTheNameServiceCache(t *testing.T) {
+	for _, p := range []string{"/var/run/nscd/socket", "/run/nscd/socket"} {
+		if got := HostSocketWhat(p, "/run/user/1000"); !strings.Contains(got, "nscd") || !strings.Contains(got, "falls back to its own resolver") {
+			t.Errorf("HostSocketWhat(%s) = %q", p, got)
 		}
 	}
 }

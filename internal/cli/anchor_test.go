@@ -1,13 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/mcprelay"
 	"github.com/attention-span-ai/tego/internal/testutil"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -33,9 +37,17 @@ var testHome string
 // would land in their ~/.tego/tego.log, and the built-in ledger root would be their ~/.tego/runs. The
 // binary fails when anything in the real ~/.tego changed while the tests ran (testutil.GuardedLeakCheckMain).
 func TestMain(m *testing.M) {
+	// A race-built process sleeps one second as it exits (the race runtime's atexit_sleep_ms), and a caller waits for the
+	// exit of a helper's launcher. A helper starts with an empty environment, so the helpers are given the setting here,
+	// in every process of this binary, the helpers included (the compiler children's is in saveparity_test.go's init).
+	contracts.SetHelperEnvForTest([]string{"GORACE=atexit_sleep_ms=0"})
 	if len(os.Args) > 1 && os.Args[1] == contracts.HelperCommand {
+		// A helper compiles drafts too, and what follows does not run in it: its compiles get the time the tests' get below.
+		stretchDraftBudget(testutil.BinaryBudget())
 		os.Exit(contracts.HelperMain(os.Args[2:]))
 	}
+	// The tests' own helpers leave the user's pool, which the person's dashboard and every other test binary share.
+	contracts.OwnHelperPool()
 	if os.Getenv(scopeNestedAgentEnv) == "1" {
 		scopeNestedAgent()
 	}
@@ -50,6 +62,9 @@ func TestMain(m *testing.M) {
 	}
 	if mode := os.Getenv("TEGO_SCOPE_TEST_HELPER"); mode != "" {
 		scopeProcessHelper(mode)
+	}
+	if os.Getenv(guideSessionHelperEnv) != "" {
+		guideSessionHelper()
 	}
 	if handled, code := savedDraftCompilerChild(os.Args, os.Stdin, os.Stdout); handled {
 		os.Exit(code)
@@ -73,11 +88,18 @@ func TestMain(m *testing.M) {
 	userBusProbe = func() userBusFacts { return userBusFacts{} }
 	// Nor does a test ask this machine's service manager whether the dashboard's unit failed (doctordashboard.go).
 	probeDashboardUnit = func() bool { return false }
+	// The dashboard tests describe the person it belongs to: the command refuses root before anything else, and the
+	// root suites run this binary as root. TestDashboardRefusesRootBeforeStartingAnything names root itself.
+	dashboardEUID = func() int { return 1000 }
 	// This binary is one process that runs every command in turn: a command that made it undumpable would leave it so
 	// for every test after. undumpable_test.go's tests give makeUndumpable their own recorder, and the integration
 	// test re-executes this binary as the process that really does it (undumpableHelper, below).
 	makeUndumpable = func() error { return nil }
-	dir, err := os.MkdirTemp("", "tego-cli-home-")
+	// The tests describe the build with every level, whatever tags this binary was built with; levels_test.go names the
+	// one with Basic alone.
+	rootLevels = func() bool { return true }
+	backend.RebuildAdvice = cmp.Or(backend.RebuildAdvice, "use a tego built with the BPF objects")
+	dir, err := testDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
 		os.Exit(1)
@@ -116,9 +138,62 @@ func TestMain(m *testing.M) {
 	if os.Getenv(undumpableHelperEnv) != "" && undumpableHelperMain != nil {
 		undumpableHelperMain() // in this home, with the real hold; it does not return
 	}
+	// These tests hold what a check of a contract and a compile answer, not how fast a busy machine gives the answer.
+	flag.Parse() // BinaryBudget reads -test.timeout
+	contracts.StretchChecks(testutil.BinaryBudget())
+	stretchDraftBudget(testutil.BinaryBudget())
 	code := testutil.GuardedLeakCheckMain(m)
-	_ = os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "the tests' folder stays: %v\n", err)
+	}
 	os.Exit(code)
+}
+
+// testDirEnv names the folder of the test binary that started this copy of it.
+const testDirEnv = "TEGO_CLI_TEST_DIR"
+
+// testDir makes TestMain's temporary directory: beside every other test binary's, or, in a copy of this binary that a
+// test started, inside the starter's, which goes when the starter's tests are done. Such a copy seldom removes its own:
+// a helper ends in os.Exit, or is ended by the test that started it, and each once left one tego-cli-home- behind. A
+// copy the starter's folder is not open to (another uid's) makes one beside the others.
+func testDir() (string, error) {
+	if starter := os.Getenv(testDirEnv); starter != "" {
+		if dir, err := os.MkdirTemp(starter, "c"); err == nil {
+			return dir, nil
+		}
+	}
+	dir, err := os.MkdirTemp("", "tego-cli-home-")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.Setenv(testDirEnv, dir)
+}
+
+// A copy of this binary that a test starts, and that ends before TestMain can remove anything, leaves no folder in the
+// temporary directory: its home is inside this process's.
+func TestACopyOfTheTestBinaryLeavesNoFolder(t *testing.T) {
+	if os.Getenv("TEGO_TEST_FOLDER_COPY") == "1" {
+		fmt.Println("home " + testHome)
+		os.Exit(0)
+	}
+	tmp := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestACopyOfTheTestBinaryLeavesNoFolder$")
+	cmd.Env = append(os.Environ(), "TEGO_TEST_FOLDER_COPY=1", "TMPDIR="+tmp, "GOTMPDIR="+tmp)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the copy: %v\n%s", err, out)
+	}
+	_, home, ok := strings.Cut(strings.TrimSpace(string(out)), "home ")
+	if own := filepath.Dir(testHome); !ok || !strings.HasPrefix(home, own+string(filepath.Separator)) {
+		t.Errorf("the copy's home is %q, want it inside %s", home, own)
+	}
+	left, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("the copy left %v in the temporary directory", left)
+	}
 }
 
 // isolateMachine keeps every machine config this package's tests load out of the invoking user's own:

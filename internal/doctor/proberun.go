@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -70,6 +70,9 @@ func newProbeRun(ctx context.Context, s scope) *probeRun {
 		pr.st.rootTierWhy = pidNamespaceWhy(0, errors.New("the namespace probe is unavailable"))
 	} else {
 		pr.st.rootTierWhy = pidNamespaceWhy(s.checks.pidNamespace())
+	}
+	if s.root && pr.st.rootTierWhy == "" && s.needs(backend.TierCgroup) && s.checks.bpffs != nil {
+		pr.st.bpffs = s.checks.bpffs()
 	}
 	pr.cache = s.cache
 	if !s.root || pr.st.rootTierWhy != "" || (s.reach != backend.TierCgroup && s.reach != backend.TierBPFLSM) {

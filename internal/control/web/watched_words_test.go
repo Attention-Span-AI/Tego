@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -234,6 +234,7 @@ var (
 // matched, the line page has no "Decided by" row, and the line's authority field, which record v1 puts on every
 // action, reads "no one". The enforced run's same lines keep their rule and who decided them.
 func TestWatchedLineNamesNoDecider(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, pw3Fixture(t))
 	c := login(t, s)
 	logs := get(t, s, c, "/logs?run="+pw3Watch)
@@ -259,7 +260,7 @@ func TestWatchedLineNamesNoDecider(t *testing.T) {
 	// The contract line the watched read would have matched, in the run's state: watched only.
 	mustContain(t, "the watched read's decision", decision(pw3Watch, "1"), "Can never read files in ~/.ssh/",
 		`<span class="b b-neutral">watched only</span>`)
-	if d := decision(pw3Watch, "2"); !strings.Contains(d, `<dt>Rule</dt><dd>Watched only <span class="mono muted ev-wrap">unmatched</span>`) ||
+	if d := decision(pw3Watch, "2"); !strings.Contains(d, `<dt>Rule</dt><dd id="ev-rule">Watched only <span class="mono muted ev-wrap">unmatched</span>`) ||
 		strings.Contains(d, "not in contract") {
 		t.Errorf("the watched send's rule does not read Watched only:\n%s", d)
 	}
@@ -270,7 +271,7 @@ func TestWatchedLineNamesNoDecider(t *testing.T) {
 		t.Errorf("the enforced run's refusal reads watched only:\n%s", refused)
 	}
 	mustContain(t, "the refused connection's decision", decision(pw3Enf, "3"),
-		`<dt>Decided by</dt><dd class="ev-wrap">a rule</dd>`, `<dt>Rule</dt><dd>Host not in contract <span class="mono muted ev-wrap">unmatched</span>`)
+		`<dt>Decided by</dt><dd class="ev-wrap">a rule</dd>`, `<dt>Rule</dt><dd id="ev-rule">Host not in contract <span class="mono muted ev-wrap">unmatched</span>`)
 
 	// The authority field, in the line page's Every field and in the row opened in place.
 	for _, tc := range []struct{ run, seq, want string }{
@@ -320,6 +321,7 @@ func pw3HeldFixture(t *testing.T) string {
 // as observed. The open a person allowed keeps "Decided by: a person" on its line page, and its authority field reads
 // "a person" there and opened in place; the same run's observed line under the authority rule names no one.
 func TestObservedLineKeepsWhoAllowedIt(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, pw3HeldFixture(t))
 	c := login(t, s)
 	mustContain(t, "the allowed open's decision", lineDecision(t, s, c, pw3Held, "3"),

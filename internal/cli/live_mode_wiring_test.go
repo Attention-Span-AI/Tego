@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -21,15 +21,20 @@ func relayContract() *agent.Contract {
 	return &agent.Contract{MCP: []agent.MCPServer{{Name: "files", Command: []string{"server"}, Tools: &agent.MCPTools{Deny: []string{"delete_file"}}}}}
 }
 
+// relayProgram is the exec rule compile makes for relayContract's server: the relay pins its file when it is made.
+func relayProgram() []agent.ExecRule {
+	return []agent.ExecRule{{Path: "/bin/sh", Source: agent.ExecSourceMCP + ":files"}}
+}
+
 func TestMCPRelayGetsTheRunsMode(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		rt   *agent.RuleTable
 		want bool
 	}{
-		{"no live section: Locked", &agent.RuleTable{Contract: relayContract()}, false},
-		{"live.mode locked", &agent.RuleTable{Contract: relayContract(), Live: &agent.LiveTable{Mode: agent.LiveLocked}}, false},
-		{"live.mode adjustable", &agent.RuleTable{Contract: relayContract(), Live: &agent.LiveTable{Mode: agent.LiveAdjustable}}, true},
+		{"no live section: Locked", &agent.RuleTable{Contract: relayContract(), Exec: relayProgram()}, false},
+		{"live.mode locked", &agent.RuleTable{Contract: relayContract(), Exec: relayProgram(), Live: &agent.LiveTable{Mode: agent.LiveLocked}}, false},
+		{"live.mode adjustable", &agent.RuleTable{Contract: relayContract(), Exec: relayProgram(), Live: &agent.LiveTable{Mode: agent.LiveAdjustable}}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var stderr bytes.Buffer

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -183,7 +183,7 @@ func LoadTestTable(path string) (*TestTable, []Diagnostic, error) {
 	if path == "" {
 		return nil, nil, errors.New("agent: LoadTestTable: empty path")
 	}
-	data, err := readCapped(path)
+	data, err := readCapped(path, nil)
 	if err != nil {
 		return nil, nil, err
 	}

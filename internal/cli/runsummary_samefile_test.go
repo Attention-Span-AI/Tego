@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -34,11 +34,13 @@ func TestRunSummarySaysASameFileRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteRunStart(record.RunStartPayload{Command: []string{"sh", "rules.sh"}, Cwd: "/w/proj", Tier: "landlock", Capture: "off"}); err != nil {
+	if err := w.WriteRunStart(record.RunStartPayload{RecordMinor: record.Minor, Command: []string{"sh", "rules.sh"}, Cwd: "/w/proj", Tier: "landlock", Capture: "off"}); err != nil {
 		t.Fatal(err)
 	}
+	pid := 0
 	refuse := func(path string) {
-		e := &record.Event{Kind: record.KindExec, Source: record.SourceSupervisor, PID: 1, TID: 1, Rule: "live.block[exec:/bin/ls]",
+		pid++ // each start is its own process: one process's refused starts of one program are a PATH search, counted once
+		e := &record.Event{Kind: record.KindExec, Source: record.SourceSupervisor, PID: pid, TID: pid, Rule: "live.block[exec:/bin/ls]",
 			Verdict: record.VerdictRefused, Reason: record.ReasonExecNotAllowed, Authority: record.AuthorityRule, Attr: record.Unattributed()}
 		if err := e.SetPayload(record.ExecPayload{Path: path, Argv: []string{path}, ExecID: "x"}); err != nil {
 			t.Fatal(err)

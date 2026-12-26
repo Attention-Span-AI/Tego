@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package profilesrc
 
@@ -18,6 +18,11 @@ import (
 // built-in source must not import the engine (.golangci.yml linked-into-control-never-imports-engine).
 // An explicit caller fixes the profile trust uid before crossing a helper boundary.
 func Chain(m *config.Machine, caller ...config.CallerContext) agent.ProfileSource {
+	return ChainWith(slot.prefix, slot.source, m, caller...)
+}
+
+// ChainWith is Chain with source in the slot of SetSlot, for a preview of what the slot would serve; nil leaves it empty.
+func ChainWith(prefix string, source Source, m *config.Machine, caller ...config.CallerContext) agent.ProfileSource {
 	c := &agent.ProfileChain{}
 	c.WithBuiltin(presets.Source{})
 	root := ""
@@ -27,6 +32,9 @@ func Chain(m *config.Machine, caller ...config.CallerContext) agent.ProfileSourc
 	d := Dir{Root: root}
 	if len(caller) > 0 {
 		d.UID = &caller[0].UID
+	}
+	if source != nil && root != "" {
+		c.WithDir(slotNames{source(m, d.uid()), prefix})
 	}
 	c.WithDir(d)
 	return c

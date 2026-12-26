@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package liveblock is a running run's live controls: the overlay a person changes while the agent runs (`tego block`,
 // `tego pause`, `tego lift` and their dashboard twins), which the run's launcher reads and its supervisor enforces on
@@ -22,8 +22,9 @@
 // for a reader, when a refusal came through another name of the blocked file. An exec value may also be a command, a bare
 // program name and words ("git push", words.go, ADR 0171): it refuses what the same text in exec.deny refuses, decided by the
 // contract's own command matcher in the supervisor (Set.Words, WordOn), and is written only to a run whose launcher made the
-// words mark (MarkWords, CheckWords). A path, read or write value written
-// through a link is resolved once, when it is added (RealPath, AddReal), and refuses where it led too (Entry.Real).
+// words mark (MarkWords, CheckWords). A path, read or write value, or a
+// folder of programs, written through a link is resolved once, when it is added (RealPath, AddReal), and refuses where
+// it led too (Entry.Real).
 // docs/OPERATIONS.md ("Live blocks") lists what that leaves out.
 //
 // The overlay also carries the run's pause and resume (OpPause, OpResume, Overlay.Paused), which the launcher applies
@@ -35,7 +36,7 @@
 // (lift.go); a lift is MAC'ed under the run's own key, and the launcher alone decides what takes effect. Encode writes
 // the lowest version that holds the content, so an overlay with neither is byte for byte the version 1 file. A
 // launcher marks in the run directory what it reads beyond version 1 (MarkControl: a pause; MarkReal: a real path;
-// MarkLink: a block that matches by link; MarkWords: a block on a command's words), and a writer asks those only of a run so
+// MarkExecReal: a folder of programs' real path; MarkLink: a block that matches by link; MarkWords: a block on a command's words), and a writer asks those only of a run so
 // marked.
 //
 // Every writer makes the same checks before it writes and says the same words (check.go: Target, CheckBlock,

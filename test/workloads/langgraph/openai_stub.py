@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A local stand-in for the OpenAI chat completions and Responses APIs, over TLS, for openai_loop.py: it answers every POST
 under /v1/ with 200 and a one-word reply in the API's own shape, and logs one line per request. It is not a model.
 

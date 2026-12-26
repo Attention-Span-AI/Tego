@@ -1,18 +1,18 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/draftcompile"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // TestMain prints this binary's clock times in UTC: the pages print them in the local zone (time.Local), and the
@@ -23,48 +23,33 @@ import (
 // t.Setenv("TZ") does not reach it either, since time.Local is read from TZ only once.
 //
 // It also fails the binary when a helper worker of this image outlives the tests. Some fixtures hold a worker in a
-// read that never returns or stop it; each one left behind keeps one of the uid's helper reservations on the machine
-// that ran the tests until someone kills it.
+// read that never returns or stop it; each one left behind stays on the machine that ran the tests until someone kills
+// it, so the check ends it too.
+//
+// The tests run under testutil.GuardedMain: the browser tests of the live forms start the tego binary
+// (live_forms_chrome_test.go), and a test that wrote the invoking user's real ~/.tego must fail the binary. The
+// workers check is the guard's too (testutil.AfterTests), so TestMain ends in the one shape tools/isocheck GO-4 holds.
+//
+// Every check a page's test makes with the real compiler has the test binary's own timeout as its compile budget
+// (draftcompile.StretchBudget, testutil.BinaryBudget): these tests hold what a page says of a check's answer, and
+// a compiler child that a busy machine kept waiting past the 3 s a person's check has is no answer. It is set once,
+// here, before any check runs. The tests of the budget itself are draftcompile's.
 func TestMain(m *testing.M) {
 	if handled, code := draftcompile.Helper(os.Args, os.Stdin, os.Stdout); handled {
 		os.Exit(code)
 	}
 	time.Local = time.UTC
-	code := m.Run()
-	if left := helperWorkersLeft(10 * time.Second); len(left) != 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: helper workers of this test image outlived its tests: pids %v\n", left)
-		if code == 0 {
-			code = 1
+	flag.Parse() // BinaryBudget reads -test.timeout as parsed
+	draftcompile.StretchBudget(testutil.BinaryBudget())
+	// These tests judge what a check of a contract answers, not how fast this machine and its disk are. Set once for the binary, because
+	// its tests run side by side; a test that waits for the limit to run out gives it back for itself (helperHangMarker).
+	contracts.StretchChecks(testutil.BinaryBudget())
+	testutil.AfterTests(func() error {
+		left, err := contracts.OwnHelpersLeft(10 * time.Second)
+		if err != nil || len(left) == 0 {
+			return err
 		}
-	}
-	os.Exit(code)
-}
-
-// helperWorkersLeft lists the helper processes of this test image that are
-// still alive, after waiting up to wait for them to end. A process that has
-// exited and waits to be reaped has ended: its image link no longer reads.
-func helperWorkersLeft(wait time.Duration) []int {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		var left []int
-		dirs, _ := filepath.Glob("/proc/[0-9]*")
-		for _, dir := range dirs {
-			pid, _ := strconv.Atoi(filepath.Base(dir))
-			if image, err := os.Readlink(dir + "/exe"); err != nil || image != exe || pid == os.Getpid() {
-				continue
-			}
-			args, _ := os.ReadFile(dir + "/cmdline")
-			if words := strings.Split(string(args), "\x00"); len(words) > 1 && words[1] == contracts.HelperCommand {
-				left = append(left, pid)
-			}
-		}
-		if len(left) == 0 || time.Now().After(deadline) {
-			return left
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return errors.Join(fmt.Errorf("helper workers of this test image outlived its tests: pids %v", left), endHelpers(10*time.Second))
+	})
+	os.Exit(testutil.GuardedMain(m))
 }

@@ -1,13 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"sort"
 
 	"golang.org/x/sys/unix"
 
@@ -349,84 +349,188 @@ func resolveTarget(p string) string {
 	return p
 }
 
-// level lists one ancestor walk already holds with READ_DIR (R3 (3)) in a single snapshot (E28) and
+// level lists one ancestor walk already holds with READ_DIR (R3 (3)), once (E28), and
 // grants every sibling (R3 (2)); the ancestor itself never gets READ_FILE (R3 (1)). Landlock rules are
 // hierarchical, so the ancestor's READ_DIR also lets the target directory be listed: the names inside
 // a denied directory are visible, its file contents are not (verified on ABI 7).
+//
+// The listing is read a batch at a time (listDir) and each sibling is given its rule and let go before the next, so
+// a directory of any size costs the launcher one batch of names, two descriptors and, for the Snapshot, the identity
+// of each inode granted. A name is kept too where the file system may renumber the file under it, and a descriptor
+// where the rule would not outlast it (mustHold).
 func (bd *builder) level(idx int, dir string, onPath map[string]bool) error {
-	names, err := listDir(bd.fds.open[idx].FD, dir, len(bd.fds.open))
+	e := bd.fds.open[idx]
+	d := listedDir{fd: e.FD, path: dir, dev: e.id.dev, mount: mountOf(e.FD)}
+	d.fsType = fsTypeOf(d.mount)
+	var listed []string
+	err := listDir(d.fd, dir, len(bd.fds.open), func(name string) error {
+		if onPath[name] {
+			return nil
+		}
+		keep, err := bd.sibling(&d, name)
+		if keep || !findsInodeAgain(d.fsType) {
+			listed = append(listed, name)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	bd.noteLevel(dir, names, onPath)
-	for _, name := range names {
-		if onPath[name] {
-			continue
-		}
-		if err := bd.sibling(bd.fds.open[idx].FD, dir, name); err != nil {
-			return err
-		}
-	}
+	bd.noteLevel(dir, listed, onPath)
 	return nil
 }
 
-// listDir reopens the held O_PATH fd for reading and returns one snapshot of its names, raw bytes
-// preserved (E13). The reopen is one more descriptor, so running out of them here is E11's exhaustion
+// listBatch is how many names of a directory listDir holds at once.
+const listBatch = 256
+
+// listDir reopens the held O_PATH fd for reading and calls each with every name of the directory, raw bytes
+// preserved (E13), read listBatch at a time: a name made while it reads may be given or not, as with any listing.
+// The reopen is one more descriptor, so running out of them here is E11's exhaustion
 // like any other open, and says so (ErrFDExhausted) with the count held, as openAt's does (§7): as
 // ErrRulesetBuild alone it read as a broken ruleset, found as root in the KVM guest, where the test tree's
 // ancestors include a /tmp to list.
 //
 // An ancestor the launcher may search but not read (mode --x to it, such as another user's 0711 home)
-// refuses the reopen with EACCES. That level has no snapshot to take, so it lists as empty (E33): it
+// refuses the reopen with EACCES. That level has no listing to take, so it lists as empty (E33): it
 // stays held and sealed with READ_DIR, and none of its siblings is granted. That is more restrictive
 // than the contract, never less (E10, E28): a name there the agent could open by name is refused too.
-func listDir(pathFD int, dir string, held int) ([]string, error) {
+func listDir(pathFD int, dir string, held int, each func(name string) error) error {
 	rfd, err := unix.Openat(pathFD, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) {
-		return nil, fmt.Errorf("%w: %w: %d fds held when listing %q: %w", ErrRulesetBuild, ErrFDExhausted, held, dir, err)
+		return fmt.Errorf("%w: %w: %d fds held when listing %q: %w", ErrRulesetBuild, ErrFDExhausted, held, dir, err)
 	}
 	if errors.Is(err, unix.EACCES) {
-		return nil, nil // E33
+		return nil // E33
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: listing %q: %w", ErrRulesetBuild, dir, err)
+		return fmt.Errorf("%w: listing %q: %w", ErrRulesetBuild, dir, err)
 	}
 	f := os.NewFile(uintptr(rfd), dir)
 	defer func() { _ = f.Close() }()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
-		return nil, fmt.Errorf("%w: listing %q: %w", ErrRulesetBuild, dir, err)
+	for {
+		names, err := f.Readdirnames(listBatch)
+		for _, name := range names {
+			if err := each(name); err != nil {
+				return err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%w: listing %q: %w", ErrRulesetBuild, dir, err)
+		}
 	}
-	sort.Strings(names)
-	return names, nil
 }
 
 // sibling grants one enumerated entry: a directory gets the read set, any other node READ_FILE (plus
 // EXECUTE while exec is unrestricted); a symlink is skipped so it never grants its target (which has
-// its own rule wherever it really lives); a name that vanished since the snapshot is skipped (E28); a
+// its own rule wherever it really lives); a name that vanished since it was listed is skipped (E28); a
 // name that is a deny node's inode under another name keeps that node's rights, because add never
-// unions onto a sealed entry (I11, E32 (b)). A name that is the inode of something *inside* a directory
+// unions onto a sealed entry (I11, E32 (b)); a name whose inode an fs or implicit entry holds already unions
+// onto that entry (E8). Any other name's rule goes in at once and nothing of it stays held (ruleSibling), unless the
+// rule needs the descriptor (mustHold).
+// A name that is the inode of something *inside* a directory
 // target — a hardlink of a file in it, a bind mount of a directory in it — is no deny node: nothing
 // short of scanning the target's subtree knows it, so it is granted, on that inode, and readable under
 // every name. E32 records that limitation.
-func (bd *builder) sibling(dirFD int, dir, name string) error {
+//
+// keepName reports a file mounted at the name from a file system that may renumber it.
+func (bd *builder) sibling(d *listedDir, name string) (keepName bool, err error) {
 	if err := bd.tick(); err != nil {
-		return err
+		return false, err
 	}
-	fd, st, err := openAt(dirFD, name, false, bd.fds)
+	fd, st, err := openAt(d.fd, name, false, bd.fds)
 	if err != nil {
 		if errors.Is(err, ErrPathVanished) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return unix.Close(fd)
+		return false, unix.Close(fd)
 	}
-	access := bd.readSet()
-	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		access &= fileRights
+	isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
+	mounted := d.mountedAt(fd, &st)
+	keepName = mounted && !isDir && !findsInodeAgain(fsTypeOf(mountOf(fd)))
+	e := openPath{FD: fd, Path: filepath.Join(d.path, name), Kind: kindDenySibling, Access: bd.fitAccess(bd.readSet(), &st),
+		IsDir: isDir, id: devIno{dev: st.Dev, ino: st.Ino}}
+	switch i, held := bd.fds.ids[e.id]; {
+	case held && !bd.fds.open[i].Kind.sealed() && linkedFile(&st) && !findsInodeAgain(d.fsType):
+		bd.fds.addName(e)
+	case held || mounted || mustHold(d.fsType, &st):
+		bd.fds.add(fd, e.Path, e.Kind, e.Access, &st)
+	default:
+		return keepName, bd.ruleSibling(e)
 	}
-	bd.fds.add(fd, filepath.Join(dir, name), kindDenySibling, bd.profile.mask(access), &st)
-	return nil
+	return keepName, nil
 }
+
+// listedDir is an enumerated directory as sibling needs it.
+type listedDir struct {
+	fd     int
+	path   string
+	dev    uint64
+	mount  uint64 // mountOf
+	fsType string // fsTypeOf
+}
+
+// mountedAt reports whether the sibling fd names is the root of another file system, mounted at its name. The run
+// holds such a sibling, so it cannot be unmounted under the run: an unmount takes the file system's rules with it, and
+// mounted again it would have the same device and inode numbers and no rule, which the Snapshot could not see.
+//
+// Another device is not enough to tell: a btrfs subvolume and, where an overlayfs has layers on several file systems,
+// each of its files have a device of their own on the directory's own mount. A mount of the directory's own file system
+// needs no descriptor, since the directory's keeps that file system. A mount the kernel does not name counts as another.
+func (d *listedDir) mountedAt(fd int, st *unix.Stat_t) bool {
+	if st.Dev == d.dev {
+		return false
+	}
+	mount := mountOf(fd)
+	return mount == 0 || mount != d.mount
+}
+
+// mountOf is the id of the mount fd was opened through, 0 where the kernel does not say.
+func mountOf(fd int) uint64 {
+	var sx unix.Statx_t
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_STATX_DONT_SYNC, unix.STATX_MNT_ID, &sx) != nil || sx.Mask&unix.STATX_MNT_ID == 0 {
+		return 0
+	}
+	return sx.Mnt_id
+}
+
+// fsTypeOf is the file system type the mount table gives a mount, "" for one it does not list (a mount outside a
+// chroot, an unknown one). statfs(2) does not answer this: 9p passes on the type of the server's own file system, so a
+// share of an ext4 disk calls itself ext4. A variable, so tests can name a type this machine has not mounted.
+var fsTypeOf = func(mount uint64) string {
+	row, _ := agent.MountRowOf(mount)
+	return row.FSType
+}
+
+// findsInodeAgain reports a file system type whose names lead to the same inode, under the same number, for as long as
+// that inode lives, also once the kernel has dropped the name's directory entry. Those named here were measured on
+// Linux 6.17 with the caches dropped (ADR 0069); rootfs is a tmpfs or a ramfs.
+func findsInodeAgain(fsType string) bool {
+	switch fsType {
+	case "ext4", "xfs", "btrfs", "tmpfs", "ramfs", "rootfs":
+		return true
+	}
+	return false
+}
+
+// mustHold reports whether a sibling with this stat, on a file system of this type, keeps its rule only while the run
+// holds its descriptor. The rule is on the inode, which the ruleset keeps alive, but the agent opens a name: once the
+// name's directory entry is dropped, which a held descriptor prevents, the file system looks the name up again, and one
+// that then makes a new inode has made one with no rule. An overlayfs does so for a file with several links, 9p without
+// its cache for every name at every lookup, and a type not measured counts as one that does.
+func mustHold(fsType string, st *unix.Stat_t) bool {
+	if fsType == "overlay" {
+		return linkedFile(st)
+	}
+	return !findsInodeAgain(fsType)
+}
+
+// linkedFile reports a file with several names. A file system that makes a new inode at a lookup (findsInodeAgain)
+// makes one for each name, all with the same device and inode number, so a rule through one name does not reach another
+// and each listed name needs its own.
+func linkedFile(st *unix.Stat_t) bool { return st.Mode&unix.S_IFMT != unix.S_IFDIR && st.Nlink > 1 }

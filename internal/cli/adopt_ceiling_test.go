@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -81,7 +81,7 @@ func ceilingBoundary(t *testing.T) string {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(t.TempDir(), "boundary.yaml")
-	y := "version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nfs:\n  write: [\"" + ws + "\"]\nexec:\n  allow: [\"/bin/sh\"]\n"
+	y := "version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nfs:\n  write: [\"" + ws + "\"]\nexec:\n  allow: [\"/bin/sh\"]\nnet: {mode: open}\n"
 	if err := os.WriteFile(contract, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}

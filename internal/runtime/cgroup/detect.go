@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/shellword"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -326,7 +327,7 @@ func firstWritable(uid int, candidates []string) (*FS, error) {
 		}
 		return NewAt(root)
 	}
-	return nil, refuse(whereami.CgroupCure(delegationFix), []error{ErrNotDelegated}, "%v for uid %d (tried %s): %v",
+	return nil, refuse(whereami.CgroupCure(nixos.Or(delegationFix, nixos.DelegateFix)), []error{ErrNotDelegated}, "%v for uid %d (tried %s): %v",
 		ErrNotDelegated, uid, strings.Join(candidates, ", "), last)
 }
 

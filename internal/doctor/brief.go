@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -14,7 +15,7 @@ import (
 func LevelName(t backend.Tier) string { return backend.LevelName(t) }
 
 // Brief is what `tego doctor` says by default: a verdict, and at most five lines in all. Every line is a statement the
-// full report (`tego doctor --verbose`) makes in its own terms; nothing it leaves out is gone. Extra is what the caller
+// full report (`tego machine check --verbose`) makes in its own terms; nothing it leaves out is gone. Extra is what the caller
 // found beside the probes (the dashboard's, the message bus's and the ledger's findings), each as one plain sentence,
 // and Next the one next step it chose ("" when the guidance lines are off).
 type Brief struct {
@@ -25,7 +26,7 @@ type Brief struct {
 }
 
 // verboseLine is the last line of every brief.
-const verboseLine = "Every check with its reason: tego doctor --verbose"
+const verboseLine = "Every check with its reason: tego machine check --verbose"
 
 // Lines is the brief, one string per line, each after the first indented. The exit status is the report's own and is
 // not read from the lines.
@@ -172,6 +173,9 @@ func (r *Report) Warnings() []string {
 		if !res.OK {
 			continue
 		}
+		if res.headsUp != "" {
+			out = append(out, res.headsUp)
+		}
 		_, rest, ok := strings.Cut(res.Detail, warningMarker)
 		if !ok {
 			continue
@@ -183,15 +187,31 @@ func (r *Report) Warnings() []string {
 	return out
 }
 
+// secondPlace matches the heads-up that a protected folder is also shown at another path: group 1 is the folder, group 2
+// the other path, both quoted.
+var secondPlace = regexp.MustCompile(`^this host shows (?:your home|built-in protected target) ("[^"]+") at a second place ("[^"]+")`)
+
 // warningWords is one warning for the brief. The WSL host-reach warning, which is long, is said in one sentence that
 // keeps its meaning; any other warning is its own text, the full report holding the rest of a long one.
 func warningWords(w string) string {
 	if strings.HasPrefix(w, "WSL host reach:") {
-		return "on Windows, an agent can still reach Windows network services on this PC; the rules' host and port limits still apply (tego doctor --verbose has the rest)"
+		return "on Windows, an agent can still reach Windows network services on this PC; the rules' host and port limits still apply (tego machine check --verbose has the rest)"
+	}
+	if m := secondPlace.FindStringSubmatch(w); m != nil {
+		return fmt.Sprintf("%s also appears at %s on this machine (a bind mount or a link); nothing needs doing (tego machine check --verbose has the rest)", m[1], m[2])
 	}
 	const most = 220
 	if len(w) > most {
-		return strings.TrimSpace(w[:most]) + "... (tego doctor --verbose has the rest)"
+		// Cut where a clause or a word ends, never in the middle of one (a heads-up read "...tier landlock applies each
+		// compiled deny entry to the second place too; for compiled deny_read entries covering thi...").
+		cut := strings.LastIndex(w[:most], "; ")
+		if cut < most/3 {
+			cut = strings.LastIndexByte(w[:most], ' ')
+		}
+		if cut <= 0 {
+			cut = most
+		}
+		return strings.TrimSpace(w[:cut]) + " (tego machine check --verbose has the rest)"
 	}
 	return w
 }

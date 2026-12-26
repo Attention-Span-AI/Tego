@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 {{/* mcp-preview: the check before a switch that loosens an MCP tool (mcp_tools.go, mcpact.Plan). */}}
 {{define "content"}}<link rel="stylesheet" href="/static/mcp.css">{{with .Data}}<div class="page-interior layer-page">{{$d := .}}
 <div class="head"><div>{{if $.Tour}}<h2 class="h1-obj">{{else}}<h1 class="h1-obj">{{end}}Check this change{{if $.Tour}}</h2>{{else}}</h1>{{end}}{{if not .Err}}<p class="lede" data-number="editor.preview-written">This gives the agent more than it has now. Nothing changes until you confirm.</p>{{end}}</div></div>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -25,7 +25,9 @@ var ErrExists = errors.New("rulefile: a file is already there")
 const createMode = 0o644
 
 // Create writes text as a new contract file at path, never over anything: the directory is pinned and checked as
-// Read pins it (resolved once, not under the ledger root or tego's home, this user's or root's, not writable by
+// Read pins it, except that path is never resolved: it is the folder the caller checked, with its links resolved
+// then, and it is opened with no symbolic link anywhere on it (beneath.Root), so a link swapped in since is refused by
+// name rather than followed (not under the ledger root or tego's home, this user's or root's, not writable by
 // others unless sticky), the text goes to a temporary file (O_EXCL, O_NOFOLLOW, mode 0644, fsync'ed) and is moved to
 // the name with renameat2 RENAME_NOREPLACE, which fails with EEXIST rather than replace a file that appeared
 // meanwhile (a link and unlink where the filesystem has no RENAME_NOREPLACE, which refuses the same way), and the
@@ -43,6 +45,9 @@ func Create(ctx context.Context, g Guard, path string, text []byte, c Change) (*
 	if len(text) > agent.MaxContractSize {
 		return nil, fmt.Errorf("%w: the new text is %d bytes, more than a contract may be (%d)", ErrGuard, len(text), agent.MaxContractSize)
 	}
+	// The caller checked the folder by this path, its links resolved (the dashboard's review does): resolving it
+	// again would follow a link swapped into it since, so pin opens it with no link on it and names one it meets.
+	g.NoSymlinks = true
 	p, err := pin(path, g)
 	if err != nil {
 		return nil, err
@@ -85,7 +90,7 @@ func Create(ctx context.Context, g Guard, path string, text []byte, c Change) (*
 	if err := step("journal"); err != nil {
 		return e, fmt.Errorf("%w: %s is written: %v", ErrJournal, p.path, err)
 	}
-	if err := j.append(ctx, e); err != nil {
+	if err := j.append(context.WithoutCancel(ctx), e); err != nil { // the file is written, as in replace
 		return e, fmt.Errorf("%w: %s is written: %v", ErrJournal, p.path, err)
 	}
 	return e, nil

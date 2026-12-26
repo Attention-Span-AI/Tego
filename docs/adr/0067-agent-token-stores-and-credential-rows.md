@@ -1,7 +1,9 @@
 # ADR 0067: The built-in deny_read list covers the agents' own token stores and the documented credential stores; compile names secret-looking variables a contract passes
 
 Status: **accepted 2026-10-25**. Implemented 2026-10-25 (D1 to D4). Amends SEMANTICS §1 (the "no `deny_read:`" row) and §9,
-agent-contract R6 and R12; adds `docs/spec/builtin-deny-read.md`. No record change.
+agent-contract R6 and R12; adds `docs/spec/builtin-deny-read.md`. No record change. **Amended 2026-12-21** (D5, at the
+end): a run leaves out the launcher's variables that look like credentials unless the contract names them; adds
+`env.keep` and three optional `run_start` fields.
 
 ## Context
 
@@ -137,7 +139,8 @@ already do.
   row such as `~/.netrc` is absent), and `~/.claude`, `~/.codex`, `~/.config`, `~/.cargo` and the rest where they exist
   without their token. A file or directory created directly in such a directory during the run is unreadable to the
   agent until the next run, as one created directly in `~` already was wherever `~/.ssh` existed. Each entry of an
-  enumerated directory costs one held descriptor, within the run's descriptor budget (enforce-landlock E11). Such a
+  enumerated directory costs one rule of the ruleset and 16 bytes of the launcher's memory (*amended 2026-12-22:* it
+  cost one held descriptor, within the run's descriptor budget; enforce-landlock E11, ADR 0069). Such a
   file outside every row's `At` (`~/notes.txt` made by the person mid-run) is still recorded allow when its read is
   refused: the models know the names left out, not every name an enumerated directory gains later (enforce-landlock
   E10, SEMANTICS §2). Reads at or beneath a row's `At` are recorded as refused.
@@ -194,6 +197,15 @@ already do.
   `TestAbsentRowDriftIsRefused` (landlock) and `TestTokenStoreMadeBeforeTheRunIsRefused` (internal/runtime) cover a row
   made between compile and the run (denied), a row beneath a regular file (not recorded; the file reads as before), and
   the drift states (refused).
+- 2026-12-23: a read of a file that is not there is not a refusal of the hold. With `~/.config` missing, `At` is
+  `~/.config` for the rows under it, and tier 1's verdict recorded a plain `curl`'s open of `~/.config/curlrc`, which did
+  not exist, as refused by `fs.deny_read[~/.config/gh]`: the lookup fails with `ENOENT` and the ruleset refuses nothing,
+  and the receipt, the dashboard and `tego rules learn` then treated it as a secret read (measured on NixOS 26.11, on a
+  fresh account). The supervisor now answers such a name, under `At` and not under the row, as if no row were absent,
+  when its walk says `ENOENT`, the deputy's walk of a held open (ADR 0069) included. A missing file at or beneath a row,
+  and a file made beside it during the run, are recorded refused as before. Tests:
+  `TestReadOfAMissingFileBesideAnAbsentRowIsNotRefused`, `TestHeldReadOfAMissingFileBesideAnAbsentRowIsNotRefused`
+  (supervisor).
 - The long tail (keyrings, kwallet, Maven, Gradle, gem, Composer, `.my.cnf`, `.s3cfg`, `.boto`, rclone, OCI, doctl,
   hub, glab, fly, Supabase) is a later data addition, a data addition under D2.
 - 2026-11-02: the long tail added under D2, nineteen rows: `.local/share/keyrings`, `.local/share/kwalletd`,
@@ -231,3 +243,159 @@ already do.
   (present or absent at compile, every enforcing tier), `TestRunSavedLoginsFollowTheRunsAgent`,
   `TestSaveLoginIsStagedInTegoHome`, `TestTegoWrittenSecrets`, and `.config/tego/agent.env` in
   `TestLongTailStoresAreRefusedAtTierLandlock` (internal/runtime, read refused and recorded refused by its row).
+- *Amended 2026-12-24:* a run started with sudo reads the saved sign-ins of the person who typed sudo, as that person.
+  Such a run works in that person's home (the `SUDO_UID` rule, config R19) and drops the agent to them, but the
+  launcher, being root, read `agent.env` as root and refused it as someone else's: every such run said "Ignored saved
+  logins", and the agent had no sign-in at tiers cgroup and bpflsm, where sudo by default clears the person's variables
+  too. The launcher now reads the file on a thread that holds the person's uid and group and no capability
+  (`sys.RunAs`, as the prune of their rule-change journal does), so the owner check, the refusal of a link and the
+  mode check judge the file as they do without sudo, and root reads nothing there that the person could not. The
+  thread holds the person's own group and no other, so a folder they reach through a second group is refused. The rule
+  that picks the sign-ins is unchanged; a run started with sudo now has some to pick from. Root that no sudo started
+  reads its own file as itself. The file is read up to 64 KiB, since a program of the person's can grow it while root
+  reads; and the launcher makes itself undumpable again on that thread before it reads, because the change of user has
+  set the flag to `fs.suid_dumpable` (ADR 0126). Doctor's probe, which a run starts after it has the sign-in, gives its
+  children no environment. Rejected: accepting the person's uid in the owner check while root reads, since every folder
+  on the way would be opened with root's rights. Tests: `TestRunSavedLoginsThroughSudo` (as root it hands the file to
+  another user and reads it as them), `TestRunSavedLogins`, `TestRunAsRunsUndumpable`,
+  `TestPlaneChildrenGetNoEnvironment`.
+
+## Amendment 2026-12-25 (D3): what the record says of a folder made at an absent row's place
+
+The ruleset leaves `At` out and gives its directory `READ_DIR`, which Landlock inherits. So a folder made at `At` during the
+run can be listed at tier landlock, and every read of a file in it is refused. `decide.AbsentRead` answers for a file; the
+line of such a listing said `refused`, `read_denied`, for an open that went through (public issue 169). It is now `allow` by
+the row with the marker of a listing (SEMANTICS §1, public issue 161), in the supervisor's line and in the kernel
+recorder's: `decide.AbsentListing` answers both. A run that holds its reads refuses the listing in its deputy, and its line
+stays `refused`. What the run may do has not changed.
+
+`decide.DirectoryReadThrough` takes whether the path is a directory, so that nobody can ask it about a file.
+
+## Amendment 2026-12-25: the logins Tego keeps for an agent, and the one entry that opens them
+
+`tego setup` gives Codex a login of its own, a file in `~/.local/share/tego/codex-chatgpt` or `codex-api-key` (ADR 0068,
+amendment 2026-12-24). Both folders are rows of the built-in list, since the login is the same credential as
+`~/.codex/auth.json`, which is one.
+
+Codex itself reads and renews the file there, so its rules must reach what every other agent's must not. The row leaves the
+list of a contract whose own file names that very folder in `fs.write`. Nothing else opens it.
+A wider entry (`~/.local/share/`) keeps the row, as every wider entry does, and an entry in a profile of the chain is the
+error `contradiction`, since a profile cannot remove a built-in protection (R5). This is not the exception keyed on the
+command's name that Rejected turns down: no name of a program is looked at, and an agent cannot write the contract file it
+runs under. The two rows are the only ones that open this way (`keptLoginOpened`, `pkg/spec/agent/builtin_denyread.go`).
+
+**Tests.** `TestAnotherAgentIsRefusedTheKeptLogin`, `TestTheAgentTheLoginIsForReadsIt`, `TestAProfileDoesNotOpenAKeptLogin`
+(`pkg/spec/agent`); `TestTegoWrittenSecrets` (`internal/cli`) holds every login in `agentknow` to a row.
+
+## Amendment 2026-12-21 (D5): a run leaves out the variables that look like credentials
+
+**Old behaviour.** A contract with no `env.pass` handed the agent every variable of the launcher's environment that
+`env.deny` and Tego's own names (`TEGO_*`) did not remove. D4's warning named the ones whose names looked like
+credentials and removed none. The file half of the credentials was refused by default (D1 to D3) and the variable half
+was not: a token exported in the shell reached every agent whose contract did not write a pass list.
+
+**New behaviour.**
+
+1. A run of a contract with no `env.pass` leaves out every inherited variable whose **name** or **value** looks like a
+   credential, unless the contract's new list `env.keep` names it. The test is `pkg/policy/credshape`, one list for the
+   run, compile and the dashboard's mask (`internal/control/linewords` uses its shapes):
+   - a name, case ignored: one ending, after a prefix of its own that is not only underscores (so .NET's
+     `Database__Password` is one), in `_TOKEN`, `_AUTHTOKEN`, `_ACCESSTOKEN`, `_SECRET`, `_KEY`, `_APIKEY`,
+     `_PASSWORD`, `_PASSWD`, `_PASS`, `_PWD`, `_PASSPHRASE`, `_PAT`, `_JWT`, `_CREDENTIAL`, `_CREDENTIALS`,
+     `_CONNECTION_STRING` or `_CONNECTIONSTRING`, except `_PUBLIC_KEY`; the names `PGPASSWORD`, `MYSQL_PWD`,
+     `REDISCLI_AUTH`, `BW_SESSION`, `NPM_CONFIG__AUTH`, `SECRET_KEY_BASE`, `DOCKER_AUTH_CONFIG`, `COMPOSER_AUTH`,
+     `NEO4J_AUTH`, `ANTHROPIC_CUSTOM_HEADERS`, `OTEL_EXPORTER_OTLP_HEADERS` and its three per-signal forms, `TOKEN`,
+     `SECRET`, `PASSWORD`, `PASSWD`, `APIKEY`; a name starting, before a part of its own, `OP_SESSION_`,
+     `AWS_BEARER_TOKEN_`, `TF_TOKEN_`, `POETRY_PYPI_TOKEN_` or `CONNECTIONSTRINGS__`; and, in its own case, a
+     camelCase name ending in `Password`, `Passwd`, `Passphrase`, `Secret` or `Token` after a lowercase letter or a
+     digit, or in `SigningKey`, `PrivateKey`, `SecretKey`, `AccessKey` or `ApiKey` (Gradle's
+     `ORG_GRADLE_PROJECT_signingPassword`, `ORG_GRADLE_PROJECT_signingKey`).
+     So `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `PYPI_TOKEN`, `HF_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+     `DOCKER_PASSWORD`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY` and `CODEX_API_KEY` are left
+     out, and `KEYBOARD_LAYOUT`, `TOKENIZERS_PARALLELISM`, `MAX_TOKENS`, `SSH_AUTH_SOCK` and `PASSWORD_STORE_DIR` are
+     not (`AWS_ACCESS_KEY_ID` is not by its name; its value, an `AKIA` key id, is a shape below);
+   - a value, spaces around it ignored, that is **as a whole** one of the dashboard's vendor token shapes, a PEM
+     private key block (RFC 1421 and OpenPGP header lines such as `Proc-Type:` or `Version:` may stand before its
+     body), a URL that carries a password (`scheme://user:password@host`, the user possibly empty as in
+     `redis://:password@host`) or a Slack webhook URL. A value
+     that only contains a shape among other text is not one: a `PATH` folder can be named like a token. The value of a
+     proxy variable (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, any case) is not checked: a proxy URL with a password is
+     how the run reaches the network, and `net.allow` is matched on the proxy (SEMANTICS §5).
+2. `env.keep: [NAMES]` names the variables the agent gets from the launcher although they look like credentials. Under
+   a pass list its names pass as the list's do, so a profile can name an agent's key without changing the contract's
+   mode. It concatenates across `extends` as `env.pass` does; `env.deny` wins over it (warned `redundant-rule`), and a
+   `TEGO_*` or forwarder-owned name is dropped from it with the warning `env.pass` gets.
+3. A contract with `env.pass` is unchanged: its names pass, whatever they look like. A contract Tego generated
+   (`tego watch` or `tego adopt` without `--boundary`) is unchanged too: its run passes the whole environment, since its
+   user has no rules to write a keep into. An adoption builds no environment.
+4. Compile's `secret-env` warning now names the variables the run will leave out, from names alone (`WithEnviron`
+   keeps no value; of each value it keeps only whether it has a credential's shape), with the fix "name in env.keep
+   each one the agent needs". It is a warning, so `tego run` prints it: the agent's own model key is often among them.
+5. The record says what the run did. Every launch's `run_start` carries `env_filter` (`pass`, `credentials` or
+   `whole`) and, under `credentials`, `env_dropped` (the names left out, sorted, at most 64, names only) and
+   `env_dropped_more` (the others: past the cap, or a name outside the record's name pattern, which is counted and
+   never written). All three are optional and additive within v1 with no new revision: no earlier build left a
+   variable out, so a ledger without `env_filter` was written by a build that passed every inherited variable, and an
+   older reader ignores the keys. The receipt counts them (`env_dropped`, one line under the outcome).
+6. The agent's own key keeps working where Tego writes the contract: `tego rules create`, `tego setup` and the
+   dashboard's New contract put every sign-in variable of the command's agent (`internal/agentknow`'s `SignIns`:
+   Claude Code's `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`, Codex's `OPENAI_API_KEY` and `CODEX_API_KEY`) in
+   `env.keep` when the contract has no pass list, whether the agent was chosen by name or its program is the first
+   word of the `--command` line, a quoted prompt after it or not (in `env.pass`, as before, when it has one).
+   `tego rules learn` writes the same `env.keep` for a run whose command is such an agent, and its header says so; a
+   program the table does not know gets none, and a command that starts the agent through another program (a shell,
+   `npx`, a leading assignment) is not looked through. `tego run`'s saved sign-ins (the 2026-12-01 amendment) count
+   `env.keep` as naming a variable; the agent's own saved sign-in is not loaded for a contract that would leave it
+   out, and the run's first lines say so and how to keep it. The example contracts already pass each agent's key in a
+   pass list.
+7. A rule change is ordered by what the filter passes (`pkg/spec/agentdiff`, `RuleTable.PassesName`): with no pass
+   list an unkept ordinary name passes only while its value looks ordinary, so naming it in `env.keep` widens, and a
+   pass list that replaces the filter widens for every ordinary name it lists ("Pass these environment variables
+   whatever their values look like"), though it narrows everything else (the change is mixed).
+
+**Why.** The default was the one place where the file half and the variable half of the same credential differed: a
+token in `~/.config/gh/hosts.yml` was refused, the same token in `GH_TOKEN` was handed to the agent. A warning the
+author must read on every compile is weaker than a default the author must opt out of by name, and the opt-out is one
+line naming the variable. A pass list stays the stricter choice and is unchanged.
+
+**What a user of an older contract changes.** A contract with no `env.pass` whose agent or tools need a credential
+from the environment adds its name to `env.keep`: `env: {keep: [ANTHROPIC_API_KEY]}` for Claude Code with an API key,
+`CLAUDE_CODE_OAUTH_TOKEN` for a subscription sign-in, `OPENAI_API_KEY` or `CODEX_API_KEY` for Codex, `GH_TOKEN` for a
+`gh` call. `tego compile` lists every name the run will leave out. Nothing else changes, and a contract with a pass
+list changes nothing.
+
+**Rejected.**
+- Naming the variable in `env.pass`: a pass list passes exactly its names, so naming one credential there would drop
+  `PATH`, `HOME` and the rest of an inherit-everything contract.
+- A `"*"` entry in `env.pass` meaning "everything": every reader of the pass list (the effective `PATH`, the machine
+  baseline's checks, the dashboard's view) would have to learn it, for the same effect as a new list.
+- Keeping the harness's own login variables without a name (a `claude` command keeps `ANTHROPIC_API_KEY`): the
+  contract's meaning would depend on its command's base name, and the contract hash would not show what the agent
+  holds. The explicit list is one line, and Tego writes it where it writes the contract.
+- Matching a value that merely contains a shape: a `PATH` holding a folder named like a token would be left out, and
+  every program of the run with it.
+- Checking a proxy's value: the run would lose its network, or reach past the proxy where the machine allows it.
+- A new record revision: the fields are optional, absence has one meaning in every ledger ever written, and a
+  revision would make every older build refuse every new ledger.
+
+**Limits (stated in GAPS A21).** The filter acts on the environment the agent starts with, and on nothing else: a
+credential in a shape Tego does not know, under an ordinary name, still passes (the shapes are a net, not a guarantee);
+a variable that names a credential file (`GOOGLE_APPLICATION_CREDENTIALS`, `KUBECONFIG`) is left out or kept by its
+name, and the file is the `deny_read` list's business; a proxy URL's password reaches the agent; a key in the agent's
+own settings file is a file; a program the agent starts (a tool server too) has the agent's environment; names are
+matched exactly by `env.keep` (an environment's names are case-sensitive) and without regard to case by the filter;
+and a generated contract passes everything. The environment of a process outside the run is no part of this decision:
+the agent's read of `/proc/<pid>/environ` of the launcher or of another process of the same user is refused by the
+run's own confinement at tiers landlock, cgroup and bpflsm, which two rows record (below); a run that only records
+refuses nothing.
+
+**Tests.** `pkg/policy/credshape` (`TestNameMarksCredentials`, `TestNameLeavesOrdinaryNames`, `TestValueMarksCredentialShapes`,
+`TestValueLeavesOrdinaryValues`, which list the false-positive cases), `pkg/spec/agent` (`TestDropsCredential`,
+`TestEnvKeepCompiles`, `TestSecretEnvKeepAndValueShapes`, `TestSecretEnvSilentForAGeneratedContract`), `internal/runtime`
+(`TestFilterEnvLeavesOutCredentials`, `TestRunStartRecordsTheEnvFilter`), `pkg/spec/record`
+(`TestEnvFilterFieldsValidate`, `TestEnvFilterKeysSpeltOtherwise`), `pkg/spec/agentdiff`
+(`TestEnvironmentCredentialFilterOrdering`), `internal/setup` (`TestAgentKeyIsKeptWithoutAPassList`,
+`TestCommandOfAKnownAgentKeepsItsSignIns`), `internal/check/learn` (`TestProposalKeepsAKnownAgentsSignIns`), the
+receipt's count, setup's goldens, and the saved sign-in cases of `TestRunSavedLoginsFollowTheRunsAgent`. The rows of
+another process's environment: `internal/runtime` `TestIntegrationRunCannotReadOtherProcessesEnviron` (tier landlock,
+the integration step) and `TestRootRunCannotReadOtherProcessesEnviron` (tiers cgroup and bpflsm, the root suites).

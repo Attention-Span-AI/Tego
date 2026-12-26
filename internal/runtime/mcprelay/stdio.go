@@ -1,11 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -29,6 +31,14 @@ type stdioConn struct {
 	fw     *FrameWriter
 	server string
 	pid    int // the shim's
+	// gated is the child whose exec the supervisor's gate took as this shim's one start (Service.Relayed), 0 until
+	// it did. Under s.mu.
+	gated int
+	// gatedStart is that child's start time, 0 when it could not be read. Under s.mu.
+	gatedStart uint64
+	// shim is the admitted process, and alone says it had no child when it was admitted (Owns).
+	shim  admission
+	alone bool
 
 	mu       sync.Mutex
 	inflight map[string]struct{} // the client's requests awaiting their answers, by id (idKey)
@@ -80,7 +90,9 @@ func (s *Service) serveStdio(nc net.Conn) {
 		refuse("the command after -- is not server " + hello.Server + "'s declared command")
 		return
 	}
-	c := &stdioConn{s: s, c: nc, fw: fw, server: hello.Server, pid: pid, inflight: map[string]struct{}{}}
+	// The shim waits for this answer before it starts anything, so a child it has now is not the server's.
+	children, err := childrenOf(pid)
+	c := &stdioConn{s: s, c: nc, fw: fw, server: hello.Server, pid: pid, shim: shim, alone: err == nil && len(children) == 0, inflight: map[string]struct{}{}}
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -92,7 +104,22 @@ func (s *Service) serveStdio(nc net.Conn) {
 		refuse("this shim already has a pending start")
 		return
 	}
-	s.pending[pid] = pendingStart{server: hello.Server, shim: shim}
+	env, dir := s.env, s.dir
+	switch {
+	case len(env) == 0:
+		s.mu.Unlock()
+		refuse("the run gave the relay no start environment for its servers")
+		return
+	case !filepath.IsAbs(dir):
+		s.mu.Unlock()
+		refuse("the run gave the relay no start folder for its servers")
+		return
+	case len(env) > maxEnv:
+		s.mu.Unlock()
+		refuse(fmt.Sprintf("the run's start environment is %d bytes, more than the relay carries to a server (%d)", len(env), maxEnv))
+		return
+	}
+	s.pending[pid] = pendingStart{server: hello.Server, shim: shim, conn: c}
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
 	defer func() {
@@ -102,10 +129,11 @@ func (s *Service) serveStdio(nc net.Conn) {
 		s.clearPending(shim)
 		c.close()
 	}()
-	if err := fw.Write(Frame{OK: true}); err != nil {
+	prog := s.programs[hello.Server].prog
+	if err := fw.Write(Frame{OK: true, Env: env, Dir: dir, Program: &prog}); err != nil {
 		return
 	}
-	bound := false
+	bound, started := false, false
 	for {
 		f, err := fr.Read()
 		if err != nil {
@@ -130,8 +158,25 @@ func (s *Service) serveStdio(nc net.Conn) {
 				return
 			}
 		case f.Started != 0:
-			// The shim waited for the stage's close-on-exec control socket: the server exec has passed the gate.
-			s.clearPending(shim)
+			// The shim saw the stage's close-on-exec control socket close: an exec happened. Which program it was, only
+			// the supervisor's gate saw, and it took this start when the exec was the declared server's and no other
+			// (Relayed). A command name that led to another file started a program the contract does not name, and
+			// none of its lines is carried (ADR 0126, amendment 2026-12-22 (8)).
+			if started || !s.gateTook(c, f.Started) {
+				why := "the program started for server " + c.server + " is not the file its declared command led to when the run started, so none of its lines is relayed"
+				s.opts.Logger.Warn("mcp relay: ended a shim", "server", c.server, "why", why)
+				_ = fw.Write(Frame{Error: why})
+				return
+			}
+			started = true
+			if err := fw.Write(Frame{OK: true}); err != nil {
+				return
+			}
+		case !started:
+			// A shim sends nothing else before its server started; a line decided here would be a line of the record
+			// for a server that never ran.
+			_ = fw.Write(Frame{Error: "no server was started on this connection"})
+			return
 		case f.C != nil:
 			c.clientLine(f.C)
 		case f.S != nil:
@@ -142,8 +187,16 @@ func (s *Service) serveStdio(nc net.Conn) {
 				s.opts.Logger.Warn("mcp relay: dropped a client line over the size bound", "server", c.server, "size", f.Size, "limit", MaxLine)
 				c.refuseUnreadable()
 			} else {
-				// A server's answer the client never gets: the record says which server, how big and what the limit was.
-				s.emitOversize(record.GapMCPResponseOversize, c.server, f.Size, MaxLine)
+				// A server's answer the client never gets: the waiting call is answered with an error where the line's
+				// ends name it, and the record says which server, how big, what the limit was and whether no call was.
+				// The line is written first: a run that ends on the answer has it.
+				why := record.GapMCPResponseOversize
+				if answer := c.droppedReply(f); answer != nil {
+					s.emitOversize(why, c.server, f.Size, MaxLine)
+					_ = c.fw.Write(Frame{ToClient: answer})
+				} else {
+					s.emitUnanswered(why, c.server, f.Size, MaxLine)
+				}
 			}
 		case f.Exit != nil:
 			return
@@ -413,18 +466,18 @@ func (c *stdioConn) holdAsk(cl call, res mcptool.Result, line []byte) {
 	c.s.wg.Add(1)
 	go func() {
 		defer c.s.wg.Done()
-		ok, reason := c.s.askPerson(c.s.ctx, c.server, cl.tool, res.Rule, c.pid)
+		ok, reason, askID := c.s.askPerson(c.s.ctx, c.server, cl.tool, res.Rule, c.pid)
 		if ok {
 			if now := c.s.decide(c.server, cl.tool); now.Decision == mcptool.Deny {
-				c.s.emitCall(c.pid, c.server, TransportStdio, cl.tool, now.Rule, record.VerdictRefused, record.AuthorityRule, mcptool.ReasonDenied)
+				c.s.emitAsked(askID, c.pid, c.server, TransportStdio, cl.tool, now.Rule, record.VerdictRefused, record.AuthorityRule, mcptool.ReasonDenied)
 				c.answer(cl, mcptool.Refusal(cl.id, c.server, cl.tool, now.Rule, mcptool.ReasonDenied))
 				return
 			}
-			c.s.emitCall(c.pid, c.server, TransportStdio, cl.tool, res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
+			c.s.emitAsked(askID, c.pid, c.server, TransportStdio, cl.tool, res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
 			_ = c.fw.Write(Frame{ToServer: line})
 			return
 		}
-		c.s.emitCall(c.pid, c.server, TransportStdio, cl.tool, res.Rule, record.VerdictRefused, record.AuthorityHuman, reason)
+		c.s.emitAsked(askID, c.pid, c.server, TransportStdio, cl.tool, res.Rule, record.VerdictRefused, record.AuthorityHuman, reason)
 		c.answer(cl, mcptool.Refusal(cl.id, c.server, cl.tool, res.Rule, reason))
 	}()
 }

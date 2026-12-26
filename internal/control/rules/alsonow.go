@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // NowOption is one live block "Also apply now" can place on a running run of the changed contract, so the narrowing
@@ -61,6 +63,9 @@ type LiveResult struct {
 	Serial uint64
 	// Observe is a watched run, where the block is recorded only.
 	Observe bool
+	// Partly is a placed block that the run's kernel decides some file changes without (runact.Blocked.Partly). Only the
+	// answer to the placement carries it: a journal outcome does not, and the run's own record says it from then on.
+	Partly bool
 	// Lift is a removal an Undo made of a block the change it undid had placed (lift.go), not a placement.
 	Lift bool
 	// By is who made the block or its removal (rulefile.LiveByChange, LiveByUndo, LiveByRedo); "" when not known.
@@ -68,7 +73,8 @@ type LiveResult struct {
 	// Held is a placement that found the run's overlay holding the block already: the change did not make it, so it
 	// does not own it and its Undo leaves it. OK is false then, with Err saying so.
 	Held bool
-	// Pending is a lift or a placement begun and not recorded as finished (rulefile.Live.Pending).
+	// Pending is a lift or a placement begun and not recorded as finished (rulefile.Live.Pending): the journal could not
+	// record its end, or no answer came in time (runact.ErrNoAnswer). The run's overlay says whether it was made.
 	Pending bool
 	// Epoch and At complete Serial as the identity of the add that made the block (liveblock.Own).
 	Epoch string
@@ -121,7 +127,7 @@ const (
 // Every other change says why it has none: an ask added, a read ask removed, a pattern, a widening. A write block is
 // further held to what the run's launcher can enforce (nowOptions: whyOldWrite, whyPlaneWrite), whichever change
 // asked for it.
-func blockOf(c rule.Change, cwd, home string, rest map[string][]string) (kind liveblock.Kind, value, why string) {
+func blockOf(c rule.Change, cwd, home string, rest map[string][]string, still stillAllowed) (kind liveblock.Kind, value, why string) {
 	if !c.Remove && rest != nil && slices.Contains(rule.EditKeys(), c.Key) && !stillListed(c.Key, c.Entry, rest[c.Key], cwd, home) {
 		return "", "", whyTakenBack
 	}
@@ -133,7 +139,7 @@ func blockOf(c rule.Change, cwd, home string, rest map[string][]string) (kind li
 		v := execValue(c.Entry, cwd)
 		k, n, why := norm(liveblock.KindExec, v)
 		if why == "" && c.Key == "exec.allow" {
-			if other, ok := execStillAllowed(n, rest["exec.allow"], cwd); ok {
+			if other, ok := execStillAllowed(n, rest["exec.allow"], cwd); ok && !strings.ContainsAny(other, " \t") && stillBoth(still, c, "exec.allow", other) {
 				return "", "", "another exec.allow entry (" + other + ") still allows that program"
 			}
 		}
@@ -141,7 +147,7 @@ func blockOf(c rule.Change, cwd, home string, rest map[string][]string) (kind li
 	case c.Remove && (c.Key == "net.allow" || c.Key == "net.ask"):
 		k, n, why := norm(liveblock.KindNet, c.Entry)
 		if why == "" {
-			if other, ok := netStillAdmitted(n, append(slices.Clone(rest["net.allow"]), rest["net.ask"]...)); ok {
+			if other, ok := netStillAdmitted(n, append(slices.Clone(rest["net.allow"]), rest["net.ask"]...)); ok && stillBoth(still, c, netListOf(rest, other), other) {
 				return "", "", "another entry (" + other + ") still admits that destination"
 			}
 		}
@@ -156,7 +162,7 @@ func blockOf(c rule.Change, cwd, home string, rest map[string][]string) (kind li
 			return k, v, why
 		}
 		for _, key := range []string{"fs.write", "fs.ask"} {
-			if other, ok := fsStillCovered(v, rest[key], cwd, home); ok {
+			if other, ok := fsStillCovered(v, rest[key], cwd, home); ok && stillBoth(still, c, key, other) {
 				return "", "", "another " + key + " entry (" + other + ") still covers it, so a live block would refuse more than the new rules do"
 			}
 		}
@@ -170,6 +176,29 @@ func blockOf(c rule.Change, cwd, home string, rest map[string][]string) (kind li
 		return "", "", whyWidens
 	}
 	return "", "", whyUnknownKey
+}
+
+// stillAllowed says the compiled rules, at the run's own tier, allow the place the entry (key, spelling) names once the
+// change is made: the condition besides the file's own reading that lets a live block be dropped as "refused by the new
+// rules anyway". A block is dropped only where the text reading names another entry that still allows it AND this says
+// the compiled rules allow that entry's place and the removed entry's own; where it does not (the rows refuse or ask, or
+// cannot say, as for an entry with words, which has no place for its arguments) the block is offered, never taken away
+// (ADR 0100's amendment, C1).
+type stillAllowed func(key, entry string) bool
+
+// stillBoth is the condition for dropping the block of the removed entry c: the entry the file names as covering it is
+// allowed after the change, and so is the removed entry's own place (a deny that stays beneath the covering entry refuses
+// it still). An entry with words has no place the rows can read, so a block it would drop is never dropped by it.
+func stillBoth(still stillAllowed, c rule.Change, key, other string) bool {
+	return still(key, other) && still(c.Key, c.Entry)
+}
+
+// netListOf is the net list of rest that holds entry: net.allow where it is there, else net.ask.
+func netListOf(rest map[string][]string, entry string) string {
+	if slices.Contains(rest["net.allow"], entry) {
+		return "net.allow"
+	}
+	return "net.ask"
 }
 
 // fenceOf is the fence entry a widening list change c would need lifted or granted on a running Adjustable run (ADR
@@ -338,6 +367,11 @@ func fsPath(entry, cwd, home string) (string, string) {
 	if strings.ContainsAny(entry, "*?[") {
 		return "", whyPattern
 	}
+	return absOf(entry, cwd, home)
+}
+
+// absOf is an entry made absolute: ~ under home, a relative path under cwd, cleaned; why when the home is needed and not known.
+func absOf(entry, cwd, home string) (string, string) {
 	p := entry
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
@@ -364,7 +398,7 @@ func fsStillCovered(v string, rest []string, cwd, home string) (string, bool) {
 		if why != "" {
 			continue
 		}
-		if p == v || strings.HasPrefix(v, strings.TrimSuffix(p, "/")+"/") || strings.HasPrefix(p, v+"/") || p == "/" {
+		if subpath.Within(v, p) || subpath.Within(p, v) {
 			return e, true
 		}
 	}
@@ -379,6 +413,10 @@ func norm(k liveblock.Kind, v string) (liveblock.Kind, string, string) {
 	return k, n, ""
 }
 
+// allowedAfter says the compiled rules of the saved file, read at the tier run runs at, allow the place of the entry (key,
+// spelling) once the change is made (ChangePlan.allowedAfterFor); nil says nothing is known.
+type allowedAfter func(run, key, entry string) bool
+
 // nowOptions is every live block the changes map to, on every running run of the contract (runs, newest first), and
 // every change with none with its reason, once per run. rest is the contract's entries after the changes. A read
 // (or path) block is offered on a run only while that run holds its reads or records every read:
@@ -391,15 +429,16 @@ func norm(k liveblock.Kind, v string) (liveblock.Kind, string, string) {
 // an overlay holding one and ignore every later change, so it is offered what that launcher enforces: an added
 // fs.deny_read as a path block (refusing changes there too, as before read blocks existed), and no write block. A run
 // whose kernel decision plane answers file changes itself is offered no write block either.
-func (s *Service) nowOptions(ctx context.Context, runs []string, changes []rule.Change, cwd string, rest map[string][]string) []NowOption {
+func (s *Service) nowOptions(ctx context.Context, runs []string, changes []rule.Change, cwd string, rest map[string][]string, allowed allowedAfter) []NowOption {
 	var out []NowOption
 	for _, run := range runs {
 		held, heldWhy := -1, ""
 		facts := s.runFacts(run)
 		var mine []NowOption
 		runRest := withRunCommand(rest, facts.RunCommandGrant)
+		still := func(key, entry string) bool { return allowed != nil && allowed(run, key, entry) }
 		for _, c := range changes {
-			k, v, why := blockOf(c, cwd, s.Home, runRest)
+			k, v, why := blockOf(c, cwd, s.Home, runRest, still)
 			if k == "" && why != whyTakenBack && facts.Adjustable {
 				if fk, fv, src, ok := fenceOf(c, cwd, s.Home); ok {
 					if e, in := fenceEntry(facts.Fence, string(fk), fv, src); in {
@@ -515,7 +554,7 @@ func (s *Service) applyNow(ctx context.Context, opts []NowOption, picked []strin
 			b, err := s.placeBlock(ctx, run, o.Kind, o.Value)
 			switch {
 			case err != nil:
-				r.OK, r.Err = false, err.Error()
+				r.OK, r.Err, r.Pending = false, err.Error(), errors.Is(err, runact.ErrNoAnswer)
 			case !b.Fresh:
 				// The run held this block already (a person's, or an earlier change's): this change made none, so it
 				// owns none, and its Undo must leave it (lift.go).
@@ -523,7 +562,7 @@ func (s *Service) applyNow(ctx context.Context, opts []NowOption, picked []strin
 			}
 			r.Serial = b.Serial
 			if b.Fresh {
-				r.Epoch, r.At = b.Epoch, b.At
+				r.Epoch, r.At, r.Partly = b.Epoch, b.At, b.Partly
 			}
 			out = append(out, r)
 		}
@@ -570,8 +609,8 @@ func (s *Service) placeJournaled(ctx context.Context, id string, opts []NowOptio
 		}
 	}
 	res := s.applyNow(ctx, opts, picked)
-	if id != "" && len(res) > 0 {
-		if err := s.writer().AppendLive(ctx, id, journalLive(res)); err != nil {
+	if done := ended(res); id != "" && len(done) > 0 {
+		if err := s.writer().AppendLive(ctx, id, journalLive(done)); err != nil {
 			return res, "the live blocks were placed but their outcome was not journaled (the journal shows them as begun): " + err.Error()
 		}
 	}
@@ -588,6 +627,12 @@ func (s *Service) placeBlock(ctx context.Context, run, kind, value string) (runa
 	// The block a contract change asks for refuses what the change takes away: an exec block refuses what the run
 	// grants under the removed entry only, where the run's launcher reads such a block (runact.BlockFromContract).
 	return runact.BlockFromContract(ctx, s.Ledger, run, kind, value)
+}
+
+// ended is the outcomes of rs that are known. One that is not (Pending: no answer came) writes no second journal line:
+// its begun line stands, and says that it was begun and its end was not recorded.
+func ended(rs []LiveResult) []LiveResult {
+	return slices.DeleteFunc(slices.Clone(rs), func(r LiveResult) bool { return r.Pending })
 }
 
 // journalLive is the journal's form of the outcomes.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package scan finds the agents and agent-like programs on a machine: processes, installed programs, settings and
 // project files, MCP servers, systemd units and cron entries. It is the collection side of `tego scan`; the CLI owns

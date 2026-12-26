@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build (!cgo && !darwin) || osusergo
 
@@ -105,5 +105,25 @@ func TestMissingPasswdHomeLoadsOnlySelectedLayers(t *testing.T) {
 				t.Fatal("missing passwd entry bypassed explicit-layer trust")
 			}
 		})
+	}
+}
+
+// An account is found by its name the way it is found by its uid: the passwd file's own rows, not the environment.
+func TestLookupPasswdNameReadsTheFile(t *testing.T) {
+	old := passwdFile
+	t.Cleanup(func() { passwdFile = old })
+	passwdFile = filepath.Join(t.TempDir(), "passwd")
+	body := "root:x:0:0::/root:/bin/sh\n# a comment\n+nis:x:5:5::/n:/bin/sh\nalice:x:1000:100:Alice,,,:/home/alice:/bin/sh\n"
+	if err := os.WriteFile(passwdFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u, err := LookupPasswdName("alice")
+	if err != nil || u.Uid != "1000" || u.Gid != "100" || u.HomeDir != "/home/alice" {
+		t.Errorf("alice = %+v, %v", u, err)
+	}
+	for _, name := range []string{"nobody", "+nis", "", "ali"} {
+		if u, err := LookupPasswdName(name); err == nil {
+			t.Errorf("%q found %+v, want an error", name, u)
+		}
 	}
 }

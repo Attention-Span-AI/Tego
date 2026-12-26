@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
@@ -141,6 +142,10 @@ const (
 // already held, not a line begun and not finished.
 func (l Live) Placed() bool { return l.OK && !l.Lift && !l.Held && !l.Pending && l.Block != "" }
 
+// PlacingBegun reports whether l records a placement that was begun and whose end nobody recorded: the block may be on
+// the run, and the run's overlay says whether it is.
+func (l Live) PlacingBegun() bool { return l.Pending && !l.Lift && l.Block != "" }
+
 // Lifted reports whether l records a live block an Undo removed from its run: done, a lift, not a line begun and not
 // finished.
 func (l Live) Lifted() bool { return l.OK && l.Lift && !l.Pending && l.Block != "" }
@@ -248,7 +253,8 @@ func replace(ctx context.Context, g Guard, path, base string, text []byte, c Cha
 	if err := step("journal"); err != nil {
 		return e, fmt.Errorf("%w: %s holds the new text, the old text is %s: %v", ErrJournal, p.path, bak, err)
 	}
-	if err := j.append(ctx, e); err != nil {
+	// The file is written: its line no longer hangs on the caller's time, or the change could not be undone.
+	if err := j.append(context.WithoutCancel(ctx), e); err != nil {
 		return e, fmt.Errorf("%w: %s holds the new text, the old text is %s: %v", ErrJournal, p.path, bak, err)
 	}
 	return e, nil
@@ -584,8 +590,7 @@ func subdir(parent *sys.FD, name string, create bool) (*sys.FD, error) {
 			return nil, fmt.Errorf("make %s: %w", name, err)
 		}
 	}
-	d, err := parent.Openat2(name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_BENEATH})
+	d, err := openFolder(parent, name)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil, os.ErrNotExist
@@ -603,6 +608,17 @@ func subdir(parent *sys.FD, name string, create bool) (*sys.FD, error) {
 			"no one else", ErrGuard, name, st.Uid, st.Mode&0o777)
 	}
 	return d, nil
+}
+
+// openFolder opens the folder name in parent for reading, through beneath.Walk: no link is followed, and the step
+// is made with openat O_NOFOLLOW where openat2 is refused, as it is inside a run.
+func openFolder(parent *sys.FD, name string) (*sys.FD, error) {
+	held, err := beneath.Walk(parent, "", name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = held.Close() }() // an O_PATH descriptor: nothing to flush
+	return held.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 }
 
 // openFile opens name in the journal directory and checks it as subdir does, plus a regular file with one link.

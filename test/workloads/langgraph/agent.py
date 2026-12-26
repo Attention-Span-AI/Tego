@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A small LangGraph agent for the LangGraph example's test and guest row (examples/agents/langgraph.yaml).
 
 It is a real LangGraph graph (StateGraph, a conditional edge, a model node and a tool node, as the Graph API quickstart

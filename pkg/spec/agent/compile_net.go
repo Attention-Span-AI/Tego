@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 // Net rule protocols. A host:port or cidr:port entry decides both TCP
@@ -37,6 +38,7 @@ func (k *compiler) net() {
 	if k.c.Net == nil {
 		return
 	}
+	k.warnNetDefault()
 	if k.c.Net.Assurance != "" {
 		k.rt.NetAssurance = k.c.Net.Assurance
 	}
@@ -44,17 +46,91 @@ func (k *compiler) net() {
 		for _, t := range k.rt.Reach {
 			if t == backend.TierLandlock || t == backend.TierObserve {
 				k.ds.warnf(k.pos("net.assurance"), CodeUnenforced, "net.assurance: kernel refuses launch at tier %s: it lacks complete kernel destination admission", t).
-					fix("use tier: cgroup or bpflsm with complete destination hooks, or net.assurance: best-effort").only(t)
+					fixByLevels("use tier: cgroup or bpflsm with complete destination hooks, or net.assurance: best-effort", "set net.assurance: best-effort").ofLevel().only(t)
 			}
 		}
 	}
 	k.rt.Net = k.netRules(k.c.Net.Allow, "net.allow", VerdictAllow)
 	if len(k.c.Net.Ask) <= 256 {
 		k.rt.NetAsk = k.netRules(k.c.Net.Ask, "net.ask", VerdictAsk)
+		k.warnAskNamesUDP()
 	}
 	// After the author's own entries, so where one of them also covers a server's endpoint it is the first
 	// declared and names the connection (matchNet).
 	k.rt.Net = append(k.rt.Net, k.mcpNetRules()...)
+}
+
+// warnAskNamesUDP warns of a host in net.ask with no protocol. It names UDP too, and a name lookup connects a UDP socket
+// to each address of the host to compare them, which nothing tells from the start of a talk: a person is asked about each.
+// An entry for TCP alone is asked about once, at the connection (ADR 0041, note of 2026-12-25).
+func (k *compiler) warnAskNamesUDP() {
+	for _, r := range k.rt.NetAsk {
+		if r.Proto == ProtoInet && !r.Static {
+			k.ds.warnf(r.Pos, CodeAskNamesUDP, "net.ask %q names UDP as well as TCP: a name lookup makes a UDP connect to each address of the host, and each asks you before the connection itself does", r.Raw).
+				fix("write tcp://%s, unless the agent talks UDP to it", r.Raw)
+		}
+	}
+}
+
+// warnNetDefault says, in one line, why a run of a contract with no net: section has its connects refused and how to
+// open them (ADR 0179). It is a warning, not a note, so the run's start prints it too. A record-only run (WithObserve)
+// refuses nothing, so it is not given a line that says its connections are refused, as hostSocketsReachable leaves
+// its own out there: `tego run --observe` printed it beside "this run enforces nothing".
+func (k *compiler) warnNetDefault() {
+	if !k.c.netDefault || k.o.observe {
+		return
+	}
+	reached := "name lookups and Tego's own endpoints"
+	if len(k.c.Models) > 0 {
+		reached = "name lookups, Tego's own endpoints and the models: hosts"
+	}
+	k.ds.warnf(Pos{File: k.c.file}, CodeNetDefault, "no net: section, so every connection is refused but %s: "+
+		"name each host the agent needs under net.allow, or write net: {mode: open} to allow every destination", reached)
+}
+
+// warnModelUnreached says that the run refuses its own model calls: a written net: section covers no models: endpoint
+// the agent connects to itself, and a profile that writes any net: section takes the default's model entries away
+// (ADR 0179). The forwarder carries the calls at tier landlock, under capture: forwarder, and beside the probes for a
+// provider whose base URL it sets (capture.Select); an address or port-0 entry on the port may cover the host. Neither
+// is warned of, since a warning that is wrong once is not read again.
+func (k *compiler) warnModelUnreached() {
+	if k.c.netDefault || k.c.Net == nil || k.o.observe || k.rt.Capture == CaptureForwarder {
+		return
+	}
+	var probed []backend.Tier // the tiers that read the agent's own connection
+	for _, t := range k.rt.Reach {
+		if backend.TierCgroup.AtOrBelow(t) {
+			probed = append(probed, t)
+		}
+	}
+	if k.rt.Capture != CaptureOff && len(probed) == 0 {
+		return
+	}
+	var missing, add []string
+	for _, m := range k.c.Models {
+		host := CanonicalHost(m.Host)
+		if host == "" || m.Port < 1 || m.Port > 65535 ||
+			k.rt.Capture != CaptureOff && !k.rt.PinsUprobe() && identity.ProviderBaseURLVars(m.Provider) != nil {
+			continue
+		}
+		covered := slices.ContainsFunc(slices.Concat(k.rt.Net, k.rt.NetAsk), func(r NetRule) bool {
+			return (r.Proto == ProtoInet || r.Proto == ProtoTCP) && (r.Port == m.Port || r.Port == 0) &&
+				(r.CIDR != nil || r.Static && r.Host != "" || CanonicalHost(r.Host) == host)
+		})
+		entry := net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(m.Host, "["), "]"), strconv.Itoa(m.Port))
+		if !covered && !slices.Contains(missing, entry) {
+			missing, add = append(missing, entry), append(add, strconv.Quote("- "+entry))
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	d := k.ds.warnf(k.pos("net"), CodeModelUnreached, "this net: section has no entry for %s (models:), which the agent connects to itself "+
+		"under capture: %s, so those model calls are refused: add %s under net.allow in %s",
+		strings.Join(missing, ", "), k.rt.Capture, strings.Join(add, " and "), k.c.file)
+	if k.rt.Capture != CaptureOff {
+		d.only(probed...)
+	}
 }
 
 // mcpNetRules derives the net rule each HTTP MCP server's URL needs (R16a, FEATURES I5): a TCP connect to its host
@@ -117,8 +193,8 @@ func (k *compiler) warnMCPRelay() {
 				fix("add the tego binary (its absolute path) to exec.allow")
 		}
 		if s.URL != "" && k.c.Net == nil {
-			k.ds.warnf(k.pos(key), CodeUnenforced, "mcp %q is behind Tego's relay, but with no net: section every destination is admitted, its url %s included, so the agent can reach it around the relay", s.Name, s.URL).
-				fix("add a net: section (net: {allow: []} admits nothing beyond the run's own)")
+			k.ds.warnf(k.pos(key), CodeUnenforced, "mcp %q is behind Tego's relay, but net: {mode: open} admits every destination, its url %s included, so the agent can reach it around the relay", s.Name, s.URL).
+				fix("replace net: {mode: open} with the hosts the agent needs (net: {allow: []} admits nothing beyond the run's own)")
 		}
 	}
 }
@@ -250,7 +326,9 @@ func (k *compiler) netRulesAt(entries, keys []string, verdict Verdict) []NetRule
 			r.Proto, r.UnixPath, r.Abstract = ProtoUnix, e.UnixPath, e.Abstract
 			if !e.Abstract {
 				r.UnixPath = k.abs(e.UnixPath)
-				r.UnixResolved = resolveDeepest(r.UnixPath)
+				var err error
+				r.UnixResolved, err = k.acc.resolveDeepest(r.UnixPath)
+				k.probeFailed(err)
 			}
 		case EndpointCIDR:
 			cidr := e.CIDR
@@ -269,7 +347,7 @@ func (k *compiler) netRulesAt(entries, keys []string, verdict Verdict) []NetRule
 			// sockets (ADR 0018). No kernel hook governs where a ping socket sends: the supervisor decides each
 			// addressed send, as it does an unconnected UDP datagram, which is best effort (R14's row).
 			k.ds.warnf(pos, CodeUnenforced, "net.allow %q is an ICMP destination: ping sockets are admitted, and where one sends is decided by the supervisor alone, best effort, with no kernel rule behind it", raw).
-				fix("keep it only if the agent needs ping; name a port for anything else")
+				fix("keep it only if the agent needs ping; name a port for anything else").ofLevel()
 		}
 		rules = append(rules, r)
 	}
@@ -331,9 +409,14 @@ schedule:
 			r := &rules[ri]
 			r.TTL = k.o.ttl
 			if res.err != nil {
-				if k.o.offline {
+				// The default section's own entries are its models: hosts (ADR 0179), which no contract line asked to be
+				// resolved here: one that does not resolve is the offline case, not a contract that does not compile.
+				switch {
+				case k.o.offline:
 					k.ds.warnf(r.Pos, CodeHostUnresolvable, "host %s not resolved (offline): %v; the launcher resolves it at run start", h, res.err)
-				} else {
+				case k.c.netDefault && r.MCP == "":
+					k.ds.warnf(r.Pos, CodeHostUnresolvable, "models: host %s not resolved: %v; a run admits it once a later lookup of the name answers", h, res.err)
+				default:
 					k.ds.errorf(r.Pos, CodeHostUnresolvable, "host %s cannot be resolved: %v", h, res.err).
 						fix("check the name, or run tego compile --offline to defer resolution to run start")
 				}

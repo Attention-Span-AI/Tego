@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -135,7 +135,7 @@ func TestInitFolderGivenAsWindowsPath(t *testing.T) {
 	}
 	t.Setenv("TEGO_HOST_KIND", "")
 	code, _, errs = run(t, "init", `C:\code\app`)
-	if code != identity.ExitUsage || strings.Contains(errs, "Tego's Linux") || !strings.Contains(errs, "init scaffolds an existing project directory") {
+	if code != identity.ExitUsage || strings.Contains(errs, "Tego's Linux") || !strings.Contains(errs, "name a project folder that is there") {
 		t.Fatalf("plain Linux: exit %d: %q", code, errs)
 	}
 }

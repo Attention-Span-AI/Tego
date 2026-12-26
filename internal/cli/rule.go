@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -20,11 +20,12 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 func init() { register(cmdRule) }
 
-// cmdRule is `tego rule <run> <seq> --block|--ask|--allow [--folder|--level N|--command|--host] [--dry-run]`: make
+// cmdRule is `tego rule <run> <seq> --block|--ask|--allow [--folder|--level N|--command|--host] [--dry-run] [--yes]`: make
 // what line #seq of a run shows a rule of the contract that run compiled, so the next run blocks it, asks first, or
 // allows it. The scope is the event's file, program or destination, or with --folder the file's folder, --level N
 // the folder N-1 levels above that (up to the run's working directory or home), --command the program's command
@@ -33,15 +34,17 @@ func init() { register(cmdRule) }
 // differently. The write goes through internal/rulefile, as the dashboard's does: the contract must pass its guards,
 // and the change is journaled under the run's ledger root (.rule-changes/), with its sentences and direction as the
 // dashboard journals the same change, where the dashboard's history and Undo read it. The new contract is compiled
-// first, as tego compile would, and never written when it does not. A host name the rule adds that does not resolve
-// here is a warning on stderr, never a refusal (warnUnresolved).
+// first, as tego compile would, and never written when it does not. Its table is compared with the one of the rules
+// there now (compareRule), and a change that is not narrowing is asked about (confirmWider). Inside a run nothing is
+// written. A host name the rule adds that does not resolve here is a warning on stderr, never a refusal
+// (warnUnresolved).
 func cmdRule() Command {
-	var block, ask, allow, folder, dry, command, host bool
+	var block, ask, allow, folder, dry, yes, command, host bool
 	var level int
 	return Command{
 		Name:    "rule",
 		Summary: "make what a run did a rule of its contract: block, ask or allow it next time",
-		Usage:   "<run> <seq> --block|--ask|--allow [--folder|--level N|--command|--host] [--dry-run]",
+		Usage:   "<run> <seq> --block|--ask|--allow [--folder|--level N|--command|--host] [--dry-run] [--yes]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&block, "block", false, "refuse it next time")
 			fs.BoolVar(&ask, "ask", false, "hold it next time until you answer")
@@ -50,7 +53,8 @@ func cmdRule() Command {
 			fs.IntVar(&level, "level", 0, "name an ancestor folder of the file: 1 its folder (as --folder), N the folder N-1 levels above it, up to the run's working directory or home")
 			fs.BoolVar(&command, "command", false, "name the program's command (\"git push\": program and subcommand), not the whole program (a run of a program)")
 			fs.BoolVar(&host, "host", false, "name the destination's whole host, every port (a connection)")
-			fs.BoolVar(&dry, "dry-run", false, "print the diff, write nothing")
+			fs.BoolVar(&dry, "dry-run", false, "print the diff and its direction, write nothing")
+			fs.BoolVar(&yes, "yes", false, "do not ask before a change that is not narrowing (required for one without a terminal)")
 		},
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			var actions []rule.Action
@@ -81,7 +85,7 @@ func cmdRule() Command {
 			if folder {
 				level = 1
 			}
-			return runRule(ctx, fs.Arg(0), seq, actions[0], ruleScope{level, command, host}, dry, stdout, stderr)
+			return runRule(ctx, fs.Arg(0), seq, actions[0], ruleScope{level, command, host}, dry, yes, stdout, stderr)
 		},
 	}
 }
@@ -107,7 +111,7 @@ func ruleApplyFailed(err error, contract string, stderr io.Writer) int {
 	return identity.ExitError
 }
 
-func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc ruleScope, dry bool, stdout, stderr io.Writer) int {
+func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc ruleScope, dry, yes bool, stdout, stderr io.Writer) int {
 	mc := &machineOnce{stderr: stderr, strict: true}
 	dir, err := resolveRunDir("rule", ref, true, mc)
 	if err != nil {
@@ -136,20 +140,39 @@ func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc rule
 	if err != nil {
 		return ruleApplyFailed(err, found.Contract, stderr)
 	}
+	if hint := rule.OwnServersHint(found.Event); hint != "" && a != rule.Block {
+		fmt.Fprintf(stderr, "tego rule: %s\n", hint)
+	}
 	if _, err := io.WriteString(stdout, res.Diff); err != nil {
 		return identity.ExitError
 	}
+	// The direction is the compiled comparison's, as the dashboard's is; the action's own word (res.Direction) is read
+	// from the run's line, and the rules may have changed since that run.
+	cmp, err := compareRule(ctx, m, ruleContext(m, dir, found), found.Text, res.Text)
+	if err != nil {
+		message(stderr, found.Contract, 0, 0, "tego rule: the change could not be compared with the rules there now, so nothing was written: "+err.Error(), codeIO)
+		return identity.ExitError
+	}
+	fmt.Fprintf(stdout, "Direction: %s (%s)\n", cmp.Direction, record.Printable(cmp.Why))
 	if dry {
 		fmt.Fprintf(stdout, "dry run: nothing written. Without --dry-run the next run of %s will %s.\n", found.Contract, res.Effect)
 		warnUnresolved(ctx, stderr, res.Changes)
 		return identity.ExitOK
 	}
-	if res.Direction != rule.Narrows && refuseGoverned("rule", stderr) {
+	// A run writes no rules in either direction: the contract may be another agent's (ADR 0123).
+	if a := selfAnswer(); !a.Outside() {
+		message(stderr, "", 0, 0, notOutside("rule", a, "cannot change its own governance, nor another run's", "nothing was written",
+			"a person writes it with the same command, outside every run; a run narrows itself with tego block"), codeGoverned)
 		return identity.ExitFinding
 	}
+	if cmp.Direction != rule.Narrows {
+		if code, ok := confirmWider(cmp, yes, stdout, stderr); !ok {
+			return code
+		}
+	}
 	// The journal line says the change as the dashboard's line for it would, sentences and direction included: the
-	// dashboard's history shows it in words, and undoing it there goes the other way (a block undone widens).
-	found.Via, found.Summary, found.Direction = "cli", res.Summary, string(res.Direction)
+	// dashboard's history shows it in words.
+	found.Via, found.Summary, found.Direction = "cli", res.Summary, string(cmp.Journal)
 	for _, s := range res.Sentences {
 		found.Sentences = append(found.Sentences, rulefile.SentenceLine(s.Before, s.After))
 	}
@@ -162,6 +185,63 @@ func runRule(ctx context.Context, ref string, seq uint64, a rule.Action, sc rule
 		found.Contract, res.Effect)
 	warnUnresolved(ctx, stderr, res.Changes)
 	return identity.ExitOK
+}
+
+// compareRule compares what the contract compiles to with the text before and after a change, both in cc. A text before
+// that does not compile is a repair, and mixed; one after that does not is the error.
+func compareRule(ctx context.Context, m *config.Machine, cc nextrun.Context, before, after []byte) (rule.Comparison, error) {
+	now, err := nextrun.Compile(ctx, m, cc, after)
+	if err != nil {
+		return rule.Comparison{}, err
+	}
+	old, err := nextrun.Compile(ctx, m, cc, before)
+	if err != nil {
+		return rule.Comparison{Direction: rule.Mixed, Journal: rule.Mixed,
+			Why: "the rules there now do not compile, so there is nothing to compare the change with"}, nil
+	}
+	return rule.CompareTables(old, now), nil
+}
+
+// confirmWider says what a change that is not narrowing allows, and asks for a yes at a terminal unless yes is set. ok
+// is false when it is not to be written, with the exit code.
+func confirmWider(c rule.Comparison, yes bool, stdout, stderr io.Writer) (code int, ok bool) {
+	for _, l := range widerLines(c) {
+		fmt.Fprintln(stdout, l)
+	}
+	if yes {
+		return identity.ExitOK, true
+	}
+	if !stdinIsTerminal() {
+		message(stderr, "", 0, 0, "tego rule: this change is not narrowing, so it is confirmed at a terminal; without one, add --yes. Nothing was written", codeUsage)
+		return identity.ExitUsage, false // R25: usage error
+	}
+	if !askedYes(confirmInput, stdout, "Write it? [y/N] ") {
+		fmt.Fprintln(stdout, "Nothing changed.")
+		return identity.ExitFinding, false
+	}
+	return identity.ExitOK, true
+}
+
+// widerLines are what the next run may newly do under a change that is not narrowing, and what of it cannot be told.
+func widerLines(c rule.Comparison) []string {
+	var lines []string
+	if len(c.More) > 0 {
+		lines = append(lines, "This change allows more from the next run:")
+	}
+	for i, g := range c.More {
+		if i == maxEditGrants {
+			lines = append(lines, fmt.Sprintf("  and %d more", len(c.More)-i))
+			break
+		}
+		lines = append(lines, "  "+record.Printable(moreWords(g)))
+	}
+	for _, f := range c.Unordered {
+		lines = append(lines, "Also review: "+f+" changed and Tego cannot tell whether it allows more")
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "Tego cannot tell whether this change allows more: "+c.Why)
+	}
+	return lines
 }
 
 // ruleResolver is the DNS lookup tego rule warns with (warnUnresolved); nil is the system's. Tests replace it.

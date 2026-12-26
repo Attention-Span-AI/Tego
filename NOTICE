@@ -1,27 +1,18 @@
 Tego
 Copyright 2026 The Tego Authors
 
-Tego is licensed under Apache-2.0; the text is in LICENSE. Individual source
-files carry SPDX identifiers, and these are the exceptions.
+Tego is licensed under AGPL-3.0-only (the GNU Affero General Public License,
+version 3 only); the text is in LICENSE. Individual source files carry SPDX
+identifiers, and these are the exceptions.
 
-The kernel programs under bpf/, and the headers written for them, are offered
-under GPL-2.0-only OR BSD-2-Clause; the texts are in LICENSES/. The objects
-compiled from them and the Go files bpf2go generates from them (internal/bpf/*.o
-and internal/bpf/*_bpfe[lb].go) carry the same terms. An object is a separate
-program: a Go binary carries it as data and loads it into the kernel, and no GPL
-code is linked into a Go binary. The source of every object is in bpf/.
+Releases up to and including v0.2.0-rc.7 were published under Apache-2.0, and
+copies of them keep that licence; this tree and the releases after them are
+AGPL-3.0-only (ADR 0184). The Apache-2.0 text is kept in
+LICENSES/Apache-2.0.txt for those releases and for what was contributed under it.
 
-The vendored libbpf headers under bpf/include/libbpf/ keep their upstream
-LGPL-2.1 OR BSD-2-Clause choice.
-
-bpf/include/vmlinux.h is generated, not written: bpftool's dump of the BTF type
-information of the Linux 6.17.0-41-generic kernel (Ubuntu), as bpf/README.md
-records. Its declarations are the Linux kernel's, which is GPL-2.0-only (text in
-LICENSES/GPL-2.0-only.txt), so the terms of bpf/ do not cover it. It carries no
-header of its own and is exempt from the SPDX check (ADR 0012). The kernel programs
-include it at build time, and the compiled objects keep the type information of
-the kernel types they use: names and layouts, which a program needs in order to
-run against the kernel it is loaded into (ADR 0012).
+The preset revisions released under Apache-2.0 (pkg/spec/presets/v1/ci.yaml,
+no-prod.yaml, no-secrets.yaml and repo-only-writes.yaml) are frozen byte for byte
+as released, and keep that licence and its header.
 
 The dashboard's icons are Lucide icons, under ISC, and MIT for those derived from
 Feather (LICENSES/Lucide.txt).

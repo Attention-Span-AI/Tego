@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -11,6 +11,7 @@ import (
 // stall_after as the way to bound an interactive session. It is a note (compile prints it, a run only under -v).
 // A contract that also sets stall_after, or sets no wall, gets nothing.
 func TestWallWithoutStallAfterIsNotedAsAHardCap(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: wallcap\ncommand: [\"/bin/sh\"]\ntier: landlock\n"
 	for _, tc := range []struct {
 		name, limits string

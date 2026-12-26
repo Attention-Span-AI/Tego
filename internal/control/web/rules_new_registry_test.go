@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -53,6 +53,7 @@ func fromRunForm(f *rulesFix, id, name, base string, reads bool) url.Values {
 // typed there does. A second Create of the name is refused and the file kept; with the switch off the draft has no
 // reason: block.
 func TestMakeAContractFromThisRunSavesWhereLearnSaves(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	reg := f.withRegistry(t)
 
@@ -166,6 +167,7 @@ func TestMakeAContractFromThisRunSavesWhereLearnSaves(t *testing.T) {
 // the run's folder (a file of that name there), and a registry whose agents/ is a link out of it are each a problem
 // on the preview, and a Create of them writes nothing.
 func TestSaveFromARunRefusesWhatLearnSaveRefuses(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	reg := f.withRegistry(t)
 	preview := func(name string) string {
@@ -214,6 +216,7 @@ func TestSaveFromARunRefusesWhatLearnSaveRefuses(t *testing.T) {
 // policy's Create: a POST without the form's token, one from another origin, one whose browser says it is
 // cross-site, and one with neither Origin nor Referer are refused 403, and none writes the registry entry.
 func TestSaveFromARunTakesOnlyTheDashboardsOwnPost(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	reg := f.withRegistry(t)
 	_, body := f.get(t, "/rules/new?mode=run&from="+rulesRunA)
@@ -301,6 +304,7 @@ func TestADraftFromARunSaysBesideEachAddressToWriteTheName(t *testing.T) {
 // to the preview with one line that leads "Not saved" (the button said Save), names what failed and where, and stacks
 // no other lead (Not created, refused, a second Not saved). Nothing is written.
 func TestAFailedSaveSaysNotSavedOnce(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	reg := f.withRegistry(t)
 	agents := filepath.Join(reg, "agents")

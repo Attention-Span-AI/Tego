@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
 // MaxListenerRules bounds each listener/ingress list before kernel state exists.
@@ -22,6 +24,24 @@ type ListenRule struct {
 	UnixPath   string
 	Abstract   bool
 	Pos        Pos
+}
+
+// OwnServersRule names net.own_servers: true (ADR 0206) on the lines of what it allows: a TCP bind and listen of the run
+// on a loopback address, and a connect of the run to such a listener.
+const OwnServersRule = "own_servers"
+
+// OwnServersAt reports whether net.own_servers: true holds in a run of this table at tier. Only tier landlock's does:
+// its supervisor makes each of the run's binds, listens and connects itself, so it knows which listeners are the run's.
+// The seccomp filter, the supervisor and Evaluate ask this one predicate.
+func (rt *RuleTable) OwnServersAt(tier backend.Tier) bool {
+	return rt != nil && rt.OwnServers && tier == backend.TierLandlock
+}
+
+// OwnServerBind reports whether net.own_servers admits a TCP bind to addr: a loopback address, or all addresses, which
+// the run binds to loopback in their place.
+func OwnServerBind(addr netip.Addr) bool {
+	a := addr.Unmap()
+	return a.IsLoopback() || a.IsUnspecified()
 }
 
 // RuleName is the stable declaration attribution used across all backends.

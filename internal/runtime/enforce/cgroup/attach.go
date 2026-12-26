@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -339,6 +339,7 @@ func (h *Handle) startFanotify() error {
 	if err != nil {
 		return err
 	}
+	l.tracedBy = h.opts.tracedBy()
 	h.fan = l
 	h.undo(func() error { return l.Close() })
 	return nil
@@ -444,9 +445,10 @@ func (h *Handle) relayCgroup(runID uint64) (uint64, error) {
 // Raw, host, port, protocol, verdict, prefix, unix path or runtime grant) is refused, because a policy change
 // mid-run is not a refresh and the kernel would enforce a table the supervisor does not. So is a new address
 // for an entry no lookup re-resolves — a literal address (Static) or an entry with no host — since its
-// addresses are the contract itself and the supervisor's set never moves them (internal/platform/dns). An
-// entry the refresh gives no address keeps its previous ones, as the supervisor's set does with a failed
-// lookup.
+// addresses are the contract itself and the supervisor's set never moves them (internal/platform/dns). A host
+// entry the refresh gives no address keeps no rows once it carries a resolution time: the set hands over the
+// addresses it keeps after a failed lookup (R8a), so a resolved entry with none admits nothing. One never
+// resolved keeps its previous addresses.
 //
 // The rows move without a gap for any address in both sets: rows whose key the refreshed table no longer
 // produces are deleted, then every row it does produce is written, so an unchanged address's row is never
@@ -508,7 +510,8 @@ func (h *Handle) RefreshNet(rt *agent.RuleTable) error {
 }
 
 // refreshedNet checks that a refreshed net section is the prepared one with only its addresses changed, and
-// returns it with R8a applied: an entry the refresh left without an address keeps the prepared addresses.
+// returns it: an entry the refresh left without an address keeps the prepared addresses, unless it is a host
+// entry the refresh has resolved (RefreshNet).
 func refreshedNet(prepared, refreshed []agent.NetRule) ([]agent.NetRule, error) {
 	if len(prepared) != len(refreshed) {
 		return nil, fmt.Errorf("%w: a refresh has %d net entries, the prepared table %d", ErrRefreshShape,
@@ -520,7 +523,8 @@ func refreshedNet(prepared, refreshed []agent.NetRule) ([]agent.NetRule, error) 
 		if !sameEntry(p, r) {
 			return nil, fmt.Errorf("%w: entry %d is %q, prepared as %q", ErrRefreshShape, i, r.Raw, p.Raw)
 		}
-		if len(r.IPs) == 0 {
+		resolved := !p.Static && p.Host != "" && !r.ResolvedAt.IsZero()
+		if len(r.IPs) == 0 && !resolved {
 			r.IPs = p.IPs
 		}
 		if (p.Static || p.Host == "") && !p.ExpiresAt.Equal(r.ExpiresAt) {

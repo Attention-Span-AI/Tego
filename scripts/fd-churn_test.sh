@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests fd-churn.sh with its fixture, scripts/testdata/fdchurn: the negative control, a test that closes a
 # number twice while another goroutine opens files, fails under the harness within -count=50 (a hard gate: a

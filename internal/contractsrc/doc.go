@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package contractsrc selects the general contract for read-only inspection.
 // It does not compile, launch, edit or write run records (ADR 0153 slice 1).

@@ -1,0 +1,35 @@
+== path
+warning: <root>/project/agent.yaml:11:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+  fix: bound effects with fs and net rules: command rules are launch rules
+warning: <root>/project/agent.yaml:15:9: live.mode: adjustable: the kernel enforces the contract plus the fence (1 entries); Tego's live layer, not the kernel, refuses each fence entry until you lift or grant it (ADR 0125) [unenforced]
+  fix: weigh Locked against Adjustable in docs/user/live-modes.md
+accepted: value=<root>/bin/env raw=<root>/bin/env name= source=new
+fence rule <root>/bin/env
+== link
+warning: <root>/project/agent.yaml:11:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+  fix: bound effects with fs and net rules: command rules are launch rules
+warning: <root>/project/agent.yaml:15:9: live.mode: adjustable: the kernel enforces the contract plus the fence (1 entries); Tego's live layer, not the kernel, refuses each fence entry until you lift or grant it (ADR 0125) [unenforced]
+  fix: weigh Locked against Adjustable in docs/user/live-modes.md
+error: <root>/project/agent.yaml:17:12: live.fence.exec "<root>/bin/st-link" names a link or passes through one: it leads to <root>/bin/static-tool, which the kernel layers would run while the live layer refused only the link's name [live-fence-entry]
+  fix: name the program it leads to: <root>/bin/static-tool
+== name
+warning: <root>/project/agent.yaml:11:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+  fix: bound effects with fs and net rules: command rules are launch rules
+warning: <root>/project/agent.yaml:15:9: live.mode: adjustable: the kernel enforces the contract plus the fence (1 entries); Tego's live layer, not the kernel, refuses each fence entry until you lift or grant it (ADR 0125) [unenforced]
+  fix: weigh Locked against Adjustable in docs/user/live-modes.md
+error: <root>/project/agent.yaml:17:12: live.fence.exec "env" is not an absolute program path [live-fence-entry]
+  fix: name the program by its absolute path: command -v <name> prints it
+== name-not-on-path
+warning: <root>/project/agent.yaml:11:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+  fix: bound effects with fs and net rules: command rules are launch rules
+warning: <root>/project/agent.yaml:15:9: live.mode: adjustable: the kernel enforces the contract plus the fence (1 entries); Tego's live layer, not the kernel, refuses each fence entry until you lift or grant it (ADR 0125) [unenforced]
+  fix: weigh Locked against Adjustable in docs/user/live-modes.md
+error: <root>/project/agent.yaml:17:12: live.fence.exec "no-such-tool" is not an absolute program path [live-fence-entry]
+  fix: name the program by its absolute path: command -v <name> prints it
+== name-found-on-path
+warning: <root>/project/agent.yaml:11:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+  fix: bound effects with fs and net rules: command rules are launch rules
+warning: <root>/project/agent.yaml:15:9: live.mode: adjustable: the kernel enforces the contract plus the fence (1 entries); Tego's live layer, not the kernel, refuses each fence entry until you lift or grant it (ADR 0125) [unenforced]
+  fix: weigh Locked against Adjustable in docs/user/live-modes.md
+error: <root>/project/agent.yaml:17:12: live.fence.exec "static-tool" is not an absolute program path [live-fence-entry]
+  fix: name the program by its absolute path: command -v <name> prints it

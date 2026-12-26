@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -60,6 +60,46 @@ func TestPlaneExecLinksHoldEachLinkItsEntryNames(t *testing.T) {
 	}
 	if i := h.fds.ids[first.id]; h.fds.open[i].Path != one {
 		t.Errorf("the E7 dedupe names %s for the inode, want the entry %s", h.fds.open[i].Path, one)
+	}
+}
+
+// TestPlaneFSRowsOfOneFileHoldTheirOwnDescriptors: two fs rows whose paths are one file (two hard links, and two of one
+// symlink, keyed without following it) each get a descriptor at their own path, so the fill asks the kernel about both;
+// a file with one row is held once.
+func TestPlaneFSRowsOfOneFileHoldTheirOwnDescriptors(t *testing.T) {
+	root := tempDir(t)
+	mkTree(t, root, "one", "alone")
+	path := func(name string) string { return filepath.Join(root, name) }
+	if err := os.Symlink("alone", path("link1")); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{"one": "two", "link1": "link2"} {
+		if err := os.Link(path(from), path(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := &decide.PlaneRows{Keyed: []string{path("alone"), path("one"), path("two")}, NoFollow: []string{path("link1"), path("link2")}}
+	for _, name := range []string{"alone", "link1", "link2", "one", "two"} {
+		rows.FS = append(rows.FS, decide.PlaneRow{Path: path(name)})
+	}
+	h, err := New(Options{syscalls: &fakeSyscalls{abi: 7}}).Prepare(context.Background(), &agent.RuleTable{Contract: contractWith(true, true)}, Run{Plane: rows})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+	fds := map[int]string{}
+	for _, r := range rows.FS {
+		fd, ok := h.PlaneHeld(r.Path)
+		if !ok {
+			t.Fatalf("%s is not held", r.Path)
+		}
+		if other, dup := fds[fd]; dup {
+			t.Errorf("%s and %s share descriptor %d", other, r.Path, fd)
+		}
+		fds[fd] = r.Path
+		if at, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd)); err != nil || at != r.Path {
+			t.Errorf("descriptor %d held for %s names %q (%v)", fd, r.Path, at, err)
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -61,8 +61,9 @@ func TestWhoNamesPeople(t *testing.T) {
 // and a held open under fs.ask is a write.
 func TestShownRows(t *testing.T) {
 	ans := ledgerview.Event{Kind: "answer", Raw: `{"ask_id":"q-1","approved":false,"answer_reason":"ask-denied","by":"human","after_s":89.06}`}
-	// The answer is the row's operation; its text is what it answered (none on this line).
-	if got, op := shown(ans), shownOp(ans); got != "" || op != "Denied by human after 1\u00a0m\u00a029\u00a0s" {
+	// The answer is the row's operation; its text is what it answered. This line names no target, so the operation
+	// says it answered a request: the chip beside it gives the verdict alone.
+	if got, op := shown(ans), shownOp(ans); got != "" || op != "Request denied by human after 1\u00a0m\u00a029\u00a0s" {
 		t.Errorf("answer row %q %q", op, got)
 	}
 	if got := shown(ledgerview.Event{Kind: "net", Target: "127.0.0.1 (127.0.0.1:59465)"}); got != "127.0.0.1:59465" {
@@ -211,5 +212,27 @@ func TestSplitAsksFoldsRepeats(t *testing.T) {
 	got := splitAsks(apps, 2)
 	if len(got.Head) != 2 || got.Head[0].AskID != "a3" || got.Head[1].AskID != "a1" || len(got.More) != 1 || got.More[0].AskID != "a2" || len(got.Repeats) != 50 {
 		t.Errorf("head %v, more %v, %d repeats", got.Head, got.More, len(got.Repeats))
+	}
+}
+
+// TestLineNumberStandsBesideTheTime: on a run's phone rows the line's number is beside the time element, not inside
+// it (accessibility review A14), and the Logs download in the results header says in its name that it is not masked
+// (A5).
+func TestLineNumberStandsBesideTheTime(t *testing.T) {
+	s := newServer(t, fixture(t))
+	c := login(t, s)
+	inTime := regexp.MustCompile(`<time[^>]*>[^<]*#[0-9]`)
+	for _, path := range []string{"/runs/" + harmRun, "/runs/" + harmRun + "/refusals"} {
+		b := get(t, s, c, path)
+		if m := inTime.FindString(b); m != "" {
+			t.Errorf("%s: a time element holds a line number: %s", path, m)
+		}
+		if !strings.Contains(b, `<span class="phone-when"`) {
+			t.Errorf("%s: no phone row with its time", path)
+		}
+	}
+	logs := get(t, s, c, "/logs?run="+harmRun)
+	if n := strings.Count(logs, `Record (JSONL)<span class="sr">, not masked: it may include secrets</span></a>`); n != 1 {
+		t.Errorf("the results header's record download says %d times in its name that it is not masked, want once", n)
 	}
 }

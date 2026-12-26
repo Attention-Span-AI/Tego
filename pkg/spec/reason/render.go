@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package reason
 
@@ -50,7 +50,7 @@ func render(entries []Entry, notListed uint64, budget int, includeScope bool) st
 	var lines []line
 	at := map[string]int{}
 	for _, e := range entries {
-		t := Text(e.Reason, e.Op, e.Target, e.Rule)
+		t := text(e.Reason, e.Op, e.Target, e.Rule, e.What, len(e.Op), len(e.Target), len(e.Rule))
 		if i, ok := at[t]; ok {
 			lines[i].n++
 			continue

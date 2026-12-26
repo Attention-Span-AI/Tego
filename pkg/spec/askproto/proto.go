@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package askproto
 
@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,6 +41,9 @@ const (
 	ActionList   = "list"
 	ActionDetail = "detail"
 	ActionAnswer = "answer"
+	// ActionStanding lists the standing answers the run holds; ActionForget takes one back, or all of them.
+	ActionStanding = "standing"
+	ActionForget   = "forget"
 )
 
 // Response error codes, one per sentinel error below.
@@ -50,6 +54,7 @@ const (
 	CodeNotRememberable       = "not-rememberable"
 	CodeStandingFull          = "standing-full"
 	CodeStandingBusy          = "standing-busy"
+	CodeNotStanding           = "not-standing"
 	CodeNoAlternate           = "no-alternate"
 	CodeBadAlternate          = "bad-alternate"
 	CodeUnauthorized          = "unauthorized"
@@ -78,6 +83,9 @@ var (
 	// still recording: the ask stays pending, and answering again after a moment either finds it resolved by that
 	// answer or, if that answer did not stand, answerable.
 	ErrStandingBusy = errors.New("ask: another always answer for the same operation, rule and target is being recorded")
+	// ErrNotStanding answers a forget of an answer that does not stand: it was never given, was forgotten, has run out or
+	// is not a person's to forget in this run.
+	ErrNotStanding = errors.New("ask: that answer does not stand in this run")
 	// ErrNoAlternate answers an alternate for a request that cannot take one: only a held file open can be
 	// completed on another file. The ask stays pending.
 	ErrNoAlternate = errors.New("ask: this request cannot be answered with an alternate file")
@@ -92,7 +100,8 @@ type Command struct {
 	Nonce   string `json:"nonce"`
 	AskID   string `json:"ask_id,omitempty"`
 	Approve *bool  `json:"approve,omitempty"`
-	// Remember asks that the answer also stand for the rest of the run, for the same operation, rule and
+	// Remember asks that the answer also stand for the rest of the run (and for the agent's later runs, when its contract sets
+	// ask.remember), for the same operation, rule and
 	// exact target ("approve --always"). Only an answer may carry it.
 	Remember *bool `json:"remember,omitempty"`
 	// Alternate is the file a person names in place of a held open's target (`tego alternate`, ADR 0057): an
@@ -106,6 +115,9 @@ type Command struct {
 	// came through the dashboard and not that the dashboard's own process decided. It is the answering program's
 	// claim, which the uid and pid beside it back; only an answer may carry it, and no other value is valid.
 	Via string `json:"via,omitempty"`
+	// All, on a forget, takes back every standing answer the run holds (`tego ask forget --all`); a forget names an
+	// ask id or sets it, never both.
+	All *bool `json:"all,omitempty"`
 }
 
 // The values of Command.Via.
@@ -127,8 +139,13 @@ type Response struct {
 	Pending  []Summary `json:"pending,omitempty"`
 	Request  *Request  `json:"request,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Code     string    `json:"code,omitempty"`
+	// Standing is the run's standing answers (ActionStanding), oldest first, StandingMore the number left out because
+	// the reply would pass MaxResponse; Forgotten is the number a forget took back.
+	Standing     []StandingItem `json:"standing,omitempty"`
+	StandingMore int            `json:"standing_more,omitempty"`
+	Forgotten    int            `json:"forgotten,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	Code         string         `json:"code,omitempty"`
 }
 
 // Request is a held operation as the broker shows it. Target is in the ledger's form (askclient.LedgerTarget, the
@@ -148,15 +165,90 @@ type Request struct {
 	Hold    string `json:"hold"`
 	PID     int    `json:"pid"`
 	TID     int    `json:"tid"`
+	// CoversCreate, on the removal of a file or its move to another name, says that a yes also lets the same process write
+	// that name anew, once. Whoever shows the request to a person says so (record.CoversCreateWords).
+	CoversCreate bool `json:"covers_create,omitempty"`
 }
 
 // Summary is a listed request, its target cut to MaxSummaryTarget bytes (TargetTruncated) and its rule to
-// MaxSummaryRule (RuleTruncated), each at a UTF-8 boundary. A cut is always marked, so a reader never takes a
-// prefix for the whole value; Detail returns both whole.
+// MaxSummaryRule (RuleTruncated), each by Cut. A cut is always marked, so a reader never takes a cut value for the
+// whole; Detail returns both whole.
 type Summary struct {
 	Request
 	TargetTruncated bool `json:"target_truncated,omitempty"`
 	RuleTruncated   bool `json:"rule_truncated,omitempty"`
+}
+
+// cutMark stands where Cut took bytes out.
+const cutMark = "…"
+
+// Cut is s and false when s is at most max bytes. Otherwise it is s's start and its end around "…" (U+2026), at most
+// max bytes, each part at a UTF-8 boundary, and true: a third of the room for the start and the rest for the end,
+// which is where a path keeps its file name and a rule its target. Two values that differ only in their middle can be
+// cut alike, which is why a cut is marked and Detail returns the whole value.
+func Cut(s string, max int) (string, bool) {
+	if len(s) <= max {
+		return s, false
+	}
+	room := max - len(cutMark)
+	if room < 2 {
+		return utf8Head(s, max), true
+	}
+	head := utf8Head(s, room/3)
+	return head + cutMark + utf8Tail(s, room-len(head)), true
+}
+
+// utf8Head is s's longest start of at most n bytes that ends at a rune boundary.
+func utf8Head(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// utf8Tail is s's longest end of at most n bytes that starts at a rune boundary.
+func utf8Tail(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
+// The kinds of StandingItem.
+const (
+	// StandingAnswer is a person's "always" answer, an approval or a refusal.
+	StandingAnswer = "answer"
+	// StandingAlternate is a person's "always" alternate file: it stands for the run only.
+	StandingAlternate = "alternate"
+	// StandingTimeout is a refusal an unanswered ask left under ask.on_timeout: refuse_always; it stands for the run only.
+	StandingTimeout = "timeout"
+)
+
+// StandingItem is one standing answer as the socket lists it, its target and rule cut as a Summary's are
+// (TargetTruncated, RuleTruncated).
+type StandingItem struct {
+	AskID    string    `json:"ask_id"`
+	Kind     string    `json:"kind"`
+	Approved bool      `json:"approved"`
+	Op       string    `json:"op"`
+	Rule     string    `json:"rule"`
+	Target   string    `json:"target"`
+	Target2  string    `json:"target2,omitempty"`
+	Run      string    `json:"run,omitempty"`
+	At       time.Time `json:"at"`
+	// Until is when a kept answer ends; absent for one that stands for the run it was given in.
+	Until           time.Time `json:"until,omitzero"`
+	TargetTruncated bool      `json:"target_truncated,omitempty"`
+	RuleTruncated   bool      `json:"rule_truncated,omitempty"`
+	// CoversCreate is a yes that also covers writing the name anew each time it answers (Request.CoversCreate).
+	CoversCreate bool `json:"covers_create,omitempty"`
 }
 
 // Decision is how a held request ended.
@@ -176,6 +268,38 @@ type Decision struct {
 	// AlternateDev and AlternateIno are the alternate's identity (st_dev, st_ino), fixed when the person named it.
 	AlternateDev uint64 `json:"alternate_dev,omitempty"`
 	AlternateIno uint64 `json:"alternate_ino,omitempty"`
+	// RememberS is, on a decision that set a standing answer in a run whose contract sets ask.remember, the seconds the
+	// answer stands in the agent's later runs after this one (an alternate never does); 0 and absent, it stands for the
+	// run only. It lets whoever prints what an answer did say where it stands.
+	RememberS int64 `json:"remember_s,omitempty"`
+}
+
+// AlwaysWhere says where a standing answer stands, for the words a person reads after "approve --always" and the like: "in
+// this run", or "in this run, and it may stand in this agent's later runs for up to 7 days" when the run's contract keeps
+// answers across restarts. The second says "may": the summary a run passes on leaves an answer out when a block or a credential
+// rule is in play, when the span ends, or when the contract, program or build changed, and a person can take it back.
+func AlwaysWhere(d Decision) string {
+	if d.RememberS <= 0 {
+		return "in this run"
+	}
+	return "in this run, and it may stand in this agent's later runs for up to " + SpanWords(time.Duration(d.RememberS)*time.Second) + " (it names this exact path or address, not whatever or whoever is there later; tego ask forget takes it back while the agent runs)"
+}
+
+// SpanWords is a span in the largest whole unit that holds it: "7 days", "90 minutes", "1 hour".
+func SpanWords(d time.Duration) string {
+	for _, u := range []struct {
+		unit time.Duration
+		name string
+	}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}} {
+		if d >= u.unit && d%u.unit == 0 {
+			n := int64(d / u.unit)
+			if n == 1 {
+				return "1 " + u.name
+			}
+			return strconv.FormatInt(n, 10) + " " + u.name + "s"
+		}
+	}
+	return d.String()
 }
 
 // ValidID reports whether id is a broker's ask id: "q-" and 32 hex digits.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -63,29 +63,25 @@ func newUndoFix(t *testing.T) *undoFix {
 	if err := os.WriteFile(f.contract, []byte(undoBaseText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const id = "r-12345678-0000000000000-abcdef"
-	ev := ledgertest.Event(t, record.KindRunStart, record.RunStartPayload{Tier: "landlock", Capture: "off", ContractHash: strings.Repeat("0", 64),
-		Command: []string{"sh"}, Cwd: f.proj, Kernel: "6", StopGrace: "1s", RecordMinor: record.MinorLearn,
-		ContractSource: &record.ContractSource{Path: f.contract}})
-	ev.Run, ev.Seq, ev.TS = id, 0, time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	line, err := ev.MarshalLine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(f.root, id), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.root, id, ledger.EventsFile), append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.ran(t, "r-12345678-0000000000000-abcdef", f.contract)
 	cfg := filepath.Join(base, "config.yaml")
 	if err := os.WriteFile(cfg, []byte("ledger_root: "+f.root+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TEGO_CONFIG", cfg)
-	f.svc = &rules.Service{Ledger: f.root, Home: filepath.Join(base, "home"),
-		Now:     func() time.Time { return time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC) },
-		Compile: func(context.Context, rules.CheckContext, []byte) error { return nil }}
+	// The real compiler: an undo's direction is read from the compiled comparison of the two texts, which a test
+	// compiler (it returns no table) cannot give.
+	home := filepath.Join(base, "home")
+	machine := config.Builtin()
+	machine.Home = home
+	for _, d := range []string{home, filepath.Join(f.proj, "out"), filepath.Join(f.proj, "docs"), filepath.Join(f.proj, "more")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.svc = &rules.Service{Ledger: f.root, Home: home, Machine: machine, PATH: "/usr/bin:/bin",
+		Anchor: filepath.Join(base, "state", "chain.log"),
+		Now:    func() time.Time { return time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC) }}
 	oldAnchor, oldSvc, oldTTY, oldIn, oldSelf, oldZone := anchorPath, newRulesService, stdinIsTerminal, confirmInput, selfGoverned, shownIn
 	t.Cleanup(func() {
 		anchorPath, newRulesService, stdinIsTerminal, confirmInput, selfGoverned, shownIn = oldAnchor, oldSvc, oldTTY, oldIn, oldSelf, oldZone
@@ -97,6 +93,25 @@ func newUndoFix(t *testing.T) *undoFix {
 	selfGoverned = answertest.Outside
 	shownIn = time.UTC
 	return f
+}
+
+// ran records that run id ran the rules file at contract.
+func (f *undoFix) ran(t *testing.T, id, contract string) {
+	t.Helper()
+	ev := ledgertest.Event(t, record.KindRunStart, record.RunStartPayload{Tier: "landlock", Capture: "off", ContractHash: strings.Repeat("0", 64),
+		Command: []string{"sh"}, Cwd: f.proj, Kernel: "6", StopGrace: "1s", RecordMinor: record.MinorLearn,
+		ContractSource: &record.ContractSource{Path: contract}})
+	ev.Run, ev.Seq, ev.TS = id, 0, time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	line, err := ev.MarshalLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.root, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.root, id, ledger.EventsFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // ref is the contract's entry in the service's set.
@@ -145,7 +160,7 @@ func TestRulesHistoryIsTheDashboardsHistory(t *testing.T) {
 	wide := f.change(t, "add", "exec.allow", "git")
 	// A free edit, its undo and the undo of that undo (a redo), as the page's history test makes them.
 	c := f.ref(t)
-	raw := rules.RawReq{Ref: c.Ref, Base: c.Base, Text: []byte(strings.Replace(f.text(t), "git", "git, wget", 1))}
+	raw := rules.RawReq{Ref: c.Ref, Base: c.Base, Text: []byte(strings.Replace(f.text(t), `write: ["./out/"]`, `write: ["./more/"]`, 1))}
 	pr, err := f.svc.PlanRaw(t.Context(), raw)
 	if err != nil || pr.Err != "" {
 		t.Fatalf("plan the free edit: %+v %v", pr, err)
@@ -217,7 +232,7 @@ func TestRulesHistoryIsTheDashboardsHistory(t *testing.T) {
 func TestRulesEditIsListedAndUndone(t *testing.T) {
 	f := newUndoFix(t)
 	c := f.ref(t)
-	edited := undoBaseText + "# edited by hand\n"
+	edited := strings.Replace(undoBaseText, `write: ["./out/"]`, `write: ["./more/"]`, 1) // one entry for another: its undo asks
 	e, err := rulefile.Replace(t.Context(), rulefile.DefaultGuard(f.root), f.contract, c.Base, []byte(edited),
 		rulefile.Change{Via: "cli", Summary: "free edit of the whole text", Direction: "mixed"})
 	if err != nil {
@@ -233,6 +248,59 @@ func TestRulesEditIsListedAndUndone(t *testing.T) {
 	}
 	if code, out, errs := run(t, user, "rules", "undo", "tester", "--yes"); code != identity.ExitOK || f.text(t) != undoBaseText {
 		t.Fatalf("the undo: exit %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+// TestUndoOfReplacedRules: saved rules that tego rules import or tego setup replaced (internal/cli/rules_replace.go:
+// rulefile.Replace, via "cli") are unknown to undo while no run here has run the file, and the old text is in the file's
+// .bak; after a run of it, undo gives the old text back. The pages that name undo for a replacement say both.
+func TestUndoOfReplacedRules(t *testing.T) {
+	f := newUndoFix(t)
+	saved := filepath.Join(f.proj, "lab.yaml")
+	old := strings.Replace(undoBaseText, "name: tester", "name: lab", 1)
+	newer := strings.Replace(old, `write: ["./out/"]`, `write: ["./more/"]`, 1)
+	if err := os.WriteFile(saved, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := rulefile.Replace(t.Context(), rulefile.DefaultGuard(f.root), saved, rulefile.Sum([]byte(old)), []byte(newer),
+		rulefile.Change{Via: "cli", Summary: "replaced by imported rules", Direction: "mixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := func(path, want string) {
+		t.Helper()
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Fatalf("%s: %v\n%s", path, err, b)
+		}
+	}
+	for _, ref := range []string{"lab", saved} {
+		if code, out, errs := run(t, user, "rules", "undo", ref, "--yes"); code != identity.ExitUsage || !strings.Contains(errs, "only a file a session here ran") {
+			t.Fatalf("undo %s before a run: exit %d stdout %q stderr %q", ref, code, out, errs)
+		}
+	}
+	holds(saved, newer)
+	if e.Bak != saved+".bak" {
+		t.Errorf("the old text is kept as %s", e.Bak)
+	}
+	holds(saved+".bak", old)
+	f.ran(t, "r-12345678-0000000000001-abcdef", saved)
+	if code, out, errs := run(t, user, "rules", "undo", "lab", "--yes"); code != identity.ExitOK {
+		t.Fatalf("undo after a run: exit %d stdout %q stderr %q", code, out, errs)
+	}
+	holds(saved, old)
+
+	for _, page := range []string{"commands.md", "setup.md"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "user", page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, _ := strings.Cut(strings.ToLower(strings.Join(strings.Fields(string(b)), " ")), "the old rules are kept")
+		after = after[:min(len(after), 400)]
+		for _, want := range []string{".bak`", "once a session here has run that rules file"} {
+			if !strings.Contains(after, want) {
+				t.Errorf("%s names undo for replaced rules without %q", page, want)
+			}
+		}
 	}
 }
 
@@ -351,19 +419,32 @@ func TestRulesUndoExitTable(t *testing.T) {
 		}
 	})
 	t.Run("a widening undo from inside a run is refused", func(t *testing.T) {
+		// Each fixture costs several compiler children, and a row that refuses writes nothing: they share one. A row
+		// that permits writes the undo, so each of those has a fixture of its own, made after the others.
+		var refusing, permitting []answertest.Row
 		for _, row := range answertest.Rows() {
-			f := newUndoFix(t)
-			f.change(t, "remove", "exec.allow", "cat")
-			changed := f.text(t)
+			if row.Permits {
+				permitting = append(permitting, row)
+			} else {
+				refusing = append(refusing, row)
+			}
+		}
+		f := newUndoFix(t)
+		f.change(t, "remove", "exec.allow", "cat")
+		changed := f.text(t)
+		for _, row := range refusing {
 			selfGoverned = func() runscope.Answer { return row.Answer }
 			code, out, errs := run(t, user, "rules", "undo", "tester", "--yes")
-			if row.Permits {
-				if code != identity.ExitOK || f.text(t) != undoBaseText {
-					t.Errorf("%s: exit %d stdout %q stderr %q", row.Name, code, out, errs)
-				}
-				continue
-			}
 			if code != identity.ExitFinding || !strings.Contains(errs, "[governed]") || f.text(t) != changed || out != "" {
+				t.Errorf("%s: exit %d stdout %q stderr %q", row.Name, code, out, errs)
+			}
+		}
+		for _, row := range permitting {
+			f := newUndoFix(t)
+			f.change(t, "remove", "exec.allow", "cat")
+			selfGoverned = func() runscope.Answer { return row.Answer }
+			code, out, errs := run(t, user, "rules", "undo", "tester", "--yes")
+			if code != identity.ExitOK || f.text(t) != undoBaseText {
 				t.Errorf("%s: exit %d stdout %q stderr %q", row.Name, code, out, errs)
 			}
 		}
@@ -380,15 +461,16 @@ func TestRulesUndoExitTable(t *testing.T) {
 	// The undo then cannot be shown to narrow: the governed refusal comes first (exit 1, [governed], nothing written),
 	// not a usage error about a file "no run here has run".
 	t.Run("an undo from inside a run that lists no rules file is refused as governed", func(t *testing.T) {
+		// No row writes (the undo is refused as governed, or as usage outside a run), so one fixture serves them all.
+		f := newUndoFix(t)
+		f.change(t, "remove", "exec.allow", "cat")
+		changed := f.text(t)
+		hidden := &rules.Service{Ledger: filepath.Join(f.base, "hidden-runs"), Home: f.svc.Home, Now: f.svc.Now, Compile: f.svc.Compile}
+		if err := os.Mkdir(hidden.Ledger, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		newRulesService = func(string, string, *config.Machine, bool) *rules.Service { return hidden }
 		for _, row := range answertest.Rows() {
-			f := newUndoFix(t)
-			f.change(t, "remove", "exec.allow", "cat")
-			changed := f.text(t)
-			hidden := &rules.Service{Ledger: filepath.Join(f.base, "hidden-runs"), Home: f.svc.Home, Now: f.svc.Now, Compile: f.svc.Compile}
-			if err := os.Mkdir(hidden.Ledger, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			newRulesService = func(string, string, *config.Machine, bool) *rules.Service { return hidden }
 			selfGoverned = func() runscope.Answer { return row.Answer }
 			for _, args := range [][]string{{"rules", "undo", "tester", "--yes"}, {"rules", "undo", f.contract}, {"rules", "undo", "tester", "rc-x"}} {
 				code, out, errs := run(t, user, args...)
@@ -470,7 +552,8 @@ func TestRulesUndoExitTable(t *testing.T) {
 		f.svc.Compile = func(context.Context, rules.CheckContext, []byte) error {
 			return errors.New("the old text does not compile here")
 		}
-		code, out, errs := run(t, user, "rules", "undo", "tester")
+		// A test compiler returns no table, so the undo is not read as a narrowing and takes --yes before it is refused.
+		code, out, errs := run(t, user, "rules", "undo", "tester", "--yes")
 		if code != identity.ExitFinding || !strings.Contains(errs, "[refused]") || !strings.Contains(errs, "nothing was changed") || f.text(t) != changed || out != "" && strings.Contains(out, "Undone") {
 			t.Errorf("exit %d stdout %q stderr %q, want 1 [refused]", code, out, errs)
 		}

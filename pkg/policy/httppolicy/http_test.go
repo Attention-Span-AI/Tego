@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package httppolicy
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,25 @@ func TestHTTPUnionSegmentsMethodsAndImmutability(t *testing.T) {
 	}
 	if _, allow, _ := p.Match("evil.example:8443", "POST", "/v1/messages"); allow {
 		t.Fatal("cross-authority grant")
+	}
+}
+
+func TestGrantsAreTheEntriesAsMatchReadsThem(t *testing.T) {
+	p, err := Compile([]Rule{{Host: "a", Port: 443, Allow: []string{"/", "/v1/", "/caf%C3%A9"}, Methods: []string{"GET"}}, {Host: "b", Port: 8443}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Grant{{Authority: "a:443", Methods: []string{"GET"}, Prefixes: []string{"/", "/v1", "/café"}}, {Authority: "b:8443"}}
+	got := p.Grants()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	got[0].Methods[0], got[0].Prefixes[1] = "PUT", "/"
+	if _, allowed, _ := p.Match("a:443", "PUT", "/v2"); allowed || !reflect.DeepEqual(p.Grants(), want) {
+		t.Error("a change of the copy changed the policy")
+	}
+	if (*Policy)(nil).Grants() != nil {
+		t.Error("no policy has grants")
 	}
 }
 

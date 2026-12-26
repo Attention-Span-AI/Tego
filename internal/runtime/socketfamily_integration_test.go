@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -71,7 +71,7 @@ func TestSocketFamiliesOutsideTheNetRulesAreRefused(t *testing.T) {
 		{"net: {}", "net: {}\n", map[string]string{"sctp": "EPROTONOSUPPORT", "udplite": "EPROTONOSUPPORT",
 			"vsock": "EAFNOSUPPORT", "tcp": "ok", "udp6": "ok", "unixpair": "ok", "netlink": "ok",
 			"netlink_generic": "EPROTONOSUPPORT", "netlink_diag": "EPROTONOSUPPORT", "ulp_smc": "ENOENT", "ulp_domain": "2"}},
-		{"no net: section", "", map[string]string{"tcp": "ok", "udp6": "ok", "unixpair": "ok", "netlink": "ok",
+		{"net: {mode: open}", "net: {mode: open}\n", map[string]string{"tcp": "ok", "udp6": "ok", "unixpair": "ok", "netlink": "ok",
 			"netlink_generic": "ok", "netlink_diag": "ok"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,9 +109,9 @@ func TestSocketFamiliesOutsideTheNetRulesAreRefused(t *testing.T) {
 				}
 			}
 			joined := strings.Join(refused, "; ")
-			if tc.net == "" {
+			if tc.net == "net: {mode: open}\n" {
 				if len(refused) != 0 {
-					t.Errorf("a contract with no net: section refused sockets: %s", joined)
+					t.Errorf("a contract with net: {mode: open} refused sockets: %s", joined)
 				}
 				return
 			}

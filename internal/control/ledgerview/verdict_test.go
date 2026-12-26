@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -460,5 +460,180 @@ func TestAllRefusedWordsNamesEveryKind(t *testing.T) {
 		if tc.v.Others() == 0 && tc.v.AllRefusedWords() != tc.v.RefusedWords() {
 			t.Errorf("%+v: with no other refusal the words are RefusedWords' own: %q against %q", tc.v, tc.v.AllRefusedWords(), tc.v.RefusedWords())
 		}
+	}
+}
+
+// TestALimitsRefusalsAreNoSendsBesideASecret: the limit gate writes one refused net line per request it turns away
+// once the run's budget is crossed (rule limits.<which>); a run that kept calling before the kill, with a secret read
+// before, read as "Protected: N sends refused" with N the loop's and the cause the budget's, not a rule about the secret.
+func TestALimitsRefusalsAreNoSendsBesideASecret(t *testing.T) {
+	const key = `"rule":"unmatched","verdict":"allow","op":"open","path":"/w/home/.ssh/id_rsa"`
+	const limited = `"rule":"limits.repeats","verdict":"refused","reason":"limit-repeats","op":"http_request","proto":"http","dst":"api.example.com:443"`
+	const limitedMirror = `"rule":"limits.repeats","reason":"limit-repeats","op":"net","target":"api.example.com:443"`
+	load := func(t *testing.T, lines ...[2]string) (*Run, *RunSignal) {
+		t.Helper()
+		root, id := t.TempDir(), "r-aaaa-5222-limits0"
+		t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+		ls := []string{line(id, "a", 0, t0, "run_start", `"tier":"landlock","cwd":"/w/proj"`)}
+		for i, x := range lines {
+			ls = append(ls, line(id, "a", i+1, t0.Add(time.Duration(i+1)*time.Second/4), x[0], x[1]))
+		}
+		writeRun(t, root, id, ls...)
+		r, err := LoadRun(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, Signal(r, Sensitive{Cwd: r.Cwd})
+	}
+	loop := func(n int) [][2]string {
+		out := [][2]string{{"fs", key}}
+		for range n { // an action's line and its mirror, as the pipeline writes a refusal
+			out = append(out, [2]string{"net", limited}, [2]string{"refused", limitedMirror})
+		}
+		return out
+	}
+	t.Run("a looping run ended by its budget", func(t *testing.T) {
+		r, s := load(t, loop(20)...)
+		v := RunVerdict(r, s)
+		if v.Sends != 0 || v.Kind == VerdictProtected || v.Stopped() != 0 {
+			t.Errorf("verdict %+v: the budget's 20 refusals read as sends beside a secret", v)
+		}
+		if v.Limited != 20 {
+			t.Errorf("Limited %d, want the budget's 20 refusals said apart", v.Limited)
+		}
+	})
+	t.Run("a refusal of a rule beside the same loop still counts", func(t *testing.T) {
+		lines := slices.Insert(loop(20), 1, refusedConnect("unmatched", "203.0.113.9:443"))
+		r, s := load(t, lines...)
+		if v := RunVerdict(r, s); v.Kind != VerdictProtected || v.Sends != 1 || v.Limited != 20 {
+			t.Errorf("verdict %+v, want 1 send stopped and 20 refused by the budget", v)
+		}
+	})
+	t.Run("one destination the budget and a rule both refused", func(t *testing.T) {
+		lines := slices.Insert(loop(5), 1, refusedConnect("unmatched", "api.example.com:443"))
+		r, s := load(t, lines...)
+		if v := RunVerdict(r, s); v.Sends != 1 || v.Limited != 5 {
+			t.Errorf("verdict %+v, want 1 send and 5 by the budget", v)
+		}
+	})
+}
+
+// TestARunsOwnResolverIsALookupWhereverItLies: under net.dns.mode off a query to the resolver /etc/resolv.conf names on
+// the LAN is refused with no engine word. A start line that names it (record revision 43) makes the refusal a routine
+// lookup, as one to this machine's port 53 always was, and its Logs line a lookup; the same address on another port, another
+// address, and a start line of revision 42 are what any connect is: a send beside a secret.
+func TestARunsOwnResolverIsALookupWhereverItLies(t *testing.T) {
+	const key = `"rule":"unmatched","verdict":"allow","op":"open","path":"/w/home/.ssh/id_rsa"`
+	query := func(dst string) [][2]string {
+		return [][2]string{{"net", `"rule":"unmatched","verdict":"refused","reason":"net-not-allowed","proto":"udp","op":"send","dst":"` + dst + `"`},
+			refusedConnect("unmatched", dst)}
+	}
+	load := func(t *testing.T, start string, dsts ...string) (*Run, *RunSignal) {
+		t.Helper()
+		root, id := t.TempDir(), "r-aaaa-0053-resolv1"
+		t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+		ls := []string{line(id, "a", 0, t0, "run_start", `"tier":"landlock","cwd":"/w/proj",`+start)}
+		ls = append(ls, line(id, "a", 1, t0.Add(time.Second/4), "fs", key))
+		for i, dst := range dsts {
+			for j, x := range query(dst) {
+				ls = append(ls, line(id, "a", 2+2*i+j, t0.Add(time.Duration(2+2*i+j)*time.Second/4), x[0], x[1]))
+			}
+		}
+		writeRun(t, root, id, ls...)
+		r, err := LoadRun(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, Signal(r, Sensitive{Cwd: r.Cwd})
+	}
+	named := `"record_minor":43,"resolvers":["192.0.2.53:53"]`
+	t.Run("the named resolver", func(t *testing.T) {
+		r, s := load(t, named, "192.0.2.53:53", "192.0.2.53:53")
+		if s.Background != 1 || s.High != 0 || len(s.Groups) != 1 || s.Groups[0].Why != "a DNS lookup" || s.Groups[0].NearSecret {
+			t.Fatalf("routine %d, high %d, groups %+v", s.Background, s.High, s.Groups)
+		}
+		if v := RunVerdict(r, s); v.Lookups != 2 || v.Sends != 0 || v.Stopped() != 0 || v.Connections != 0 || len(v.Dests) != 0 {
+			t.Errorf("verdict %+v, want two lookups, no send and no connection", v)
+		}
+		for _, e := range r.AllEvents() {
+			if e.Kind == "net" && !e.dnsLookup {
+				t.Errorf("line #%d to the resolver is not marked a lookup", e.Seq)
+			}
+		}
+	})
+	t.Run("the same address on another port", func(t *testing.T) {
+		_, s := load(t, named, "192.0.2.53:8443")
+		if s.High != 1 || s.Background != 0 || !s.Groups[0].NearSecret {
+			t.Errorf("routine %d, high %d, groups %+v", s.Background, s.High, s.Groups)
+		}
+	})
+	t.Run("the resolver and its address on another port are two groups", func(t *testing.T) {
+		_, s := load(t, named, "192.0.2.53:53", "192.0.2.53:8443")
+		if len(s.Groups) != 2 || s.Background != 1 || s.High != 1 {
+			t.Errorf("routine %d, high %d, groups %+v", s.Background, s.High, s.Groups)
+		}
+	})
+	t.Run("another address", func(t *testing.T) {
+		r, s := load(t, named, "198.51.100.9:53")
+		if v := RunVerdict(r, s); s.High != 1 || v.Sends != 1 || v.Dest() != "198.51.100.9:53" {
+			t.Errorf("high %d, verdict %+v: the port alone says nothing", s.High, v)
+		}
+	})
+	t.Run("a ledger of revision 42", func(t *testing.T) {
+		r, s := load(t, `"record_minor":42,"resolvers":["192.0.2.53:53"]`, "192.0.2.53:53")
+		if v := RunVerdict(r, s); s.High != 1 || v.Sends != 1 || v.Lookups != 0 {
+			t.Errorf("high %d, verdict %+v: an older ledger reads as it did", s.High, v)
+		}
+	})
+	t.Run("a start line with no list", func(t *testing.T) {
+		_, s := load(t, `"record_minor":43`, "192.0.2.53:53")
+		if s.High != 1 {
+			t.Errorf("high %d, groups %+v", s.High, s.Groups)
+		}
+	})
+}
+
+// TestAResolverLineExcusesOnlyItsOwnAddress: a destination named by a host that was reached at the run's resolver and at another
+// address on the same port is two destinations. The send to the other address, approved, right after a secret read, is still
+// exposed and still near the secret; only the line to the resolver is a lookup (the review's probe).
+func TestAResolverLineExcusesOnlyItsOwnAddress(t *testing.T) {
+	const key = `"rule":"unmatched","verdict":"allow","op":"open","path":"/w/home/.ssh/id_rsa"`
+	send := func(dst string) string {
+		return `"rule":"net.ask[evil.example]","verdict":"allow","authority":"human","proto":"udp","op":"send","host":"evil.example","dst":"` + dst + `"`
+	}
+	for name, dsts := range map[string][]string{
+		"the other address alone":          {"198.51.100.9:53"},
+		"the resolver, then the other one": {"192.0.2.53:53", "198.51.100.9:53"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, id := t.TempDir(), "r-aaaa-0053-probe1"
+			t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+			ls := []string{line(id, "a", 0, t0, "run_start", `"tier":"landlock","cwd":"/w/proj","record_minor":43,"resolvers":["192.0.2.53:53"]`)}
+			ls = append(ls, line(id, "a", 1, t0.Add(time.Second/4), "fs", key))
+			for i, dst := range dsts {
+				ls = append(ls, line(id, "a", 2+i, t0.Add(time.Duration(2+i)*time.Second/4), "net", send(dst)))
+			}
+			writeRun(t, root, id, ls...)
+			r, err := LoadRun(root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := Signal(r, Sensitive{Cwd: r.Cwd})
+			near := false
+			for _, st := range s.Secrets {
+				near = near || st.NearSend
+			}
+			if !near {
+				t.Errorf("the send to 198.51.100.9:53 is no longer near the secret: %+v", s.Outbound)
+			}
+			for _, d := range s.Outbound {
+				if d.Resolver && d.Name != "" {
+					t.Errorf("a destination named by a host is shown as a resolver: %+v", d)
+				}
+			}
+			if v := RunVerdict(r, s); len(v.Exposed) == 0 && v.Kind != VerdictLeak {
+				t.Errorf("the verdict lost the exposure: %+v", v)
+			}
+		})
 	}
 }

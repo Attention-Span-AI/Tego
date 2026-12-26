@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/execpin"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -61,6 +62,8 @@ type execCommand struct {
 	complete, staged bool
 	// unreadable: the verdict depends on argv past the budget, or the vector could not be read.
 	unreadable bool
+	// raced: the vector differed between two of the loop's reads of this exec (reader.argvRaced).
+	raced bool
 	// interpErr is the errno of a #! interpreter walk that failed.
 	interpErr error
 	// headless: the image's first bytes could not be read, so its form is unknown.
@@ -89,7 +92,7 @@ type execCommand struct {
 
 // refuses reports whether the command rules refuse the exec.
 func (e execCommand) refuses() bool {
-	return e.res.Outcome == execmatch.OutcomeRefused || e.unreadable || e.interpErr != nil || e.headless || e.loader != ""
+	return e.res.Outcome == execmatch.OutcomeRefused || e.unreadable || e.raced || e.interpErr != nil || e.headless || e.loader != ""
 }
 
 // decideCommand applies the command rules to an exec whose image walk reached a file (ADR 0048 (3)). Every exec of
@@ -114,9 +117,14 @@ func (l *Loop) decideCommandWith(ix *execmatch.Index, c *compiled, n *notif, r *
 		NodeVersion: img.nodeVersion, Path: raw,
 		Image: path.Base(strings.TrimSuffix(img.link, deletedSuffix)),
 		ID:    execmatch.ID{Dev: img.id.dev, Ino: img.id.ino}, HasID: img.linked, Links: img.nlink,
+		ImageDeleted: strings.HasSuffix(img.link, deletedSuffix), HardlinksProtected: c.core.hardlinksProtected(),
 	}
 	if !q.empty && raw != "" {
 		f.Requested = path.Base(raw)
+	}
+	// AT_EXECFN as the kernel spells it, the name the pin holds too: /dev/fd/<n> for a start by descriptor.
+	if q.empty || raw != "" {
+		f.Filename = execpin.FilenameOf(q.dirfd, raw)
 	}
 	argv0, complete := r.argvBatched(argvAddr, 1, c.argvMax)
 	if n.gone {
@@ -176,6 +184,9 @@ func (l *Loop) decideCommandWith(ix *execmatch.Index, c *compiled, n *notif, r *
 			return out, false
 		}
 		f.Argv, f.ArgvComplete = argv, whole
+		if len(argv) > 0 {
+			f.Argv0 = argv[0] // the name is decided on the read the pin holds, as the vector is
+		}
 		lp.refresh(&f)
 		out.argv, out.complete, out.staged = argv, whole, true
 		out.res = ix.Decide(&f)
@@ -237,6 +248,7 @@ func (l *Loop) shebangChain(c *compiled, n *notif, img execImage, root *taskRoot
 			NodeVersion: next.nodeVersion, Path: interp, Arg: arg, EmptyArg: emptyArg,
 			Image: path.Base(strings.TrimSuffix(next.link, deletedSuffix)),
 			ID:    execmatch.ID{Dev: next.id.dev, Ino: next.id.ino}, HasID: next.linked, Links: next.nlink,
+			Deleted: strings.HasSuffix(next.link, deletedSuffix),
 		})
 		kids = append(kids, next.kid)
 		if next.head == nil {
@@ -360,6 +372,7 @@ func (l *Loop) loadedProgram(ix *execmatch.Index, c *compiled, n *notif, r *read
 	f.Loaded.NodeVersion = pimg.nodeVersion
 	f.Loaded.Image = path.Base(strings.TrimSuffix(pimg.link, deletedSuffix))
 	f.Loaded.ID, f.Loaded.HasID, f.Loaded.Links = execmatch.ID{Dev: pimg.id.dev, Ino: pimg.id.ino}, pimg.linked, pimg.nlink
+	f.Loaded.Deleted = strings.HasSuffix(pimg.link, deletedSuffix)
 	if execmatch.LoaderName(f.Loaded.Image) || execmatch.LoaderName(operand) || f.Loaded.HasID && ix.Loader(f.Loaded.ID) {
 		out.loader = ruleLoaderUnresolved
 		return lp, true
@@ -483,7 +496,9 @@ func (r *reader) argvBatched(addr uint64, entries, budget int) (out []string, co
 	if !r.l.valid(r.n) {
 		return out, false
 	}
-	return out, ended && !cut && len(out) == len(ptrs)
+	complete = ended && !cut && len(out) == len(ptrs)
+	r.sawArgv(start, out, complete)
+	return out, complete
 }
 
 // segEnd is where a string's first segment ends: segMax bytes on, or the end of its page, whichever is first.
@@ -557,13 +572,13 @@ func (r *reader) readSegments(batch []uint64) (buf []byte, runs []readRun, at []
 	return buf, runs, at
 }
 
-// commandFields are the command-rule fields of an exec line (ADR 0048 (8)). A sentinel refusal (the argv bound, a #!
-// interpreter or image that could not be read, a loader whose program could not be resolved) is not a command-rule
-// decision: res may hold the stale decision the staged read matched on the prefix (an allow entry, say), so no
-// command_rule/command_list/command_match/command_via is written for it. The overflow refusal
-// is a command decision (command_via overflow), not one of these sentinels.
+// commandFields are the command-rule fields of an exec line (ADR 0048 (8)). A sentinel refusal (the argv bound, a vector
+// that changed between two reads, a #! interpreter or image that could not be read, a loader whose program could not
+// be resolved) is not a command-rule decision: res may hold the stale decision the staged read matched on the prefix
+// (an allow entry, say), so no command_rule/command_list/command_match/command_via is written for it. The overflow
+// refusal is a command decision (command_via overflow), not one of these sentinels.
 func commandFields(e execCommand) (rule, list, match, via, closureOf string) {
-	if e.unreadable || e.interpErr != nil || e.headless || e.loader != "" {
+	if e.unreadable || e.raced || e.interpErr != nil || e.headless || e.loader != "" {
 		return "", "", "", "", ""
 	}
 	res := e.res
@@ -584,9 +599,16 @@ func commandFields(e execCommand) (rule, list, match, via, closureOf string) {
 	return rule, list, match, via, closureOf
 }
 
+// argsRaced refuses an exec whose vector differed between two of this loop's reads (reader.argvRaced) and marks its
+// command half raced, so its line carries no command rule that one of the reads decided.
+func argsRaced(cmd *execCommand) execDecision {
+	cmd.raced = true
+	return commandDecision(*cmd)
+}
+
 // commandDecision turns a command-rule refusal into the exec's decision: EACCES, exec-not-allowed under the rule
-// (exec.deny[...], exec.ask[...], exec.args[<tool>]), or args-unreadable naming the bound, or the interpreter
-// walk's own errno.
+// (exec.deny[...], exec.ask[...], exec.args[<tool>]), or args-unreadable naming the bound, or args-raced, or the
+// interpreter walk's own errno.
 func commandDecision(e execCommand) execDecision {
 	switch {
 	case e.interpErr != nil:
@@ -595,6 +617,8 @@ func commandDecision(e execCommand) execDecision {
 		return execDecision{rule: ruleImageUnreadable, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
 	case e.unreadable:
 		return execDecision{rule: ruleArgsUnreadable, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
+	case e.raced:
+		return execDecision{rule: ruleArgsRaced, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
 	case e.loader != "":
 		return execDecision{rule: e.loader, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
 	}

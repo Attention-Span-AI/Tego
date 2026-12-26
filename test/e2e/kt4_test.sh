@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests how kill test 4 (test/e2e/kt4-ordinary.sh) times a run under tego, against the harness defect the
 # re-acceptance run found: kill test 4 took a run's wall time around

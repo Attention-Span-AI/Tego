@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -51,6 +51,10 @@ const (
 
 // ExecAnonRule is the rule an anonymous image's refused exec carries (SEMANTICS §4: `rule: exec-anon`).
 const ExecAnonRule = "exec-anon"
+
+// GitDirLinkRule is the rule a refused symbolic link in a git directory of RuleTable.GitDirs carries, and a refused
+// rename or hard link of something made outside it into it.
+const GitDirLinkRule = "git-dir-link"
 
 // The rules the run refuses a unix pathname with on what the walk of it met rather than on a socket an entry names:
 // the supervisor's own names for them are these.
@@ -170,7 +174,10 @@ type Action struct {
 	// Dir says the filesystem action's object is a directory (a rename's source, an opendir, an rmdir); the zero
 	// value is a file. ADR 0043's name entries never decide a directory, and a directory rename is asked D5's
 	// coverage question. fs.mkdir's object is a directory whatever Dir says.
-	Dir    bool
+	Dir bool
+	// Link says the filesystem action's object is a symbolic link: the one an fs.write makes (symlink(2)), a rename
+	// moves or a hard link gives a second name (GitDirLinkRule).
+	Link   bool
 	Script string // exec only: the #! interpreter path, "" if none
 	// ScriptArg is the #! line's optional argument (`#!/usr/bin/env node` has node), which binfmt_script passes the
 	// interpreter before the script; exec only (ADR 0048 (4), compile --test's script_arg).
@@ -182,6 +189,10 @@ type Action struct {
 	Argv      []string
 	// Socket is a net.socket action's triple (ActionNetSocket only).
 	Socket SocketTriple
+	// Spelled and ScriptSpelled are an exec's pathname and its #! interpreter's as the agent spells them, set where the
+	// walk landed Path or Script elsewhere (resolveAction): a core tools file picks its tool from those names, which the
+	// landed ones lose where every name is a link to one file (ADR 0174 D18 and D23). "" where the two are the same.
+	Spelled, ScriptSpelled string
 }
 
 // EvalResult is Evaluate's verdict for one Action.
@@ -218,6 +229,11 @@ const (
 	// contract's: a query to a configured resolver, permitted ungated by net.allow so that a contract
 	// naming hosts does not also have to name the machine's nameservers.
 	ResolverRule = "net.resolver"
+	// LookupProbeRule is the rule of a name lookup's address probe: a UDP connect no entry admits, to port 0, 9 or
+	// 65535 or to an address and port an entry names for TCP, that the runtime made on a socket it had first shut for
+	// sending. Nothing can be sent on that socket, so it is no connection to the address (ADR 0041, note of 2026-12-25).
+	// `compile --test` never answers it: a row asks whether the agent can reach the address, and it cannot.
+	LookupProbeRule = "net.lookup-probe"
 	// CaptureGrant is NetRule.Runtime for the loopback listener a capture source bound: the agent has
 	// to reach it, and no contract can declare it because the port does not exist until the listener
 	// binds. Its rule name is "net.capture[<addr>]".
@@ -249,7 +265,7 @@ const (
 // A view that treats such a rule as an undeclared entry reports drift on every run that resolves a
 // hostname, which is nearly all of them, and a finding that fires every time carries no information.
 func IsRuntimeRule(rule string) bool {
-	return rule == ResolverRule || strings.HasPrefix(rule, "net."+CaptureGrant+"[") ||
+	return rule == ResolverRule || rule == LookupProbeRule || strings.HasPrefix(rule, "net."+CaptureGrant+"[") ||
 		strings.HasPrefix(rule, "net."+DNSBrokerGrant+"[unix:/") && strings.HasSuffix(rule, "]") ||
 		strings.HasPrefix(rule, "fs."+CodexHomeGrant+"[/") && strings.HasSuffix(rule, "]") ||
 		strings.HasPrefix(rule, "fs."+HarnessStateGrant+"[/") && strings.HasSuffix(rule, "]") ||
@@ -286,8 +302,9 @@ func (rt *RuleTable) ExecAnonymous() bool {
 	return rt.DecisionContract().ExecAnonymous()
 }
 
-// NetUnrestricted reports whether the contract left net: out entirely, the state SEMANTICS §1 spells
-// "no net: — deny nothing": a destination no entry names is admitted, a models[] endpoint under capture:
+// NetUnrestricted reports whether the contract wrote `net: {mode: open}`, which Load turns into a nil Net (ADR 0179;
+// a contract with no net: section gets the default section instead), the state SEMANTICS §1 spells
+// "deny nothing": a destination no entry names is admitted, a models[] endpoint under capture:
 // forwarder excepted (GuardedModels). It is the one predicate Evaluate
 // and internal/runtime/supervisor both ask, so compile --test and the ledger cannot answer one connect two
 // ways, and the enforcement backends read the same bit: the Landlock builder handles no net right
@@ -298,20 +315,20 @@ func (rt *RuleTable) NetUnrestricted() bool {
 	return rt.Contract != nil && rt.Contract.Net == nil
 }
 
-// HostSocketsRefused reports whether the run is in the unix-only state of ADR 0070: its contract has no net: section,
-// so every IP destination stays admitted (NetUnrestricted), and did not set host_sockets: true, so a unix connect or
-// an addressed unix datagram reaches only a socket a process of the run bound and tego's own endpoints (the runtime's
-// unix: grants), and every other one, pathname or abstract, is refused rule host-sockets. It is kept apart from
-// NetUnrestricted, which every IP decision asks: the restriction is on unix destinations alone. Evaluate, the
-// supervisor and the Landlock builder (RESOLVE_UNIX, the bind notifications) all ask this one predicate. A hand-built
-// table carries no Contract and answers false: NetUnrestricted is false for it too, so its net rules already refuse
-// every unix destination they do not name.
+// HostSocketsRefused reports whether the run is in the unix-only state of ADR 0070: its contract wrote
+// `net: {mode: open}` (ADR 0179), so every IP destination stays admitted (NetUnrestricted), and did not set
+// host_sockets: true, so a unix connect or an addressed unix datagram reaches only a socket a process of the run
+// bound and tego's own endpoints (the runtime's unix: grants), and every other one, pathname or abstract, is
+// refused rule host-sockets. It is kept apart from NetUnrestricted, which every IP decision asks: the restriction
+// is on unix destinations alone. Evaluate, the supervisor and the Landlock builder (RESOLVE_UNIX, the bind
+// notifications) all ask this one predicate. A hand-built table carries no Contract and answers false:
+// NetUnrestricted is false for it too, so its net rules already refuse every unix destination they do not name.
 func (rt *RuleTable) HostSocketsRefused() bool {
 	return rt != nil && rt.NetUnrestricted() && !rt.Contract.HostSockets
 }
 
 // HostSocketsOpened reports whether the contract opted out of the unix-only state (host_sockets: true) where it
-// would apply: no net: section. run_start records it (host_sockets) and compile warns with the sockets it opens.
+// would apply: `net: {mode: open}`. run_start records it (host_sockets) and compile warns with the sockets it opens.
 func (rt *RuleTable) HostSocketsOpened() bool {
 	return rt != nil && rt.NetUnrestricted() && rt.Contract.HostSockets
 }
@@ -519,6 +536,16 @@ func (r ExecRule) RuleName() string {
 	}
 	if r.Runtime != "" {
 		return "exec." + r.Runtime + "[" + r.Path + "]"
+	}
+	if r.Derived != nil {
+		// A file derived from a wrapper is admitted by the entry the author wrote (ADR 0174 D3). The wrapper's target
+		// is that program (exec[gh] for .gh-wrapped); an interpreter it starts, by its #! or its exec, is a general
+		// program the agent can also start directly with any script, so a start of it is named apart
+		// (exec[gh].interpreter), never read as gh running.
+		if r.Derived.Level == DerivedInterpreter {
+			return "exec[" + r.Derived.Entry + "]" + DerivedInterpreterSuffix
+		}
+		return "exec[" + r.Derived.Entry + "]"
 	}
 	return "exec[" + rawOr(rawOr(r.Raw, r.Basename), r.Path) + "]"
 }

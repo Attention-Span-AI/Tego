@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agents
 
@@ -13,7 +13,7 @@ import (
 )
 
 // TestNoShippedContractSetsHostSockets (ADR 0070 (7)): no contract or profile under examples/ sets host_sockets, the
-// opt-out that restores every unix socket on the host to a run with no net: section. A starting point a user copies
+// opt-out that restores every unix socket on the host to a run with net: {mode: open}. A starting point a user copies
 // must not teach the blanket opt-out: a contract that needs one socket (an SSH or gpg agent) names it in a net:
 // section's unix: entry instead. The file is read as YAML, so a spelling the loader accepts is caught too.
 func TestNoShippedContractSetsHostSockets(t *testing.T) {

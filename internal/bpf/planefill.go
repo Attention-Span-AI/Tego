@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package bpf
 
@@ -63,7 +63,7 @@ const (
 	// PlaneFillExec writes a PlaneExecRow into tego_plane_exec_rows' inner map.
 	PlaneFillExec   PlaneFillWhat = 2
 	PlaneFillListen PlaneFillWhat = 3
-	// The live-block rows (ADR 0124), each under the wants key's kind 0 (PlaneFillBlockKey): at
+	// The live-block rows (ADR 0124), each under the wants key's kind 0 (PlaneFillKeys with kind 0): at
 	// the descriptor's inode, at its directory and a name key, and the two deletes.
 	PlaneFillBlock        PlaneFillWhat = 4
 	PlaneFillBlockName    PlaneFillWhat = 5
@@ -193,16 +193,12 @@ func PlaneFillKey(tgid uint32, what PlaneFillWhat, fd uint32) uint64 {
 	return uint64(tgid)<<32 | uint64(what)<<30 | uint64(fd&(1<<30-1))
 }
 
-// PlaneFillBlockKey is the MapPlaneFillWants key of a live-block row's template: kind 0, the one the key's two bits
-// leave, so each block row has its own descriptor.
-func PlaneFillBlockKey(tgid, fd uint32) uint64 { return uint64(tgid)<<32 | uint64(fd&(1<<30-1)) }
-
-// PlaneFillBlockKeys is PlaneFillBlockKey of each descriptor number in fds, in order: the keys of one live-block fill
-// pass, whose numbers sys.LendAll lends (tools/fdcheck admits it as an encoder: its result holds the numbers).
-func PlaneFillBlockKeys(tgid uint32, fds []int) []uint64 {
+// PlaneFillKeys is PlaneFillKey of each descriptor number in fds as a row of kind what (0 keys a live block's row), in order: the keys of one fill pass over numbers sys.LendAll lends (tools/fdcheck admits it as an
+// encoder: its result holds the numbers).
+func PlaneFillKeys(tgid uint32, what PlaneFillWhat, fds []int) []uint64 {
 	out := make([]uint64, len(fds))
 	for i, fd := range fds {
-		out[i] = PlaneFillBlockKey(tgid, uint32(fd))
+		out[i] = PlaneFillKey(tgid, what, uint32(fd))
 	}
 	return out
 }

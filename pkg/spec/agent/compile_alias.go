@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -17,8 +17,9 @@ import (
 
 // mountAliases gives every fs entry the other names the mount table gives its file (ADR 0011):
 // a rule is about the file, not one of its names. Every name comes from one computation
-// (compiler.otherNamesOf: the table's rows of the same filesystem instance, each name confirmed by device AND inode),
-// whatever the entry's kind, and each kind's other names are then what the kernel makes of them:
+// (compiler.otherNamesOf: the table's rows of the same filesystem instance, each name confirmed by device AND inode;
+// a deny entry another account's folder keeps compile from looking at takes them unconfirmed), whatever the entry's
+// kind, and each kind's other names are then what the kernel makes of them:
 //
 //   - a write entry's other names are write entries too (AliasOf names the original), because Landlock keys a grant
 //     to the inode: a write through a bind of the entry, or of a directory above it, is allowed, so every question
@@ -74,16 +75,17 @@ type aliasPass struct {
 	unsure int
 }
 
-// names is otherNamesOf for a deny entry: a list that may be short is counted (refuseDoubt).
+// names is otherNamesOf for a deny entry, the names it could not confirm included: a list that may be short is counted
+// (refuseDoubt).
 func (p *aliasPass) names(path string, beneath bool) []aliasName {
-	ns, why := p.k.otherNamesOf(p.mt, path, beneath)
+	ns, unconfirmed, why := p.k.otherNamesOf(p.mt, path, beneath)
 	if why != "" {
 		if p.doubt == "" {
 			p.doubt = why + " (for " + path + ")"
 		}
 		p.unsure++
 	}
-	return ns
+	return append(ns, unconfirmed...)
 }
 
 // writes adds each write entry's other names as write entries (see mountAliases). Only names that show the entry
@@ -106,7 +108,7 @@ func (p *aliasPass) writes() {
 			continue
 		}
 		c := w.Canonical()
-		ns, _ := k.otherNamesOf(p.mt, c, false) // a write entry's doubt is its deny entries' (same device): counted there
+		ns, _, _ := k.otherNamesOf(p.mt, c, false) // a write entry's doubt is its deny entries' (same device): counted there
 		for _, a := range ns {
 			if a.original != c || have[a.alias] {
 				continue
@@ -182,7 +184,8 @@ func deleteAbsentUnder(rows []AbsentRow, writes []FSRule) []AbsentRow {
 }
 
 // denyReads adds each deny_read entry's other names as deny_read entries with its rule name: a bind of the entry or of
-// a directory above it, and a bind of a part of its tree elsewhere.
+// a directory above it, and a bind of a part of its tree elsewhere. A name takes one row, and the plain deny entries
+// are named first: an approval of an fs.ask_read row opens its name, and an unconfirmed name may show another file.
 func (p *aliasPass) denyReads() {
 	k := p.k
 	have := map[string]bool{}
@@ -191,20 +194,23 @@ func (p *aliasPass) denyReads() {
 			have[k.rt.FS[i].Canonical()] = true
 		}
 	}
-	for i, n := 0, len(k.rt.FS); i < n; i++ {
-		r := k.rt.FS[i]
-		if r.Kind != FSDenyRead || r.AliasOf != "" {
-			continue
-		}
-		for _, a := range p.names(r.Canonical(), true) {
-			if have[a.alias] {
+	n := len(k.rt.FS)
+	for _, ask := range []bool{false, true} {
+		for i := range n {
+			r := k.rt.FS[i]
+			if r.Kind != FSDenyRead || r.AliasOf != "" || r.AskRead != ask {
 				continue
 			}
-			have[a.alias] = true
-			ar := FSRule{Path: a.alias, Resolved: a.alias, Kind: FSDenyRead, Raw: r.Raw, Pos: r.Pos, BuiltIn: r.BuiltIn,
-				BuiltinRule: r.BuiltinRule, AskRead: r.AskRead, AliasOf: r.Path, Regular: r.Regular}
-			k.aliasUnenforced(&ar)
-			k.rt.FS = append(k.rt.FS, ar)
+			for _, a := range p.names(r.Canonical(), true) {
+				if have[a.alias] {
+					continue
+				}
+				have[a.alias] = true
+				ar := FSRule{Path: a.alias, Resolved: a.alias, Kind: FSDenyRead, Raw: r.Raw, Pos: r.Pos, BuiltIn: r.BuiltIn,
+					BuiltinRule: r.BuiltinRule, AskRead: r.AskRead, AliasOf: r.Path, Regular: r.Regular}
+				k.aliasUnenforced(&ar)
+				k.rt.FS = append(k.rt.FS, ar)
+			}
 		}
 	}
 }
@@ -281,34 +287,51 @@ func (p *aliasPass) refuseDoubt() {
 // named under each other name of its nearest existing ancestor, where the file would appear. uncertain says why the
 // list may be short ("" when it is not): p's mount cannot be placed, or an unlinked directory root (or one of unknown
 // type) on its device may show part of the tree under a name no row gives.
-func (k *compiler) otherNamesOf(mt *mountTable, p string, beneath bool) (out []aliasName, uncertain string) {
+//
+// Where another account's folder on p's way keeps compile from looking at p (lookFailed), no name can be confirmed,
+// yet a bind of a part beneath that folder, or of the file itself, shows it under a name past the folder: unconfirmed
+// is then every name the table gives. A deny entry takes them, since a deny of a name that shows another file now
+// refuses more, never less; a write entry or an exec.allow directory takes none. Outside a compile (OtherNames) nothing
+// refuses for a look that failed, so any failure but a missing name does the same, for p and for each other name.
+func (k *compiler) otherNamesOf(mt *mountTable, p string, beneath bool) (out, unconfirmed []aliasName, uncertain string) {
 	at, rest := p, ""
 	for !k.exists(at) {
 		parent := filepath.Dir(at)
 		if parent == at {
-			return nil, ""
+			return nil, nil, ""
 		}
 		rest = filepath.Join(filepath.Base(at), rest)
 		at = parent
 	}
+	looked, names := true, mt.otherNames
 	if _, _, err := k.fileIdentity(at); err != nil {
-		// A name the person who compiles cannot look at (a folder above it they may not search): no other name can be
-		// confirmed as the same file (sameFile needs both), and permissions are the inode's, so the agent, started as
-		// that person, reaches it under no other name the table lists either. Nothing is listed, and nothing doubted.
-		return nil, ""
+		if !k.lookFailed(at, err) {
+			return nil, nil, ""
+		}
+		// The live table's own look at at, which confirms the mount holding it, fails too.
+		looked, names = false, mt.otherNamesListed
 	}
-	ns, why := mt.otherNames(at)
+	ns, why := names(at)
 	for _, a := range ns {
+		name := a
 		switch {
 		case a.original == at:
-			if k.sameFile(a.alias, at) {
-				out = append(out, aliasName{alias: filepath.Join(a.alias, rest), original: p})
-			}
-		case beneath && rest == "" && k.sameFile(a.alias, a.original):
-			out = append(out, a)
+			name = aliasName{alias: filepath.Join(a.alias, rest), original: p}
+		case !beneath || rest != "":
+			continue
+		}
+		if !looked {
+			unconfirmed = append(unconfirmed, name)
+			continue
+		}
+		switch same, unknown := k.sameFile(a.alias, a.original); {
+		case same:
+			out = append(out, name)
+		case unknown:
+			unconfirmed = append(unconfirmed, name)
 		}
 	}
-	return out, why
+	return out, unconfirmed, why
 }
 
 // exists reports whether a name is there now (links followed: compile's paths are resolved).
@@ -330,18 +353,33 @@ func (k *compiler) fileIdentity(p string) (dev, ino uint64, err error) {
 }
 
 // sameFile reports whether a and b reach one file now: both can be looked at, links followed, and their device AND
-// inode numbers are equal. A name that cannot be looked at is not the same file: the person who compiles cannot
-// reach it, and neither can the agent the run starts as the same person.
-func (k *compiler) sameFile(a, b string) bool {
+// inode numbers are equal. A name that cannot be looked at is not the same file; a look a place of the agent's own
+// refused, or the machine failed, refuses the compile too (lookFailed). unknown says, outside a compile, that a look
+// failed with nothing refusing for it, so a and b may be one file; in a compile a kept refusal is another account's
+// folder on that name's way, which the agent passes no more than compile does.
+func (k *compiler) sameFile(a, b string) (same, unknown bool) {
 	da, ia, err := k.fileIdentity(a)
 	if err != nil {
-		return false
+		return false, k.lookFailed(a, err) && k.acc == outsideCompile
 	}
 	db, ib, err := k.fileIdentity(b)
 	if err != nil {
-		return false
+		return false, k.lookFailed(b, err) && k.acc == outsideCompile
 	}
-	return da == db && ia == ib
+	return da == db && ia == ib, false
+}
+
+// lookFailed tells probeFailed a look at p that err ended, where err is not p's own answer (access.failure: a folder
+// of the agent's own that refused it, a refusal no place explains, the machine's failure), and reports whether p's
+// answer stays unknown with nothing refusing for it: in a compile, a permission refusal whose answer is kept (another
+// account's folder on p's way, which the agent cannot change); outside one (OtherNames), any failure but a missing name.
+func (k *compiler) lookFailed(p string, err error) (unknown bool) {
+	if k.acc == outsideCompile {
+		return !missing(err)
+	}
+	f := k.acc.failure("stat", p, err)
+	k.probeFailed(f)
+	return f == nil && permission(err)
 }
 
 // aliasUnenforced marks a deny_read entry that lies at or beneath a write entry, the write entry's other names
@@ -403,13 +441,15 @@ func (k *compiler) otherNamesEnforced() {
 			k.ds.errorf(r.Pos, CodeUnenforced, "%s is readable through %s, another name the mount table gives the same file "+
 				"inside write entry %s: under fs.reads: %s nothing refuses a read there at tier landlock", r.AliasOf, r.Path,
 				w.declared, k.rt.Reads.Mode).
-				fix("remove fs.reads: direct (the run then holds its reads and refuses it), or pin a root tier (tier: cgroup or bpflsm)")
+				fixByLevels("remove fs.reads: direct (the run then holds its reads and refuses it), or pin a root tier (tier: cgroup or bpflsm)",
+					"remove fs.reads: direct (the run then holds its reads and refuses it)")
 			continue
 		}
 		k.ds.errorf(r.Pos, CodeUnenforced, "%s is readable through %s, another name the mount table gives the same file "+
 			"beneath an exec.allow directory, whose grant carries read access to its whole subtree at tier landlock",
 			r.AliasOf, r.Path).
-			fix("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)")
+			fixByLevels("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)",
+				"name the binaries in exec.allow instead of the directory")
 	}
 	// An exec.allow directory's grant lands on its inode too, so it reaches a deny_read entry beneath another name of
 	// the directory, where the entry's own name shows no grant (the Landlock builder nests by the names it holds).
@@ -422,7 +462,7 @@ func (k *compiler) otherNamesEnforced() {
 			continue
 		}
 		dir := k.resolve(e.Path)
-		ns, _ := k.otherNamesOf(mt, dir, false)
+		ns, _, _ := k.otherNamesOf(mt, dir, false)
 		for _, a := range ns {
 			if a.original != dir {
 				continue
@@ -435,7 +475,8 @@ func (k *compiler) otherNamesEnforced() {
 				reported[name] = true
 				k.ds.errorf(e.Pos, CodeUnenforced, "%s is readable at tier landlock: exec.allow %s is the same directory as %s, "+
 					"another name the mount table gives it, and the grant carries read access to its whole subtree", r.Path, e.Path, a.alias).
-					fix("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)")
+					fixByLevels("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)",
+						"name the binaries in exec.allow instead of the directory")
 			}
 			// The same for a built-in row that did not exist at compile and is placed beneath the other name: the
 			// grant's READ_FILE sits on the directory's inode, so a file made there is readable, and the model must not
@@ -448,7 +489,8 @@ func (k *compiler) otherNamesEnforced() {
 				k.ds.errorf(e.Pos, CodeUnenforced, "%s, a protected file the built-in rules refuse once it exists, is readable at tier "+
 					"landlock under %s: exec.allow %s is the same directory as %s, another name the mount table gives it, and the "+
 					"grant carries read access to its whole subtree", ab.At, a.alias, e.Path, a.alias).
-					fix("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)")
+					fixByLevels("name the binaries in exec.allow instead of the directory, or pin a root tier (tier: cgroup or bpflsm)",
+						"name the binaries in exec.allow instead of the directory")
 			}
 		}
 	}
@@ -471,15 +513,22 @@ func plural(n int, one, many string) string {
 // computation compile applies to every fs entry (otherNamesOf: a bind of p or of a folder above it, a bind of a part of
 // its tree elsewhere, each confirmed now by device and inode). A live block takes them when it is added (ADR 0011),
 // so a block refuses the file under every name the table shows then; mounts made later
-// are not seen (GAPS C68). err when the table cannot be read whole or cannot list every name (names are then those
-// it could list).
+// are not seen (GAPS C68). A block only refuses, so a name that cannot be looked at (a folder on its way that may not
+// be searched), or every name when p cannot be, is listed unconfirmed. err when the table cannot be read whole or
+// cannot list every name (names are then those it could list).
 func OtherNames(p string) (names []string, err error) {
-	mt, err := loadMountTable(liveMountInfo)
+	return otherNamesFrom(liveMountInfo, nil, p)
+}
+
+// otherNamesFrom is OtherNames over the mount table at mountInfo, with fileID's identities where a test gives them
+// (compileOptions.fileID).
+func otherNamesFrom(mountInfo string, fileID func(string) (dev, ino uint64, err error), p string) (names []string, err error) {
+	mt, err := loadMountTable(mountInfo)
 	if err != nil {
 		return nil, err
 	}
-	ns, why := (&compiler{}).otherNamesOf(mt, filepath.Clean(p), true)
-	for _, a := range ns {
+	ns, unconfirmed, why := (&compiler{o: compileOptions{fileID: fileID}}).otherNamesOf(mt, filepath.Clean(p), true)
+	for _, a := range append(ns, unconfirmed...) {
 		names = append(names, a.alias)
 	}
 	if why != "" {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -40,6 +40,19 @@ func liveFenceServer(t *testing.T) (*Server, *http.Cookie, string) {
 // liveFenceServerNote is liveFenceServer whose launcher's lift line of the net entry carries note.
 func liveFenceServerNote(t *testing.T, note string) (*Server, *http.Cookie, string) {
 	t.Helper()
+	return liveFenceServerWith(t, note)
+}
+
+// liveFenceServerWith is liveFenceServerNote with more lines after the launcher's lift of the net entry.
+func liveFenceServerWith(t *testing.T, note string, more ...*record.Event) (*Server, *http.Cookie, string) {
+	t.Helper()
+	return liveFenceServerDerived(t, note, nil, more...)
+}
+
+// liveFenceServerDerived is liveFenceServerWith whose run_start lists derived: the programs a store wrapper of the
+// fence's program starts (run_start's derived_execs).
+func liveFenceServerDerived(t *testing.T, note string, derived []record.DerivedExec, more ...*record.Event) (*Server, *http.Cookie, string) {
+	t.Helper()
 	root := t.TempDir()
 	proj := filepath.Join(t.TempDir(), "proj")
 	if err := os.MkdirAll(proj, 0o700); err != nil {
@@ -57,14 +70,14 @@ func liveFenceServerNote(t *testing.T, note string) (*Server, *http.Cookie, stri
 	evs := []*record.Event{
 		ledgertest.Event(t, record.KindRunStart, record.RunStartPayload{Tier: "cgroup", Capture: "off", RecordMinor: record.MinorLiveModes,
 			ContractHash: strings.Repeat("0", 64), Command: []string{"sh"}, Cwd: proj, Kernel: "6", StopGrace: "1s",
-			FSReads: &record.FSReads{Reads: record.FSReadsHeld, Why: "contract"}, LiveMode: record.LiveModeAdjustable, LiveFence: fence,
+			FSReads: &record.FSReads{Reads: record.FSReadsHeld, Why: "contract"}, LiveMode: record.LiveModeAdjustable, LiveFence: fence, DerivedExecs: derived,
 			ContractSource: &record.ContractSource{Path: contract}}),
 		ledgertest.Event(t, record.KindGap, record.GapPayload{What: record.GapEnforce, Why: record.GapLiveRuleLifted,
 			LiveBlock: &record.LiveBlockChange{Op: record.LiveOpLift, Kind: "net", Value: "api.stripe.com:443",
 				Rule: "live.fence[net:api.stripe.com:443]", By: "uid:1000 pid:9 dashboard", Serial: 1,
 				At: time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC), Until: adjNetUntil, Note: note}}),
 	}
-	writeLines(t, root, adjRun, evs)
+	writeLines(t, root, adjRun, append(evs, more...))
 	dir := filepath.Join(root, adjRun)
 	if _, err := liveblock.WriteKey(dir); err != nil {
 		t.Fatal(err)
@@ -90,6 +103,33 @@ func previewForm(t *testing.T, s *Server, c *http.Cookie, target string) (url.Va
 		form.Set(m[1], html.UnescapeString(m[2]))
 	}
 	return form, body
+}
+
+// TestLiftPreviewListsTheFilesTheLiftLetsRun: an exec entry whose store wrapper starts other programs lists them in the
+// confirmation, as tego lift does, and the list is named for a screen reader; an entry with none, and a read entry, have no
+// list. Only the entry's own chain counts.
+func TestLiftPreviewListsTheFilesTheLiftLetsRun(t *testing.T) {
+	const wrapper, target, shell = "/nix/store/aaaa-psql-1/bin/psql", "/nix/store/bbbb-psql-1/bin/.psql-wrapped", "/nix/store/cccc-bash-5/bin/bash"
+	s, c, _ := liveFenceServerDerived(t, "", []record.DerivedExec{
+		{Entry: "/usr/bin/psql", Level: record.DerivedMakeWrapper, Path: target, Chain: []string{"/usr/bin/psql", target}},
+		{Entry: "/usr/bin/psql", Level: record.DerivedInterpreter, Path: shell, Chain: []string{"/usr/bin/psql", shell}},
+		{Entry: "other", Level: record.DerivedMakeWrapper, Path: wrapper, Chain: []string{"/nix/store/other/bin/other", wrapper}},
+	})
+	_, body := previewForm(t, s, c, "/runs/"+adjRun+"/lift?kind=exec&value=/usr/bin/psql&for=run")
+	mustContain(t, "the exec preview", body, "It also lets these files run, which the run holds refused with it:",
+		`<ul class="mono" aria-labelledby="lf-also-h">`, "<li>"+target+"</li>", "<li>"+shell+"</li>")
+	if strings.Contains(body, wrapper) {
+		t.Error("the list holds a file of another entry's chain")
+	}
+	_, body = previewForm(t, s, c, "/runs/"+adjRun+"/lift?kind=read&value=/srv/exports&for=run")
+	if strings.Contains(body, "lf-also") {
+		t.Error("a read entry's preview lists files that run")
+	}
+	s, c, _ = liveFenceServer(t)
+	_, body = previewForm(t, s, c, "/runs/"+adjRun+"/lift?kind=exec&value=/usr/bin/psql&for=run")
+	if strings.Contains(body, "lf-also") {
+		t.Error("an entry that starts nothing lists files")
+	}
 }
 
 // overlayChanges is the run's overlay changes now; none when it has no overlay.
@@ -156,6 +196,7 @@ func TestLiftPreviewUnreadableOverlay(t *testing.T) {
 // TestLiftPostRefusals: a confirm without the checkbox, without the acknowledgement, with a stale one (another live
 // change came first) or with a limit that has passed writes nothing.
 func TestLiftPostRefusals(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	target := "/runs/" + adjRun + "/lift"
 	form, _ := previewForm(t, s, c, target+"?kind=read&value=/srv/exports&for=1h")
@@ -208,6 +249,7 @@ func TestLiftPostRefusals(t *testing.T) {
 // TestLiftPostAndRestore: a confirmed preview asks runact.Lift, which writes a lift MAC'ed under the run's key with
 // the limit and the dashboard as its writer; Restore writes a restore; a permanent lift goes on to Change rules.
 func TestLiftPostAndRestore(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	target := "/runs/" + adjRun + "/lift"
 	form, _ := previewForm(t, s, c, target+"?kind=read&value=/srv/exports&for=1d")
@@ -291,6 +333,7 @@ func TestLiftGovernedPeer(t *testing.T) {
 // TestAdjustableRulesPage: an Adjustable run's Rules page names the mode and shows the fence panel with each entry's
 // state (refused, granted until: a grant is new access, never "lifted"), Lift or Grant with a time limit, and Restore; its run page has the mode's chip.
 func TestAdjustableRulesPage(t *testing.T) {
+	t.Parallel()
 	s, c, _ := liveFenceServer(t)
 	w := do(s, "GET", "/rules?run="+adjRun, "127.0.0.1:8484", c)
 	if w.Code != http.StatusOK {
@@ -299,7 +342,7 @@ func TestAdjustableRulesPage(t *testing.T) {
 	body := w.Body.String()
 	mustContain(t, "the Rules page", body, ">Adjustable</span>", "Compare modes", `id="live-fence"`,
 		"Live contract inside the fence", ">Fence (kernel)</span>",
-		"Read /srv/exports", ">Refused<", "Granted until ", "· granted by ", "Connect to api.stripe.com:443", "Run /usr/bin/psql",
+		"Read /srv/exports", ">Refused<", "Granted until ", `<span class="soft">granted by `, "Connect to api.stripe.com:443", "Run /usr/bin/psql",
 		"best effort: a copy of the program under another name is not covered", "Grant…", "Lift…",
 		`action="/runs/`+adjRun+`/restore"`, `action="/runs/`+adjRun+`/lift"`, `<option value="1h" selected="selected">1 hour</option>`)
 	if strings.Contains(body, "Lifted until ") || strings.Contains(body, "· lifted by ") {
@@ -307,6 +350,39 @@ func TestAdjustableRulesPage(t *testing.T) {
 	}
 	run := do(s, "GET", "/runs/"+adjRun, "127.0.0.1:8484", c).Body.String()
 	mustContain(t, "the run page", run, `b-mode" href="/rules?run=`+adjRun+`#live-fence"`, ">Adjustable</a>")
+}
+
+// TestLiftedContractRefusalReadsLifted: the fence row of a refusal the contract made reads "Lifted until ..." once the
+// launcher lifts it, where a grant of new access reads "Granted" (TestAdjustableRulesPage). A fixture with no lifted
+// contract refusal left the verb unheld: inverting fenceViewOf's choice failed no test.
+func TestLiftedContractRefusalReadsLifted(t *testing.T) {
+	t.Parallel()
+	lift := ledgertest.Event(t, record.KindGap, record.GapPayload{What: record.GapEnforce, Why: record.GapLiveRuleLifted,
+		LiveBlock: &record.LiveBlockChange{Op: record.LiveOpLift, Kind: "exec", Value: "/usr/bin/psql",
+			Rule: "live.fence[exec:/usr/bin/psql]", By: "uid:1000 pid:9 dashboard", Serial: 2,
+			At: time.Date(2026, 10, 25, 12, 5, 0, 0, time.UTC), Until: adjNetUntil}})
+	s, c, _ := liveFenceServerWith(t, "", lift)
+	w := do(s, "GET", "/rules?run="+adjRun, "127.0.0.1:8484", c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rules page: %d", w.Code)
+	}
+	body := w.Body.String()
+	// The note under a chip starts with its words, with no separator dot before them: it is a line of its own there.
+	mustContain(t, "the Rules page", body, "Lifted until ", `<span class="soft">lifted by `, "Granted until ", `<span class="soft">granted by `)
+	// Each verb belongs to its own row: the refusal the contract made is lifted, the access it never had is granted.
+	row := func(name string) string {
+		i := strings.Index(body, name)
+		if i < 0 {
+			t.Fatalf("no row for %q", name)
+		}
+		return body[i:min(i+900, len(body))]
+	}
+	if r := row("Run /usr/bin/psql"); !strings.Contains(r, "Lifted until ") || strings.Contains(r, "Granted until ") {
+		t.Errorf("the lifted contract refusal does not read Lifted:\n%s", r)
+	}
+	if r := row("Connect to api.stripe.com:443"); !strings.Contains(r, "Granted until ") || strings.Contains(r, "Lifted until ") {
+		t.Errorf("the granted access does not read Granted:\n%s", r)
+	}
 }
 
 // TestBlockTimeLimit: Block now's time limit reaches runact as an absolute end; permanently places the block with no
@@ -339,6 +415,7 @@ func TestBlockTimeLimit(t *testing.T) {
 // TestSetUpLiveSection: Set up writes a live: section only when Adjustable is picked, with the fence typed, and shows
 // the modes and their comparison on the form.
 func TestSetUpLiveSection(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	dir := filepath.Join(filepath.Dir(f.proj), "live-proj")
@@ -368,6 +445,7 @@ func TestSetUpLiveSection(t *testing.T) {
 // called in force, and the live group no longer says every block ends with the run: with every block ended or
 // unblocked, the in-force lede says none refuses anything now.
 func TestTimedBlocksOnPages(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	now := time.Now()
 	s.cfg.Now = func() time.Time { return now }
@@ -507,6 +585,26 @@ func TestPermanentMarkOnWatchedRun(t *testing.T) {
 	}
 }
 
+// A second Block now on a watched run says the mark was already there, never "already blocked": nothing is refused.
+func TestSecondMarkOnWatchedRun(t *testing.T) {
+	s, c, _ := liveFenceServer(t)
+	was := blockRun
+	t.Cleanup(func() { blockRun = was })
+	blockRun = func(_ context.Context, _, run, kind, value string, _ bool, _ time.Time, _ string) (runact.Blocked, error) {
+		return runact.Blocked{Run: run, Rule: liveblock.Rule(liveblock.Kind(kind), value), Word: "already blocked", Observe: true}, nil
+	}
+	f := url.Values{"csrf": {s.csrf}, "kind": {"net"}, "value": {"example.com:443"}}
+	w := post(s, "/runs/"+adjRun+"/block", f, own, "", c)
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || w.Code != http.StatusSeeOther {
+		t.Fatalf("Block now answered %d %q", w.Code, w.Header().Get("Location"))
+	}
+	want := "Connections to example.com:443 were already marked on run " + shortRun(adjRun) + ": recorded, not enforced, since this run is only watched."
+	if fl := s.takeFlash(loc.Query().Get("flash")); fl == nil || fl.Text != want {
+		t.Errorf("the flash %+v: want %q", fl, want)
+	}
+}
+
 // TestBlockFlashSaysWhereALinkLeads: Block now through a link says the block refuses both
 // paths only when the run stored the real path; on a run an older tego started it names the path left uncovered, and
 // when the walk ran out of time it says the block refuses the value as written. A hidden character the agent put in a
@@ -522,7 +620,7 @@ func TestBlockFlashSaysWhereALinkLeads(t *testing.T) {
 	}{
 		{"refuses both", runact.Blocked{Real: "/data/se\u202ecret"}, " It leads to /data/se⟦U+202E⟧cret through a link; the block refuses both."},
 		{"older launcher", runact.Blocked{Uncovered: "/data/x"}, " It leads to /data/x through a link, which this run's older tego does not follow: block that path too."},
-		{"out of time", runact.Blocked{RealUnknown: true}, " Whether it leads elsewhere through a link could not be worked out in time; it is refused as written."},
+		{"out of steps", runact.Blocked{RealUnknown: true}, " Whether it leads elsewhere through a link could not be worked out, its links needing more steps than a block follows; it is refused as written."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			blockRun = func(_ context.Context, _, run, kind, value string, _ bool, _ time.Time, _ string) (runact.Blocked, error) {

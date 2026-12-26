@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command sigio sets a socket's SIGIO owner to argv[2] with ioctl(argv[1]: FIOSETOWN or fcntl) and signal
 // SIGTERM, then makes the socket readable so the kernel sends it.

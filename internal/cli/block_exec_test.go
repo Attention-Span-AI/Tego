@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -46,7 +46,7 @@ func TestBlockExecNotes(t *testing.T) {
 			"To refuse ls alone, block it by name, which is matched by name only: tego block " + shellQuote(id) + " exec -- 'ls'\n"}},
 		{alias, []string{"Note: " + alias + " leads to " + tool + "; the block matches that file", "not alias alone.",
 			"tego block " + shellQuote(id) + " exec -- 'alias'\n"}},
-		{"crul", []string{"Note: no program named crul is on this PATH; the block still refuses any program by that name"}},
+		{"crul", []string{"Note: no program named crul is on this terminal's PATH (the run's own PATH is not recorded, so it may find one); the block still refuses any program by that name"}},
 		{filepath.Join(bin, "gone"), []string{"Note: " + filepath.Join(bin, "gone") + " is not a file here now"}},
 		{"tool", nil},
 		{tool, nil},

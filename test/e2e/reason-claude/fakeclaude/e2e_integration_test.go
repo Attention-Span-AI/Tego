@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -27,7 +27,7 @@ const (
 	e2eGit      = "../../../poc/interactive-claude/git"
 )
 
-// TestReasonEndToEndThroughTheStandIn is the CI twin of run.sh: scenarios a, c, d and e, each one
+// TestReasonEndToEndThroughTheStandIn is the CI twin of run.sh: scenarios a, c, d and e (and g, which only the twin runs: a refused Write as the run's last call), each one
 // `tego run` at tier landlock of this stand-in, built as a binary named claude so that tego provisions its hook, under
 // the contract run.sh gives the real Claude Code, against the same model-stub scripts, with no network but the
 // forwarder and a dummy key. report.py e2e then holds the stub's log and the run's ledger to the checks run.sh makes
@@ -71,7 +71,7 @@ func TestReasonEndToEndThroughTheStandIn(t *testing.T) {
 	doctor.Env = testutil.TegoEnv(t, bins, "TEGO_CONFIG="+doctorCfg)
 	testutil.RequireTier(t, doctor, "landlock")
 
-	for _, s := range []string{"a", "c", "d", "e"} {
+	for _, s := range []string{"a", "c", "d", "e", "g"} {
 		t.Run(s, func(t *testing.T) { e2eScenario(t, py, tego, claude, s) })
 	}
 }
@@ -164,9 +164,15 @@ func e2eScenario(t *testing.T, py, tego, claude, s string) {
 	next, after := e2eTailText(t, stubLog, 2), e2eTailText(t, stubLog, 3)
 	for _, r := range e2eRefused(t, ledgers[0]) {
 		want := reason.Text(record.Reason(r.Reason), r.Op, r.Target, r.Rule)
-		if n := strings.Count(next, want) + strings.Count(after, want); n != 1 {
-			t.Errorf("the next request and the one after it carry the ledger's refusal as reason.Text renders it %d times, want once:\n%s\nin\n%s\nand\n%s",
-				n, want, next, after)
+		// A refused connect to a user database socket (the C library's own lookup of nscd) is in the ledger and is not
+		// told to the model (ADR 0063, amended 2026-12-09): it must appear in neither request.
+		wantTold := 1
+		if strings.HasPrefix(r.Target, "unix:") && record.IsUserDatabaseSocket(r.Target) {
+			wantTold = 0
+		}
+		if n := strings.Count(next, want) + strings.Count(after, want); n != wantTold {
+			t.Errorf("the next request and the one after it carry the ledger's refusal as reason.Text renders it %d times, want %d:\n%s\nin\n%s\nand\n%s",
+				n, wantTold, want, next, after)
 		}
 	}
 	if t.Failed() {

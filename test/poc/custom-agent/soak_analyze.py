@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """soak_analyze.py -- reads a soak's samples.csv (soak.sh, soak_sample.py) and says what the run cost and what 20 hours of
 it would cost, from the measured trends: tego's memory and descriptors, cpu, the agent's own progress rate, the
 ledger's growth, and whether the ledger ever dropped, refused or stalled anything.

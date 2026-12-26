@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -30,13 +30,21 @@ func writingOpensWithoutAppend(t *testing.T, name string, src any) []string {
 			return v.Name == "EventsFile"
 		case *ast.BasicLit:
 			return strings.Contains(v.Value, EventsFile)
-		case *ast.CallExpr: // filepath.Join(dir, EventsFile)
-			if sel, ok := v.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Join" {
-				for _, a := range v.Args {
-					if namesEvents(a) {
-						return true
+		case *ast.CallExpr: // filepath.Join(dir, EventsFile), SegmentName(i), plan.appendName()
+			switch fun := v.Fun.(type) {
+			case *ast.SelectorExpr:
+				if fun.Sel.Name == "appendName" {
+					return true
+				}
+				if fun.Sel.Name == "Join" {
+					for _, a := range v.Args {
+						if namesEvents(a) {
+							return true
+						}
 					}
 				}
+			case *ast.Ident:
+				return fun.Name == "SegmentName"
 			}
 		}
 		return false
@@ -112,7 +120,7 @@ func writingOpensWithoutAppend(t *testing.T, name string, src any) []string {
 	return bad
 }
 
-// TestEventsFileOpensAppend: every writing open of events.jsonl in this package
+// TestEventsFileOpensAppend: every writing open of events.jsonl or a segment in this package
 // carries O_APPEND, so no write lands anywhere but the end of the file. The truncations resume and cutTornLine
 // make are the rule's two named exceptions; this is the open side.
 func TestEventsFileOpensAppend(t *testing.T) {
@@ -124,10 +132,13 @@ func f(dirfd int, dir string) {
 	os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0o600)
 	openFileAt(dirfd, dir, EventsFile, syscall.O_WRONLY|syscall.O_APPEND, true)
 	openFileAt(dirfd, dir, EventsFile, syscall.O_RDONLY, false)
+	openFileAt(dirfd, dir, SegmentName(1), syscall.O_WRONLY, true)
+	openFileAt(dirfd, dir, plan.appendName(), syscall.O_RDWR, true)
+	openFileAt(dirfd, dir, plan.appendName(), syscall.O_WRONLY|syscall.O_APPEND, true)
 }
 `
-	if got := writingOpensWithoutAppend(t, "bad.go", bad); len(got) != 3 {
-		t.Fatalf("the check found %d of the 3 non-append writes in its own fixture: %q", len(got), got)
+	if got := writingOpensWithoutAppend(t, "bad.go", bad); len(got) != 5 {
+		t.Fatalf("the check found %d of the 5 non-append writes in its own fixture: %q", len(got), got)
 	}
 
 	files, err := filepath.Glob("*.go")

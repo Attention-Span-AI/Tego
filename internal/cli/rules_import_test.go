@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -47,6 +47,21 @@ func TestRulesImportFile(t *testing.T) {
 	}
 }
 
+// TestRulesImportNamesTheRunThatFollows: the next: line starts the agent under the rules just saved. Setup makes rules
+// of its own, so it is no next step after an import.
+func TestRulesImportNamesTheRunThatFollows(t *testing.T) {
+	prev := selfAnswer
+	selfAnswer = answerOutside
+	t.Cleanup(func() { selfAnswer = prev })
+	_, src := importWorld(t, "lab.yaml", importRules)
+	hintsAt(t, false, "on")
+	const want = "\nnext: start the agent under these rules, from your project's folder:\n  tego run lab\n"
+	code, out, errs := run(t, "rules", "import", src)
+	if code != identity.ExitOK || errs != want {
+		t.Fatalf("exit %d\n%s\nstderr %q\nwant   %q", code, out, errs, want)
+	}
+}
+
 // TestRulesImportNamesFromTheFile: rules with no name: line are named after their file, and the name is written in.
 func TestRulesImportNamesFromTheFile(t *testing.T) {
 	w, src := importWorld(t, "sre-agent.yaml", "version: 0\ncommand: [\"/bin/sh\"]\n")
@@ -81,6 +96,36 @@ func TestRulesImportTakenName(t *testing.T) {
 	}
 }
 
+// TestRulesImportTheProjectsOwnRules: importing, inside a project, the file that already is the project's rules of
+// that name says so and writes nothing; another file of the name is still refused.
+func TestRulesImportTheProjectsOwnRules(t *testing.T) {
+	for name, file := range map[string]string{"agent.yaml": "agent.yaml", "the project registry's entry": ".tego/agents/lab.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			w, other := importWorld(t, "lab.yaml", importRules)
+			own := filepath.Join(w.project, file)
+			if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(own, []byte(importRules), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"rules", "import", file}, {"rules", "import", "--force", own}} {
+				code, out, errs := run(t, args...)
+				if code != identity.ExitOK || !strings.Contains(out, "is already this project's rules for lab") || !strings.Contains(out, "Nothing was changed.") {
+					t.Errorf("%v: exit %d:\n%s%s", args, code, out, errs)
+				}
+				if got := saved(t, w, "lab"); got != "" {
+					t.Errorf("%v saved rules:\n%s", args, got)
+				}
+			}
+			code, out, errs := run(t, "rules", "import", other)
+			if code != identity.ExitFinding || !strings.Contains(errs, "the agent name is already the contract") || saved(t, w, "lab") != "" {
+				t.Errorf("another file of the name: exit %d:\n%s%s", code, out, errs)
+			}
+		})
+	}
+}
+
 func TestRulesImportRefusesBrokenRules(t *testing.T) {
 	w, src := importWorld(t, "lab.yaml", "version: 0\nname: lab\ncommand: [\"/bin/sh\"]\nnot_a_key: 1\n")
 	code, out, _ := run(t, "rules", "import", src)
@@ -94,8 +139,24 @@ func TestRulesImportRefusesBrokenRules(t *testing.T) {
 func TestRulesImportBeforeTheProgramIsInstalled(t *testing.T) {
 	_, src := importWorld(t, "lab.yaml", "version: 0\nname: lab\ncommand: [\"nosuchprogram\"]\n")
 	code, out, errs := run(t, "rules", "import", src)
-	if code != identity.ExitOK || strings.Contains(out, "isn't installed") {
+	if code != identity.ExitOK || !strings.Contains(out, "! nosuchprogram isn't installed: install it, then check with tego rules check lab") {
 		t.Errorf("exit %d:\n%s%s", code, out, errs)
+	}
+}
+
+// TestRulesImportSaysWhichProgramsAreNotInstalled: the rules are saved, and each program an exec.allow entry names
+// (a bare name, or package:<tool>) that is not on PATH is named with the check to run once it is, as tego rules edit
+// does; tego rules check refuses until then.
+func TestRulesImportSaysWhichProgramsAreNotInstalled(t *testing.T) {
+	_, src := importWorld(t, "lab.yaml", "version: 0\nname: lab\ncommand: [\"/bin/sh\"]\nexec:\n  allow: [\"package:nosuchcompiler\", nosuchprogram]\n")
+	code, out, errs := run(t, "rules", "import", src)
+	if code != identity.ExitOK {
+		t.Fatalf("exit %d:\n%s%s", code, out, errs)
+	}
+	for _, want := range []string{"! nosuchcompiler isn't installed: install it, then check with tego rules check lab", "! nosuchprogram isn't installed: install it, then check with tego rules check lab"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
 	}
 }
 
@@ -148,13 +209,63 @@ func TestImportFetchUsesCurlSafely(t *testing.T) {
 // TestRulesImportNamesProjectPaths: rules naming folders and programs inside their project import away from it; the
 // paths are checked where tego setup links them.
 func TestRulesImportNamesProjectPaths(t *testing.T) {
-	body := "version: 0\nname: lab\ncommand: [\"./bin/agent\"]\nfs:\n  write: [\"./src/gen\"]\n"
+	body := "version: 0\nname: lab\ncommand: [\"./bin/agent\"]\ntier: landlock\nfs:\n  write: [\"./src/gen\"]\n" +
+		"  ask: [\"./live/\"]\n  ask_read: [\"./key.txt\"]\n  deny_write: [\"./src/gen/kept.txt\"]\n"
 	w, src := importWorld(t, "lab.yaml", body)
 	if code, out, errs := run(t, "rules", "import", src); code != identity.ExitOK {
 		t.Fatalf("exit %d:\n%s%s", code, out, errs)
 	}
 	if saved(t, w, "lab") != body {
 		t.Errorf("saved rules:\n%s", saved(t, w, "lab"))
+	}
+}
+
+// TestRulesImportIsCheckedAsTheSavedFile: the copy lies in the user registry, so a rules file in the very folder its
+// rules let the agent write imports however it is named, and so does a link. A name typed from that folder used to be
+// looked for in the empty folder the check stands in, which ./ then seemed to hold.
+func TestRulesImportIsCheckedAsTheSavedFile(t *testing.T) {
+	old := importFetch
+	t.Cleanup(func() { importFetch = old })
+	for _, entry := range []string{"./", "THE PROJECT"} {
+		for _, src := range []string{"shop.yaml", "./shop.yaml", "../proj/shop.yaml", "THE PROJECT/shop.yaml", "https://example.com/shop.yaml"} {
+			t.Run(entry+" from "+src, func(t *testing.T) {
+				w := newRegistryWorld(t)
+				put := strings.NewReplacer("THE PROJECT", w.project)
+				body := put.Replace("version: 0\nname: shop\ncommand: [\"/bin/sh\"]\nfs:\n  write: [\"" + entry + "\"]\n")
+				if err := os.WriteFile(filepath.Join(w.project, "shop.yaml"), []byte(body), 0o664); err != nil {
+					t.Fatal(err)
+				}
+				importFetch = func(context.Context, string) ([]byte, error) { return []byte(body), nil }
+				code, out, errs := run(t, "rules", "import", put.Replace(src))
+				if code != identity.ExitOK || saved(t, w, "shop") != body {
+					t.Fatalf("exit %d:\n%s%s", code, out, errs)
+				}
+				if code, out, errs := run(t, "rules", "check", "shop"); code != identity.ExitOK {
+					t.Errorf("the saved rules, checked in the project: exit %d:\n%s%s", code, out, errs)
+				}
+			})
+		}
+	}
+}
+
+// TestRulesImportSaysWhatIsWrongOfTheFileGiven: rules that would let the agent write the saved copy itself are refused
+// before anything is saved, and a fault is named in the file the person has to change.
+func TestRulesImportSaysWhatIsWrongOfTheFileGiven(t *testing.T) {
+	w := newRegistryWorld(t)
+	for name, c := range map[string]struct{ rules, want, fix string }{
+		"the saved rules' own folder": {"fs:\n  write: [\"" + w.user + "\"]\n", "error: shop.yaml:5:11: fs.write \"" + w.user + "\" contains the ",
+			"fix: narrow the entry: the saved rules must stay out of the agent's reach\n"},
+		"a key no rules have": {"not_a_key: 1\n", "error: shop.yaml:4:1: ", ""},
+		"no YAML":             {"fs: [\n", "error: shop.yaml:", ""},
+	} {
+		if err := os.WriteFile("shop.yaml", []byte("version: 0\nname: shop\ncommand: [\"/bin/sh\"]\n"+c.rules), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs := run(t, "rules", "import", "shop.yaml")
+		if code != identity.ExitFinding || !strings.Contains(errs, c.want) || !strings.Contains(errs, c.fix) || !strings.Contains(out, "✗ Not imported") ||
+			saved(t, w, "shop") != "" {
+			t.Errorf("%s: exit %d, want 1, %q and %q:\n%s%s", name, code, c.want, c.fix, out, errs)
+		}
 	}
 }
 

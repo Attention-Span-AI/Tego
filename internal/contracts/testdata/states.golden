@@ -11,6 +11,7 @@ same       <PROJECT>/known/same.yaml              compiles  48f2a97e5ba9ea45a443
 symlink    <PROJECT>/known/symlink.yaml           unsafe    unknown                                                           2023-11-14T22:13:20Z  landlock  unknown
 <PROJECT>/known/changed.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash 0000000000000000000000000000000000000000000000000000000000000000
+  <PROJECT>/known/changed.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 <PROJECT>/known/directory.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash unknown
   <PROJECT>/known/directory.yaml: rulefile: refused: <PROJECT>/known/directory.yaml is not a regular file [source-unreadable]
@@ -18,15 +19,19 @@ symlink    <PROJECT>/known/symlink.yaml           unsafe    unknown             
   last run unknown; recorded contract hash unknown
   <PROJECT>/known/missing.yaml: the contract <PROJECT>/known/missing.yaml is gone: no such file or directory [source-unreadable]
 <HOME>/.config/tego/agents/never.yaml: cwd <PROJECT>; found in user
+  <HOME>/.config/tego/agents/never.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 <PROJECT>/known/observe.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash 064fcbc736d8258e5c4878c90a131b9ed2ce056d23a0de123d3a9c8b284ca580
+  <PROJECT>/known/observe.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 <PROJECT>/known/old.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash unknown
+  <PROJECT>/known/old.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 <PROJECT>/known/parse.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash unknown
   <PROJECT>/known/parse.yaml:3:1: unknown field "unknown" in the top level [schema]
 <PROJECT>/known/same.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash 48f2a97e5ba9ea45a443290bdb8ee6c1324b8211c09c5eafcaacb85c676daed5
+  <PROJECT>/known/same.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 <PROJECT>/known/symlink.yaml: cwd <PROJECT>; found in run
   last run unknown; recorded contract hash unknown
   <PROJECT>/known/symlink.yaml: rulefile: refused: <PROJECT>/known/symlink.yaml is a symlink; change the file it points to and run that [source-unreadable]

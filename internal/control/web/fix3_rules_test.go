@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -38,6 +38,7 @@ func TestRuleZeroHitsUsesRetainedScope(t *testing.T) {
 }
 
 func TestContractZeroHitOutsideRetainedWindow(t *testing.T) {
+	t.Parallel()
 	root := numberLedger(t)
 	f, err := os.OpenFile(filepath.Join(root, numRichRun, "events.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {

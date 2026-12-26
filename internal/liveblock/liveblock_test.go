@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -142,7 +142,7 @@ func TestOverlayKeepsNewestChanges(t *testing.T) {
 func TestDecodeRefusesMalformed(t *testing.T) {
 	for name, body := range map[string]string{
 		"not json":          "{",
-		"wrong version":     `{"v":7,"run":"` + testRun + `"}`,
+		"wrong version":     `{"v":9,"run":"` + testRun + `"}`,
 		"unknown kind":      `{"v":1,"run":"` + testRun + `","blocks":[{"kind":"file","value":"/x"}]}`,
 		"not normalized":    `{"v":1,"run":"` + testRun + `","blocks":[{"kind":"path","value":"/x/../y"}]}`,
 		"twice":             `{"v":1,"run":"` + testRun + `","blocks":[{"kind":"path","value":"/y"},{"kind":"path","value":"/y"}]}`,
@@ -255,6 +255,13 @@ func TestSetMatches(t *testing.T) {
 // TestUpdateAndRead: Update creates, changes and keeps the overlay by an atomic rename; Read gives it back; an
 // unreadable overlay is never replaced; concurrent writers lose no change.
 func TestUpdateAndRead(t *testing.T) {
+	// What this test shows is that no writer's change is lost. How long eight writers queue behind one lock is the
+	// storage's business (every update syncs a file and its directory), so no writer here gives up: the wait is longer
+	// than any test run, and a lock that is never released ends at the test binary's own timeout
+	// (TestUpdateGivesUp... holds the give-up).
+	prevWait := lockWait
+	lockWait = 24 * time.Hour
+	t.Cleanup(func() { lockWait = prevWait })
 	dir := t.TempDir()
 	ctx := context.Background()
 	if _, err := Read(dir, testRun); !errors.Is(err, os.ErrNotExist) {
@@ -305,6 +312,30 @@ func TestUpdateAndRead(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, FileName)); string(b) != "{broken" {
 		t.Fatalf("the unreadable overlay was changed: %q", b)
+	}
+}
+
+// TestUpdateGivesUpWhileAnotherWriterHoldsTheLock: a writer whose wait for the lock ends says another writer holds it,
+// and writes nothing. The lock is held by the test, so the refusal does not depend on how fast the machine is.
+func TestUpdateGivesUpWhileAnotherWriterHoldsTheLock(t *testing.T) {
+	prevWait := lockWait
+	lockWait = 50 * time.Millisecond
+	t.Cleanup(func() { lockWait = prevWait })
+	dir := t.TempDir()
+	release, err := lock(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = Update(context.Background(), dir, testRun, func(o *Overlay) (bool, error) {
+		_, ok, err := o.Add(KindExec, "curl", By("cli"), time.Now())
+		return ok, err
+	})
+	if err == nil || !strings.Contains(err.Error(), "another writer holds it") {
+		t.Fatalf("Update with the lock held = %v, want \"another writer holds it\"", err)
+	}
+	if _, err := Read(dir, testRun); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused writer wrote: Read = %v", err)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -9,8 +9,11 @@ import (
 )
 
 // A rules file edited outside Tego is compared with the rules a run ran, through the compiled families, so the page
-// says what the next run does differently and which way it moves, not only that the file differs.
+// says what the next run does differently and which way it moves, not only that the file differs. The run's copy has
+// no net: key, as every copy written before ADR 0179: it is read as recorded, every destination allowed, so the same
+// rules written today say net: {mode: open}.
 func TestCompareSourceSaysWhatAnExternalEditChanged(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	ran := directionHead + "fs:\n  write: [./out/]\n"
 	writeFile(t, filepath.Join(f.ledger, runA, "contract.yaml"), ran)
@@ -21,9 +24,10 @@ func TestCompareSourceSaysWhatAnExternalEditChanged(t *testing.T) {
 		families   map[string]string
 		words      string
 	}{
-		{"widened", directionHead + "fs:\n  write: [./out/, ./docs/]\n", "", "widens", map[string]string{"filesystem": "widens"}, "Files it may change: the next run may do more than before"},
+		{"widened", directionHead + "fs:\n  write: [./out/, ./docs/]\nnet: {mode: open}\n", "", "widens", map[string]string{"filesystem": "widens"}, "Files it may change: the next run may do more than before"},
 		{"narrowed", directionHead + "fs:\n  write: [./out/]\nnet:\n  allow: [example.com:443]\n", "", "narrows", map[string]string{"destinations": "narrows"}, "Places it may connect to: the next run may do less than before"},
-		{"the same rules", "# a note\n" + ran, "", "same", map[string]string{}, ""},
+		{"the same rules", "# a note\n" + ran + "net: {mode: open}\n", "", "same", map[string]string{}, ""},
+		{"the same text, read today", "# a note\n" + ran, "", "narrows", map[string]string{"destinations": "narrows"}, "Places it may connect to: the next run may do less than before"},
 		{"a file that no longer compiles", ran + "  broken: [\n", "does not compile", "", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

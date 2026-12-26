@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package httpstream reassembles HTTP/1.1 from plaintext chunks: keep-alive, chunked encoding, gzip,
 // deflate, brotli and zstd, server-sent events; hands complete messages to derive.
@@ -10,6 +10,7 @@
 // instead of a silent absence (R37, §8 I4).
 //
 // Imports: standard library, github.com/andybalholm/brotli, github.com/klauspost/compress/zstd,
-// github.com/attention-span-ai/tego/pkg/spec/record (the Source enum on a ConnKey only)
+// github.com/attention-span-ai/tego/pkg/spec/record (the Source enum on a ConnKey only),
+// github.com/attention-span-ai/tego/internal/runtime/derive/sse (whether an event stream reached its closing frame)
 // Must not import: cilium/ebpf
 package httpstream

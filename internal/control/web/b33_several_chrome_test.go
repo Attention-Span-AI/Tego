@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -63,6 +63,11 @@ func TestSeveralChangesInChrome(t *testing.T) {
 					if !strings.Contains(body, want) {
 						t.Errorf("the preview lacks %q", want)
 					}
+				}
+				// The preview is the answer to a post, at the post's address: its live regions would ask a GET there with none of
+				// the edits (a 400, and the retry backs off), so the page follows nothing (live.js leaves a page with no signature).
+				if got := tb.eval(t, `document.body.hasAttribute('data-sig')`); got != "false" {
+					t.Errorf("the preview posted to /rules/change/preview follows a live address: data-sig is there (%s)", got)
 				}
 				if got := tb.eval(t, `document.querySelectorAll('form.rc-confirm input[name=op]').length`); got != "3" {
 					t.Errorf("the Save form carries %s edits, want 3", got)

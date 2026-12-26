@@ -1270,17 +1270,10 @@ fixture/internal/runtime/testdata/prebaseline/adoption.jsonl	lines	2
 fixture/internal/runtime/testdata/prebaseline/launch.jsonl	verify-integrity	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-00000000-000000000000a-compat","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: id is not 64 hex characters"}
 fixture/internal/runtime/testdata/prebaseline/launch.jsonl	verify-schema	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-00000000-000000000000a-compat","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: id is not 64 hex characters"}
 fixture/internal/runtime/testdata/prebaseline/launch.jsonl	state	|ledger: corrupt line: last line: record: malformed line: pid: strconv.ParseInt: parsing "\"<pid>\"": invalid syntax
-fixture/internal/runtime/testdata/prebaseline/launch.jsonl	size	2354|
+fixture/internal/runtime/testdata/prebaseline/launch.jsonl	size	2381|
 fixture/internal/runtime/testdata/prebaseline/launch.jsonl	iter	0|ledger: corrupt line 1: at byte offset 0: record: malformed line: pid: strconv.ParseInt: parsing "\"<pid>\"": invalid syntax
-fixture/internal/runtime/testdata/prebaseline/launch.jsonl	backward	0||ledger: corrupt line 2: at byte offset 2063: record: malformed line: pid: strconv.ParseInt: parsing "\"<pid>\"": invalid syntax
+fixture/internal/runtime/testdata/prebaseline/launch.jsonl	backward	0||ledger: corrupt line 2: at byte offset 2090: record: malformed line: pid: strconv.ParseInt: parsing "\"<pid>\"": invalid syntax
 fixture/internal/runtime/testdata/prebaseline/launch.jsonl	lines	2
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	verify-integrity	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: not a canonical line"}
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	verify-schema	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: not a canonical line"}
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	state	|ledger: corrupt line: last line: record: unsupported record version: missing v
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	size	612|
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	iter	0|ledger: corrupt line 1: at byte offset 0: record: unsupported record version: missing v
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	backward	0||ledger: corrupt line 3: at byte offset 406: record: unsupported record version: missing v
-fixture/internal/runtime/testdata/liveblock_lines_golden.jsonl	lines	3
 fixture/internal/runtime/testdata/livefence_lift_lines_golden.jsonl	verify-integrity	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: not a canonical line"}
 fixture/internal/runtime/testdata/livefence_lift_lines_golden.jsonl	verify-schema	{"Verdict":"mismatch","Reason":"line-malformed","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":0,"Head":"","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: line 0: record: malformed line: not a canonical line"}
 fixture/internal/runtime/testdata/livefence_lift_lines_golden.jsonl	state	|ledger: corrupt line: last line: record: unsupported record version: missing v
@@ -1291,7 +1284,7 @@ fixture/internal/runtime/testdata/livefence_lift_lines_golden.jsonl	lines	2
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	verify-integrity	{"Verdict":"mismatch","Reason":"run-mismatch","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":1,"Head":"d93a3e68aaf6310c963df9fecd52eee88baba013a798e6f4c09f620700a56ef9","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: ledger: a line belongs to another run: line 0 is run \"2026-09-22T00-00-00Z-abcd\", verifying \"r-3f9c2a1b-0dllq06ts7400-p3fl15\""}
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	verify-schema	{"Verdict":"mismatch","Reason":"run-mismatch","Report":{"Run":"r-3f9c2a1b-0dllq06ts7400-p3fl15","Lines":1,"Head":"d93a3e68aaf6310c963df9fecd52eee88baba013a798e6f4c09f620700a56ef9","Started":false,"Ended":false,"TornBytes":0,"Anchored":false,"Newer":0,"AtLine":true,"BrokenLine":0},"Err":"ledger: unverified: ledger: a line belongs to another run: line 0 is run \"2026-09-22T00-00-00Z-abcd\", verifying \"r-3f9c2a1b-0dllq06ts7400-p3fl15\""}
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	state	lost|
-fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	size	7268|
+fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	size	7341|
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	iter	14|
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	backward	14|seq 13|
 fixture/internal/runtime/supervisor/testdata/golden/events.jsonl	lines	14

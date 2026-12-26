@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -34,6 +34,7 @@ func withBaselineEnv(t *testing.T, f *fixture, names ...string) {
 }
 
 func TestBaselineEnvConflicts(t *testing.T) {
+	t.Parallel()
 	const model = "capture: forwarder\nmodels: [{provider: openai, host: 127.0.0.1, port: 9511}]\n"
 	const credential = model + "credentials: [{name: local, env: LOCAL_API_KEY, base_url_env: LOCAL_URL, allow: ['127.0.0.1:9511']}]\n"
 	for _, tc := range []struct {
@@ -78,6 +79,7 @@ func TestBaselineEnvConflicts(t *testing.T) {
 }
 
 func TestBaselineEnvOrdinaryInputs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		denied     []string
@@ -122,6 +124,7 @@ func TestBaselineEnvNullPassKeepsExistingSchemaRefusal(t *testing.T) {
 }
 
 func TestBaselineEnvRootOptionalProducerNames(t *testing.T) {
+	rootsPlacesAreNotTheAgents(t)
 	for _, body := range []string{
 		"harness: claude-code\n",
 		"harness: generic\ncapture: forwarder\nmodels: [{provider: openai, host: 127.0.0.1, port: 9511}]\n",

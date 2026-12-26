@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/peer"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 )
 
@@ -59,8 +60,14 @@ func workerOf(t *testing.T, w *helperWorker) int {
 	return header.Pid
 }
 
-// startedWorker starts a helper for ctx as a request does, waits out its launcher and returns its worker's pid.
+// startedWorker is startedHelper's worker, by its pid.
 func startedWorker(t *testing.T, ctx context.Context) int {
+	t.Helper()
+	return workerOf(t, startedHelper(t, ctx))
+}
+
+// startedHelper starts a helper for ctx as a request does and waits out its launcher.
+func startedHelper(t *testing.T, ctx context.Context) *helperWorker {
 	t.Helper()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -76,7 +83,33 @@ func startedWorker(t *testing.T, ctx context.Context) int {
 	if err := w.cmd.Wait(); err != nil {
 		t.Fatalf("launcher: %v", err)
 	}
-	return workerOf(t, w)
+	return w
+}
+
+func init() {
+	RegisterHelperOperation("test-worker-standing", func(context.Context, []byte) ([]byte, error) {
+		return []byte(strconv.FormatBool(GovernedCaller(context.Background()))), nil
+	})
+}
+
+// A governed request's worker is a governed program's process for as long as it lives: what it starts or asks of the
+// dashboard's own services, on a context with no marker too (the compiler's slots), is classed as governed. A
+// person's worker is classed by its own run membership.
+func TestGovernedRequestsWorkerStandsAsGoverned(t *testing.T) {
+	standsAt(t, false, nil)
+	prev := helperReservationPool
+	helperReservationPool = fmt.Sprintf("tego.contracts-test.%x", sha256.Sum256([]byte(t.Name()+fmt.Sprint(os.Getpid()))))
+	t.Cleanup(func() { helperReservationPool = prev })
+	for _, governed := range []bool{true, false} {
+		if !governed && !peer.Self().Outside() {
+			continue // this test process is inside a run, or cannot tell: every worker it starts is governed
+		}
+		ctx := WithGovernedCaller(t.Context(), func() bool { return governed })
+		got, err := HelperExchange(ctx, "test-worker-standing", nil)
+		if err != nil || string(got) != strconv.FormatBool(governed) {
+			t.Errorf("a request with governed=%v was answered by a worker that stands as governed=%q (%v)", governed, got, err)
+		}
+	}
 }
 
 // A governed request's helper worker, and every thread of it, runs at the lowest CPU priority an unprivileged

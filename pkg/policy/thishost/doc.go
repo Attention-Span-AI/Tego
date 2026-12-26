@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package thishost says which destinations are this host, however they are spelled: the one reading a live block
 // (internal/liveblock), a net gate's `net to` rule (pkg/policy/gate) and the models[] guard (pkg/spec/agent) share, so a

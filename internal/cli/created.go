@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,9 +10,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/setup"
 )
+
+// ownIgnoreFile is the one file in a project's .tego folder that Tego wrote for itself.
+const ownIgnoreFile = setup.IgnoreFile
 
 // The list of what Tego created on this machine outside its own folders.
 //
@@ -30,8 +41,11 @@ const (
 	createdSample   = "sample"        // the test project `tego setup` made: Path, MadeDir, Dirs, Files
 	createdBackup   = "backup"        // a copy of a start-up file: Path, Digest
 	createdFolder   = "folder"        // a folder Tego had to make: Path
-	createdProject  = "project-state" // the .tego folder `tego init` made in a project: Path
-	createdLingerAt = "linger-found"  // linger as the installer found it: Linger ("off" or "on"), User
+	createdProject  = "project-state" // the .tego folder Tego made in a project (tego rules create, tego claude): Path
+	createdNode     = "nodejs"        // the Node.js `tego setup` fetched for an agent, with the agent in it: Path
+	createdLogin    = "agent-login"   // the folder `tego setup` made for an agent's own login (agentknow.KeptLogin): Path
+	createdLingerAt = "linger-found"  // linger as the installer found it: Linger ("off" or "on"), User; By "tego" only when Tego turned it on
+	// The kinds of FeatureData, each a feature's own: the folder it keeps its data in: Path
 )
 
 // createdRel is where the list is, under the home.
@@ -46,16 +60,23 @@ const installNoteName = ".tego-created"
 
 // createdThing is one entry of the list.
 type createdThing struct {
-	Kind   string `json:"kind"`
-	Path   string `json:"path,omitempty"`
+	Kind string `json:"kind"`
+	Path string `json:"path,omitempty"`
+	// At is where Path lay when Tego made it, with the links above it followed, when that is outside the home: a person may
+	// keep ~/.local/share on another disk. A removal follows a link out of the home to that place and to no other.
+	At     string `json:"at,omitempty"`
 	Digest string `json:"digest,omitempty"` // backup: SHA-256 of the copy as it was made
 	// sample project only
 	MadeDir bool              `json:"made_dir,omitempty"` // the folder did not exist before Tego made it
 	Dirs    []string          `json:"dirs,omitempty"`     // folders inside it that Tego made, relative
 	Files   map[string]string `json:"files,omitempty"`    // files Tego wrote, relative, with the SHA-256 of what it wrote
-	// linger-found only
+	// linger-found only. Linger is a READING of the account's linger when Tego was installed: it proves nothing about who
+	// turned it on later. By is "tego" only when Tego itself changed the state from off to on and read it at that moment
+	// (never set by the installer's note, which only reads); only then does a removal turn it off. No code of Tego turns
+	// linger on today (the guide prints the line for the person to type), so no list holds By yet.
 	Linger string `json:"linger,omitempty"`
 	User   string `json:"user,omitempty"`
+	By     string `json:"by,omitempty"`
 }
 
 type createdList struct {
@@ -74,6 +95,9 @@ func (c *createdList) add(t createdThing) {
 			continue
 		}
 		o.MadeDir = o.MadeDir || t.MadeDir
+		if t.At != "" {
+			o.At = t.At
+		}
 		for _, d := range t.Dirs {
 			if !containsString(o.Dirs, d) {
 				o.Dirs = append(o.Dirs, d)
@@ -145,18 +169,93 @@ func saveCreated(home string, c *createdList) error {
 	return replaceGuideFile(home, createdRel, append(b, '\n'), 0o600)
 }
 
-// recordCreated writes t into the list at once. A failure to write the list never stops what Tego was doing: the list
-// only lets a later removal be complete, and a missing line there is a thing a removal asks about instead.
-func recordCreated(home string, t createdThing) {
-	if home == "" || !filepath.IsAbs(home) {
-		return
-	}
-	c, err := loadCreated(home)
+// createdLockWait is how long a tego waits for another one's change of the list. An agent may read the list's folder, and
+// so can hold its lock: a start of a run waits no longer than this. A variable so a test need not wait as long.
+var createdLockWait = 5 * time.Second
+
+var errCreatedBusy = errors.New("another program keeps it locked")
+
+// lockCreated keeps every other tego from changing the list until unlock is called, so that none loses a line another has
+// just written. The lock is on the list's folder, since the list itself is replaced whole; create makes that folder.
+func lockCreated(home string, create bool) (unlock func(), err error) {
+	dir, err := guideParent(home, createdRel, create)
 	if err != nil {
-		return
+		return nil, err
 	}
-	c.add(t)
-	_ = saveCreated(home, c)
+	for deadline := time.Now().Add(createdLockWait); ; time.Sleep(20 * time.Millisecond) {
+		err := sys.Flock(dir, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() { _ = dir.Close() }, nil
+		}
+		busy := errors.Is(err, unix.EWOULDBLOCK)
+		if busy && time.Now().Before(deadline) {
+			continue
+		}
+		_ = dir.Close()
+		if busy {
+			err = errCreatedBusy
+		}
+		return nil, err
+	}
+}
+
+// changeCreated reads the list, has change work on it, and writes it when change says there is something to write.
+func changeCreated(home string, change func(*createdList) bool) error {
+	unlock, err := lockCreated(home, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, err := loadCreated(home)
+	if err != nil || !change(c) {
+		return err
+	}
+	return saveCreated(home, c)
+}
+
+// listCreated writes t into the list at once, or says why it could not.
+func listCreated(home string, t createdThing) error {
+	if at, err := outsideHome(home, t.Path); err == nil && t.Path != "" {
+		t.At = at
+	}
+	return changeCreated(home, func(c *createdList) bool {
+		c.add(t)
+		return true
+	})
+}
+
+// recordCreated is listCreated where a failure must not stop what Tego was doing: the list only lets a later removal be
+// complete, and a missing line there is a thing a removal asks about instead.
+func recordCreated(home string, t createdThing) {
+	if home != "" && filepath.IsAbs(home) {
+		_ = listCreated(home, t)
+	}
+}
+
+// outsideHome is where path lies with the links in its parent folders followed, "" when that is inside the home (also
+// followed). A path whose folder is not there yet is inside: there is nothing to follow.
+func outsideHome(home, path string) (string, error) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if followed, err := filepath.EvalSymlinks(home); err == nil {
+		home = followed
+	}
+	at := filepath.Join(parent, filepath.Base(path))
+	if strings.HasPrefix(at, home+"/") {
+		return "", nil
+	}
+	return at, nil
+}
+
+// createdListed reports whether the list, read again, names path as a thing of that kind.
+func createdListed(home, kind, path string) bool {
+	c, err := loadCreated(home)
+	return err == nil && slices.ContainsFunc(c.of(kind), func(t createdThing) bool { return t.Path == path })
 }
 
 func sha256Hex(b []byte) string {
@@ -236,19 +335,17 @@ func adoptInstallNote(home, dir string) int {
 		return 0
 	}
 	if len(things) > 0 {
-		c, err := loadCreated(home)
-		if err != nil {
-			return 0
-		}
 		n := 0
-		for _, t := range things {
-			if t.Kind == createdLingerAt && len(c.of(createdLingerAt)) > 0 {
-				continue
+		if changeCreated(home, func(c *createdList) bool {
+			for _, t := range things {
+				if t.Kind == createdLingerAt && len(c.of(createdLingerAt)) > 0 {
+					continue
+				}
+				c.add(t)
+				n++
 			}
-			c.add(t)
-			n++
-		}
-		if saveCreated(home, c) != nil {
+			return true
+		}) != nil {
 			return 0
 		}
 		_ = os.Remove(note)
@@ -294,7 +391,9 @@ type sampleState struct {
 	same    []string // files as written, relative
 	changed []string // files that differ from what Tego wrote
 	extra   []string // files and folders Tego did not write
-	dirs    []string // recorded folders still there, deepest first
+	// compiled are the copies Python keeps of Tego's own files, each __pycache__ after what is in it.
+	compiled []string
+	dirs     []string // recorded folders still there, deepest first
 }
 
 // localName reports whether rel is a name Tego could have written inside a folder: relative, clean, and staying in it.
@@ -316,6 +415,32 @@ func sampleNamesOK(t createdThing) bool {
 		}
 	}
 	return true
+}
+
+// pythonCopy is what follows the module's name in the name of a compiled copy: cpython-312.pyc, cpython-312.opt-1.pyc,
+// cpython-312-pytest-8.3.4.pyc.
+var pythonCopy = regexp.MustCompile(`^cpython-[0-9]+[a-z0-9.-]*\.pyc$`)
+
+// compiledPython is the files of the folder at path, rel in the sample, when it is a __pycache__ with nothing in it but the
+// copies Python compiled of files Tego wrote (tests/test_notes.py gives tests/__pycache__/test_notes.cpython-312.pyc):
+// running the sample's tests, as its page says, leaves them. Anything else in it makes it a folder of the person's.
+func compiledPython(path, rel string, d fs.DirEntry, known map[string]bool) []string {
+	if !d.IsDir() || d.Name() != "__pycache__" {
+		return nil
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, e := range entries {
+		module, rest, _ := strings.Cut(e.Name(), ".")
+		if !e.Type().IsRegular() || !pythonCopy.MatchString(rest) || !known[filepath.ToSlash(filepath.Join(filepath.Dir(rel), module+".py"))] {
+			return nil
+		}
+		files = append(files, rel+"/"+e.Name())
+	}
+	return files
 }
 
 func inspectSample(t createdThing) sampleState {
@@ -354,6 +479,17 @@ func inspectSample(t createdThing) sampleState {
 		rel = filepath.ToSlash(rel)
 		if known[rel] {
 			return nil
+		}
+		// What a run and the rules keep in .tego goes with that folder (removeSample): it is no file of the person's.
+		if name, ok := strings.CutPrefix(rel, ".tego/"); ok && known[".tego"] && projectScratch[name] && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if rel == ownIgnoreFile && known[".tego"] {
+			return nil
+		}
+		if files := compiledPython(p, rel, d, known); len(files) > 0 {
+			s.compiled = append(append(s.compiled, files...), rel)
+			return filepath.SkipDir
 		}
 		s.extra = append(s.extra, rel)
 		if d.IsDir() {
@@ -407,6 +543,9 @@ func removeSample(t createdThing, planned os.FileInfo, includeChanged bool) (sta
 			err = e
 		}
 	}
+	for _, rel := range s.compiled {
+		_ = root.Remove(rel)
+	}
 	for _, d := range s.dirs {
 		_ = root.Remove(d) // only when empty
 	}
@@ -427,18 +566,7 @@ var sampleScratch = []string{".tego", ".tego/claude", ".tego/tmp", guideDemoOut}
 // of sampleScratch that exist, and each file the demonstration agent wrote in guideDemoOut, with its digest. Only for a
 // sample Tego made whole (MadeDir): in a folder that was already there the names may be the person's own.
 func recordSampleGenerated(home, dir string) {
-	if home == "" || !filepath.IsAbs(home) {
-		return
-	}
-	c, err := loadCreated(home)
-	if err != nil {
-		return
-	}
-	made := false
-	for _, t := range c.of(createdSample) {
-		made = made || (t.Path == dir && t.MadeDir)
-	}
-	if !made {
+	if home == "" || !filepath.IsAbs(home) || !fileExistsLstat(filepath.Join(home, createdRel)) {
 		return
 	}
 	gen := createdThing{Kind: createdSample, Path: dir, Files: map[string]string{}}
@@ -454,8 +582,11 @@ func recordSampleGenerated(home, dir string) {
 			}
 		}
 	}
-	if len(gen.Dirs) > 0 || len(gen.Files) > 0 {
+	_ = changeCreated(home, func(c *createdList) bool { // as recordCreated: a failure stops nothing
+		if !slices.ContainsFunc(c.of(createdSample), func(t createdThing) bool { return t.Path == dir && t.MadeDir }) {
+			return false
+		}
 		c.add(gen)
-		_ = saveCreated(home, c)
-	}
+		return len(gen.Dirs) > 0 || len(gen.Files) > 0
+	})
 }

@@ -5,7 +5,7 @@
 or installation. The independent validator is exercised by the catalog package's
 schema test. The CLI whole-command fixture also validates actual JSON against
 this schema, checks strict decoding and exact equality with the private saved
-object. The reader enforces ADR 0145 semantic rules for c1/c2/c3 and c4 with A/B/C/D/E/F/G and advanced scope; reserved
+object. The reader enforces ADR 0145 semantic rules for c1 to c6 with A/B/C/D/E/F/G and advanced scope (c4 and c6); reserved
 later kinds and catalogs remain unsupported. Schema validation alone does not
 establish privacy or truth.
 
@@ -38,6 +38,7 @@ new fixed source reason mode also requires a reader that recognizes that code.
 | npm | @openai/codex | dep-codex |
 | npm | opencode-ai | dep-opencode |
 | npm | @google/gemini-cli | dep-gemini |
+| npm | @earendil-works/pi-coding-agent | dep-pi (c5, c6) |
 | npm | @langchain/langgraph | dep-langgraph-js |
 | Python | langgraph | dep-langgraph |
 | Python | crewai | dep-crewai |
@@ -123,6 +124,9 @@ say "folder not recorded for other accounts". Recipient process folders retain
 their existing meaning. Process `unit` remains null; configured unit names are
 separate typed unit metadata. The complete retained cross-user field list and
 its purpose are in [the user page](../../../docs/user/scan.md).
+
+Catalog c5 is c3, and c6 is c4, with Pi's rows (ids `pi-native`, `pi-node`, `dep-pi`, `mcp-pi`, `unit-pi`, `cron-pi`).
+The reader refuses a row of Pi's in an earlier revision, and an older reader refuses c5 and c6.
 
 Optional `account_repair` is printable text of at most 2048 bytes on discovery
 mode refusals with `accounts-unreadable` and a named writable group. It names

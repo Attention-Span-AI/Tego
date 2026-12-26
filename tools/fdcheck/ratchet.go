@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -322,7 +322,7 @@ var golangciRun = []string{"timeout", "concurrency", "go", "relative-path-mode",
 
 // lintTags are the build tags the lint must keep: forbidigo's typed rules see a tagged file only when its tag
 // is on, and these files compile into the shipped and the KVM suites' binaries (.golangci.yml's run comment).
-var lintTags = []string{"integration", "tegobpf", "tegotesthooks"}
+var lintTags = []string{"integration", "tegotesthooks"}
 
 // golangciBuildTags is .golangci.yml's run.build-tags, nil when it sets none.
 func golangciBuildTags(src []byte) ([]string, error) {

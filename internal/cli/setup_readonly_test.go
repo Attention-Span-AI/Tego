@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,13 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 func TestReadOnlyGuideCompiledWriteSet(t *testing.T) {
-	for _, which := range []int{0, 1, 2} {
+	for which := range guideAgents {
 		t.Run(guideAgents[which].label, func(t *testing.T) {
 			f := onFixture(t, "fresh")
 			a := guideAgents[which]
@@ -43,7 +44,7 @@ func TestReadOnlyGuideCompiledWriteSet(t *testing.T) {
 				t.Fatal(err)
 			}
 			var errs bytes.Buffer
-			file, code := guideSaveRules(context.Background(), m, a, command, "review", f.Project, rc, false, false, &errs)
+			file, _, code := guideSaveRules(context.Background(), m, a, command, "review", f.Project, rc, nil, rulefile.Change{}, &errs)
 			if code != identity.ExitOK {
 				t.Fatalf("save %d: %s", code, &errs)
 			}
@@ -55,12 +56,10 @@ func TestReadOnlyGuideCompiledWriteSet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("compile: %v %v", err, ds)
 			}
+			// Each known agent keeps its state in its own folder; another program gets the review folder.
 			sub := "review"
-			if which == 0 {
-				sub = "claude"
-			}
-			if which == 1 {
-				sub = "codex"
+			if a.command != "" {
+				sub = a.command
 			}
 			state := filepath.Join(f.Project, ".tego", sub)
 			writes := 0

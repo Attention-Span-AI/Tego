@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -19,6 +19,10 @@ type userDenyWrite struct {
 	// at is each entry's clean spellings, to its positions in RuleTable.DenyWrite; reopen is each reopen spelling, to
 	// the positions of the entries it reopens.
 	at, reopen map[string][]int
+	// missing and link are the names that hold an entry not there at compile (agent.FSRule.Names, ADR 0177), to the
+	// lowest position holding each: a missing name with what lies beneath it, a link's name alone. No write entry reopens
+	// one.
+	missing, link map[string]int
 	// below is the entries as a targetIndex, for a rename's question of the entries beneath a path, which no write
 	// entry reopens.
 	below *targetIndex
@@ -36,8 +40,18 @@ func newUserDenyWrite(rt *agent.RuleTable) *userDenyWrite {
 			continue
 		}
 		if u == nil {
-			u = &userDenyWrite{at: map[string][]int{}, reopen: map[string][]int{}, below: newTargetIndex(rt.DenyWrite, declaredDenyWrite)}
+			u = &userDenyWrite{at: map[string][]int{}, reopen: map[string][]int{}, missing: map[string]int{}, link: map[string]int{},
+				below: newTargetIndex(rt.DenyWrite, declaredDenyWrite)}
 			u.scan = u.below.scan
+		}
+		for _, n := range r.Names {
+			names := u.link
+			if n.Missing {
+				names = u.missing
+			}
+			if _, dup := names[n.Path]; !dup {
+				names[n.Path] = j
+			}
 		}
 		for _, t := range [2]string{r.Path, r.Resolved} {
 			if t == "" {
@@ -61,14 +75,19 @@ func declaredDenyWrite(r *agent.FSRule) bool { return r.IsDeclaredDenyWrite() }
 func builtInDenyWrite(r *agent.FSRule) bool { return !r.IsDeclaredDenyWrite() }
 
 // nearest is the lowest position of an entry at or above the clean path p that no reopen spelling met beneath it
-// shadows, -1 for none; with name (a rename of p, or a modification that makes the name p: agent.RuleTable's
-// DenyWriteNameTarget) a reopen spelling at p itself shadows nothing, since the write entry's own name is the
-// entry's. It allocates nothing (it collected the shadowed positions in a slice, one allocation per question in a
-// reopened subtree, the supervisor's per-notification path): a candidate's shadow is looked up again
-// on the levels between p and where it was met.
+// shadows, or that holds p by a name (missing, link), -1 for none; with name (a rename of p, or a modification that
+// makes the name p: agent.RuleTable's DenyWriteNameTarget) a reopen spelling at p itself shadows nothing, since the write
+// entry's own name is the entry's. It allocates nothing, on the supervisor's per-notification path: a candidate's shadow
+// is looked up again on the levels between p and where it was met.
 func (u *userDenyWrite) nearest(p string, name bool) int {
 	best := -1
+	if j, hit := u.link[p]; hit {
+		best = j
+	}
 	for cur, ok := p, true; ok; cur, ok = parent(cur) {
+		if j, hit := u.missing[cur]; hit {
+			best = lowerPos(best, j)
+		}
 		for _, j := range u.at[cur] {
 			if (best < 0 || j < best) && !u.reopenedBelow(p, cur, j, name) {
 				best = j

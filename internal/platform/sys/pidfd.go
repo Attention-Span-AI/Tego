@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sys
 
@@ -228,17 +228,46 @@ func WaitPidfdStopped(pidfd int) (syscall.Signal, error) {
 	if err := requireProcessScope(pidfd); err != nil {
 		return 0, err
 	}
-	const cldStopped = 5
+	return takeStop(unix.P_PIDFD, pidfd)
+}
+
+// WaitStopped blocks until the caller's child pid stops or ends. It takes the report of a stop and returns the signal
+// that stopped it; an end is 0, and the child is still the caller's to reap.
+func WaitStopped(pid int) (syscall.Signal, error) {
+	for {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WSTOPPED|unix.WNOWAIT, nil)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("waitid(P_PID, WNOWAIT): %w", err)
+		}
+		if (*sigchldInfo)(unsafe.Pointer(&info)).Code != cldStopped {
+			return 0, nil
+		}
+		// A child continued or ended since has no stop to take: the wait goes on.
+		if sig, err := takeStop(unix.P_PID, pid); sig != 0 || err != nil && !errors.Is(err, unix.ECHILD) {
+			return sig, err
+		}
+	}
+}
+
+// cldStopped is CLD_STOPPED, the si_code of a child that a job-control signal stopped.
+const cldStopped = 5
+
+// takeStop consumes the stop report of the child idType and id name: the signal, or 0 when there is none.
+func takeStop(idType, id int) (syscall.Signal, error) {
 	var info unix.Siginfo
 	var err error
 	for {
-		err = unix.Waitid(unix.P_PIDFD, pidfd, &info, unix.WSTOPPED|unix.WNOHANG, nil)
+		err = unix.Waitid(idType, id, &info, unix.WSTOPPED|unix.WNOHANG, nil)
 		if err != unix.EINTR {
 			break
 		}
 	}
 	if err != nil {
-		return 0, fmt.Errorf("waitid(P_PIDFD, WSTOPPED): %w", err)
+		return 0, fmt.Errorf("waitid(WSTOPPED): %w", err)
 	}
 	cld := (*sigchldInfo)(unsafe.Pointer(&info))
 	if cld.Pid == 0 || cld.Code != cldStopped {

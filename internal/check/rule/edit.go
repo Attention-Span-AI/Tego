@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // Op is what one structured edit does to one list.
@@ -68,8 +70,7 @@ type EditRequest struct {
 	// Cwd is the directory relative fs entries are read from, as compile reads them (the run's working directory);
 	// empty is the contract's directory.
 	Cwd string
-	// Home is the invoking user's home, for ~/ entries and the built-in deny_read list; without it an fs.ask_read
-	// entry added is Mixed, since the core cannot tell whether it relaxes a built-in protection.
+	// Home is the invoking user's home, for ~/ entries and the built-in deny_read list.
 	Home  string
 	Edits []Edit
 	// Date and Via are what an added line's comment says: "# added via dashboard, 2026-10-26". The package reads no
@@ -77,23 +78,15 @@ type EditRequest struct {
 	Date, Via string
 	// Check is the compiler, and is required: a text it refuses is never returned.
 	Check func(text []byte) error
-	// Relaxes, when set, is the compiler's count of the built-in deny_read entries the text's fs.ask_read entries
-	// relax (len of the compiled RuleTable.AskReadRelaxes). The compiler matches on resolved paths, so it sees a
-	// relaxation through a symlink the lexical model cannot (an ask_read ./lnk/credentials with ./lnk -> ~/.aws);
-	// a count that grows makes the request Widens or Mixed, never Narrows. Nil leaves the lexical model's word.
-	Relaxes func(text []byte) (int, error)
 }
 
 // Sentence is one change in words, what the next run did before and does after: "Asks you before it reads
 // ~/.config/telemetry/" then "Can never read ~/.config/telemetry/".
 type Sentence struct {
 	Before, After string
-	// Direction is this change's own, from the lexical model of the file. A caller that compiles both texts replaces
-	// it with the compiled comparison's (internal/control/rules): the model is not the compiler.
-	Direction Direction
 	// Key is the list the sentence is about (the first change that says it), so a caller can find the compiled
-	// family its words belong to.
-	Key string
+	// family its words belong to, and Entry the entry as the file spells it, so it can find the compiled facts.
+	Key, Entry string
 }
 
 // EditResult is the new contract text and what it changes.
@@ -107,13 +100,8 @@ type EditResult struct {
 	// Sentences are the changes in words, in the order of Changes, one per distinct sentence: the two halves of a
 	// "never" (the ask entry removed, the deny entry added) say the same and are shown once.
 	Sentences []Sentence
-	// Direction is the whole request's: Narrows only when no change loosens anything.
-	Direction Direction
-	// Why says what decided Direction, one clause per change. A removal of an entry the file lists more than once
-	// says so: "fs.deny_read -= ./secrets/ widens (the file lists it twice: every copy goes)".
-	Why string
-	// Notes are the clauses of Why that are facts about the edit and not about its direction: "fs.deny_read -=
-	// ./secrets/: the file lists it twice, so every copy goes".
+	// Notes are facts about the edit that a person should read: "fs.deny_read -= ./secrets/: the file lists it twice,
+	// so every copy goes".
 	Notes []string
 }
 
@@ -158,6 +146,9 @@ func ApplyEdits(req EditRequest) (*EditResult, error) {
 		changes[i] = pc.Change
 	}
 	text, err := edit(req.Contract, changes)
+	if errors.Is(err, ErrRefused) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, refuse("the edit cannot be made on this file: %v", err)
 	}
@@ -178,48 +169,16 @@ func ApplyEdits(req EditRequest) (*EditResult, error) {
 	}
 	res := &EditResult{Text: text, Changes: changes, Diff: Diff(path.Base(req.ContractPath), req.Contract, text)}
 	before, now := newModel(top, ep.r), newModel(after, ep.r)
-	var why []string
 	for _, pc := range ep.changes {
-		s, w := describe(pc, before, now)
+		s := describe(pc.Change, before, now)
 		if pc.copies > 1 {
 			res.Notes = append(res.Notes, pc.String()+": the file lists it "+copiesWord(pc.copies)+", so every copy goes")
 		}
-		if !slices.ContainsFunc(res.Sentences, func(o Sentence) bool { return o.Before == s.Before && o.After == s.After && o.Direction == s.Direction }) {
+		if !slices.ContainsFunc(res.Sentences, func(o Sentence) bool { return o.Before == s.Before && o.After == s.After }) {
 			res.Sentences = append(res.Sentences, s)
 		}
-		res.Direction = res.Direction.join(s.Direction)
-		why = append(why, w)
 	}
-	if req.Relaxes != nil {
-		w, err := relaxesMore(req.Relaxes, req.Contract, text)
-		if err != nil {
-			return nil, err
-		}
-		if w != "" {
-			res.Direction = res.Direction.join(Widens)
-			why = append(why, w)
-		}
-	}
-	res.Why = strings.Join(why, "; ")
 	return res, nil
-}
-
-// relaxesMore is the why clause when the compiled after text relaxes more built-in deny_read entries than the
-// before text (EditRequest.Relaxes); "" when it relaxes no more.
-func relaxesMore(relaxes func([]byte) (int, error), before, after []byte) (string, error) {
-	b, err := relaxes(before)
-	if err != nil {
-		b = 0 // a contract that did not compile relaxed nothing yet: every relaxation after counts as new
-	}
-	a, err := relaxes(after)
-	if err != nil {
-		return "", compileRefusal(err)
-	}
-	if a <= b {
-		return "", nil
-	}
-	return fmt.Sprintf("widens: the compiled contract relaxes %d built-in deny_read entries into a question, %d "+
-		"before (an fs.ask_read entry at or beneath a built-in protection, through a link or not)", a, b), nil
 }
 
 // editPlanner turns edits into list changes against one parsed file.
@@ -230,23 +189,20 @@ type editPlanner struct {
 	changes []plannedChange
 }
 
-// plannedChange is a list change and whether it is half of a move from an ask list into a refusal (OpNever, a
-// deny_read that drops the ask_read entries beneath it): such a half narrows whatever the lexical model says of it
-// alone (an ask_read entry removed reads as "May read" until its deny_read lands). copies is how many items a
-// removal takes: more than one where the file lists the entry twice.
+// plannedChange is a list change and how many items a removal takes: more than one where the file lists the entry
+// twice.
 type plannedChange struct {
 	Change
-	moved  bool
 	copies int
 }
 
-func (ep *editPlanner) push(c Change, moved bool) {
+func (ep *editPlanner) push(c Change) {
 	for _, have := range ep.changes {
 		if have.Remove == c.Remove && have.Key == c.Key && have.Entry == c.Entry {
 			return
 		}
 	}
-	pc := plannedChange{Change: c, moved: moved}
+	pc := plannedChange{Change: c}
 	if c.Remove {
 		for _, e := range list(ep.top, c.Key) {
 			if e == c.Entry {
@@ -292,14 +248,16 @@ func (ep *editPlanner) plan(e Edit) error {
 func (ep *editPlanner) add(key, entry string) error {
 	switch {
 	case strings.HasPrefix(key, "net.") && !present(ep.top, "net"):
-		return refuse("this contract has no net: section, so the run's network is not restricted; a first %s entry "+
-			"would refuse every other destination: write the net: section yourself", key)
+		return noNetFirstEntry("a first " + key + " entry")
+	case strings.HasPrefix(key, "net.") && netOpen(ep.top):
+		return netOpenEntry("a " + key + " entry")
 	case key == "exec.allow" && !present(ep.top, "exec.allow"):
 		return refuse("this contract has no exec.allow list, so every program may run; a first entry would refuse " +
 			"every other program: write the exec.allow list yourself")
 	}
 	for _, have := range list(ep.top, key) {
-		if have == entry || strings.HasPrefix(key, "fs.") && ep.r.resolve(have) != "" && ep.r.resolve(have) == ep.r.resolve(entry) {
+		both := strings.HasPrefix(key, "net.") && (entry == "tcp://"+have || entry == "udp://"+have) // have names TCP and UDP
+		if have == entry || both || strings.HasPrefix(key, "fs.") && ep.r.resolve(have) != "" && ep.r.resolve(have) == ep.r.resolve(entry) {
 			return nothing("%s already lists %s", key, have)
 		}
 	}
@@ -308,7 +266,7 @@ func (ep *editPlanner) add(key, entry string) error {
 			ep.dropUnder("fs.ask_read", s)
 		}
 	}
-	ep.push(Change{Key: key, Entry: entry, Comment: ep.comment}, false)
+	ep.push(Change{Key: key, Entry: entry, Comment: ep.comment})
 	return nil
 }
 
@@ -316,8 +274,8 @@ func (ep *editPlanner) add(key, entry string) error {
 // refusal: an ask entry at or beneath a declared deny_read is a contradiction compile refuses (SEMANTICS §6).
 func (ep *editPlanner) dropUnder(key, s string) {
 	for _, e := range list(ep.top, key) {
-		if within(ep.r.resolve(e), s) {
-			ep.push(Change{Remove: true, Key: key, Entry: e}, true)
+		if subpath.Within(ep.r.resolve(e), s) {
+			ep.push(Change{Remove: true, Key: key, Entry: e})
 		}
 	}
 }
@@ -332,7 +290,7 @@ func (ep *editPlanner) remove(key, entry string) error {
 			return refuse("%s is the run's own command, which runs whatever exec.allow says", entry)
 		}
 	}
-	ep.push(Change{Remove: true, Key: key, Entry: entry}, false)
+	ep.push(Change{Remove: true, Key: key, Entry: entry})
 	return nil
 }
 
@@ -356,9 +314,9 @@ func (ep *editPlanner) never(key, entry string) error {
 				return nil
 			}
 		}
-		ep.push(Change{Key: "fs.deny_read", Entry: entry, Comment: ep.comment}, true)
+		ep.push(Change{Key: "fs.deny_read", Entry: entry, Comment: ep.comment})
 	case "fs.ask":
-		ep.push(Change{Remove: true, Key: key, Entry: entry}, true)
+		ep.push(Change{Remove: true, Key: key, Entry: entry})
 		s := ep.r.resolve(entry)
 		if s == "" {
 			return refuse("the entry %q names a path under the home, and no home was given to read it", entry)
@@ -366,17 +324,16 @@ func (ep *editPlanner) never(key, entry string) error {
 		if nearest(newModel(ep.top, ep.r).write, s) != "" {
 			// Beneath a write entry the scope never asked (ADR 0057 D3): the write grant decides, so never is a
 			// deny_write at the scope.
-			ep.push(Change{Key: "fs.deny_write", Entry: entry, Comment: ep.comment}, true)
+			ep.push(Change{Key: "fs.deny_write", Entry: entry, Comment: ep.comment})
 		}
 	case "net.ask":
-		ep.push(Change{Remove: true, Key: key, Entry: entry}, true)
+		ep.push(Change{Remove: true, Key: key, Entry: entry})
 	}
 	return nil
 }
 
-// describe is one change in words and its direction, from the lexical model of the file before and after.
-func describe(pc plannedChange, before, now model) (Sentence, string) {
-	c := pc.Change
+// describe is one change in words, from the file's own reading before and after: what the compiled rows cannot say.
+func describe(c Change, before, now model) Sentence {
 	a, b := before.at(c.Key, c.Entry), now.at(c.Key, c.Entry)
 	what := c.Entry
 	glob := strings.HasPrefix(c.Key, "fs.") && strings.ContainsAny(c.Entry, "*?[")
@@ -386,28 +343,11 @@ func describe(pc plannedChange, before, now model) (Sentence, string) {
 		a, b = globAccess(c)
 		what = "files matching " + c.Entry
 	}
-	s := Sentence{Before: sentence(c.Key, a, what), After: sentence(c.Key, b, what), Key: c.Key}
+	s := Sentence{Before: sentence(c.Key, a, what), After: sentence(c.Key, b, what), Key: c.Key, Entry: c.Entry}
 	if glob {
 		s.Before, s.After = globSentence(c.Key, a, c.Entry), globSentence(c.Key, b, c.Entry)
 	}
-	switch {
-	case pc.moved:
-		s.Direction = Narrows
-	default:
-		s.Direction = compare(a, b)
-		if s.Direction == "" {
-			s.Direction = staticDirection(c)
-		}
-	}
-	why := c.String() + " " + string(s.Direction)
-	if c.Key == "fs.ask_read" && !c.Remove && !before.homeKnown && s.Direction == Narrows {
-		s.Direction = Mixed
-		why = c.String() + " mixed: no home was given, so whether it relaxes a built-in deny_read entry is unknown"
-	}
-	if pc.copies > 1 {
-		why += " (the file lists it " + copiesWord(pc.copies) + ": every copy goes)"
-	}
-	return s, why
+	return s
 }
 
 // checkEntry refuses an entry no list takes: empty, over MaxEntry, not UTF-8, a control or line-separator
@@ -484,7 +424,7 @@ func hasString(top *yaml.Node, key, entry string) bool {
 		return false
 	}
 	for _, n := range s.Content {
-		if n.Kind == yaml.ScalarNode && n.Value == entry && n.ShortTag() == "!!str" {
+		if n = named(n); n.Kind == yaml.ScalarNode && n.Value == entry && n.ShortTag() == "!!str" {
 			return true
 		}
 	}

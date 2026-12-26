@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcptools
 
@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
@@ -72,12 +73,17 @@ func Read(dir, run string) (*Overlay, error) {
 // is there but unreadable is an error, never replaced: the relay keeps the last good one in force. It returns the
 // overlay as it now stands.
 func Update(ctx context.Context, dir, run string, fn func(*Overlay) (bool, error)) (*Overlay, error) {
-	unlock, err := lock(ctx, dir)
+	root, err := openRunDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("mcp-tools lock: %w", err)
+	}
+	defer func() { _ = root.Close() }() // a path descriptor: nothing to flush
+	unlock, err := lock(ctx, root, dir)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	o, err := Read(dir, run)
+	o, err := readIn(root, dir, run)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		o = New(run)
@@ -92,7 +98,7 @@ func Update(ctx context.Context, dir, run string, fn func(*Overlay) (bool, error
 	if err != nil {
 		return nil, err
 	}
-	if err := writeAtomic(dir, FileName, b, 0o600); err != nil {
+	if err := writeAtomic(root, dir, FileName, b, 0o600); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -119,6 +125,36 @@ func readTrusted(name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return readChecked(f, name, limit)
+}
+
+// readIn is Read of the overlay in the folder root holds, dir its path for words: the file is opened beneath root, so
+// the text an Update changes is the locked folder's.
+func readIn(root *sys.FD, dir, run string) (*Overlay, error) {
+	fd, _, err := beneath.Open(context.Background(), root, dir, FileName, beneath.Options{Flags: unix.O_RDONLY})
+	switch {
+	case errors.Is(err, unix.ELOOP):
+		return nil, fmt.Errorf("%w: %s is a symlink", ErrUntrusted, FileName)
+	case errors.Is(err, beneath.ErrNotRegular):
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUntrusted, FileName)
+	case err != nil:
+		return nil, err
+	}
+	f, err := fd.Release(filepath.Join(dir, FileName))
+	if err != nil {
+		_ = fd.Close() // Release failed; the owner still holds it
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := readChecked(f, FileName, MaxFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return Decode(b, run)
+}
+
+// readChecked reads the open file f, named name for words, as readTrusted says.
+func readChecked(f *os.File, name string, limit int64) ([]byte, error) {
 	var st unix.Stat_t
 	if err := sys.FstatFile(f, &st); err != nil {
 		return nil, err
@@ -136,9 +172,23 @@ func readTrusted(name string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
-// lock flocks dir's LockName, waiting at most lockWait, and returns its release.
-func lock(ctx context.Context, dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, LockName), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+// openRunDir holds the run's folder dir: its links are resolved once and it is opened with no link on its path.
+func openRunDir(dir string) (*sys.FD, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, err
+	}
+	return beneath.Root(resolved)
+}
+
+// lock flocks LockName in the folder root holds, dir its path for words, waiting at most lockWait, and returns its
+// release.
+func lock(ctx context.Context, root *sys.FD, dir string) (func(), error) {
+	f, err := openBeneath(ctx, root, dir, LockName, unix.O_RDWR|unix.O_CREAT, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("mcp-tools lock: %w", err)
 	}
@@ -162,14 +212,20 @@ func lock(ctx context.Context, dir string) (func(), error) {
 	}
 }
 
-// writeAtomic replaces dir's name with b: a new file of mode perm, synced, renamed over it, and the directory synced.
-func writeAtomic(dir, name string, b []byte, perm os.FileMode) error {
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
+// writeFile is writeAtomic in the run folder dir, opened here.
+func writeFile(dir, name string, b []byte, perm os.FileMode) error {
+	root, err := openRunDir(dir)
+	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "."+name+"."+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm)
+	defer func() { _ = root.Close() }() // a path descriptor: nothing to flush
+	return writeAtomic(root, dir, name, b, perm)
+}
+
+// writeAtomic replaces name in the folder root holds, dir its path for words, with b: a new file of mode perm, made
+// exclusively beneath root, synced, renamed over it with renameat, and the folder synced.
+func writeAtomic(root *sys.FD, dir, name string, b []byte, perm os.FileMode) error {
+	tmp, f, err := createTemp(root, dir, "."+name+".", perm)
 	if err != nil {
 		return err
 	}
@@ -181,18 +237,50 @@ func writeAtomic(dir, name string, b []byte, perm os.FileMode) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Rename(tmp, filepath.Join(dir, name))
+		werr = root.Borrow(func(n int) error { return unix.Renameat(n, tmp, n, name) })
 	}
 	if werr != nil {
-		_ = os.Remove(tmp)
+		_ = root.Borrow(func(n int) error { return unix.Unlinkat(n, tmp, 0) })
 		return werr
 	}
-	d, err := os.Open(dir)
+	d, err := root.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil // the rename is done; only its durability across a crash is not proved
 	}
-	_ = d.Sync()
+	_ = d.Fsync()
 	return d.Close()
+}
+
+// createTemp makes a file beneath root named prefix and a random suffix, exclusively, and returns its name and the
+// open file.
+func createTemp(root *sys.FD, dir, prefix string, perm os.FileMode) (string, *os.File, error) {
+	for range 16 {
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", nil, err
+		}
+		name := prefix + hex.EncodeToString(rnd[:])
+		f, err := openBeneath(context.Background(), root, dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, uint32(perm.Perm()))
+		if errors.Is(err, unix.EEXIST) {
+			continue
+		}
+		return name, f, err
+	}
+	return "", nil, unix.EEXIST
+}
+
+// openBeneath opens name beneath root with flags (beneath.Open: no link followed, a regular file only) as an *os.File.
+func openBeneath(ctx context.Context, root *sys.FD, dir, name string, flags int, mode uint32) (*os.File, error) {
+	fd, _, err := beneath.Open(ctx, root, dir, name, beneath.Options{Flags: flags, Mode: mode})
+	if err != nil {
+		return nil, err
+	}
+	f, err := fd.Release(filepath.Join(dir, name))
+	if err != nil {
+		_ = fd.Close() // Release failed; the owner still holds it
+		return nil, err
+	}
+	return f, nil
 }
 
 // By is the by of a change this process makes, via "cli" or "dashboard": "uid:<uid> pid:<pid> <via>", the form an

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -39,6 +39,10 @@ type SetupService interface {
 	DescribeNew(ctx context.Context, ref string) (*rules.NewPlan, error)
 	Contracts() ([]rules.ContractRef, error)
 }
+
+// maxWayBack is the longest address a refused create redirects to; a longer one is answered in place (rulesNewPost).
+// It is half the 16 KiB of request header the server reads.
+const maxWayBack = 8 << 10
 
 // maxFromRuns bounds the "Start from a run" list.
 const maxFromRuns = 30
@@ -81,6 +85,10 @@ type newData struct {
 	Err string
 	// Created is the write done.
 	Created *rules.Created
+	// answer is a write whose answer was lost: Lost is what is known of it now when it is not shown to be made
+	// (lost.go), LostAt this page's own address, which looks again, and LostBack the form with its fields.
+	answer                 *rules.LostAnswer
+	Lost, LostAt, LostBack string
 	// Ref is the new contract's ref on the Rules page.
 	Ref string
 	// Off says the dashboard was started without the rule service.
@@ -125,6 +133,9 @@ func (s *Server) rulesNew(w http.ResponseWriter, r *http.Request) {
 		snap = &ledgerview.Snapshot{ReadError: err.Error()}
 	}
 	if d, ok := s.kept(q.Get("created")).(newData); ok {
+		if d.answer != nil {
+			s.lostNew(r.Context(), &d, r.URL.RequestURI())
+		}
 		s.renderNew(w, snap, http.StatusOK, d)
 		return
 	}
@@ -186,6 +197,17 @@ func (s *Server) rulesNewPost(w http.ResponseWriter, r *http.Request) {
 	d := s.newForm(r, snap, f.Get("dir"), f.Get("name"), f["preset"], f.Get("writes"), f.Get("hosts"), f.Get("cmd"), f.Get("from"), f.Get("mode"))
 	liveForm(&d, f)
 	c, err := s.cfg.Setup.CreateNew(r.Context(), d.Form, f.Get("base"))
+	if errors.As(err, &d.answer) {
+		if d.LostBack = "/rules/new?" + back.Encode(); len(d.LostBack) > maxWayBack {
+			d.LostBack = "/rules/new"
+		}
+		dest := "/rules/new?created=" + s.keep(d)
+		if f.Get("guide") == "review" {
+			dest += "&guide=review"
+		}
+		s.redirectBack(w, r, dest, flash{Text: noAnswerLine, Go: dest})
+		return
+	}
 	if c == nil && s.checkUnavailable(w, err) {
 		return
 	}
@@ -217,18 +239,23 @@ func (s *Server) rulesNewPost(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, rules.ErrStale) {
 			why = "the reviewed destination or inherited rules changed. Review the contract again, then " + verb + " again."
 		}
-		s.redirectBack(w, r, "/rules/new?"+back.Encode(), flash{Text: lead + why})
+		way := "/rules/new?" + back.Encode()
+		if len(way) > maxWayBack {
+			// The way back carries every field, and the server reads 16 KiB of header at most (a longer request line is
+			// answered 431), so a long host list made it a page that never loaded: the refusal is answered here, with
+			// the preview the fields make.
+			p, _ := s.cfg.Setup.PlanNew(r.Context(), d.Form) // the refusal below is the page's error; a failed plan shows no preview
+			s.fillPlan(&d, p)
+			d.Err = lead + why
+			s.renderNew(w, snap, http.StatusUnprocessableEntity, d)
+			return
+		}
+		s.redirectBack(w, r, way, flash{Text: lead + why})
 		return
 	}
-	// This server knows the registry changed; do not retain the pre-save guide facts.
-	s.guide.mu.Lock()
-	s.guide.last = nil
-	s.guide.mu.Unlock()
-	d.Created, d.Ref = c, c.Ref
-	d.Start = cmdText(startLine(c.Dir))
+	s.written(&d, c)
 	line := "Set up " + c.Name + ": contract written. Start it with the command below."
 	if c.Registry {
-		d.Start = cmdText(runLine(c.Dir, c.Name))
 		line = "Saved " + c.Name + ". Start it with the command below."
 	}
 	if err != nil { // written, not journaled (rulefile.ErrJournal)
@@ -240,6 +267,19 @@ func (s *Server) rulesNewPost(w http.ResponseWriter, r *http.Request) {
 		dest += "&guide=review"
 	}
 	s.redirectBack(w, r, dest, flash{OK: true, Text: line, Here: dest})
+}
+
+// written makes d the page of the contract c, which is written.
+func (s *Server) written(d *newData, c *rules.Created) {
+	// This server knows the registry changed; do not retain the pre-save guide facts.
+	s.guide.mu.Lock()
+	s.guide.last = nil
+	s.guide.mu.Unlock()
+	d.Created, d.Ref = c, c.Ref
+	d.Start = cmdText(startLine(c.Dir))
+	if c.Registry {
+		d.Start = cmdText(runLine(c.Dir, c.Name))
+	}
 }
 
 // newForm reads the form's fields into newData, with the preset and run choices.

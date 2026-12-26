@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package agents holds the copy-paste contracts in this directory and the test that compiles them. It has
 // no code of its own: the binary never imports it. The README promises that every file here loads with

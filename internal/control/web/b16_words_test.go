@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -134,6 +134,7 @@ func runningDriftFixture(t *testing.T) (root string, now time.Time) {
 // results (the entries to remove, and the proposed contract) say so, with the time they cover, in the zone the page
 // shows; an ended run's tab says nothing of the kind.
 func TestRunningLeastPrivilegeSaysHowFarItReads(t *testing.T) {
+	t.Parallel()
 	root, now := runningDriftFixture(t)
 	s, err := New(Config{Ledger: root, Port: port, Token: "tok123", Machine: &config.Machine{Home: t.TempDir()}, Now: func() time.Time { return now }})
 	if err != nil {
@@ -171,6 +172,7 @@ func TestRunningLeastPrivilegeSaysHowFarItReads(t *testing.T) {
 // has a link in Highlights that opens the line that touched it with the block action picked, where the rule is
 // made. A dashboard that edits no contracts, a run with no contract file and a secret that was only refused show none.
 func TestHighlightsSecretLeadsToNeverAllow(t *testing.T) {
+	t.Parallel()
 	root, _, proj := detailFixture(t)
 	secret := filepath.Join(proj, "a", "b", ".env")
 	// The fixture's first read is a plain file name: make it a secret by name.

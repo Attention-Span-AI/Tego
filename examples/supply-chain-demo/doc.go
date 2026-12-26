@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package supplychain holds the supply-chain demo (README.md, RUNBOOK.md, demo.sh, the poisoned dependency,
 // the two fake servers and the contract template) and, under the integration build tag, the tests that keep

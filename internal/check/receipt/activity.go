@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -74,8 +75,8 @@ func (b *builder) connection(e *record.Event, p *payload) {
 	b.countConn(destination(p), e.Rule, e.Verdict, p.Op == record.NetOpSend)
 }
 
-// countConn counts one connection to dst under rule. A routine system lookup (syslookup.Routine: the nscd socket a real
-// Codex asks for every name it resolves, userdb, D-Bus, a DNS lookup) carries none of the run's data: it is counted in
+// countConn counts one connection to dst under rule. A routine system lookup (syslookup.RoutineIn: the nscd socket a real
+// Codex asks for every name it resolves, userdb, D-Bus, a DNS lookup, one to a resolver the run's start line names too) carries none of the run's data: it is counted in
 // SystemLookups, never as a place, so the receipt, tego watch's "seen:" line and the dashboard's verdict (which
 // folds the same destinations by the same classifier) never name it as where the run connected. A socket call that
 // names no place (syslookup.NoPlace: glibc's connect(AF_UNSPEC) resets, the kernel's netlink socket) is no place
@@ -98,7 +99,7 @@ func (b *builder) countConn(dst, rule string, verdict record.Verdict, send bool)
 		}
 		return
 	}
-	if syslookup.Routine(dst, rule) {
+	if syslookup.RoutineIn(dst, rule, b.resolvers) {
 		a.lookups++
 		return
 	}
@@ -146,7 +147,7 @@ func (b *builder) program(e *record.Event, p *payload) {
 
 // isSensitive applies one path classification to action and refused-only lines.
 func (b *builder) isSensitive(path, rule string) bool {
-	return secretpath.Is(path) || secretpath.GuardRule(rule) || b.sensitivePath != nil && b.sensitivePath(path)
+	return secretpath.Is(path) || secretpath.Guards(rule, path) || b.sensitivePath != nil && b.sensitivePath(path)
 }
 
 // sensitive counts one open of a secret-looking, rule-guarded or context-protected file. An open for writing only
@@ -156,7 +157,8 @@ func (b *builder) sensitive(e *record.Event, p *payload) {
 	if p.Op != record.FSOpen || e.Verdict == record.VerdictAsk {
 		return
 	}
-	if e.Verdict != record.VerdictRefused && (!secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule)) || p.SyscallRet < 0) {
+	failed := p.Errno != 0 || p.SyscallRet < 0 || p.Absent
+	if e.Verdict != record.VerdictRefused && !secretpath.ReadOpen(p.Op, p.Flags, failed, p.Created, record.NamesOnly(e.Rule)) {
 		return
 	}
 	if !b.isSensitive(p.Path, e.Rule) {
@@ -279,40 +281,49 @@ func ReadsUnrecordedBy(rn *record.ReadsNotified) bool {
 	return rn != nil && !rn.Notified && rn.Why != record.ReadsNotifiedWhyKernel && rn.Why != record.ReadsNotifiedWhyRecordsOnly
 }
 
-// foldTempRenames folds the write-then-rename that saves a file in one step (Python's .pyc cache, editors, git):
-// a write to X.<suffix> followed by a rename of X.<suffix> to X reads as one "wrote X". It folds only a temporary
-// file this run created itself (O_CREAT|O_EXCL, or created: true), so a rename of a file that existed before the run
-// (a real rename by the agent) is always listed.
+// isSave reports whether renaming from to to is the last step of a save in one step (Python's .pyc cache, editors,
+// git): from is to with a suffix, and a file this run created itself (O_CREAT|O_EXCL, or created: true), so a rename
+// of a file that was there before the run (a real rename by the agent) is always listed.
+func (b *builder) isSave(from, to string) bool {
+	suffix, ok := strings.CutPrefix(from, to+".")
+	return ok && suffix != "" && !strings.Contains(suffix, "/") && b.act.fresh[from]
+}
+
+// saved lists the save of to through the temporary file from as one write of to: from leaves the lists.
+func (b *builder) saved(from, to string) {
+	f := &b.rc.Files
+	b.unlist(&f.Written, "w", from)
+	b.unlist(&f.Created, "c", from)
+	b.add(&f.Written, "w", to)
+}
+
+// unlist takes path out of a list add put it in.
+func (b *builder) unlist(list *[]string, cat, path string) {
+	if !b.seen[cat+"\x00"+path] {
+		return
+	}
+	delete(b.seen, cat+"\x00"+path)
+	// A temporary file is renamed soon after it is written: it is near the end.
+	for i, p := range slices.Backward(*list) {
+		if p == path {
+			*list = slices.Delete(*list, i, i+1)
+			return
+		}
+	}
+}
+
+// foldTempRenames folds the saves whose rename was recorded before the open that created their temporary file: two
+// threads' lines need not be in the order of their calls.
 func (b *builder) foldTempRenames() {
-	f, fresh := &b.rc.Files, b.act.fresh
-	if len(f.Renamed) == 0 || len(fresh) == 0 {
-		return
-	}
-	folded := map[string]bool{}
-	kept := f.Renamed[:0]
-	for _, r := range f.Renamed {
-		suffix, ok := strings.CutPrefix(r.From, r.To+".")
-		if !ok || suffix == "" || strings.Contains(suffix, "/") || !fresh[r.From] {
-			kept = append(kept, r)
-			continue
+	var late []Rename
+	b.rc.Files.Renamed = slices.DeleteFunc(b.rc.Files.Renamed, func(r Rename) bool {
+		save := b.isSave(r.From, r.To)
+		if save {
+			late = append(late, r)
 		}
-		folded[r.From] = true
-		if !b.seen["w\x00"+r.To] {
-			b.add(&f.Written, "w", r.To)
-		}
+		return save
+	})
+	for _, r := range late {
+		b.saved(r.From, r.To)
 	}
-	if len(folded) == 0 {
-		return
-	}
-	f.Renamed = kept
-	drop := func(l []string) []string {
-		out := l[:0]
-		for _, p := range l {
-			if !folded[p] {
-				out = append(out, p)
-			}
-		}
-		return out
-	}
-	f.Written, f.Created = drop(f.Written), drop(f.Created)
 }

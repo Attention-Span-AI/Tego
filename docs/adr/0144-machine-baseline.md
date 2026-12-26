@@ -656,11 +656,11 @@ fix19 left five places where Tego still said something untrue. Each says what it
    Rules page (`web/rules.go`) and each service call alone made a scope, so a page of several calls whose checker
    could not start could wait the start-up budget once per call. `TestScopeSpendsTheStartupBudgetOnce` holds the
    budget (five checks of one scope against a checker that never starts take one budget), and
-   `TestEveryRequestIsOneScope` that a request's checks are in a scope no other request shares. The governed-Previews
-   test (`TestBuilderGovernedPreviewsCannotEvictPersonsReview`) gives each of its 200 Previews its own bound (5 s)
-   and the loop one (a minute): a starved Preview counts as starved and fails at its bound, so its running time
-   is not the host's, and the property it holds (a governed Preview never evicts or acknowledges the person's
-   review, never offers Save) is checked on every Preview that was answered. A test whose worker a tracer steps
+   `TestEveryRequestIsOneScope` that a request's checks are in a scope no other request shares. What a governed
+   Preview may do to a person's review is held without a helper (`internal/control/web`
+   `builder_governed_review_test.go`, since 2026-12-23): the check is answered at once by a stand-in compiler, so 200
+   Previews say what the store keeps and not how busy the host is, and one real governed Preview a route goes end to
+   end. The slots kept for the person and the governed helper's priority are held in `internal/contracts`. A test whose worker a tracer steps
    system call by system call (`TestRecordedPathProcessExit`) gives the location the time such a worker needs
    (`locationTimeout`, a variable) in its stages that end on the tracer's word.
 
@@ -741,7 +741,8 @@ Tego now looks at the helper before choosing words.
   not say nothing was written: a write already submitted may have reached the file. The wchan read is a new reader site
   (ADR 0153's input rows of `sched.go#procScheduler`): the helper's own pid, a process Tego started, and one file per
   blocked thread. A kernel that hides wchan (`kernel.kptr_restrict`, a hardened or masked `/proc`) gives `0` or an error
-  and the mount words, as before. The compile child, which has no location, keeps its words, and no extension, for a blocked child.
+  and the mount words, as before. The compile child, which has no location, keeps its words, and no extension, for a blocked child
+  (changed on 2026-12-25 for a wait that can only be this computer's own disk, below).
 - **Kernels and sandboxes without schedstat.** `/proc/<pid>/task/<tid>/schedstat` exists only where the kernel was built
   with `CONFIG_SCHED_INFO` (selected by `CONFIG_SCHEDSTATS` and by `CONFIG_TASK_DELAY_ACCT`, both on in the distribution
   kernels this project has measured: Ubuntu 6.17 here; the guest kernels were not read for this change), and a process
@@ -832,7 +833,9 @@ helper without knowing anything about its process: how long a healthy one can li
   the holders of the slots nothing else is known about are looked up once. If every one is identified and older than the
   maximum lifetime, the refusal comes at once, in the words of a pool of stuck checks (`ErrHelpersStuck`, the mount's
   type): "N earlier checks are still stuck on a location that does not answer, and each holds a filesystem helper slot, so
-  no helper can start". A slot this process's own record says is stuck (fix20) counts as stuck without being looked up. If
+  no helper can start". *Amended 2026-12-19:* those words and that type are no longer used for holders of other
+  processes, which may be any program that holds a slot's name; see "Held slots are not a stuck location" at the end.
+  A slot this process's own record says is stuck (fix20) counts as stuck without being looked up. If
   any holder is younger, or exactly as old as the maximum (older means strictly), or its age cannot be read, or it cannot be
   identified, the wait is the start-up budget's, as before, and says only how many helpers are alive. The CLI refuses at once
   the same way (its 30 s wait is unchanged when the pool is not known to be stuck), and so does a dashboard page.
@@ -878,7 +881,8 @@ that cannot be told), are marked governed (`contracts.WithGovernedCaller`, asked
 slot). Other checks try the four kept slots first, then the shared ones. The bound on all slots, the admission
 wait and every answer a governed request gets are unchanged; a governed burst alone still gets the bounded 503.
 What this does not cover: a same-user process that binds the reservation names itself can still deny slots, as
-above. ~~Other callers outside the dashboard and `tego contracts` are not marked.~~ Amended the same day (review
+above. *Amended 2026-12-19:* the four kept slots are sockets in a folder in which no enforcing run can create anything,
+and names only where that folder cannot be used (the amendment of that date at the end). ~~Other callers outside the dashboard and `tego contracts` are not marked.~~ Amended the same day (review
 finding 1): a request whose context carries no marker is classified once per process by that process's own run
 membership (`runscope.InRun`, which fails closed), so every entry point that starts helpers (tego-control's rules,
 guide and setup commands, the rules service, the in-force and insight views, the path checks, the dashboard's
@@ -917,8 +921,8 @@ Host process-lifecycle tests stop a helper at syscall entry. They prove bounded 
 reaping with a held request, but do not reproduce the uninterruptible kernel wait from accept3. Actual CLI and
 dashboard return against a normally answering FUSE server stopped with SIGSTOP, then killed, retained helper
 counts/states, exhaustion across commands, recovery/disappearance after abort, and real-root/sudo/other-uid
-credentials remain a **MERGE BLOCKER**, **owed in a guest**. The complete versioned
-[guest recipe](../testing/contracts-stuck-mount.md) is the acceptance procedure. No guest runs in fix rounds 3 or 4. The revised recipe is run on the final commit.
+credentials have not been run in a virtual machine yet. The complete versioned
+[recipe](../testing/contracts-stuck-mount.md) is the acceptance procedure.
 
 Registry save still creates its final name directly on this branch. A cancelled submitted create/write may
 leave partial bytes. This design relies on the builder's shared atomic writer; registry.Save.WriteContext, reached
@@ -1094,6 +1098,18 @@ owed in a guest. Record-only runs install no such boundary.
 An owner outside Tego can always change its own mode; root or another privileged external actor
 is not constrained by these protections. Governed mode changes at every tier/plane are owed in a guest.
 
+*Amended 2026-12-22 (ADR 0041, "Attribute changes of a deny_write target are refused without a plane"):* the first
+paragraph is no longer the whole of it. Landlock still has no chmod right and fanotify no permission event for one,
+but at those two mechanisms the supervisor now refuses a mode, owner, extended-attribute or ACL change at or beneath
+a deny-write row, the built-in rows of the compile home's `.tego` and of `/run/user/<uid>/tego` among them
+(`EACCES`, a `refused` line under the row's rule), so a run's plain chmod no longer makes the config mode 000 or
+0666 there. The refusal is made on the name or the descriptor the program passed, best effort, where the plane's
+`path_chmod` decides on the inode. A user-owned explicit layer outside the protected trees has a metadata row at no
+mechanism, as before, and an owner outside Tego is as free as before. Of the guest proof owed above, the runtime
+folder's row was run on 2026-12-22 (`TestRootRunsCannotTakeTheKeptHelperSlots`, as root on 6.17: a run's chmod of
+`/run/user/<uid>/tego` and of `slots/` refused at tier landlock and at tiers cgroup and bpflsm with their planes);
+the config layer's own row at every tier and plane, and the fanotify fallback, are still owed.
+
 `run` restores its invoking user's missing owner bits on `.tego`, its config and own log before
 loading, and restores the remaining own state before compile (`restoreUserState`,
 `RestoreOwnState`). `gc` does the first part before loading except under `--dry-run`. Run shutdown
@@ -1115,11 +1131,19 @@ System placement checks preserve I10's open boundary. The audit checks decoded p
 accesses, including no-follow ancestor metadata and link text, with opens restricted to layer
 files and their containing directories. It cannot establish complete I10 compliance: inherited
 procfs checks make additional metadata accesses whose paths the tracer cannot decode.
-Those inherited metadata walks remain release-line follow-up. System placement checks do not
+Those inherited metadata walks remain release-line follow-up (recorded as an exception below, 2026-12-24). System placement checks do not
 open `/` or placement ancestors. Sticky group-writable placement and an owner unmapped from root are refused,
 even for an absent optional system file. Real ownership, namespace and governed-edit checks are
 owed in a guest. The fix-round report records targeted positive and overlay-negative tests; no
 new acceptance of the ADR or kernel enforcement is claimed here.
+
+Exception to I10, recorded 2026-12-24. Before a configuration path is used, `config.ThroughProc` asks `statfs` of each
+existing ancestor directory of it, following a link, and refuses the path when one lies on procfs: such a path would name
+another file for every process that reads it. This covers the configuration layers and the paths the settings name
+(`ledger_root`, `prices`, `profiles`, `registry`, `privileged_binary`). It reads which file system holds a directory, and
+no file, name or content of it; the open of the same path passes through the same directories anyway. The check stays,
+because without it a path beneath `/proc` would be read. The audits of `test/sysaudit` allow a `statfs` of a strict
+ancestor of a layer and of no other path (`TestWalkLookTakesStatfsOnlyOfALayersAncestors`).
 
 ### Home discovery and observation results (fix round 2, 2026-11-12)
 
@@ -1257,7 +1281,7 @@ No new record or receipt format is introduced.
 The saved ordinary-adoption guest test changes preemption after guard startup but before the agent
 starts, so it proves startup-cache invalidation only. Retain that startup case. The regression that
 changes admission after backend selection and requires refusal, cleanup and no movement remains
-owed in a guest; the [admission regression recipe](../../test/vm/baseline-admission.md) records its seams and expected
+owed in a guest; the admission regression recipe records its seams and expected
 lines. Real network-mounted homes, governed layer edits and nonempty-baseline acceptance also remain
 owed in a guest. Host seam tests and overlay negatives exist; they do not
 replace those guest rows or accept ADR 0144.
@@ -1585,4 +1609,171 @@ unfinished. An unfinished check is no verdict on the draft, and the builder used
   does not finish; a machine that is only busy answers on a later ask.
 - Not changed: a compile child that is blocked, not starved, is still ended at the first 3 s and refused in words that
   claim no cause (`CompileNoAnswer`). Removing the starvation reading would delay that end to the request's bound, which is
-  a weaker guarantee for a hung filesystem; it is left as it is.
+  a weaker guarantee for a hung filesystem; it is left as it is (changed on 2026-12-25 where no filesystem that can
+  hang so is mounted, below).
+
+## The kept helper slots live where no enforcing run can create anything; held slots are not a stuck location (amendment, 2026-12-19)
+
+"Helper slots kept for the person" (2026-11-19, above) keeps the last four of the 32 slots for checks that are not a
+governed program's. The slots were abstract unix names, `tego.contracts-check.<euid>.<slot>`, and a name has no owner:
+whoever binds it first has the slot.
+
+1. **The four kept slots are pathname sockets in Tego's runtime directory.** A person's check takes kept slot `<n>`
+   (28 to 31) by binding the datagram socket `/run/user/<euid>/tego/slots/<n>`, in logind's runtime directory of the
+   euid (`internal/contracts/keptslots.go`; the folder `agent.KeptHelperFolder` beneath `agent.RuntimeDirName`).
+   Binding a pathname socket creates its file, and no enforcing run can create anything there: compile refuses every
+   write or ask entry at, over or inside `/run/user/<uid>/tego` (R10, "tego's runtime directory", whatever the
+   environment says), so the run's Landlock domain has no make-socket right there at any tier, and the planes' write
+   floor beneath Tego's directories (ADR 0113) holds it at the root tiers. Both are the kernel's decisions on its own
+   copy of the path. The shared slots (0 to 27) stay abstract names and the contract's: a governed program's own checks
+   (`tego contracts` inside a run) take only those, as before, and a program that takes them all only leaves the
+   person the kept four.
+2. **A socket's file outlives its holder.** A worker removes its kept slot's name as it ends, while its socket still
+   holds the slot (`releaseKeptSlot`), so the next check binds the name directly; it removes the name only while the
+   name is still its own (a datagram it sends there comes back on its reservation), never one another check bound
+   since. A name nobody listens on (its holder ended without that: killed, crashed) is replaced only under the folder's
+   lock (`takeStaleSlot`, `lockKept`): the check looks again, removes the file and binds the name; a check that binds
+   the free name first has the slot. The lock is a socket `slots/lock` itself, bound to take it, so only a process
+   that may create in the folder can take it: a lock file a run can read could be held through a read descriptor
+   (flock, F_RDLCK against the person's write lock), and its mode does not keep a run out (at tier landlock a run can
+   change the mode of the person's files, since no Landlock right governs chmod; SEMANTICS §1; *amended 2026-12-22:*
+   a mode change at or beneath `/run/user/<uid>/tego` is refused at tier landlock too now, by the supervisor on the
+   name the run passed, best effort (ADR 0041, "Attribute changes of a deny_write target are refused without a
+   plane"), which is no boundary to build a lock on, so the choice stands). A lock left by a check
+   that ended while holding it is moved away under a name of the taker's own and removed when nobody listens on what
+   moved. Liveness is a datagram connect: a refused connect is a file nobody listens on; a missing name is free, never
+   stale. A run can send datagrams to a kept socket (no Landlock right governs it); a worker that finds its queue
+   filled leaves its name, and the next check takes the stale path under the lock.
+3. **A changed mode is put back, and a kept slot that still fails is taken by its name.** A run where no decision plane
+   decides (tier landlock, tier cgroup on its fanotify listener) can change the mode of `tego/`, `slots/` and the files
+   in them; it still creates nothing there. Each use of the folder
+   opens `tego/` and `slots/` each from the descriptor of the folder above, checks each on its own descriptor (a
+   directory of the euid's, never a link), gives it mode 0700 again (which also empties an access list's mask) and
+   checks that the path the binds use still leads to the folder it holds. A slot's or the lock's file that a connect
+   cannot reach because of its mode gets 0600 again. A kept slot that fails in the folder for any reason other than a
+   holder (a mode changed again meanwhile, a full or read-only file system) is taken by its abstract name for that
+   pass, and the next pass looks at the folder again: the folder never ends a check. In the cgroup plane modes and at
+   tier bpflsm the plane refuses a mode change at or beneath Tego's runtime directory as it refuses a write.
+   *Amended 2026-12-22 (ADR 0041, "Attribute changes of a deny_write target are refused without a plane"):* where no
+   decision plane decides, the supervisor refuses that mode change too now (`EACCES`, a `refused` line under
+   `builtin.tego_surface`), on the name or the descriptor the run passed. That is best effort, so everything this
+   item puts back stays: it is for the change that got through.
+4. **Without the folder, the kept slots are their abstract names.** Where `/run/user/<euid>` is not a directory of the
+   euid's own (a session logind did not make: ssh or cron without pam_systemd, a container, WSL without systemd; root
+   under plain sudo), or the folder cannot be used, a person's check takes the kept slots by their abstract names
+   `tego.contracts-check.<euid>.<n>`, as before this amendment: never fewer slots than that, and a governed burst still
+   leaves them to the person. A process that binds those names can still hold them (the squatting limit above). A user
+   whose processes run both with and without the folder (a logind dashboard and an ssh command line) can hold 36 slots
+   at once, the 32 names and the four sockets. The refusal at the end of the wait says how many slots the request tried
+   (32 for a person's check, 28 for a governed one) and why the folder could not be used. The folder's paths are at
+   most 40 bytes, well inside a socket name's 108; the home folder (`~/.tego`) was not used, since its length is the
+   user's.
+5. **The pool's names in one place.** The pool's size, the reserve, the abstract name and the folder (`agent.HelperSlots`,
+   `agent.KeptHelperSlots`, `agent.HelperSlotPool`, `agent.KeptHelperFolder`, in `pkg/spec/agent` beside the dashboard
+   ports) are what `internal/contracts` reserves from. A test binary's own pool (`OwnHelperPool`) gets kept slots of its
+   own, in a folder of its own beneath the temporary directory (or `/tmp` when that path is too long for a socket's
+   name), one per pool name, and each test binary removes those of test binaries that have ended. A binary built with
+   `-tags tegotesthooks` keeps the per-uid folders where `TEGO_TEST_KEPT_SLOTS` says and has no folder without it, so a
+   test that starts tego never writes the developer's `/run/user/<uid>/tego`.
+6. **`tego uninstall` removes the folder when nothing uses it.** Tego's folder in a runtime directory went only while it
+   was empty; it now also goes while it holds only `slots/` with nothing listening in it (`contracts.UnusedKeptSlots`),
+   in `$XDG_RUNTIME_DIR/tego` and in `/run/user/<euid>/tego`. The install guide's by-hand list removes it too.
+7. **The supervisor's refusal of the kept abstract names is withdrawn.** The first form of this amendment refused a
+   run's bind of those names in the supervisor; it was withdrawn before release.
+8. **A pool of old holders is not called a stuck location.** "A full pool of helpers older than any check can live is
+   stuck" (fix29, above) refused at once, when every holder of another process is older than any helper can live, in the
+   words of checks stuck on a location ("N earlier checks are still stuck on a location that does not answer", the
+   mount's type). A slot's holder that old is a stuck check or any other program that holds the name, and the process
+   cannot tell which. The refusal still comes at once, and now says what is known: "N filesystem helper slots are held by
+   processes older than any check can live, so no helper can start (earlier checks stuck on a location, or other
+   programs that hold the slots)", a start-up refusal (`contracts.IsSlotsHeld`, `IsStartFailure`; not
+   `IsHelpersStuck`, not `IsLocationUnavailable`). The dashboard says "every checker slot is held by a process older than
+   any check can live (earlier checks stuck on a location, or other programs), so no new check could start". A pool of
+   this process's own stuck checks keeps the stuck words: that much it knows.
+9. **Tests.** In `internal/contracts`: a kept slot whose holder is gone is bound again, a live holder keeps its slot, a
+   take-over looks again under the lock, a stale lock is taken over and a live one leaves the slot for later, four
+   checks at once on a stale slot have exactly one winner whose name reaches it, a worker leaves a name another check
+   holds now, files whose mode was changed are taken over, and the folders get mode 0700 again (`TestKeptSlot*`); a
+   person's worker removes its slot's name as it ends (`TestPersonsWorkerRemovesItsKeptSlotAsItEnds`); the person's
+   check takes a kept slot while every abstract name is held, and while the folders are at mode 0 too
+   (`TestPersonsCheckTakesAKeptSlotWhileEveryNameIsHeld`, `...WhenItsFolderLostItsMode`), takes the abstract name when
+   the folder fails, and then says why (`TestPersonsCheckTakesTheKeptNameWhenItsFolderFails`); a uid with no runtime
+   directory gets all 32 (`TestHelperReservationSurvivesListenerClose`); a test build's folder
+   (`TestKeptSlotsFolderOfATestBuild`) and the removal of ended test binaries' folders. In `internal/cli`, the removal
+   of an unused folder and the runtime directory as it was before Tego (`TestUninstallRemovesTegosEmptyRuntimeFolderOnly`,
+   `TestUninstallLooksAtBothRuntimeFolders`). The holder tests' `wantStuckAtOnce` and two cases of
+   `TestWordsNameEachCaseOfACheckThatDidNotFinish` (`internal/control/pathcheck`) for item 8. In a guest,
+   `TestRootRunsCannotTakeTheKeptHelperSlots` (`internal/runtime`, root suites): at each tier, with no `net:`, with
+   `net: {}`, and with the agent changing the mode of `slots/` and `tego/` to 0 and to 0777, a run holds every abstract
+   slot name, by a plain bind or raced, and in the kept slots' folder a plain bind and a file are refused with lines in
+   the record and 2000 binds whose address a second thread rewrites make nothing; the person's own `tego contracts
+   show`, made while the run holds all of it, answers within two seconds and leaves both folders at mode 0700, and the
+   record names the agent's mode changes. *Amended 2026-12-22:* the agent's two mode changes are refused at every tier
+   now (`EACCES`, one `refused` line each under `builtin.tego_surface`), so the test takes both modes itself, to 0 and
+   to 0777, while the run lives, and the person's check is still held to give 0700 back.
+10. **What this does not change.** A same-user process outside every run, and a record-only (`--observe`) run, which
+    enforces nothing, can still hold any abstract slot name (the squatting limit above); either can write the folder of
+    the kept slots too. The 28 shared slots are still a governed program's to fill. While a run lives where no decision
+    plane decides (tier landlock, tier cgroup on its fanotify listener), it can change the folders' mode again right
+    after a check gave them 0700: the check then takes the kept slots by
+    their abstract names for that pass, which the same run may hold, and looks at the folder again at its next pass
+    (every 10 ms); a run that changes the mode back before each of them can make the check wait as before this
+    amendment. *Amended 2026-12-22:* such a run now has to get each of those mode changes past the supervisor's
+    refusal (ADR 0041), which is best effort there; the limit is narrower, not gone.
+
+## A worker ends with its caller (amendment, 2026-12-23)
+
+The slice 1 amendment above gives a worker its caller's lifetime through its request pipe: a watcher sees the pipe's
+end and cancels the context of the operation under way. That ended a worker only when its operation looked at its
+context. Several do not (placing a path, resolving a program, reading a contract's catalogue), and such a worker stayed
+for as long as its operation did.
+
+1. **The worker's process ends when its caller has gone, whatever the operation does.** The operation runs beside the
+   worker's main goroutine, which returns at that moment; the process ends under the operation, and the kept slot's name
+   is removed first, as at every other end (`internal/contracts/lifetime.go`, `serveRequest`). The one worker that stays is
+   the one this ADR accepts already: a thread in a system call the kernel does not return from keeps its process, and
+   its slot, until the kernel returns.
+2. **The event is the end of the request pipe.** Its writing end is the caller's alone. It closes when the caller gives
+   the check up, when its session ends and, by the kernel, when its process ends in any way, a kill included. Nothing is
+   polled for and no age is guessed. The parent's death signal cannot say it: the worker's parent is the launcher,
+   which exits before the worker is asked anything. A handle on the caller's process would miss a check that a living
+   caller gave up.
+3. **What must not be cut in the middle keeps the worker** (`contracts.KeepWorker`): the write of a rules file with its
+   journal line, a revert, a new agent's folders with its contract, the write of a live block, and the life of a
+   compiler child. The operation's context is cancelled at the same moment as before, and each of these then ends by
+   itself: their waits look at the context or have a bound. When the last of them is over the worker ends. A write
+   that has not begun when the caller has gone is refused.
+4. **Tests.** In `internal/contracts`: a worker ends though its operation never looks at its context and never returns,
+   when its caller gives up and when its caller's process is killed; a kept worker finishes first
+   (`TestWorkerEndsWithItsCallerWhateverItsOperationDoes`, `TestWorkerEndsWhenItsCallersProcessIsKilled`,
+   `TestKeptWorkerFinishesBeforeItEnds`). In `internal/control`, every function that changes files or starts a child
+   keeps its worker first (`TestEveryWriterKeepsItsHelper`).
+
+## A rules check waits for this computer's disk (amendment, 2026-12-25)
+
+**The defect.** A compile child that sat in uninterruptible sleep when its 3 s ended was refused at once, in words that
+claim no cause, whatever it waited for. On a computer whose disk is busy (a laptop's flash disk under a build) that is an
+ordinary state: a rules check that needs a few hundred reads was refused, and the same check passed a second later. A
+location check in the same state has been given more time since the amendment of 2026-11-25 ("A local location is a busy
+disk, not a stuck mount"). A compile has no one location to class: it reads whatever the contract, its profiles and
+its folders name, and the wait function of its child is hidden, as a helper's is.
+
+**Decision.** When the compile's time runs out and its child is blocked, Tego reads its own mount table
+(`proc.OnlyLocalMounts`, the classes of that amendment). Where every mounted filesystem is on this computer's own storage,
+the wait can only be for this computer, whatever path it is for. The child then gets another 3 s at a time, to the same
+20 s in a request as a starved or a working one. At that cap the refusal is `CompileDisk`: "cannot tell whether the new
+contract compiles: the check did not finish in time (this computer's disk is very busy or nearly full)". Where anything
+else is mounted (a network drive, a user-space filesystem, an automount point, a folder of a virtual machine's host)
+nothing changes: 3 s, and words that claim no cause, since a contract may name a place there and a hung mount never
+answers. A table that cannot be read counts as such a machine.
+
+- **What is not counted.** Mounts beneath `/run/user/` and `/proc/`: every desktop has a document portal and a gvfs folder
+  in the first and an automount point of systemd's in the second, so counting them would call no desktop local. A contract
+  that does name a hung folder beneath `/run/user/` waits up to the cap and then blames the disk. That is the price; the
+  answer still comes inside the request's bound.
+- **What it does not see.** A disk that stands on a network block device behind device-mapper or iSCSI looks local in the
+  table, as in the amendment of 2026-11-25.
+- **Tests.** `TestOnlyLocalMounts` (a desktop's real table, and that table with each kind of foreign mount added),
+  `TestCompileWaitingForThisDiskIsGivenMoreTimeAndFinishes`, `TestCompileWaitingForThisDiskPastTheCapNamesTheDisk`, and
+  the blocked rows of `TestCompileThatWasNotStarvedClaimsNoCause`, which hold the old answer where something else is
+  mounted.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # tree-files.sh — prints, NUL-separated, the working tree's own files as they are now: tracked plus untracked and
 # not ignored, minus a tracked file that has been deleted from the working tree but not yet from the index.

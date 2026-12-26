@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -136,7 +136,7 @@ func (r PlaneRule) Name(rt *agent.RuleTable) string {
 type PlaneRow struct {
 	Path         string
 	Kind         PlaneKind
-	BuiltinFlags uint16 // bit 0: ledger root or descendant; control socket names only
+	BuiltinFlags uint16 // bit 0: ledger root or descendant; control socket names only. PlaneGitDir: in a git directory
 	// Read and Modify are the entries deciding each question here; PlaneNoRule when none does.
 	Read, Modify PlaneRule
 	// Rename is the deny_write target a rename of this inode itself carries (PlaneRenameRefused), else none.
@@ -240,6 +240,9 @@ type PlaneRows struct {
 	nameEntries int
 	nameScopes  [][]string
 	compacted   map[string]int
+	// held maps each name the deny_write set holds in its folder (agent.FSRule.Names, ADR 0177) to the fs row whose
+	// rule a refusal of it names: the Protected rows the kernel keys by the folder's inode, here by path.
+	held map[string]int
 }
 
 // ExecMapEntries is what the slot's exec-rows map holds for the run: an exec row per executable, and, with an exec:
@@ -344,7 +347,7 @@ func PlaneDiagnostic(rt *agent.RuleTable, file string, fdCap int) (d agent.Diagn
 	if err == nil {
 		return d, false
 	}
-	d = agent.Diagnostic{File: file, Line: 1, Code: agent.CodeUnenforced, Severity: agent.SeverityWarning, Tier: backend.TierBPFLSM,
+	d = agent.Diagnostic{File: file, Line: 1, Code: agent.CodeUnenforced, Severity: agent.SeverityWarning, Tier: backend.TierBPFLSM, OfLevel: true,
 		Message: "tier bpflsm cannot enforce this contract: " + err.Error(),
 		Fix:     "narrow the fs, deny_read and exec.allow entries, or pin tier: cgroup"}
 	if pinnedBPFLSM(rt) {
@@ -448,6 +451,11 @@ func CompilePlane(rt *agent.RuleTable) (*PlaneRows, error) {
 				break
 			}
 		}
+	}
+	// Each git directory of the table is a row of its own, so the walk of a name in it meets a row with PlaneGitDir
+	// before the write entry's. Compile lists only git directories beneath a write entry.
+	for _, g := range rt.GitDirs {
+		paths[filepath.Clean(g)] = true
 	}
 	// A file beneath an fs.deny_write directory entry with another hard link (RuleTable.DenyWriteLinked) is
 	// keyed at its own inode: a write through the other name walks from that name's directory, which reaches only the
@@ -561,6 +569,9 @@ func CompilePlane(rt *agent.RuleTable) (*PlaneRows, error) {
 			s.Neutral = append(s.Neutral, NeutralRule{Path: p, Access: a})
 		}
 	}
+	if err := s.heldNames(rt, px); err != nil {
+		return nil, err
+	}
 	if rt.Builtins != nil {
 		for _, n := range rt.Builtins.Names {
 			found := false
@@ -587,6 +598,56 @@ func CompilePlane(rt *agent.RuleTable) (*PlaneRows, error) {
 		return nil, fmt.Errorf("decide: immutable and Unix listener names %d exceed %d", len(s.Protected)+len(s.Listen), PlaneListenRowsMax)
 	}
 	return s, nil
+}
+
+// heldNames adds a Protected row for each name the deny_write set holds in its folder (agent.FSRule.Names, ADR 0177),
+// once, named by the fs row at the name itself, whose modification question is the target's (linkRows keys it, and
+// planeIndex.denyWriteIdx answers it). The kernel keys the protected row by the folder's inode (tego_builtin_name,
+// with ADR 0113's built-in names) and refuses a removal, a rename at either end and a making of that name and of
+// anything beneath it, the folder's other names left as the write entry grants them. A name no write entry covers has
+// no row and needs none (nothing can change it there); one a write entry covers always has one, and a table where it
+// has none is one the plane cannot hold.
+func (s *PlaneRows) heldNames(rt *agent.RuleTable, px *planeIndex) error {
+	for j := range rt.DenyWrite {
+		r := &rt.DenyWrite[j]
+		for _, n := range r.Names {
+			if _, dup := s.held[n.Path]; dup {
+				continue
+			}
+			row, ok := s.fsByPath[n.Path]
+			if !ok {
+				if _, covered := px.outermostWrite(n.Path); covered && n.Path == filepath.Clean(n.Path) {
+					return fmt.Errorf("decide: the name %s held on the way to %s lies beneath a write entry and has no plane row", n.Path, r.Path)
+				}
+				continue
+			}
+			if s.held == nil {
+				s.held = map[string]int{}
+			}
+			s.held[n.Path] = row
+			s.Protected = append(s.Protected, PlaneListenRow{Path: "deny_write:" + n.Path, Parent: filepath.Dir(n.Path),
+				Name: filepath.Base(n.Path), Rule: 0x8000 | row})
+		}
+	}
+	return nil
+}
+
+// HeldAt is the fs row whose rule refuses a modification of path, a clean absolute canonical path, by a name the
+// deny_write set holds (heldNames): path or a directory above it is such a name, as the kernel walks the object's
+// dentry and its parents. A canonical path passes through no symlink, so a held link matches its own path alone.
+func (s *PlaneRows) HeldAt(path string) (int, bool) {
+	if len(s.held) == 0 {
+		return -1, false
+	}
+	for cur, step := path, 0; step <= agent.MaxWalk; cur, step = filepath.Dir(cur), step+1 {
+		if row, ok := s.held[cur]; ok {
+			return row, true
+		}
+		if cur == "/" {
+			break
+		}
+	}
+	return -1, false
 }
 
 // planeKeep is every row path compaction may not drop (ADR 0043 D6): the paths a row keys for anything but an fs
@@ -668,23 +729,48 @@ func keyedCount(paths map[string]bool, s *PlaneRows) int {
 // directories) or exec rows key already, which keep their following open. The model refuses a modification or a
 // rename at either spelling (denyWriteIdx asks both); keyed only at the resolved inode, the plane would let the
 // agent unlink the link and put a directory of its own in its place.
+//
+// A name the built-in set holds on a target's way (agent.FSRule.Names) is a key too, with its folders up to the write
+// entry (ADR 0177). The plane keys each spelling once: a spelling beneath a held link, or beneath a link the row's
+// spelling passes through (agent.FSRule.Through), at any depth, needs no row of its own.
 func linkRows(rt *agent.RuleTable, px *planeIndex, paths map[string]bool, exec []PlaneExecRow) map[string]bool {
 	var out map[string]bool
+	links := map[string]bool{}
 	for j := range rt.DenyWrite {
-		r := &rt.DenyWrite[j]
-		if r.Path == "" || r.AliasOf != "" {
-			continue
+		for _, n := range rt.DenyWrite[j].Names {
+			if !n.Missing {
+				links[n.Path] = true
+			}
 		}
-		t := filepath.Clean(r.Path)
-		if t == denyWritePath(*r) {
-			continue
+		for _, l := range rt.DenyWrite[j].Through {
+			links[filepath.Clean(l)] = true
 		}
+	}
+	// highestLink is the link of links nearest "/" strictly above p, "" when there is none. It walks from p to "/" at
+	// any depth, once per chain: compile's paths are clean and absolute.
+	highestLink := func(p string) string {
+		h := ""
+		for cur := filepath.Dir(p); len(links) > 0; cur = filepath.Dir(cur) {
+			if links[cur] {
+				h = cur
+			}
+			if cur == "/" || cur == "." {
+				break
+			}
+		}
+		return h
+	}
+	keyChain := func(t string) {
 		top, ok := px.outermostWrite(t)
 		if !ok {
-			continue // no write entry covers the spelling: every modification there is refused already
+			return // no write entry covers the spelling: every modification there is refused already
 		}
+		beneath := highestLink(t)
 		for cur := t; ; cur = filepath.Dir(cur) {
-			if !paths[cur] {
+			if cur == beneath {
+				beneath = "" // the link itself and the folders above it are keyed
+			}
+			if !paths[cur] && beneath == "" {
 				if out == nil {
 					out = map[string]bool{}
 				}
@@ -693,6 +779,24 @@ func linkRows(rt *agent.RuleTable, px *planeIndex, paths map[string]bool, exec [
 			if cur == top || cur == "/" {
 				break
 			}
+		}
+	}
+	for j := range rt.DenyWrite {
+		r := &rt.DenyWrite[j]
+		if r.Path == "" || r.AliasOf != "" {
+			continue
+		}
+		// Each name the target holds on its way (ADR 0177), and each folder above it up to the write entry: the name's
+		// own row (a link's own inode) names the target's rule for the protected-name row, and the folders' rows refuse
+		// a rename that would carry the name off, a folder a link's text leads through included, which neither of the
+		// target's own chains passes.
+		for _, n := range r.Names {
+			if n.Path == filepath.Clean(n.Path) && filepath.IsAbs(n.Path) {
+				keyChain(n.Path) // compile places every name; a hand-built table's unclean one keys nothing, as newPlaneIndex
+			}
+		}
+		if t := filepath.Clean(r.Path); t != denyWritePath(*r) {
+			keyChain(t)
 		}
 	}
 	for _, e := range exec {
@@ -705,6 +809,16 @@ func linkRows(rt *agent.RuleTable, px *planeIndex, paths map[string]bool, exec [
 		}
 	}
 	return out
+}
+
+// PlaneGitDir is the BuiltinFlags bit of a row at or beneath a git directory of RuleTable.GitDirs: the plane's symlink,
+// link and rename hooks refuse there what agent.GitDirLinkRule names (GitDirAt).
+const PlaneGitDir uint16 = 2
+
+// GitDirAt reports whether path's nearest row carries PlaneGitDir: the kernel's question, on the row its walk meets.
+func (s *PlaneRows) GitDirAt(path string) bool {
+	i, _, unresolved := s.Find(path)
+	return i >= 0 && !unresolved && s.FS[i].BuiltinFlags&PlaneGitDir != 0
 }
 
 // compileRow is the complete answer at p: the root model's walk from p for each question, the deny_write
@@ -720,6 +834,9 @@ func compileRow(px *planeIndex, x *RootIndex, p string) PlaneRow {
 				row.BuiltinFlags |= 1
 			}
 		}
+	}
+	if px.rt.GitDirAt(p) {
+		row.BuiltinFlags |= PlaneGitDir
 	}
 	switch {
 	case rv.Unresolved:
@@ -753,6 +870,14 @@ func compileRow(px *planeIndex, x *RootIndex, p string) PlaneRow {
 		row.Exec = i
 	}
 	return row
+}
+
+// OneFile reports whether r and o, two rows whose paths are one file (two hard links, or one symlink's), are one row to
+// the kernel, which keys a file once: both hold a deny_write target or a name on its way, and each would write the same
+// answer to every question. Only the entry a refusal names can differ. Two rows that answer differently are never one,
+// since the kernel could keep only one of the answers.
+func (r *PlaneRow) OneFile(o *PlaneRow) bool {
+	return r.Kind&PlaneProtected != 0 && r.Kind == o.Kind && r.Exec == o.Exec && r.Scopes == o.Scopes && r.BuiltinFlags == o.BuiltinFlags
 }
 
 // denyWritePath is where a deny_write target's inode lies: its resolved path.

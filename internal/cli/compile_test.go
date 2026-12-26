@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,11 +111,13 @@ func TestCompilePrintsEffectiveValues(t *testing.T) {
 	}
 }
 
-// TestCompileSaysUnrestricted: a contract with no net: or no exec: section is unrestricted there (SEMANTICS §1), and
-// compile printed its entry lists (the command, or none) exactly like a section refusing everything else. The table
-// says so, --json carries it as two booleans, and a section present with no value, which parsed as absent, is a
-// schema error naming the fix. With no net: section the IP side is unrestricted and the unix side is the run's own
-// sockets only (ADR 0070), which the net line and --json's host_sockets_refused say; host_sockets: true opens both.
+// TestCompileSaysUnrestricted: a contract with no exec: section, or with net: {mode: open}, is unrestricted there
+// (SEMANTICS §1), and compile printed its entry lists (the command, or none) exactly like a section refusing
+// everything else. The table says so, --json carries it as two booleans, and a section present with no value, which
+// parsed as absent, is a schema error naming the fix. Under net: {mode: open} the IP side is unrestricted and the unix
+// side is the run's own sockets only (ADR 0070), which the net line and --json's host_sockets_refused say;
+// host_sockets: true opens both. With no net: section the run gets the default section (ADR 0179): the net line says
+// whose entries they are, --json says net_default, and one net-default warning says how to open a host.
 func TestCompileSaysUnrestricted(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TEGO_CONFIG", "")
@@ -125,28 +128,40 @@ func TestCompileSaysUnrestricted(t *testing.T) {
 		}
 		return p
 	}
-	const unixOnly = "IP unrestricted, unix sockets the run's own only (no net: section)"
-	const optOut = "net unrestricted (no net: section, host_sockets: true)"
+	const unixOnly = "IP unrestricted, unix sockets the run's own only (net: {mode: open})"
+	const optOut = "net unrestricted (net: {mode: open}, host_sockets: true)"
+	const byDefault = "every destination refused but Tego's own and the entries below (no net: section)"
+	const warning = "no net: section, so every connection is refused but name lookups and Tego's own endpoints: " +
+		"name each host the agent needs under net.allow, or write net: {mode: open} to allow every destination [net-default]"
+	const noSockets = "host_sockets: true has no effect without net: {mode: open}"
 	for _, tc := range []struct {
-		name, body string
-		open       bool
-		netLine    string // the net line's reading, "" for a net: section
+		name, body        string
+		execOpen, netOpen bool
+		netLine           string   // the net line's reading, "" for a net: section
+		stderr            []string // which of the two lines above the diagnostics hold
 	}{
-		{"absent.yaml", "", true, unixOnly},
-		{"optout.yaml", "host_sockets: true\n", true, optOut},
-		{"empty.yaml", "net: {}\nexec: {}\n", false, ""},
+		{"absent.yaml", "", true, false, byDefault, []string{warning}},
+		{"absent-sockets.yaml", "host_sockets: true\n", true, false, byDefault, []string{warning, noSockets}},
+		{"open.yaml", "net: {mode: open}\n", true, true, unixOnly, nil},
+		{"optout.yaml", "net: {mode: open}\nhost_sockets: true\n", true, true, optOut, nil},
+		{"empty.yaml", "net: {}\nexec: {}\n", false, false, "", nil},
 	} {
 		contract := write(tc.name, tc.body)
 		code, text, errs := run(t, "compile", contract, "--offline")
 		if code != identity.ExitOK {
 			t.Fatalf("%s: exit %d stderr %q", tc.name, code, errs)
 		}
-		if want := "exec unrestricted (no exec: section)"; strings.Contains(text, want) != tc.open {
-			t.Errorf("%s: printed %q is %v, want %v:\n%s", tc.name, want, !tc.open, tc.open, text)
+		if want := "exec unrestricted (no exec: section)"; strings.Contains(text, want) != tc.execOpen {
+			t.Errorf("%s: printed %q is %v, want %v:\n%s", tc.name, want, !tc.execOpen, tc.execOpen, text)
 		}
-		for _, line := range []string{unixOnly, optOut} {
+		for _, line := range []string{unixOnly, optOut, byDefault} {
 			if strings.Contains(text, line) != (line == tc.netLine) {
 				t.Errorf("%s: printed %q is %v, want %v:\n%s", tc.name, line, !(line == tc.netLine), line == tc.netLine, text)
+			}
+		}
+		for _, line := range []string{warning, noSockets} {
+			if want := slices.Contains(tc.stderr, line); strings.Contains(errs, line) != want {
+				t.Errorf("%s: diagnostics hold %q is %v, want %v:\n%s", tc.name, line, !want, want, errs)
 			}
 		}
 		code, out, errs := run(t, "compile", contract, "--offline", "--json")
@@ -157,19 +172,24 @@ func TestCompileSaysUnrestricted(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &tbl); err != nil {
 			t.Fatalf("json: %v\n%s", err, out)
 		}
-		if tbl.NetUnrestricted != tc.open || tbl.ExecUnrestricted != tc.open {
-			t.Errorf("%s: net_unrestricted %v exec_unrestricted %v, want %v", tc.name, tbl.NetUnrestricted, tbl.ExecUnrestricted, tc.open)
+		if tbl.NetUnrestricted != tc.netOpen || tbl.ExecUnrestricted != tc.execOpen {
+			t.Errorf("%s: net_unrestricted %v exec_unrestricted %v, want %v and %v", tc.name, tbl.NetUnrestricted, tbl.ExecUnrestricted, tc.netOpen, tc.execOpen)
 		}
 		if tbl.HostSocketsRefused != (tc.netLine == unixOnly) {
 			t.Errorf("%s: host_sockets_refused %v, want %v", tc.name, tbl.HostSocketsRefused, tc.netLine == unixOnly)
 		}
-		if !strings.Contains(out, `"net_unrestricted":`) || !strings.Contains(out, `"exec_unrestricted":`) || !strings.Contains(out, `"host_sockets_refused":`) {
-			t.Errorf("%s: --json lacks the keys:\n%s", tc.name, out)
+		if tbl.NetDefault != (tc.netLine == byDefault) {
+			t.Errorf("%s: net_default %v, want %v", tc.name, tbl.NetDefault, tc.netLine == byDefault)
+		}
+		for _, key := range []string{`"net_unrestricted":`, `"exec_unrestricted":`, `"host_sockets_refused":`, `"net_default":`} {
+			if !strings.Contains(out, key) {
+				t.Errorf("%s: --json lacks %s:\n%s", tc.name, key, out)
+			}
 		}
 	}
 	contract := write("null.yaml", "net:\n  # allow: [\"api.example.com:443\"]\n")
 	code, _, errs := run(t, "compile", contract, "--offline")
-	if code == identity.ExitOK || !strings.Contains(errs, "write `net: {}` to refuse all, or remove the key") {
+	if code == identity.ExitOK || !strings.Contains(errs, "write `net: {}` to refuse all, or `net: {mode: open}` to allow every destination") {
 		t.Errorf("a null net: compiled (exit %d):\n%s", code, errs)
 	}
 }
@@ -278,7 +298,7 @@ func TestInitThenCompile(t *testing.T) {
 	if strings.TrimSpace(errs) != "" {
 		t.Errorf("the starter's first compile printed:\n%s\nwant nothing", errs)
 	}
-	for _, want := range []string{"agent.yaml", "python3", "memory=4GiB", "pids=256", "pass=PATH,HOME"} {
+	for _, want := range []string{"agent.yaml", "python3", "memory=4GiB", "pids=512", "pass=PATH,HOME"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table lacks %q:\n%s", want, out)
 		}
@@ -1111,6 +1131,13 @@ func TestCompileRootPredictionNeedsRoot(t *testing.T) {
 		}
 	}
 	buildsTiers(t, backend.TierLandlock)
+	if !scopeReadable && !othersFolder(t) {
+		for _, tier := range []string{"cgroup", "bpflsm", "landlock"} {
+			code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)
+			refusedAsLocked(t, tier, code, out, errs, "out/private")
+		}
+		return
+	}
 	for _, tier := range []string{"cgroup", "bpflsm"} {
 		for _, format := range []string{"text", "json"} {
 			args := []string{"compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier}
@@ -1199,5 +1226,44 @@ func TestPIDNamespacePinWarningsNameThePrecondition(t *testing.T) {
 				check("run", stderr.String())
 			})
 		}
+	}
+}
+
+// Without root a pinned root tier is a tier this binary builds and this process is left without: the check cannot know
+// whether a run is refused, since the same contract runs under sudo. It says the level needs root and is checked with
+// sudo, and never that every run is refused or that the tier is not built.
+func TestRootTierPinWarningWithoutRootSaysItIsCheckedWithSudo(t *testing.T) {
+	for _, tier := range []backend.Tier{backend.TierCgroup, backend.TierBPFLSM} {
+		t.Run(string(tier), func(t *testing.T) {
+			autoTiersAre(t, doctor.AutoSet{Tiers: []backend.Tier{backend.TierLandlock}, NeedRoot: []backend.Tier{tier}})
+			path := filepath.Join(t.TempDir(), "agent.yaml")
+			if err := os.WriteFile(path, []byte("version: 0\nname: root-pin\ncommand: [true]\ntier: "+string(tier)+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, _, errs := run(t, "compile", path, "--offline")
+			if code != identity.ExitOK {
+				t.Fatalf("compile exit %d: %s", code, errs)
+			}
+			if !strings.Contains(errs, "needs root") || !strings.Contains(errs, "only when run as root") ||
+				strings.Contains(errs, "every run of this contract is refused") || strings.Contains(errs, "not built into this tego") {
+				t.Errorf("the warning for a root tier without root: %s", errs)
+			}
+		})
+	}
+}
+
+func TestUnavailableBPFLSMPinNamesMachineAvailability(t *testing.T) {
+	autoTiersAre(t, doctor.AutoSet{Tiers: []backend.Tier{backend.TierLandlock}, NeedBPFLSM: []backend.Tier{backend.TierBPFLSM}})
+	path := filepath.Join(t.TempDir(), "agent.yaml")
+	if err := os.WriteFile(path, []byte("version: 0\nname: lsm-pin\ncommand: [true]\ntier: bpflsm\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := run(t, "compile", path, "--offline")
+	if code != identity.ExitOK {
+		t.Fatalf("compile exit %d: %s", code, errs)
+	}
+	if !strings.Contains(errs, "built into this tego but unavailable on this machine") ||
+		!strings.Contains(errs, "tego doctor names why") || strings.Contains(errs, "not built into this tego") {
+		t.Errorf("the warning for a built tier missing from the active LSM list: %s", errs)
 	}
 }

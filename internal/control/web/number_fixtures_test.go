@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,11 +14,11 @@ import (
 	"github.com/attention-span-ai/tego/internal/contractsrc"
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/internal/control/mcpact"
-	"github.com/attention-span-ai/tego/internal/control/routeact"
 	"github.com/attention-span-ai/tego/internal/control/rules"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
 	"github.com/attention-span-ai/tego/internal/guide"
 	"github.com/attention-span-ai/tego/internal/guide/guidetest"
+	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -26,6 +26,20 @@ import (
 type numberFixture struct{ name, body string }
 
 var numberZeroLayers []func(*testing.T) []numberFixture
+
+// numberPage is data as a page whose every live region is there.
+func numberPage(data any) page {
+	l := map[string]*liveRegion{}
+	for _, ns := range pageRegions {
+		for _, n := range ns {
+			l[n] = &liveRegion{Name: n}
+		}
+	}
+	for _, n := range layoutRegions {
+		l[n] = &liveRegion{Name: n}
+	}
+	return page{Data: data, L: l}
+}
 
 // numberBranchFixtures exercises real templates with explicit presentation-boundary
 // data. These supplement the handler ledgers with paging, identity-list, tree and
@@ -56,18 +70,7 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 		}
 		out = append(out, numberFixture{set + "/" + name, b.String()})
 	}
-	p := func(data any) page {
-		l := map[string]*liveRegion{}
-		for _, ns := range pageRegions {
-			for _, n := range ns {
-				l[n] = &liveRegion{Name: n}
-			}
-		}
-		for _, n := range layoutRegions {
-			l[n] = &liveRegion{Name: n}
-		}
-		return page{Data: data, L: l}
-	}
+	p := numberPage
 	emit("run", "blockwhy", true)
 	emit("run", "blockwhy", false)
 	emit("run", "forselect", "1h")
@@ -147,7 +150,7 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 	emit("run", "chainpill", ledgerview.Chain{State: ledgerview.ChainVerified, Lines: 3})
 	emit("livefence", "content", p(liftData{Run: run, Permanent: true}))
 	for _, live := range []bool{false, true} {
-		emit("rules", "content", p(rulesData{Run: run, V: &rulesview.InForceView{}, Pending: &pendingView{Differs: true, Live: live}}))
+		emit("rules", "content", p(rulesData{Run: run, V: &rulesview.InForceView{}, Pending: &pendingView{Differs: true, Extends: true, Live: live}}))
 	}
 	pausedFacts := ledgerview.LiveFacts{Paused: true, PausedAt: run.Start, PauseSeq: 3}
 	emit("run", "r-run-top", p(runData{Run: run, Live: liveView{Facts: pausedFacts, Pause: pauseAsk{Takes: true}}}))
@@ -162,7 +165,10 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 	emit("mcp-tools", "content", p(mcpData{State: &mcpact.State{Run: run.ID, Running: true, Servers: []mcpact.Server{{Name: "tools", Relayed: true, Tools: []mcpact.Tool{{Name: "lookup"}}}}}}))
 	plan := &rules.ChangePlan{Sentences: []rules.Sentence{{After: "Allow example.test"}}}
 	emit("rules-preview", "content", p(previewData{P: plan}))
+	emit("rules-preview", "content", p(previewData{P: &rules.ChangePlan{Sentences: plan.Sentences, Notes: []string{"warning: exec: allow entry cat leads to one file of 3 names [exec-multicall]"}}}))
 	emit("rules-saved", "content", p(savedData{Applied: &rules.Applied{Plan: plan}}))
+	emit("rules-saved", "content", p(savedData{Lost: "The contract file does not hold the change now.", LostAt: "/rules/change/saved?id=x"}))
+	emit("rules-new", "content", p(newData{Lost: "The contract is not there now.", LostAt: "/rules/new?created=x", LostBack: "/rules/new", Text: "version: 0"}))
 	completeReceipt := &receipt.Receipt{Run: run.ID, Files: receipt.Files{Recorded: true}, Coverage: receipt.Coverage{Complete: true}}
 	emit("run", "receipt", &receiptView{R: completeReceipt})
 	unknownReceipt := *completeReceipt
@@ -176,6 +182,13 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 		AnswerAuthority: record.AnswerAuthority{Actor: &record.LocalApprovalActor{UID: 0, PID: 42, StartBootNS: 10000000, UserNamespace: record.InitialUserNamespace, Source: "kernel-local-uid", Role: "owner"}},
 	}}}
 	emit("run", "receipt", &receiptView{R: &localReceipt})
+	// A person was asked once and said always: the second question took that answer, and the tile counts it apart.
+	standingReceipt := *completeReceipt
+	standingReceipt.Asks = receipt.Asks{Asked: 2, Approved: 2, List: []receipt.Ask{
+		{AskID: "q-first", Op: "write", Target: "/data/held", Answer: "approved", By: "uid:1000 pid:42"},
+		{AskID: "q-again", Op: "write", Target: "/data/held", Answer: "approved", By: "standing:q-first"},
+	}}
+	emit("run", "receipt", &receiptView{R: &standingReceipt})
 
 	emit("approvals", "content", p(approvalsData{Lost: []ledgerview.Ask{{Run: run.ID, Agent: "Counter", AskID: "lost"}}, Now: run.Start}))
 	emit("run", "r-run-tab", p(runData{Run: run, Tab: "least-privilege", Drift: &rulesview.Drifted{Declared: 1}, Cut: []string{"net.allow[example.test]"}}))
@@ -204,7 +217,8 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 	emit("overview", "guide", srv.setupGuide(context.Background(), snap))
 	emit("run", "chainpill", ledgerview.Chain{State: ledgerview.ChainVerified, Anchored: true, Lines: 9})
 	emit("runs", "r-runs-head", p(runsData{Count: map[string]int{"all": 3, "running": 1, "lost": 1}}))
-	emit("runs", "r-runs-foot", p(runsData{Live: []*ledgerview.Run{run}, Runs: []*ledgerview.Run{run}, Older: "older", From: 2, To: 3, Rest: 8}))
+	emit("runs", "r-runs-foot", p(runsData{Live: []*ledgerview.Run{run}, Runs: []*ledgerview.Run{run}, Older: "older", From: 2, To: 3, Rest: 8,
+		Room: ledger.RunsRoom{Bytes: 6 << 30, Runs: 8, Counted: 8}.Line()}))
 	lost := *run
 	lost.Live = false
 	lost.Pending = []ledgerview.Ask{{AskID: "old", Run: numRichRun}}
@@ -249,6 +263,8 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 	}
 	// Empty full-record receipt: exercise each zero activity branch, not only a rich receipt.
 	emit("run", "receipt", &receiptView{R: &receipt.Receipt{Run: numRichRun, Files: receipt.Files{Recorded: true}}})
+	// A run that changed a file a Nix dev shell is made from: the block of sentences about it.
+	emit("run", "receipt", &receiptView{R: &receipt.Receipt{Run: numRichRun, Cwd: "/work", Files: receipt.Files{Recorded: true, Written: []string{"/work/flake.nix"}}}})
 	emit("run", "receipt", (*receiptView)(nil))
 	emit("run", "r-run-tab", p(runData{Run: run, Tab: "unused", Drift: &rulesview.Drifted{NoContract: true}}))
 	emit("run", "r-run-tab", p(runData{Run: run, Tab: "unused", Drift: &rulesview.Drifted{}}))
@@ -295,23 +311,6 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 	emit("compare", "cmpcellw", withNumbers(ledgerview.CmpCell{Seen: true, Word: "Got through", Where: []string{"127.0.0.1:8801"}}, countScopes{}))
 	cmp := &ledgerview.Comparison{A: ledgerview.CmpSide{Run: run}, B: ledgerview.CmpSide{Run: one}, Folded: 2, Rows: []ledgerview.CmpRow{{Class: "exec", Target: "curl", A: ledgerview.CmpCell{Seen: true, Word: "Allowed", Detail: "×2"}}}}
 	emit("compare", "content", p(compareData{Runs: []*ledgerview.Run{run, one}, Cmp: cmp, Hidden: 1, Shown: cmp.Rows, AllURL: "/compare?all=1"}))
-	// Route request counts and changes are from a complete strict stream, independently
-	// of the dashboard's bounded event windows.
-	routePages, err := routesPageSet()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var preview bytes.Buffer
-	if err := routePages["model-routes-preview"].ExecuteTemplate(&preview, "content", p(routesPreviewData{Plan: &routeact.Plan{Run: run.ID}})); err != nil {
-		t.Fatal(err)
-	}
-	out = append(out, numberFixture{"routes/unchanged", preview.String()})
-	var rb bytes.Buffer
-	st := &routeact.State{Run: cleanRun, Models: []routeact.Model{{Endpoint: "api.example.com:443", Route: "direct", SendsTo: "api.example.com:443", Options: []routeact.Option{{Name: "direct", Authority: "api.example.com:443", Requests: 2}, {Name: "local", Authority: "127.0.0.1:11434"}}, Changes: []record.ModelRouteChange{{Route: "local", Authority: "127.0.0.1:11434", At: run.Start}}}, {Endpoint: "direct.example.com:443", Options: []routeact.Option{{Name: "direct"}}}}}
-	if err := routePages["model-routes"].ExecuteTemplate(&rb, "content", p(routesData{State: st})); err != nil {
-		t.Fatal(err)
-	}
-	out = append(out, numberFixture{"routes/content", rb.String()})
 	emit("severity", "content", p(severityData{File: "/work/severity.json"}))
 	emit("overview", "r-ov-tiles", p(overviewData{Guide: &setupGuide{}}))
 	emit("overview", "r-ov-tiles", p(overviewData{Total: 1, Chain: ledgerview.LedgerChain{Broken: &ledgerview.Chain{Run: numRichRun}}}))
@@ -319,7 +318,7 @@ func numberBranchFixtures(t *testing.T) []numberFixture {
 
 	empty := newServer(t, t.TempDir())
 	ec := login(t, empty)
-	for _, path := range []string{"/", "/runs", "/logs", "/detections", "/approvals", "/approvals?tab=history", "/rules", "/mcp", "/compare", "/machine", "/routes", "/glossary?q=missing"} {
+	for _, path := range presentPages("/", "/runs", "/logs", "/detections", "/approvals", "/approvals?tab=history", "/rules", "/mcp", "/compare", "/machine", "/routes", "/glossary?q=missing") {
 		out = append(out, numberFixture{"empty" + path, getRaw(t, empty, ec, path)})
 	}
 	for _, layer := range numberZeroLayers {

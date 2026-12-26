@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -29,7 +29,7 @@ import (
 // (mcpact, `tego mcp`); this is the consumer's half, for a file written some other way.
 
 func lockedRules() Server {
-	return Server{Name: "files", Command: filesCmd,
+	return Server{Name: "files", Command: filesCmd, Program: testProgram,
 		Rules: mcptool.Rules{Deny: []string{"delete_file", "delete_dir"}, Ask: []string{"write_file"}}}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package drift computes declared versus done per rule, unused MCP servers and skills, and config drift by contract hash.
 // A declared MCP server is unused only in a run whose record could have shown it start; otherwise it is

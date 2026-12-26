@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -26,6 +26,7 @@ import (
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/watch/adopt"
 	"github.com/attention-span-ai/tego/internal/watch/watcher"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -254,7 +255,7 @@ func (e *adoptEnv) send(cmd string) int {
 		e.t.Fatal(err)
 	}
 	_ = f.Close()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testutil.TimeLeft(e.t))
 	for {
 		lines := e.acks0()
 		if len(lines) > before {
@@ -370,7 +371,7 @@ func (e *adoptEnv) tryAdopt(args ...string) (*adopter, string, bool) {
 		_ = a.cmd.Process.Kill()
 	})
 	var run string
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(testutil.TimeLeft(e.t))
 	for run == "" {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("tego adopt did not start recording: %s", a.text())
@@ -480,7 +481,7 @@ func (e *adoptEnv) cleanup() {
 	if left := e.killAgentTree(5 * time.Second); len(left) > 0 {
 		e.t.Errorf("the agent's processes %v outlived the test's cleanup", left)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testutil.TimeLeft(e.t))
 	for time.Now().Before(deadline) {
 		if os.Remove(e.term) == nil || errors.Is(os.Remove(e.term), os.ErrNotExist) {
 			return
@@ -848,7 +849,8 @@ func TestIntegrationAdoptBoundaryRefusesThroughThePlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(contractDir, "boundary.yaml")
-	y := fmt.Sprintf("version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: full\nfs:\n  write: [%q, \"/dev/null\"]\n"+
+	// net: {mode: open}: an adoption holds no net: section on sockets made before it, the default one included.
+	y := fmt.Sprintf("version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: full\nnet: {mode: open}\nfs:\n  write: [%q, \"/dev/null\"]\n"+
 		"  deny_read: [%q]\nexec:\n  allow: [\"/usr/bin/sleep\", \"/bin/sh\"]\n", ws, secret)
 	if err := os.WriteFile(contract, []byte(y), 0o644); err != nil {
 		t.Fatal(err)
@@ -1246,7 +1248,7 @@ func TestIntegrationAdoptBoundaryRefusesThroughThePlaneWatcher(t *testing.T) {
 		t.Fatalf("unconfined mount-namespace control: exit %d", status)
 	}
 	contract := filepath.Join(filepath.Dir(e.dir), "boundary.yaml")
-	y := fmt.Sprintf("version: 0\nname: topology\ncommand: [\"/bin/sh\"]\nrecord: full\nfs:\n  write: [%q]\n", e.dir)
+	y := fmt.Sprintf("version: 0\nname: topology\ncommand: [\"/bin/sh\"]\nrecord: full\nnet: {mode: open}\nfs:\n  write: [%q]\n", e.dir)
 	if err := os.WriteFile(contract, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}

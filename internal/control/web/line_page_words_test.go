@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
 import (
 	"bytes"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,7 @@ func headline(t *testing.T, page string) (text, raw string) {
 // TestHeadlineNamesItsObject holds the plain outcome question and the exact
 // target in the primary Event facts, including the run-start fallback heading.
 func TestHeadlineNamesItsObject(t *testing.T) {
+	t.Parallel()
 	s, c, _, proj := askServer(t)
 	for _, tc := range []struct {
 		seq       string
@@ -115,6 +117,7 @@ var ctxRe = regexp.MustCompile(`(?s)<ul class="ev-ctx">(.*?)</ul>`)
 // TestR9F1AroundItWordsAsksAndAnswers: on the refused read, "Around it" says the ask row was asked and the answer row
 // was denied by a person, never "Recorded" or the answer line's raw target.
 func TestAroundItWordsAsksAndAnswers(t *testing.T) {
+	t.Parallel()
 	s, c, contract, proj := askServer(t)
 	realAskRun(t, s.cfg.Ledger, contract, proj)
 	page := do(s, "GET", "/runs/"+actRun+"/lines/3", "127.0.0.1:8484", c).Body.String()
@@ -146,8 +149,8 @@ func TestPersonsNoReadsAsOne(t *testing.T) {
 	s, c, contract, proj := askServer(t)
 	realAskRun(t, s.cfg.Ledger, contract, proj)
 	page := do(s, "GET", "/runs/"+actRun+"/lines/3", "127.0.0.1:8484", c).Body.String()
-	mustContain(t, "the decision", page, "<dt>Verdict</dt><dd>Refused: a person said no</dd>", "<dt>Decided by</dt>",
-		"asked by fs.ask_read[./vault/]")
+	mustContain(t, "the decision", html.UnescapeString(page), "<dt>Verdict</dt><dd>Refused: a person said no</dd>", "<dt>Decided by</dt>",
+		`asked by fs.ask_read "./vault/"`)
 	if strings.Contains(page, "Refused by a rule") {
 		t.Error("a person's no still reads as a rule's refusal")
 	}
@@ -295,7 +298,7 @@ func TestDeepLineReadsByItsOffset(t *testing.T) {
 // TestR9F1LineChainWords: a line before a run's break says it and every line before it hash correctly, the break
 // line says its own bytes fail, and a chain that verifies or breaks after the last line adds nothing (r9 QG-10).
 func TestLineChainWords(t *testing.T) {
-	broken := ledgerview.Chain{State: ledgerview.ChainBroken, AtLine: true, Line: 30000, Reason: "id does not match line bytes"}
+	broken := ledgerview.Chain{State: ledgerview.ChainBroken, AtLine: true, Line: 30000, Reason: "id does not match line bytes", Code: "id-mismatch"}
 	if w, at := lineChainWords(broken, 100); at != "before" || !strings.Contains(w, "broken later at #30000") {
 		t.Errorf("line 100: %q %q", w, at)
 	}
@@ -315,6 +318,7 @@ func TestLineChainWords(t *testing.T) {
 // TestR9F1HeldLiveBlockAfterUndo: after an Undo that keeps its live block, the panel says the program is still blocked
 // live on this run, with a link to remove it on the run page, and offers no Block now for it again.
 func TestHeldLiveBlockAfterUndo(t *testing.T) {
+	t.Parallel()
 	s, line, saved := savedWithBlock(t)
 	v, _ := undoFields(t, saved)
 	c := login(t, s)

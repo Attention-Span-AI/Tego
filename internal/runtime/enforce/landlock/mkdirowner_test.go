@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -31,9 +32,9 @@ func TestMissingWriteDirIsCreatedAsTheDroppedUser(t *testing.T) {
 	}
 	var calls []call
 	orig := mkdirAs
-	mkdirAs = func(path string, uid, gid int) error {
+	mkdirAs = func(at *sys.FD, path string, mode os.FileMode, uid, gid int) error {
 		calls = append(calls, call{path, uid, gid})
-		return os.Mkdir(path, 0o755)
+		return mkdirat(at, path, mode)
 	}
 	t.Cleanup(func() { mkdirAs = orig })
 

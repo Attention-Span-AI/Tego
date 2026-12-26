@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -34,7 +34,9 @@ func TestPayloadJSONNamesFrozen(t *testing.T) {
 		payload any
 		keys    string
 	}{
-		{RunStartPayload{}, "local_approval_authority launcher_pid launcher_start_ns tego_version commit bpf_hash tier capture net_assurance net_guarantees kernel effective_hash baseline contract_hash parsers stop_grace command command_blob cwd limits capabilities stdio run_command_grant record_minor decision_plane best_effort ask_read_relaxes runtime_grants contract_source harness profiles host_sockets launcher_uid launcher_user sudo_uid sudo_user host parent_run labels role contract_revision fs_reads deployment secrets vault shares reads_notified live_mode live_fence deny_read_frozen applied_limits home"},
+		{RunStartPayload{}, "local_approval_authority launcher_pid launcher_start_ns tego_version commit bpf_hash tier capture net_assurance net_guarantees kernel effective_hash baseline contract_hash parsers stop_grace command command_blob cwd limits capabilities stdio run_command_grant record_minor decision_plane best_effort builtin_rows env_filter env_dropped env_dropped_more start_options ask_read_relaxes runtime_grants contract_source harness profiles host_sockets launcher_uid launcher_user sudo_uid sudo_user host parent_run labels role contract_revision fs_reads deployment secrets vault shares reads_notified live_mode live_fence deny_read_frozen applied_limits home link_exemptions derived_execs link_exemptions_omitted derived_execs_omitted root_only_places packages packages_omitted resolvers exec_path exec_path_from exec_path_omitted exec_bound exec_bound_omitted exec_bound_elsewhere exec_bound_elsewhere_omitted core_tools_protected_hardlinks ask_remember"},
+		{DerivedExec{}, "entry level path chain"},
+		{LinkExemption{}, "site path dev ino nlink uid mode mount fs_type protected_hardlinks"},
 
 		{Baseline{}, "v mode sha256 owner_uid home owner_known sources protected_owner_layer rules source_contract effective_contract replay fact_sha256 evidence_sha256"},
 		{BaselineSource{}, "layer file state sha256 bytes"},
@@ -51,26 +53,26 @@ func TestPayloadJSONNamesFrozen(t *testing.T) {
 		{AskReadRelax{}, "rule builtin how"},
 		{Limits{}, "tokens cost_usd wall stall_after repeats window ledger_bytes"},
 		{ExecPayload{}, "path argv script stage exec_id parent_exec_id mechanism decision_plane plane_reason syscall_ret attempt_path argv_from errno by command_rule command_list command_match command_via closure_of argv_facts argv_read pin_unavailable argv_decided signal kill_failed detected_bypass decision_lost decision_unread"},
-		{FSPayload{}, "op path path2 flags count created errno by verdict_from mechanism decision_plane plane_reason alternate_for"},
-		{NetPayload{}, "op method path http_authority proto dst host boundary propagated mechanism decision_plane plane_reason syscall_ret syscall_errno verdict_from what credential route"},
+		{FSPayload{}, "op path path2 flags count created absent errno by verdict_from mechanism decision_plane plane_reason alternate_for"},
+		{NetPayload{}, "op method path http_authority proto dst bound host boundary propagated mechanism decision_plane plane_reason syscall_ret syscall_errno verdict_from what credential route"},
 		{MCPPayload{}, "name command transport tool"},
 		{SSLRequestPayload{}, "endpoint method path host request_id blob size trace_id span_id parent_span_id retry_of headers body_sha256 frame messages truncated wire_size route side tool_results"},
-		{Usage{}, "input output cache_read cache_write output_bound cache_write_1h server_tool modified"},
+		{Usage{}, "input output cache_read cache_write output_bound input_bound cache_write_1h server_tool modified"},
 		{SSLResponsePayload{}, "request_seq status model response_id stop_reason usage latency_ms request_id content_encoding parser_version blob headers truncated wire_size"},
 		{AppliedLimits{}, "cpu_max cpu_weight pids_max memory_max memory_high"},
 		{DecisionPayload{}, "step tool_use_id tool name input_hash text unparsed why"},
-		{GapPayload{}, "what why binary count decision_plane live_block live_control mcp_tool model_route lost_windows"},
+		{GapPayload{}, "what why binary count decision_plane live_block live_control mcp_tool model_route lost_windows standing"},
 		{MCPToolChange{}, "server tool decision by serial at"},
 		{CredentialUse{}, "name version"},
 		{LiveControlChange{}, "op by serial at"},
 		{LimitPayload{}, "which value ceiling"},
-		{RefusedPayload{}, "op target reason rule mechanism decision_plane command_rule command_match"},
+		{RefusedPayload{}, "op target reason rule mechanism decision_plane command_rule command_match what"},
 		{Supervisor{}, "notifications held_ms anomalies orphaned starved order_lost exec_rules exec_missing"},
-		{RunEndPayload{}, "reason exit_code signal escalated detail supervisor head resources network stopped_by"},
+		{RunEndPayload{}, "reason exit_code signal escalated detail supervisor head resources network stopped_by standing"},
 		{backend.NetworkCounters{}, "available bytes_in bytes_out datagrams_in datagrams_out connections_active connections_pending refusals"},
 		{Resources{}, "memory_peak pids_peak cpu_usage_usec cpu_user_usec cpu_system_usec cpu_nr_throttled cpu_throttled_usec memory_events"},
 		{MemoryEvents{}, "high max oom oom_kill"},
-		{AskPayload{}, "ask_id hold"},
+		{AskPayload{}, "ask_id hold covers_create"},
 		{AnswerPayload{}, "ask_id by after_s"},
 		{AnswerAlternate{}, "alternate alternate_dev alternate_ino"},
 		{BoundaryPayload{}, "context_bytes dockerfile_sha256 tags network_mode"},
@@ -317,5 +319,42 @@ func TestRecordMinorCoversFSMutationAsks(t *testing.T) {
 func TestRecordMinorCoversAttribution(t *testing.T) {
 	if MinorAttribution != 29 || Minor < MinorAttribution || MinorAttribution <= MinorFSMutationAsk {
 		t.Fatalf("Minor %d, MinorAttribution %d, MinorFSMutationAsk %d: attribution by tool_use id is 29, after the fs mutation asks at 28", Minor, MinorAttribution, MinorFSMutationAsk)
+	}
+}
+
+// run_start.builtin_rows (ADR 0174): a clean list is accepted and round-trips; a relative, unclean, repeated, control or
+// over-long entry, and too many, are refused [builtin-rows]; an empty list writes no key.
+func TestRunStartBuiltInRows(t *testing.T) {
+	ok := RunStartPayload{RecordMinor: MinorAttemptMarks, BuiltInRows: []string{"/run/secrets", "/run/secrets.d", "/var/lib/sops-nix"}}
+	if err := ok.ValidateFields(); err != nil {
+		t.Fatalf("a clean list: %v", err)
+	}
+	b, err := json.Marshal(ok)
+	if err != nil || !strings.Contains(string(b), `"builtin_rows":["/run/secrets","/run/secrets.d","/var/lib/sops-nix"]`) {
+		t.Fatalf("run_start = %s, %v", b, err)
+	}
+	if b, _ := json.Marshal(RunStartPayload{}); strings.Contains(string(b), "builtin_rows") {
+		t.Fatalf("an empty run_start names rows: %s", b)
+	}
+	many := make([]string, MaxBuiltInRows+1)
+	for i := range many {
+		many[i] = "/run/r" + strconv.Itoa(i)
+	}
+	for name, rows := range map[string][]string{
+		"relative":  {"run/secrets"},
+		"unclean":   {"/run/../etc"},
+		"trailing":  {"/run/secrets/"},
+		"root":      {"/"},
+		"twice":     {"/run/keys", "/run/keys"},
+		"control":   {"/run/\nkeys"},
+		"not utf-8": {"/run/\xff"},
+		"too long":  {"/" + strings.Repeat("a", MaxRunHome)},
+		"too many":  many,
+	} {
+		p := RunStartPayload{RecordMinor: MinorAttemptMarks, BuiltInRows: rows}
+		err := p.ValidateFields()
+		if err == nil || !strings.Contains(err.Error(), "builtin-rows") {
+			t.Errorf("%s: err = %v, want builtin-rows", name, err)
+		}
 	}
 }

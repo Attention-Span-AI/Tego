@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package container
 
@@ -136,19 +136,19 @@ func TestContainerGuideQuotesTheListHandIn(t *testing.T) {
 // TestInstallContainerSectionVerifiesTheRecord: the install guide's container section ends with a step that
 // reads and checks the run's record from a fresh container, with the user and the two volumes it needs.
 func TestInstallContainerSectionVerifiesTheRecord(t *testing.T) {
-	// The private tree keeps the public install guide as an overlay; the public tree has it at docs/INSTALL.md.
-	b, err := os.ReadFile("../../tools/oss/testdata/overlay/docs/INSTALL.md")
+	// The private tree keeps the public install pages as an overlay; the public tree has them at docs/install/.
+	b, err := os.ReadFile("../../tools/oss/testdata/overlay/docs/install/servers.md")
 	if err != nil {
-		b, err = os.ReadFile("../../docs/INSTALL.md")
+		b, err = os.ReadFile("../../docs/install/servers.md")
 	}
 	if err != nil {
 		t.Skipf("no install guide in this tree: %v", err)
 	}
 	s := string(b)
 	i := strings.Index(s, "## Run in a container")
-	j := strings.Index(s, "## Build from source")
+	j := strings.Index(s, "## A service account")
 	if i < 0 || j < i {
-		t.Fatal("the install guide has no container section before its build section")
+		t.Fatal("the servers page has no container section before its service account section")
 	}
 	sec := s[i:j]
 	for _, want := range []string{

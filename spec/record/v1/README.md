@@ -1,5 +1,9 @@
 # Run record v1
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 One `events.jsonl` per run, one JSON object per line, written with one `write(2)` on `O_APPEND`. An unterminated
 final chunk is a record line once its first top-level JSON value closes, including any suffix. Non-whitespace
 after that value is malformed; JSON whitespace is permitted and remains hashed. Readers ignore a torn tail only
@@ -61,7 +65,26 @@ predate it; additive within v1, 2026-09-30, `record_minor` 2), and the optional
 contract relaxes, a refused read becoming one held for a person: `rule` the `fs.ask_read[...]` entry, `builtin` the
 built-in entry's path, `how` `replaces` (at its path) or `inside` (beneath it, the rest still refused); absent when
 there is none, which at `record_minor` 9 or later means none; additive within v1, 2026-10-16,
-[ADR 0057](../../../docs/adr/0057-fs-ask-read-and-alternates.md) D4).
+[ADR 0057](../../../docs/adr/0057-fs-ask-read-and-alternates.md) D4), and the optional
+`builtin_rows` (strings: every row of the built-in `deny_read` list outside the home directory that existed when the run's
+contract compiled, `/run/secrets` and the like, each a clean absolute path, at most 64, none twice, so a reader sees which of
+those protections were live on that machine; absent when none matched, which at `record_minor` 42 or later means none, since
+no earlier build had such a row; a malformed one is refused `builtin-rows`; additive within revision 42, 2026-12-09,
+ADR 0174), and the optional `env_filter` (how the run chose the launcher's variables the agent inherits: `pass`, an
+`env.pass` list; `credentials`, every variable but those that look like credentials and `env.keep` does not name;
+`whole`, a contract Tego generated), `env_dropped` (strings: the variables left out as credentials, by name only, each
+matching `^[A-Za-z_][A-Za-z0-9_]{0,255}$`, sorted, none twice, at most 64) and `env_dropped_more` (a count of the others:
+past the cap, or a name outside that pattern, which is never written); `env_dropped` and `env_dropped_more` stand only
+under `credentials`, and a malformed one is refused `env-filter`. A key spelt like one of the three in another case is
+refused `field-case` at `record_minor` 43 or later and is an unknown member below it, where no ledger had the fields. A launch writes `env_filter` on every `run_start`; a
+ledger without it was written by a build that handed every inherited variable on (additive within v1, 2026-12-21,
+ADR 0067 D5; no revision of its own). The optional `start_options` (strings) holds the options `tego run` was given,
+one word each, such as `--tier=cgroup` or `--offline`, so that a reader can start the agent again as it was started:
+each matches `^--[a-z][a-z-]{0,31}(=[a-z]{1,16})?$`, none twice, at most 16, and a malformed list is refused
+`start-options`. An empty list says no option was given; a ledger without the member does not say (a watch, an
+adoption, or an earlier build). `--status-file` is never recorded: it names a new folder, which a second start cannot
+use, and no option of `tego run` takes a secret. A key spelt in another case is treated as the three `env_*` keys are
+(additive within v1, 2026-12-24, ADR 0156; no revision of its own).
 Kinds `ask` and `answer` are written by the bounded local approval broker (minor 5); `boundary` remains declared for the container roadmap.
 
 Action events (`exec fs net mcp`) carry `rule` (the declared entry, `unmatched`, or a built-in rule string such as `builtin.standard_devices`, below), `verdict`
@@ -175,7 +198,9 @@ command runs in-process, or `overflow`, a dispatch the matcher could not resolve
 copy; `kernel_pinned` and `unproven` arrive with ADR 0048's P2) and `argv_read` (the argv elements the decision
 read). A refusal's `rule` is `exec.deny[<entry>]`, `exec.ask[<entry>]` (with `completion_unsupported: true`: the
 list is reserved) or `exec.args[<tool>]`, its `reason` `exec-not-allowed`, or `args-unreadable` naming the bound
-when the verdict depended on argv past it or no argv[0] could be read, `interpreter-unresolved` when a `#!` interpreter's walk failed,
+when the verdict depended on argv past it or no argv[0] could be read, `args-raced` when the vector differed (an element
+or its length) between two of the supervisor's reads of it, `interpreter-unresolved` when a `#!`
+interpreter's walk failed,
 `image-unreadable` when the image's first bytes could not be read (so its `#!` line could name any ruled tool),
 `loader-unresolved` when a dynamic loader run as a command names a program the supervisor cannot read as the loader
 will, or `loader-program-unmatched` when no `exec.allow` entry of a restricted run grants that program, or
@@ -233,7 +258,7 @@ in ledgers that predate it.
 At `record_minor` 14 (2026-10-24,
 [ADR 0062](../../../docs/adr/0062-harness-provisioning-point.md)), `run_start` also carries the optional `harness`:
 `{"name", "provisioned", "why", "files", "reason_file", "state_dir"}`. `name` is the harness the run was provisioned
-for, resolved (`claude-code`, `codex` or `generic`; `auto` is resolved from the command's basename before the run
+for, resolved (`claude-code`, `codex`, `pi` or `generic`; `auto` is resolved from the command's basename before the run
 starts). `provisioned` says the launcher made the provision: the files it lists in `files` (each made exclusively,
 without following a link, `0444` in the run's runtime directory or `0600` in its own `CODEX_HOME`), and the argv and
 `TEGO_` environment additions. When it is `false`, `why` says why: `no-provisioner` (this build provisions nothing
@@ -317,6 +342,12 @@ ancestor of an enforced target after the run started) is `refused`, reason `read
 authority `rule`, whether this loop refused it (it answers the kernel's own `EACCES`) or a held read's deputy met that
 `EACCES` (then with `syscall_ret: -13`). Such a line was `allow` before; a reader that keys on `fs.deny_read[...]`
 rules for read refusals sees these as a refusal no declared entry names.
+*Added 2026-12-25 (ADR 0016's note of that date), no new minor or code:* the kernel opens some files of a process's
+`/proc` directory only for a caller that may trace the process: `environ`, `auxv`, `mem`, `maps`, `smaps`,
+`smaps_rollup`, `numa_maps`, `pagemap`, and `fdinfo` with what is in it, also under `task/<tid>/`. The run's Landlock
+domain refuses that for every process outside the run. At tier landlock, and for a held read at every tier, the `fs` line
+of such an open is `refused`, rule `process-scope`, reason `landlock-topology`, and has no `mechanism`. It was `allow`
+before. At the root tiers the kernel recorder's line still says `allow` (GAPS C110).
 *Added 2026-11-02 (GAPS A10, supervisor R36), no new minor:* a watch the supervisor refuses, an `inotify_add_watch`, a
 `fanotify_mark` adding a mark or a dnotify `fcntl(F_NOTIFY)` whose object the run withholds a read of, is a `refused`
 line, `op` `inotify_add_watch`, `fanotify_mark` or `fcntl` (the last also names a refused `F_SETOWN`, reason
@@ -383,7 +414,9 @@ others) is one `gap what=enforce why=live-block-unreadable` per state of the fil
 force; changes the overlay no longer held when the launcher read it (it keeps the newest 256) are counted in one
 `gap what=enforce why=live-block-lost` line's `count`. A path, read or write block whose file's other names (binds of it, WSL's views of it) the mount
 table could not all list when the block was added is also one `gap what=enforce why=live-block-partial` line: `binary` is the block's value, then the
-reason; the block refuses every name that was listed and no more. Below revision 21 no rule is `live.block[...]` and no gap names `live_block`.
+reason; the block refuses every name that was listed and no more. Below revision 21 no rule is `live.block[...]` and no gap names `live_block`:
+`Event.ValidateAt` refuses either there [`below-minor`], a `live_block_blob` as the field it stands for. No released
+build wrote either below revision 21.
 Fixture: `fixtures/live-block.jsonl`.
 
 An unblock for a while (a `live-block-removed` line with an `until`, ADR 0125 decision 4) of a path, read or write block in a run whose kernel decision plane holds file blocks can be held in part. The plane's row of an object holds one instant for all its classes, so where another block shares the object the kernel refuses what the unblock lifts from the earliest instant of the row (now, when a block is in force there; later, when another block comes back first); a class can be refused whole for the run (a block whose objects the launcher could not key, a full map, no id left); and where the launcher cannot read its time namespace's boot offset it refuses all of it. Each hold is one `gap what=enforce why=live-unblock-held` line, written after the change's `live-block-removed` line, and again only for a class an earlier line of the same hold did not name. `binary` is the block's value, then `: the kernel keeps refusing <reads|writes|moves>` (joined with commas and "and"), the scope (` on N of the block's objects`, N counted when the line was written, or ` on every file of the run` for a class refused whole), ` from <start>` when the refusal begins later than the line (another block comes back in force then), ` until <until>` (RFC 3339, UTC), and the reason after a colon: `another block in force shares them`, `another block that comes back in force sooner shares them`, `a block of this run cannot be keyed whole, so the kernel refuses that class for the whole run`, `this run's launcher cannot read its time namespace's boot offset`, or `this run's launcher could not give the kernel this limit's instant`. When a hold that was said stops before its limit does (the block that shared the object is removed, a class stops being refused whole), one `gap what=enforce why=live-unblock-held-ended` line follows with the same text, `no longer keeps refusing` for `keeps refusing`, `before` for `until`, and the classes given back. A launcher that starts again reads these lines to know what was said. Neither has a `live_block`. They add whys and no field, so `record_minor` stays and a reader that does not know them reads them as ordinary gaps (an older build counts them among the gaps of a run's record; this build counts them as live changes, not as lost record). Fixtures: `fixtures/live/valid/live-unblock-held.json`, `-from`, `-whole`, `-clock` and `live-unblock-held-ended.json`.
@@ -394,9 +427,10 @@ they hold that many bytes (checked at each line the run's pipeline records and o
 by the lines in flight) the run is ended as a limit: one
 `limit` line `which=ledger_bytes`, `value` the bytes they held at the check and `ceiling` the setting, with no
 `reason` (the closed reason set has no code for it, and a `limit` line's reason is optional), then
-`run_end reason limit`, exit 124. Blobs count from 2026-11-01; before that `value` was `events.jsonl` alone. The ledger is not rotated while the run goes on: it is one file, and the run ends and a unit that restarts it starts a
-new run with its own ledger and chain. A layout that splits a record into segment files, which no release writes yet, is
-described in [`CHAIN.md`](CHAIN.md) §1a. Absent at revision 22 or later, `limits.ledger_bytes` means the run had no
+`run_end reason limit`, exit 124. Blobs count from 2026-11-01; before that `value` was `events.jsonl` alone. Unless the machine config sets `record.segment_bytes` (off by default), the ledger is one file and is not rotated while
+the run goes on; the run ends at the ceiling and a unit that restarts it starts a new run with its own ledger and
+chain. With the setting, the record is a row of segment files with one chain through them, the layout described in
+[`CHAIN.md`](CHAIN.md) §1a. Absent at revision 22 or later, `limits.ledger_bytes` means the run had no
 ceiling; below it no `limit` line is `which=ledger_bytes`.
 
 At `record_minor` 23 (`MinorReasonReads`; 2026-10-26, [ADR 0077](../../../docs/adr/0077-reads-recorded-for-the-reason-channel.md)), `run_start` carries
@@ -467,9 +501,10 @@ D1), a run can use credentials it never holds and per-tool MCP rules.
   list) or `mcp[<s>].live[<tool>]`, or the broker's `ask-denied`, `ask-timeout`, `ask-unavailable`. A call whose tool the
   relay could not name, and a client message it could not read at all, is `refused`, `mcp-tool-denied`, under
   `mcp[<s>].relay` with no `tool`. A declared stdio
-  server started by anything but a child of an admitted shim is refused under `mcp[<s>].relay`, `exec-not-allowed`. A person's live switch is a
-  `gap` `what=enforce` `why=mcp-tool-changed` with `mcp_tool` `{server, tool, decision, by, serial, at}`, `decision`
-  `allow`, `ask`, `deny` or `reset`.
+  server started by anything but a child of an admitted shim is refused under `mcp[<s>].relay`, `exec-not-allowed`. The
+  `exec` line of a start the relay took has the server's program as its `path`, symlinks resolved, whatever pathname
+  Tego's own stage executed it by. A person's live switch is a `gap` `what=enforce` `why=mcp-tool-changed` with
+  `mcp_tool` `{server, tool, decision, by, serial, at}`, `decision` `allow`, `ask`, `deny` or `reset`.
 - Nothing at this revision is written on every run: a ledger at 25 or later with none of these lines injected nothing
   and relayed nothing.
 
@@ -582,6 +617,62 @@ denied, or every target beneath a write entry); absent below 30, the writer did 
 the field ignores it, as any unknown key. `Event.ValidateAt` reads it exactly, below 30 [`below-minor`] and malformed
 [`deny-read-frozen`], and the ledger Writer keeps it on its line whatever its size. No released build wrote revision 30
 before this field took it.
+
+`run_start.link_exemptions` (2026-12-09, [ADR 0174](../../../docs/adr/0174-nixos-is-a-supported-system.md) D5)
+names each file the run holds although it has more than one name, and every fact the exemption rested on:
+`[{"site":"loader","path":"/nix/store/...-glibc-2.44-79/lib/ld-linux-x86-64.so.2","dev":"0:31","ino":4242,"nlink":2,"uid":0,"mode":"0555","mount":"/nix/store","fs_type":"ext4","protected_hardlinks":"1"}]`.
+`site` is `loader` (the ELF loader of a declared program, held while a `deny_read` directory is enforced: on an
+optimised Nix store every loader has two names) or `harness_hook` (the harness hook's own program or its loader).
+`path` is the resolved path, `dev` the device as `major:minor`, `ino` and `nlink` the inode and its link count (at
+least 2), `uid` and `mode` the owner as the initial user namespace sees it and the permission bits in octal, `mount`
+and `fs_type` the real point of the mount the file lies on (from the mount table; `/nix/store` when the store is its own
+mount, `/` or `/nix` when it is a folder of a larger one; absent when the table could not name it) and its file
+system, for the hook's item as for a loader's (no condition of the hook rests on them), and
+`protected_hardlinks` the sysctl `fs.protected_hardlinks` as read at the start (absent when unreadable; recorded,
+never a condition). At most 16 items. It is an optional field with no revision of its own (docs/VERSIONING.md §2):
+absent, the run held no such file or its writer predates the field; a reader that does not know it ignores it.
+`Event.ValidateAt` reads it exactly; malformed, it is refused [`link-exemptions`]; the ledger Writer keeps it on its
+line.
+
+`run_start.derived_execs` (2026-12-09, ADR 0174 D3) names each program the run admits because a store wrapper that an
+`exec.allow` name resolves to starts it:
+`[{"entry":"gh","level":"interpreter","path":"/nix/store/...-bash-5.3p20/bin/bash","chain":["/nix/store/...-gh-2.106.1/bin/gh","/nix/store/...-bash-5.3p20/bin/bash"]}]`.
+`entry` is the `exec.allow` name as written; `level` is `interpreter` (the `#!` of a script, or, since 2026-12-22, a
+general interpreter a wrapper's `exec` starts, such as the `node` nixpkgs' `.pi-wrapped` starts Pi's script with), `makeWrapper target`
+(the one `exec` on the last line of a makeWrapper script) or `makeCWrapper target` (the generator line a compiled
+makeBinaryWrapper carries); `path` is the exact store file, matched by its path at every tier and never by its name;
+`chain` is every file from the entry's resolved file to `path`, two to four. An `exec` line such a rule admits
+carries the entry's rule, `exec[gh]` for the wrapper's target and `exec[gh].interpreter` for a file of level `interpreter` (a
+general program the agent can also start directly with any script, so a start of it is never read as `gh` running),
+and a reader finds why by the line's path here. At most 64 items; optional, with
+no revision of its own, read exactly by `Event.ValidateAt` [`derived-execs`], kept on its line.
+`run_start.link_exemptions_omitted` and `run_start.derived_execs_omitted` (absent when 0) count the items the writer
+could not list in those two fields (past their bound, or not of their shape): the files are held or granted all the
+same, and the count says the list is not whole; the launcher's log says so too.
+
+`run_start.root_only_places` (2026-12-09, ADR 0174 D16) is a stated limit: each place a layer of the file system
+holding tego's binaries might be shown, guessed from the mount table, that compile could not examine because a folder
+only root can search lies on its way, and took as absent because no write or ask entry of the run reaches that folder:
+`[{"path":"/run/credentials/systemd-journald.service/sysroot/nix/.ro-store","dir":"/run/credentials/systemd-journald.service","mode":"0500","mount":"/run/credentials/systemd-journald.service","fs_type":"tmpfs"}]`
+(a NixOS test machine's overlay store). `path` is the guessed place, `dir` the folder at or above it only root can search
+and `mode` its permission bits in octal, `mount` and `fs_type` the mount-table row the guess was made through (a tmpfs
+or ramfs), and `gid`, when present, the folder's group, which may search it while the launching user is not in that
+group (`/run/keys`, root:keys 0750), and `owner_uid`, when present, the user who owns `dir` when that is not root (added to
+revision 43; see its section: it puts another local user's uid in a shared record). At most 16 items; optional, with no revision of its own, read exactly by `Event.ValidateAt`
+[`root-only-places`], kept on its line; absent, there was no such place.
+
+`run_start.packages` (2026-12-09, ADR 0174 D12) has one item per `exec.allow` entry `package:<name>`:
+`[{"entry":"package:gcc","name":"gcc","resolved":"/nix/store/...-gcc-wrapper-16.2.0/bin/gcc","packages":[{"dir":"/nix/store/...-gcc-16.2.0","via":"orig-cc"}],"files":25,"files_sha256":"<64 hex>","not_granted":[{"path":"...","why":"..."}]}]`.
+`resolved` is the store file the name reached at the start of the run; `packages` the store directory read and how
+(`orig-cc`, `orig-bintools`, `name` for Go, `wrapper target` for rustc); `files` how many programs the entry granted and
+`files_sha256` the SHA-256, in lowercase hex, of their sorted absolute paths, each followed by a newline (the files are
+not listed: an `exec` line one admits carries the rule `exec[package:<name>]` and its path); `not_granted` the first 32
+files of the package's folders left out, with why, and `not_granted_more` the count of the rest. Such a file is not in
+`derived_execs`. At most 32 items; optional, with no revision of its own, read exactly by `Event.ValidateAt`
+[`packages`], kept on its line; absent, the contract had no such entry. A left-out file whose name or reason is not of
+that shape (a control character a package's author put in a name) is counted in `not_granted_more`, never listed, and an
+item that still cannot be written is counted in `run_start.packages_omitted` (absent when 0): its files are granted all
+the same, so the field never stops a `run_start` line.
 
 ### Revision 31: learn history in the contract source
 
@@ -722,14 +813,18 @@ rather than whole: `body_sha256` is the whole body's sha256, `frame` names the b
 last link of its chain of groups. Such an event has no `blob`, since no file holds the body whole;
 a reader that does not know the three fields sees a body that was not stored. `ssl_request` and `ssl_response` carry the optional `truncated: true` and `wire_size` (added within v1 on 2026-09-30) when capture cut the body (the kernel's 128 KiB cap or the body cap) and `blob` holds only its prefix; `wire_size` is the body's length on the wire.
 `ssl_response` carries `model`, `response_id`, `stop_reason`, `usage{input,output,cache_read,cache_write}` (with the
-optional `output_bound`, true when `output` is the request's `max_tokens` charged for a stream cut before its final
-usage report, ADR 0036; additive within v1, 2026-09-24, absent in ledgers that predate it; and, additive within v1
+optional `output_bound`, true when `output` is the maximum the request states (`max_tokens`, or an OpenAI request's
+own, or the bytes its cut stream delivered where those pass it) charged for an answer that ended without its usage, ADR 0036 and ADR 0037; additive within v1, 2026-09-24, absent
+in ledgers that predate it; the optional `input_bound`, true when `input` is the request body's length in bytes, charged
+for an answer that ended without any usage, ADR 0037; additive within v1, 2026-12-24, and always beside
+`output_bound`; and, additive within v1
 on 2026-09-24 the optional `cache_write_1h`, the part of `cache_write` written with the
 1-hour cache lifetime, and `server_tool`, an object of per-request server-tool counts keyed by the name the upstream
 reported each under (e.g. `web_search_requests`), at most 8 names with the rest summed under `other_requests`),
 `latency_ms`, `request_id`, `content_encoding`, `parser_version`; unparseable bodies become `decision: unparsed` with
 `why` (`encoding|schema|h2`), never a crash.
-`ask` carries `ask_id`, `hold` (the line's `id` is always the chain id); `answer` carries `ask_id`, `by`, `after_s`.
+`ask` carries `ask_id`, `hold` (the line's `id` is always the chain id) and, at revision 43, `covers_create` where a yes covers more
+than the act asked about; `answer` carries `ask_id`, `by`, `after_s`.
 `by` names who answered: `uid:<uid> pid:<pid>` for a human, `timeout` or `cancelled` or `shutdown` for the broker, and, since the standing answers of 2026-10-06 (SEMANTICS §6), `uid:<uid> pid:<pid> always` for a human answer that also stands for the run and `standing:<ask_id>` for a later request answered from it (the `ask_id` is the human answer behind it, and the request's own `ask` line precedes it as for a held one); since 2026-10-16, `timeout always` for a timeout that also stands under `ask.on_timeout: refuse_always`, whose `ask_id` the later `standing:<ask_id>` answers then name.
 `hold` is `connect`, `first_write` or `request` for a network ask and `open` for a held file open (`open` added within
 v1 on 2026-10-05; such asks carried `connect` before, and a reader that does not know `open` sees an unknown hold).
@@ -755,7 +850,9 @@ that holds a frame, is a `refused` line, op `sendfile` or `splice`, target `fd <
 `fd-exhausted`, `fd-unreadable` (the descriptor cannot be taken for a lasting reason: its `pidfd_getfd` failed `EPERM`,
 a non-dumpable process at tier 1, or, below 6.9, the thread's descriptor table is not its leader's or `kcmp` cannot
 say; the last two were `fd-raced` until 2026-10-20) or
-`fd-raced`; it carries no `proto`, since nothing says the descriptor was a socket (2026-10-20).
+`fd-raced`; it carries no `proto`, since nothing says the descriptor was a socket (2026-10-20). A datagram that waited for
+a name lookup and whose address or control messages the program changed meanwhile is `refused` under rule
+`datagram-changed`, its `dst` the address it had before (2026-12-25).
 An observe run, which continues both, writes neither `refused` line: the binary's first such call of each syscall and
 rule is `gap what=record why=<rule>-<syscall> binary=<exe>`, for example `why=datagram-corked-setsockopt` or
 `why=fd-unreadable-sendfile` (supervisor R30; 2026-10-20). A non-dumpable process hides its
@@ -914,11 +1011,18 @@ release it (not root, or a process stays in the scope) writes nothing and the ru
 `what=capture why=codex-unrouted binary=codex` (additive within v1, 2026-10-16) is written once, right after
 `run_start`, by a run whose forwarder has an openai listener and that wrote no `CODEX_HOME`, which only a root launcher
 does: a Codex in it is not routed through the forwarder, and the `models[]` guard refuses its own calls to the model.
+`what=capture why=pi-unrouted binary=pi` (additive within v1, 2026-12-23) is the same for a run of `harness: pi` whose
+forwarder has a listener and whose extension was not made, or routes to none of the listeners (`run_start.harness` says
+whether it was provisioned, and why not): an enforcing run refuses Pi's calls to the model, an observe run lets them pass
+uncounted.
 `what=record why=reason-unavailable` (additive at `record_minor` 14) is written once, right after `run_start`, by a
 run whose harness is anything but `none` (the default `auto` included) and that has no readable reason file: no
 absolute `XDG_RUNTIME_DIR`, or a root launcher. The agent has no `TEGO_REASON`, nothing was provisioned for its
 harness (`run_start.harness.why` is `reason-unavailable`), and it learns why an action was refused only from the
-error the call returned (ADR 0062).
+error the call returned (ADR 0062). No action was lost: every refusal is a line of the record as ever, so a reader does not
+count the line among the gaps that make the run's counts a minimum (the receipt names it in a note, `tego status` and
+`tego drift` in their `in words:` line); a reader that does not know it reads it as any `gap` it cannot size, which is the
+conservative reading.
 `what=record why=own-state-mode-restored binary=<path>` (additive within v1, 2026-11-02), no `count`, is one of tego's
 own files or directories whose owner's rights had been taken, which tego gave back: `~/.tego`, the config layer or
 `tego.log` in it, `chain.log` or the directory that holds it, the ledger root or its live index, tego's runtime parent
@@ -934,7 +1038,9 @@ no new field; a reader that does not know one reads it as any `gap` it cannot si
 
 - `what=record why=mcp-response-oversize` is an answer of an MCP server the relay dropped for its size: a stdio server's
   JSON-RPC line, or a url server's JSON answer to a `tools/list`, past the size the relay reads (8 MiB for a stdio line
-  and a url answer). The client got no answer to it (an HTTP client got a 502). `why=mcp-stream-oversize` is one message
+  and a url answer). The client never got the answer: an HTTP client got a 502, and a stdio client's waiting call got a
+  JSON-RPC error, unless `binary` ends with `; no waiting call answered` (amended 2026-12-24: the relay could not tell
+  the line's id, or no call waited under it; ledgers before this date answered none). `why=mcp-stream-oversize` is one message
   of a url server's event stream past that size, left out of a stream whose other messages passed. Both carry `binary`:
   the server's name, a colon and a space, the message's size and the limit, as `<server>: <n> bytes, limit <m> bytes`, or
   `<server>: more than <m> bytes, limit <m> bytes` where the relay stopped reading at the limit and never learned the size.
@@ -951,7 +1057,7 @@ no new field; a reader that does not know one reads it as any `gap` it cannot si
 `what=limits` (additive within v1, 2026-09-24) is a limit the run's cgroup cannot hold as asked: `why=memory-swap-uncapped`,
 a memory cap on a kernel that accounts no swap to cgroups while swap is on; and `why=ledger-ceiling-overshoot` (additive
 within v1, 2026-11-20, no new revision), written once just before `run_end` by a run that ended on its ledger size limit
-(`limit` with `which=ledger_bytes`, `record.max_run_bytes`) when its `events.jsonl` holds more than the ceiling:
+(`limit` with `which=ledger_bytes`, `record.max_run_bytes`) when its record (`events.jsonl`, or the segment files of a split record) holds more than the ceiling:
 `count` is the number of bytes past the ceiling. The lines already queued when the limit tripped are all written (a
 refusal or a verdict is never dropped to keep the size), so the overshoot is recorded, not bounded; the `limit` line
 says what the ledger held when it tripped and this gap what it held when the pipeline drained. The gap line, a later
@@ -1112,7 +1218,7 @@ not an enforcement fact. Its path-relations inventory is required for every path
 recorded coverage cell. Missing historical identity relations refuse coverage, never invoke a
 current filesystem walk. The final evidence digest includes the fact commitments.
 
-### Applied limits of an adoption (A52) and of a launch (GAPS C221)
+### Applied limits of an adoption (A52) and of a launch
 
 At `record_minor` 40 (`MinorAppliedLimits`; 2026-11-20), `run_start` may carry `applied_limits`, the kernel limits a
 boundary adoption wrote into the scope it moved the agent into, as written: `cpu_max` (the `cpu.max` line, `max <period>`
@@ -1127,7 +1233,7 @@ at least 39.
 
 A released reader (v0.1.3 and earlier) has no table of supported revisions and ignores a field it does not know, so it reads such a ledger without the block; a build that has the table refuses a revision it does not list as unsupported.
 
-*A launch, 2026-11-20 (GAPS C221, no new revision):* a launch's `run_start` carries the same block at revision 41, for
+*A launch, 2026-11-20 (no new revision):* a launch's `run_start` carries the same block at revision 41, for
 each limit file its launcher wrote (`cpu.max`, `cpu.weight`, `memory.max`, `memory.high`, `pids.max`), as the kernel reports
 the file back after the write, not as the contract worded it: memory is held in pages, so a `memory` of 1,000,000 bytes
 reads back 999,424. Two members join the three, `memory_max` and `memory_high` (bytes, 0 or more; `0` is a cap of nothing),
@@ -1144,7 +1250,7 @@ ceiling over a limit the run wrote none is not in the block, and a ceiling chang
 `run_start.limits` still carries the budgets only, and the contract's copy in the run directory the limits asked for.
 An adoption's block keeps its three members as written (it holds no memory limit).
 
-### A UDP datagram's net line carries op send (GAPS C172, no new revision)
+### A UDP datagram's net line carries op send (no new revision)
 
 The `net` line of a UDP datagram the run sent (`sendto`, `sendmsg`, `sendmmsg`, or a kernel record's unconnected datagram)
 carries `op: "send"`, refused or allowed. The `net` line of a connect(2), a UDP socket's included, has no `op`, as before:
@@ -1152,6 +1258,47 @@ a UDP connect sends nothing, and musl's route probe is one. A ledger written bef
 reads such a line as an attempt of either kind. The receipt's `connection_tries` still counts every attempt; its
 `datagram_sends` counts how many of them sent and each connection's `sends` how many of its attempts did, so
 `connection_tries - datagram_sends` is the attempts that only connected.
+
+### A name lookup's address probe is an allow under net.lookup-probe (no new revision)
+
+A `net` line with rule `net.lookup-probe` (2026-12-25, ADR 0041) is a UDP connect no entry admits, to port 0, 9 or 65535
+or to an address and port an entry names for TCP, that the supervisor made on a socket it had first shut for sending and
+receiving. Its `verdict` is `allow`, its `dst` the
+address, and it has no `op`. No datagram leaves or reaches that socket, so a reader does not count the address as a place the run reached: the
+receipt counts the line in `routine_sockets`. Like `net.resolver` it is a decision of the supervisor's, not an entry, and
+is not listed in `run_start`. A ledger written before this has these connects as `refused`, rule `unmatched`.
+
+### A refused IP destination says what it is to the allowed names (no new revision)
+
+A `net` line `refused` under rule `unmatched` or `models.port[...]`, to an IP address on a port a `net.allow` or `net.ask`
+entry gives a host name, may carry the optional `what` (2026-12-25), which a unix destination already had. It says that
+the address is not one Tego's own lookups of those names returned, or that Tego did not know it yet: its lookup had not
+ended, or it had made as many as it makes in a minute. The `refused` line and the reason file carry it too.
+It changes neither the verdict, the rule nor the reason, and is on no line of loopback, a link-local or a multicast
+address but the one below. Absent, a line says nothing about the names. A reader may count a refused UDP connect as a lookup that sent
+nothing when its port is 0, or when its port is 9 or 65535 and `record_minor` is 42 or more (before that a datagram may
+lack its `op`).
+
+### The agent's own servers (revision 43, ADR 0206)
+
+Under `net.own_servers: true` the run's TCP binds, listens and connects on this computer are `net` lines with the rule
+`own_servers`:
+
+- A bind to all addresses is made on this computer alone. Its line keeps in `dst` what the program asked for
+  (`0.0.0.0:0`), and `bound` says the address and port the socket got (`127.0.0.1:41000`), which is also there when the
+  program left the port to the system. `bound` is an address of this computer with its port, on a line of `op` `bind`
+  only (refused `bound`, below 43 `below-minor`).
+- A bind to an address of the network stays `refused` under rule `unmatched`, with `syscall_errno` 99 (`EADDRNOTAVAIL`)
+  where it is 13 (`EACCES`) without the key.
+- A connect to a port nobody listens on is answered by Tego with the kernel's own error and sends nothing. Its verdict is
+  `allow`, with `syscall_errno` 111 (`ECONNREFUSED`): no rule refused it.
+- A listen on a port that a program outside the run has at the other loopback address (`::1` beside `127.0.0.1`), or that
+  the machine sends elsewhere, is `allow` with `syscall_errno` 98 (`EADDRINUSE`): nothing listens.
+- A connect to a port that is not one the run listens on stays `refused` under rule `unmatched`, and `what` says `a port
+  that a program outside this run listens on`. Nothing was sent. The `refused` line and the reason file carry it too.
+- A connection that was made and did not end at a server of the run is cut before the call returns, and is `refused` in the
+  same way. `what` says `a port that did not lead to a server of this run, so the connection was cut`: another thread of
+  the program may have sent bytes on it.
 
 ### Every launch writes revision 41 (ADR 0157)
 
@@ -1212,7 +1359,7 @@ A released reader (v0.1.3 and earlier) has no table of supported revisions: it r
 ignores the fields it does not know (checked by running v0.1.3's ledger and record code on a ledger this build wrote, on
 a lift line with a note and on an exec line with `decision_lost`, and its `Event.ValidateAt` on the new fixtures of revision 42:
 it accepts them all; the v0.1.3 command line was not run on one). A v0.1.3 launcher refuses a lift that carries a note.
-A build that has the table (`SupportsMinor`) refuses a revision it does not list, 36, 38 and any above 42, as unsupported (so v0.2.0-rc.1 and rc.2 refuse 42).
+A build that has the table (`SupportsMinor`) refuses a revision it does not list, 36, 38 and any above 43, as unsupported (so v0.2.0-rc.1 and rc.2 refuse 42 and 43).
 
 ### Revision 42: a mark names only a loss that could have held the attempt's decision (public issue 65)
 
@@ -1265,6 +1412,126 @@ keys.
   false), and the writer holds it by `TestEveryStartInsideALossWindowIsMarked` and the guest cell's judge.
   Fixtures: `fixtures/mvp/valid/*unread*.json`, `fixtures/mvp/valid/gap-lost-windows*.json`, `fixtures/mvp/valid/exec-decision-lost.at-42.json`
   and `fixtures/mvp/invalid/*lost-windows*.json`, `*unread*`.
+
+### Revision 43: the ask a line decides, the run's resolvers and the PATH its names resolved on (2026-12-10)
+
+Revision 43 (`MinorAskResolverPath`; the next free number after 42) adds optional fields. Each is refused below 43
+(`below-minor`); a build that reads a ledger at 42 or below behaves as before for it. v0.2.0-rc.7 and earlier refuse a ledger
+at 43 as an unsupported revision.
+
+- `ask_id` (string, 1 to 128 bytes, no space or control character; refused `ask-id`), on the `fs`, `net`, `exec`, `mcp`,
+  `refused` or `ssl_request` line that records what a held operation came to after its answer: the person's allow or refusal, a refusal because
+  nobody answered (`ask-timeout`), the question could not be asked (`ask-unavailable`), or a live block that landed while it was
+  held. It is the `ask_id` of the `ask` and `answer` lines of that question, so a reader joins the line to its ask by the id and
+  never by guess. The writers are the supervisor (a held connect, datagram, open or mutation), the first-write relay, the MCP
+  relay and the hold of a model request: a refusal names it on its `net` line, a request approved and then stopped (its route moved while it waited, its credential decided again, the run's budget crossed) names it on the `net` line of that refusal, and an approved request that went on names it on its
+  `ssl_request` line, the one line written for it after the answer (the `net` line the forwarder writes for the request comes
+  before the question and names none). A line a person's answer did not decide names none. An approval in a run recorded with
+  `record: off` has no such line, since it writes none. The kernel recorder writes the lines of actions nobody held and names
+  no ask: a held fs operation's outcome is the supervisor's line at every tier, cgroup and bpflsm included. A datagram sent on a remembered approval (a person's answer for a socket's destination, which admits the socket's later datagrams
+  unasked) names the ask whose answer is being reused: the one that created the approval, on every such datagram, never the last
+  question of the sending thread. Several lines then name one ask. A held call asked again (a new ask for the same call) carries the id of the last, the one that decided it; a
+  line of an earlier question that was withdrawn has no consequence line. A ledger below 43 refuses the member on every one of these kinds, `ssl_request` included, and a reader joins by the
+  old rule (the first action of the asking process after the answer, within 64 lines) and says it is a guess.
+- `fs.absent` (`true`, never written as `false`; refused `absent`, below 43 `below-minor`), on the `fs` line of an `open` for
+  reading that the supervisor left to the kernel: when it looked, just before the kernel did, no file had the name (`ENOENT`).
+  A program that looks for a `.env` file that is not there has read none, so a reader counts no read of it. It is not the call's
+  own outcome: a file made under that name in between is read, and its own line (the create, the rename or the link) says where it came from.
+  A line without it says nothing about whether the file was there. It stands on no line with `created`, `errno` or
+  `syscall_ret`, which say how the call ended. Added to 43 before any release wrote it; a ledger of 43 without it is a valid one.
+- `net.bound` (the section on the agent's own servers; refused `bound`, below 43 `below-minor`). It was added to 43 before any
+  release wrote it; a ledger of 43 without it is a valid one.
+- `ask.covers_create` (`true`, never written as `false`; refused `covers-create`, below 43 `below-minor`), on the ask of a removal
+  or a move (`op` `unlink` or `rename`) whose question said that a yes also lets the same process write that name anew, once (ADR
+  0047, "one yes covers a file's replacement"). A create that such a yes covered has no `ask` or `answer` line of its own: its
+  `fs` line is an approved open's, authority `human`, and its `ask_id` is this ask's, so two lines name one ask. The member is
+  also on a standing entry (`run_end.standing.entries`, `gap.standing.entry`; refused `standing`) of a yes that covers the create
+  each time it answers. Without it the yes was for the one act. Added to 43 before any release wrote it; a ledger of 43
+  without it is a valid one.
+- `run_start.resolvers` (strings, at most 16, each a canonical `address:port` as Go prints it, none twice, refused
+  `resolvers`): the machine's DNS resolvers when the run started, in the machine's order, read once (the nameservers of
+  `/etc/resolv.conf` under `resolver: auto`, else the machine config's list), whether or not the run's DNS mode lets the agent use
+  them: under `net.dns.mode: off` or `broker` the agent is refused them with no engine word on the line. A `net` or `refused`
+  line to a destination in the list, by address and port, is a DNS query to the machine's resolver, wherever that machine
+  lies, and a reader counts it with the lookups, not as a connect or a send. Absent when the machine had none; a ledger below 43 says nothing either way, and its
+  readers keep the old rule (port 53 on this machine, or the engine's `net.resolver` word).
+- `run_start.exec_path` (strings, at most 128 elements of at most 4096 bytes; an empty element kept as `""`), with
+  `exec_path_from` (`inherited` or `env.set`) and `exec_path_omitted` (`true`; refused `exec-path`): the `PATH` directories the
+  contract's bare program names were resolved on, in order, which `tego rules learn` reads to propose a name that reaches the
+  very file (ADR 0174 D15). A `PATH` past a bound is not written and `exec_path_omitted` says so. A `PATH` names other projects
+  and tools of the person, so the stored record holds it and every surface that gives the stored record itself gives it
+  unedited (`tego events --json` and `--raw`, the CI bundle's copied `run/events.jsonl`, the dashboard's JSONL download and its
+  "exactly as written" panel), while every summary leaves it out (the receipt, the CI bundle's display copy `run_start.json`,
+  the event table, `tego rules learn`'s proposal, the dashboard's rendered pages, which say how many directories there are).
+
+- `run_start.exec_bound` (objects `{"name", "file"}`, at most 64, sorted by name, no name twice; refused `exec-bound`) with
+  `exec_bound_omitted` (an integer of at least 1: the names past the bound, or every name the record cannot hold, that were left out, with or without a list; refused `exec-bound`): the file
+  each bare `exec.allow` name was bound to when the run's `PATH` was searched, for the names whose file lies in a `/nix/store`
+  folder that `PATH` names directly as one of its absolute elements (the folders a Nix dev shell builds from its own
+  packages). `name` is a bare name; `file` is a clean absolute path under `/nix/store/`, the `PATH` spelling of it and not the
+  target of a link; each is printable text of at most 4096 bytes. A reader that finds the same contract in the same folder
+  at its next run compares these files with its own and says which names now lead to another program (ADR 0174 D20). Absent
+  when the run found no name in such a folder, and a ledger below 43 says nothing either way. This member was added to 43
+  before any release wrote it (v0.2.0-rc.7 and earlier refuse 43 altogether); a ledger of 43 without it is a valid one.
+- `run_start.root_only_places[].owner_uid` (an integer, a uid of a user other than root; refused `root-only-places`, and below 43
+  `below-minor`): the owner of the item's `dir` when it is another user's whole memory file system (`/run/user/<uid>` of a user who
+  is logged in or lingers on a NixOS test machine; ADR 0174 D16's amendment): a tmpfs or ramfs that is its own mount, mode
+  `0700` (so `mode` has no group or other bit, and the item has no `gid`), with nothing mounted beneath it. It is absent when
+  root owns `dir`. The record and a CI receipt are shared, so this member puts another local user's uid in them; the writer
+  lists it only for a folder Tego took as out of the run's reach, never for a folder the run's user or its agent owns. This
+  member was added to 43 before any release wrote it; a ledger of 43 without it is a valid one.
+
+- `run_start.exec_bound_elsewhere` (objects `{"name", "class"}`, at most 64, sorted by name, no name twice and none also in
+  `exec_bound`; refused `exec-bound`) with `exec_bound_elsewhere_omitted` (an integer of at least 1: the names past the bound,
+  or every name the record cannot hold, that were left out, with or without a list; refused `exec-bound`): for each bare `exec.allow` name that was bound OUTSIDE a `/nix/store` folder of
+  the `PATH`, the kind of place its file was found in, never the path. `name` is a bare printable name of at most 4096 bytes;
+  `class` is `system` (every directory and link on the way to the file is root's and no group or other may write it), `yours`
+  (the first place on the way that is not so is owned by the user who started the run) or `other` (owned by another user, or the
+  way could not be examined). A reader that finds the same contract in the same folder at its next run uses it to say that a
+  name a dev shell now supplies, or that moved into the user's own folders, was found elsewhere in the last run (ADR 0174 D20).
+  Written by every run on a machine that has a `/nix/store`; absent when the run bound no such name or the machine has none, and a
+  ledger below 43 says nothing either way. Added to 43 before any release wrote it; a ledger of 43 without it is a valid one.
+
+- `run_start.core_tools_protected_hardlinks` (`"0"`, `"1"` or `"unreadable"`; refused `core-tools`, below 43 `below-minor`):
+  the fact of the machine for the rule of one file that holds many tools (the Rust core tools, ADR 0174 D17), as the
+  launcher read it once at the start: `fs.protected_hardlinks`, the reading the rule used (it keeps an agent from giving a
+  root-owned file a name of its own; off or unreadable, a start under a name root did not link is read as every tool the
+  run's entries name). A failed read, or a value that is not `0` or `1`, is `unreadable` and counts as not protected.
+  Written only by a run whose contract has command rules and whose rules recognised such a file; every other run's
+  `run_start` has no member, byte for byte as before. Added to 43 before any release wrote it; a ledger of 43 without it is
+  a valid one. A second member written beside it during development, `core_tools_proc_self_exe`, was taken out of 43
+  before any release wrote it (no rule read it): a line that holds it reads as one with an unknown key.
+
+- Standing answers across an agent's restarts (contract key `ask.remember`; every member refused `standing`, below 43 `below-minor`;
+  each is written only by a run whose contract sets the key, so every other run's lines are byte for byte as before):
+  - `run_start.ask_remember` (a positive duration as Go writes it, such as `168h0m0s`): the time for which this run's standing
+    answers are kept across the agent's restarts. The command that answers reads it to say so.
+  - `answer.standing_run` (a run id): on an answer whose `by` is `standing:<ask_id>`, the run in which a person gave the
+    answer it cites, when that is not this run. To trace a use to the person's line: open the run named by `standing_run`, find
+    the `answer` line whose `ask_id` is the one `by` names; its `by` ends in ` always`, and its `op`, `target`, `target2`
+    and `ask_rule` are the use's, with the same `approved`. A use in the run that gave the answer has no `standing_run`.
+  - `run_end.standing` (an object; bounded to 1 MiB of JSON, on its line, never moved to a blob): what stood at the end of the run:
+    `key_v` (the meaning of a key), `identity`, `contract` and `effective` (the run's `contract_hash` and `effective_hash`), `commit`, `tier`, `uid`, `host`,
+    `command_sha256`, `run_command_grant` and `cwd` (the facts a later run must find equal before it takes any answer),
+    `after_run` with `after_head` (the run of the same agent that was the newest to have ended, in `chain.log`'s order, when
+    this run started, and its anchored head) or `after_first` (the agent had none): a later run takes the summary only when
+    that run is the agent's run just before this one in `chain.log`, so a run whose line came late or twice, or one that
+    lived beside this one, makes the chain fail and nothing is carried; a summary with none of the three carries nothing, `entries`
+    (at most 256 of `{ask_id, run, at, approved, op, rule, target, target2, covers_create}`, none twice by its operation, rule and
+    targets; `at` is when the request was first held, `run` the run the person answered in) and `left_out` (counts of what
+    was not passed on: `expired`, `blocked`, `credential`, `too_large`). The line's digest is anchored in `chain.log`, so
+    a reader proves the member by the line it is on. The member holds the exact targets of answers, which stay in later
+    runs' records for as long as they are carried, after the run they came from has been removed.
+  - `gap` with `what` `enforce` and a `standing` block, `why` one of `standing-carried` (`standing.count` answers kept from the run `standing.run`,
+    whose chain head is `standing.head`; the gap has no `count` of its own, which counts events lost), `standing-not-carried` (`standing.detail` says why none were) and `standing-forgotten`
+    (`standing.entry` is the answer a person took back, `standing.by` who; written before the answer is removed). These
+    describe a decision about answers: they are not lost actions.
+
+Fixtures: `fixtures/mvp/valid/run-start-resolvers-and-exec-path.json`, `run-start-exec-path-omitted.json`, `run-start-exec-bound.json`, `run-start-exec-bound-elsewhere.json`, `run-start-exec-bound-all-left-out.json`,
+`run-start-exec-bound-elsewhere-all-left-out.json`, `run-start-root-only-owner-uid.json`, `run-start-core-tools.json`, `run-start-core-tools-unreadable.json`, `run-start-core-tools-off.json`,
+`fs-ask-id.at-43.json`, `net-ask-id.at-43.json`, `ask-covers-create.at-43.json`, `gap-standing-forgotten-covers-create.json`, and the
+invalid ones named `below-minor.*-at-42`, `ask-id.*`, `covers-create.*`, `resolvers.*`, `exec-path.*`, `core-tools.*` and
+`standing.entry-covers-create-on-a-no.json`. Chain vectors 160, 161 and 162.
 
 ### Local approval authority, optional profile at revision 37
 

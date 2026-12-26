@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,6 +11,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/doctor"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -76,10 +77,66 @@ func TestRunExplainsWaitingForPrepareAfterACachedProbe(t *testing.T) {
 	if code != identity.ExitOK || stdout != "" || strings.Count(stderr, "[startup-wait]") != 1 {
 		t.Fatalf("slow prepare: exit=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
-	// The note says what was measured (a first root-tier run's checks and loads took 14 to 34 seconds in a 6.17 guest),
-	// never "several seconds".
-	if !strings.Contains(stderr, "ten seconds or more") || strings.Contains(stderr, "several seconds") {
-		t.Errorf("the wait note's words changed from the measured figure: %s", stderr)
+}
+
+func TestStartupWaitReasonKeepsTheRootTierExplanation(t *testing.T) {
+	want := "the first root-tier run after a boot checks the kernel and loads programs, which can take ten seconds or more"
+	for _, tier := range []backend.Tier{backend.TierCgroup, backend.TierBPFLSM} {
+		if got := startupWaitReason(tier, true); got != want {
+			t.Errorf("startupWaitReason(%s) = %q, want %q", tier, got, want)
+		}
+	}
+}
+
+// The boot sentence is said only for the first root-tier start of a boot; a later slow start gets the plain words.
+func TestStartupWaitSaysBootOnlyForTheFirstRootStart(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		tier        backend.Tier
+		kept, known bool
+		want        string
+	}{
+		{"first start of the boot", backend.TierCgroup, false, true, "the first root-tier run after a boot"},
+		{"a later start", backend.TierCgroup, true, true, "tier cgroup is taking longer than a second to prepare"},
+		{"later start, bpflsm", backend.TierBPFLSM, true, true, "tier bpflsm is taking longer than a second to prepare"},
+		{"directory unreadable", backend.TierBPFLSM, false, false, "tier bpflsm is taking longer than a second to prepare"},
+		{"not a root tier", backend.TierLandlock, false, true, "tier landlock is taking longer than a second to prepare"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := rootProbeKept
+			rootProbeKept = func() (bool, bool) { return tc.kept, tc.known }
+			t.Cleanup(func() { rootProbeKept = prev })
+			if got := startupWaitReason(tc.tier, firstRootStartOfBoot(tc.tier)); !strings.Contains(got, tc.want) {
+				t.Errorf("reason = %q, want it to hold %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A run pinned to tier landlock loads no root-tier program, so its wait note names landlock whatever the auto contract
+// would have resolved to: the build of a root machine (a tagged build run as root, whose auto set tops at bpflsm) is
+// described by the set, as the unprivileged gate cannot be root.
+func TestRunWaitNoteNamesAPinnedLowerTier(t *testing.T) {
+	for name, tiers := range map[string][]backend.Tier{
+		"landlock build":      {backend.TierLandlock},
+		"root tiers in build": {backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buildsTiers(t, tiers...)
+			_, anchor := summaryHarness(t)
+			startRun = func(_ context.Context, _ *agent.RuleTable, _ []string, deps tegoruntime.Deps) (tegoruntime.Result, error) {
+				started := time.Now()
+				testutil.Eventually(t, func() bool { return time.Since(started) >= 1100*time.Millisecond }, "the startup wait threshold")
+				if err := deps.Started(tegoruntime.StartedRun{ID: "r-00000000-000000000000a-outer0", Dir: anchor + ".run"}); err != nil {
+					return tegoruntime.Result{}, err
+				}
+				return tegoruntime.Result{Reason: record.RunEndExit}, nil
+			}
+			code, _, stderr := run(t, "run", "testdata/minimal.yaml", "--offline", "--no-summary", "--tier", "landlock")
+			if code != identity.ExitOK || !strings.Contains(stderr, "tier landlock") || strings.Contains(stderr, "first root-tier run") {
+				t.Fatalf("wait note for a pinned landlock run: exit=%d stderr=%s", code, stderr)
+			}
+		})
 	}
 }
 

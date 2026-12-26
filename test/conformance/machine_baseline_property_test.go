@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +107,29 @@ type baselinePropertyCounts struct {
 	compileRefusals                                                     int
 }
 
+// add counts another source's comparisons in.
+func (c *baselinePropertyCounts) add(o baselinePropertyCounts) {
+	c.inputs += o.inputs
+	c.loadRefused += o.loadRefused
+	c.baseOK += o.baseOK
+	c.baseRefused += o.baseRefused
+	c.appliedOK += o.appliedOK
+	c.appliedRefused += o.appliedRefused
+	c.refusalsRetained += o.refusalsRetained
+	c.decisionComparisons += o.decisionComparisons
+	c.baselineChecks += o.baselineChecks
+	c.emptyBytes += o.emptyBytes
+	c.asksRetainedOrTightened += o.asksRetainedOrTightened
+	c.reasonsChangedToBaseline += o.reasonsChangedToBaseline
+	c.environmentComparisons += o.environmentComparisons
+	c.environmentRefusalsRetained += o.environmentRefusalsRetained
+	c.allowedBefore += o.allowedBefore
+	c.allowedAfter += o.allowedAfter
+	c.newlyRefused += o.newlyRefused
+	c.compilerCalls += o.compilerCalls
+	c.compileRefusals += o.compileRefusals
+}
+
 type baselinePropertyCompilation struct {
 	table *agent.RuleTable
 	err   error
@@ -142,10 +166,18 @@ func TestBaselineRefusalSuperset(t *testing.T) {
 	}
 	baselineNames := []string{"empty", "read", "write", "exec", "env", "all", "home"}
 	compatibility := map[string][2]int{}
-	for _, source := range sources {
-		stat := counts[source.group]
-		start := *stat
-		stat.inputs++
+	var sum sync.Mutex // holds counts and compatibility while the parts add theirs
+	compare := func(t *testing.T, source baselinePropertySource) {
+		stat, pairs := &baselinePropertyCounts{inputs: 1}, map[string][2]int{}
+		defer func() {
+			sum.Lock()
+			defer sum.Unlock()
+			counts[source.group].add(*stat)
+			for key, pair := range pairs {
+				all := compatibility[key]
+				compatibility[key] = [2]int{all[0] + pair[0], all[1] + pair[1]}
+			}
+		}()
 		world := newBaselinePropertyWorld(t, source)
 		profileChain := (&agent.ProfileChain{}).WithBuiltin(presets.Source{}).WithDir(world.profiles)
 		contract, ds, err := agent.LoadBytes(world.contract, []byte(world.text), profileChain)
@@ -155,7 +187,7 @@ func TestBaselineRefusalSuperset(t *testing.T) {
 				t.Fatalf("preset subset %s must load: %v %v", source.name, err, ds)
 			}
 			t.Logf("source refused %s/%s: %v %v", source.group, source.name, err, ds)
-			continue
+			return
 		}
 		canonical, err := contract.Canonical()
 		if err != nil {
@@ -221,7 +253,7 @@ func TestBaselineRefusalSuperset(t *testing.T) {
 			for bi := range baselines {
 				after, compileErr := compiled[bi+1].table, compiled[bi+1].err
 				key := source.group + "/" + baselineNames[bi] + "/" + cell.name
-				pair := compatibility[key]
+				pair := pairs[key]
 				refusalStage := "compile"
 				if compileErr == nil {
 					refusalStage = "placement"
@@ -231,14 +263,14 @@ func TestBaselineRefusalSuperset(t *testing.T) {
 					stat.appliedRefused++
 					t.Logf("EFFECTIVE-REFUSAL %s/%s baseline=%s at %s stage=%s: %v", source.group, source.name, baselineNames[bi], cell.name, refusalStage, compileErr)
 					pair[1]++
-					compatibility[key] = pair
+					pairs[key] = pair
 					if bi == 0 {
 						t.Fatalf("empty baseline newly refused %s/%s at %s: %v", source.group, source.name, cell.name, compileErr)
 					}
 					continue
 				}
 				pair[0]++
-				compatibility[key] = pair
+				pairs[key] = pair
 				stat.appliedOK++
 				if after.ExecUnrestricted() != mode {
 					t.Fatalf("image mode changed %s/%s baseline=%s at %s", source.group, source.name, baselineNames[bi], cell.name)
@@ -308,7 +340,21 @@ func TestBaselineRefusalSuperset(t *testing.T) {
 			t.Fatalf("source text mutated %s/%s: %v", source.group, source.name, err)
 		}
 		t.Logf("INPUT %s/%s base-ok=%d base-refused=%d effective-ok=%d effective-refused=%d", source.group, source.name,
-			stat.baseOK-start.baseOK, stat.baseRefused-start.baseRefused, stat.appliedOK-start.appliedOK, stat.appliedRefused-start.appliedRefused)
+			stat.baseOK, stat.baseRefused, stat.appliedOK, stat.appliedRefused)
+	}
+	// Each source has a world of its own, so parts of the corpus are compared side by side.
+	const parts = 6
+	if !t.Run("corpus", func(t *testing.T) {
+		for part := range parts {
+			t.Run(strconv.Itoa(part), func(t *testing.T) {
+				t.Parallel()
+				for i := part; i < len(sources); i += parts {
+					compare(t, sources[i])
+				}
+			})
+		}
+	}) {
+		return
 	}
 	for _, group := range []string{"examples", "presets", "conformance", "generated"} {
 		c := counts[group]
@@ -718,6 +764,11 @@ func baselinePropertyCorpus(t *testing.T) []baselinePropertySource {
 		extends := ""
 		if len(refs) > 0 {
 			extends = "extends: [" + strings.Join(refs, ", ") + "]\n"
+		}
+		// tego/nix-dev-shell is used beside tego/no-secrets: alone it makes the environment an allow-list without PATH
+		// (compile refuses it, ADR 0174 D14), so the subsets without no-secrets pass PATH themselves.
+		if strings.Contains(extends, "tego/nix-dev-shell") && !strings.Contains(extends, "tego/no-secrets") {
+			extends += "env: {pass: [PATH]}\n"
 		}
 		sources = append(sources, baselinePropertySource{name: fmt.Sprintf("subset-%02d", mask), group: "presets", text: "version: 0\nname: presets\ncommand: [actor]\n" + extends})
 	}

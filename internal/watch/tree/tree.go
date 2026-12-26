@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package tree follows the processes of a recognised agent (M2). A session starts
 // when the caller recognises an agent process, grows as that process and its descendants fork, and ends when its

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -76,7 +76,10 @@ func cmdDashboardRelay() Command {
 				message(stderr, "", 0, 0, "tego dashboard-relay: machine config: "+err.Error(), config.CodeUntrusted)
 				return identity.ExitError
 			}
-			t, err := findRelayTarget(m.Home, relayDashboardAt, dashboardProof)
+			// On the way to the page: a dashboard that is slow to answer is waited for while its unit runs.
+			t, err := findRelayTarget(m.Home, func(home string) (string, bool) {
+				return answeringDashboard(ctx, home, io.Discard)
+			}, dashboardProof)
 			if err != nil {
 				message(stderr, "", 0, 0, "tego dashboard-relay: "+err.Error(), codeIO)
 				return identity.ExitError
@@ -187,8 +190,8 @@ func relayRelease(ctx context.Context, scope relayScope, target func() (relayTar
 	return say("released was=running")
 }
 
-// relayProbeLimit is how long the relay waits for the dashboard's identity proof: a dashboard busy serving a page
-// load may take longer than tego dashboard's 300 ms probe allows.
+// relayProbeLimit is how long a relay that serves waits for the dashboard's identity proof at a new stream. The limit
+// stays: one check holds up every new stream, and one that runs out refuses its stream only (relayMisses).
 const relayProbeLimit = 3 * time.Second
 
 func relayDashboardAt(home string) (string, bool) { return dashboardWithin(home, relayProbeLimit) }
@@ -202,7 +205,7 @@ type relayTarget struct {
 }
 
 // findRelayTarget is the dashboard tego dashboard started for this user: the link in its private log, accepted only
-// when a listener at that address proves it holds the link's token (dashboardAt's identity challenge). The address
+// when a listener at that address proves it holds the link's token (probeDashboard's identity challenge). The address
 // is always 127.0.0.1 (dashboardLink admits no other), so the relay never dials anything but the dashboard.
 func findRelayTarget(home string, at func(string) (string, bool), proof func(token, challenge string) (string, error)) (relayTarget, error) {
 	link, _ := at(home)
@@ -270,10 +273,9 @@ func relayOpen(ctx context.Context, t relayTarget, code string, stdout, stderr i
 	return identity.ExitOK
 }
 
-// mintOpenCode is one POST /_tego/open-code to the dashboard at 127.0.0.1 (web/opencode.go).
+// mintOpenCode is one POST /_tego/open-code to the dashboard at 127.0.0.1 (web/opencode.go). It has no limit of its own:
+// the dashboard has just proved itself, and its end ends the request.
 func mintOpenCode(ctx context.Context, t relayTarget) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(t.port))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/_tego/open-code", nil)
 	if err != nil {

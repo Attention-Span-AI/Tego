@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package adopt decides what an adoption may move and moves it (ADR 0055): an agent
 // that was already running when Tego met it, started from a terminal or an IDE, is governed by moving its own process

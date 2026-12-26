@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,13 +12,15 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/watch/adopt"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // secretEnvContract writes a contract with no env.pass, the shape secret-env warns on.
 func secretEnvContract(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "agent.yaml")
-	if err := os.WriteFile(path, []byte("version: 0\nname: probe\ncommand: [\"/bin/sh\"]\n"), 0o600); err != nil {
+	// net: {mode: open} keeps it adoptable: an adoption cannot hold the default net: section (ADR 0179).
+	if err := os.WriteFile(path, []byte("version: 0\nname: probe\ncommand: [\"/bin/sh\"]\nnet: {mode: open}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -42,11 +44,15 @@ func TestRunCompileNamesSecretEnv(t *testing.T) {
 	if strings.Contains(out, value) {
 		t.Errorf("tego run's compile printed the variable's value:\n%s", out)
 	}
+	if rt.EnvFilter() != record.EnvFilterCredentials {
+		t.Errorf("a contract a person wrote compiles to env filter %q, want %q", rt.EnvFilter(), record.EnvFilterCredentials)
+	}
 }
 
 // TestGeneratedContractDrawsNoSecretEnv (r6 B1-SECRETS-DEFAULTS): `tego watch` with no --boundary runs a contract
 // tego wrote, which passes the whole environment by choice; its user cannot add the env.pass the fix names, and the
-// supply-chain demo's watched side exports fake credential names, so the compile checks none for it.
+// supply-chain demo's watched side exports fake credential names, so the compile checks none for it, and its run
+// leaves none out (ADR 0067 D5: env filter whole).
 func TestGeneratedContractDrawsNoSecretEnv(t *testing.T) {
 	t.Setenv("CSD_PROBE_API_KEY", "x")
 	var stderr bytes.Buffer
@@ -56,6 +62,9 @@ func TestGeneratedContractDrawsNoSecretEnv(t *testing.T) {
 	}
 	if out := stderr.String(); strings.Contains(out, "secret-env") || strings.Contains(out, "CSD_PROBE_API_KEY") {
 		t.Errorf("a generated contract's compile warned secret-env:\n%s", out)
+	}
+	if rt.EnvFilter() != record.EnvFilterWhole || rt.DropsCredential("CSD_PROBE_API_KEY", "x") {
+		t.Errorf("a generated contract compiles to env filter %q, want %q", rt.EnvFilter(), record.EnvFilterWhole)
 	}
 }
 

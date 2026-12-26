@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -115,6 +115,7 @@ func (w moveAtReplace) Replace(ctx context.Context, path, base string, text []by
 }
 
 func TestBuilderCannotFollowFolderSwappedBeforeWrite(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	original, err := os.ReadFile(f.contract)
@@ -162,5 +163,25 @@ func TestBuilderModeSwitchPreservesAutomaticReadsAndAskComments(t *testing.T) {
 				t.Fatalf("view switch changed an unedited rule: %s (%v)", got, err)
 			}
 		})
+	}
+}
+
+// TestAHostToAskAboutIsAskedAboutOverTCP: a host typed with no protocol is written with tcp:// by the builder and by the
+// change form, so a lookup of its addresses asks nothing. An entry the draft already has keeps its spelling.
+func TestAHostToAskAboutIsAskedAboutOverTCP(t *testing.T) {
+	text := "version: 0\nname: b\ncommand: [sh]\nnet:\n  ask: ['kept.example.com:443']\n"
+	got, _, err := EditDraft(NewReq{Text: []byte(text), Switches: true, WantAsk: true,
+		AskHosts: []string{"kept.example.com:443", "new.example.com:443", "udp://dns.example.com:53"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"- kept.example.com:443\n", "- tcp://new.example.com:443\n", "- udp://dns.example.com:53\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("the draft lacks %q:\n%s", want, got)
+		}
+	}
+	p := realFixture(t).plan(t, "net:\n  allow: []\n", Edit{"add", "net.ask", "192.0.2.7:443"})
+	if p.Err != "" || !strings.Contains(string(p.text), "- tcp://192.0.2.7:443 #") {
+		t.Errorf("the change form wrote (err %q):\n%s", p.Err, p.text)
 	}
 }

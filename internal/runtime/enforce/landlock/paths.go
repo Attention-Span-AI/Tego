@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -88,7 +88,8 @@ type openPath struct {
 // devIno is the transient (st_dev, st_ino) key of a held fd. It is never persisted, and never used as a
 // rule's identity (ADR 0010). It answers two questions. During Prepare only: whether an inode is held
 // already under some name (the E7 dedupe in add, which seal's E32 alias check reads through, and
-// holdLoader's E29 check that a loader is not a deny_read target's inode). For the fd set's whole life,
+// holdLoader's E29 check that a loader is not a deny_read target's inode); a sibling's outlives its descriptor in
+// the Snapshot, which the ruleset's own reference on the inode keeps true. For the fd set's whole life,
 // from Prepare through Handle.Close: whether a number this set holds still names the file it was opened
 // on (owns), asked after the last rule or a refused one (verify), by closeAll in Prepare's
 // cleanup on a failed build, and by closeAll again at Handle.Close, at run end.
@@ -158,10 +159,18 @@ func (s *fdSet) add(fd int, path string, kind entryKind, access accessFS, st *un
 	return len(s.open) - 1
 }
 
+// addName takes e as an entry with rights of its own although the set holds an entry of the same identity: a name whose
+// inode is another one under the same numbers (linkedFile). ids keeps pointing at the first.
+func (s *fdSet) addName(e openPath) {
+	s.open = append(s.open, e)
+	s.paths[e.Path] = len(s.open) - 1
+}
+
 // link takes ownership of fd, a descriptor held at one hard link of an inode entry i already holds under another
 // name, for the decision plane's fill alone: an exec row is keyed by the link an entry
 // names, which the fill reads from the descriptor's own dentry, so each exec row's path needs a descriptor opened at
-// that path. The entry is identity only (Access 0, no rule: Landlock's rule is on the inode, which entry i carries),
+// that path, and the fill is asked of each fs row's path whether it is one inode with another's (planeSharedFiles). The
+// entry is identity only (Access 0, no rule: Landlock's rule is on the inode, which entry i carries),
 // is not an E7 dedupe target (ids keeps pointing at i), and is released and checked (owns) like every other.
 func (s *fdSet) link(fd int, path string, st *unix.Stat_t) int {
 	s.open = append(s.open, openPath{FD: fd, Path: path, Kind: kindPlaneKey, IsDir: st.Mode&unix.S_IFMT == unix.S_IFDIR,
@@ -182,8 +191,10 @@ func (s *fdSet) link(fd int, path string, st *unix.Stat_t) int {
 // owner's descriptor. Any other failure (ENOMEM, a filesystem's EIO, a seccomp profile refusing statx)
 // leaves the number held and the question open: it fails the check, so Prepare fails closed, and closeAll
 // asks again and closes the number only if the answer is then its own file.
-func (s *fdSet) owns(i int) error {
-	e := &s.open[i]
+func (s *fdSet) owns(i int) error { return s.ownsEntry(&s.open[i]) }
+
+// ownsEntry is owns for an entry of the set or one it does not keep (an enumerated sibling, ruleSibling).
+func (s *fdSet) ownsEntry(e *openPath) error {
 	var sx unix.Statx_t
 	err := s.statx(e.FD, &sx)
 	was := fmt.Sprintf("dev %d:%d ino %d", unix.Major(e.id.dev), unix.Minor(e.id.dev), e.id.ino)
@@ -221,23 +232,31 @@ func (s *fdSet) verify() error {
 	return errors.Join(errs...)
 }
 
-// closeAll releases every fd exactly once (best effort, errors joined) and empties the set. A number
+// release closes e's number once. A number
 // owns does not recognise as the entry's own is reported and left open rather than closed: one it shows
 // lost may be another owner's by now, and one whose identity is unknown might be (I12).
+func (s *fdSet) release(e *openPath) error {
+	if err := s.ownsEntry(e); err != nil {
+		return err
+	}
+	fd := e.FD
+	e.FD = -1
+	if err := unix.Close(fd); err != nil {
+		return fmt.Errorf("close %q: %w", e.Path, err)
+	}
+	return nil
+}
+
+// closeAll releases every fd exactly once (best effort, errors joined) and empties the set.
 func (s *fdSet) closeAll() error {
 	var errs []error
 	for i := len(s.open) - 1; i >= 0; i-- {
 		if s.open[i].FD < 0 {
 			continue
 		}
-		if err := s.owns(i); err != nil {
+		if err := s.release(&s.open[i]); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		if err := unix.Close(s.open[i].FD); err != nil {
-			errs = append(errs, fmt.Errorf("close %q: %w", s.open[i].Path, err))
-		}
-		s.open[i].FD = -1
 	}
 	s.open = nil
 	s.ids = map[devIno]int{}

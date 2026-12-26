@@ -1,5 +1,9 @@
 # Policy semantics (spec v0)
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 Revised 2026-09-21. This is what the compiler validates against and the runtime implements. Anything not written
 here is undefined and must be added here before it is coded.
 
@@ -8,16 +12,17 @@ here is undefined and must be added here before it is coded.
 | Section absent | Meaning |
 |---|---|
 | no `fs:` | no write entry at all: every write is refused, the five standard data devices included (§2, "The standard data devices": a contract with an `fs:` section grants them, one without adds none); reads allowed; the built-in `deny_read` list and the implicit entries (§2, last paragraph) apply; record per `record:` (amended, below) |
-| `fs: {}` or `fs.write: []` | all writes, deletes, renames, mkdir, symlink, link, truncate (below Landlock ABI 3, kernel 6.2, the supervisor refuses every `truncate(2)` and every `O_TRUNC` open without a write access mode with `EPERM`, a path inside a write entry included, and writes a `refused` line under the rule `landlock-no-truncate`) and mknod (fifo, unix socket, device) refused, except a write to one of the five standard data devices (`/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`: §2, "The standard data devices", rule `builtin.standard_devices`); chmod is not refused at any tier (`fs.deny_chmod` is absent at every tier, CAPABILITIES.md; amended 2026-10-19, below), only beneath a `deny_write` target where a decision plane decides; reads allowed |
-| no `net:` | apply the immutable built-in refusals below first; otherwise deny no IP destination, except guarded `models[]` endpoints under `capture: forwarder` (below; amended 2026-10-05: the 2026-10-01 text also refused every undeclared destination on a named model's port here, which no longer holds); every IP destination is allowed, but a unix connect, or a datagram sent to a socket the run did not bind (pathname or abstract), is refused, rule `host-sockets`: the run reaches only the unix sockets a process of it bound and Tego's own endpoints (the DNS broker's socket), the unix-only state (*amended 2026-10-24*, [ADR 0070](../../docs/adr/0070-host-sockets-refused-by-default.md); before, it reached every host socket its uid could open). Top-level `host_sockets: true` restores that reach, and `compile` then warns naming the well-known host daemon sockets that exist (agent-contract R19); a profile cannot set it. A `net:` section decides unix destinations by its own entries and is unchanged |
+| `fs: {}` or `fs.write: []` | all writes, deletes, renames, mkdir, symlink, link, truncate (below Landlock ABI 3, kernel 6.2, the supervisor refuses every `truncate(2)` and every `O_TRUNC` open without a write access mode with `EPERM`, a path inside a write entry included, and writes a `refused` line under the rule `landlock-no-truncate`) and mknod (fifo, unix socket, device) refused, except a write to one of the five standard data devices (`/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`: §2, "The standard data devices", rule `builtin.standard_devices`); chmod is not refused at any tier (`fs.deny_chmod` is absent at every tier, CAPABILITIES.md; amended 2026-10-19, below), only at or beneath a `deny_write` target, where a chmod, chown or xattr change is refused at every tier (by the kernel on the inode where a decision plane decides, by the supervisor on the copied name below one, best effort; amended 2026-12-22, below); reads allowed |
+| no `net:` (*amended 2026-12-21*, [ADR 0179](../../docs/adr/0179-a-contract-with-no-net-section-refuses-connections.md)) | the section `net: {}`, with a `net.allow` entry `host:port` for each `models:` endpoint unless the contract pins `capture: forwarder`: Load makes it after the extends merge, and every rule of a `net:` section applies (§5), as under `net: {}`. The run reaches its name lookups as `net.dns.mode` says, Tego's own endpoints (the forwarder's listener, the DNS broker) and those entries. `compile` and the run's start warn `net-default`. Before 2026-12-21 a contract with no `net:` section had the next row's meaning |
+| `net: {mode: open}` (*added 2026-12-21*, ADR 0179; the top-level contract's alone, with no other `net:` key, and never over a profile's `net:` section) | the unrestricted state, which the rest of this document calls "no `net:` section" where it was written before 2026-12-21: apply the immutable built-in refusals below first; otherwise deny no IP destination, except guarded `models[]` endpoints under `capture: forwarder` (below; amended 2026-10-05: the 2026-10-01 text also refused every undeclared destination on a named model's port here, which no longer holds); every IP destination is allowed, but a unix connect, or a datagram sent to a socket the run did not bind (pathname or abstract), is refused, rule `host-sockets`: the run reaches only the unix sockets a process of it bound and Tego's own endpoints (the DNS broker's socket), the unix-only state (*amended 2026-10-24*, [ADR 0070](../../docs/adr/0070-host-sockets-refused-by-default.md); before, it reached every host socket its uid could open). Top-level `host_sockets: true` restores that reach, and `compile` then warns naming the well-known host daemon sockets that exist (agent-contract R19); a profile cannot set it. A `net:` section decides unix destinations by its own entries and is unchanged |
 | `net: {}` or `net.allow: []` | all connects refused |
 | no `exec:` | deny nothing |
 | `exec:` with `deny` or `ask` and no `allow` key, even `deny: []` (amended 2026-10-06, ADR 0048 (1)) | deny-list mode: images unrestricted, as no `exec:`; the command rules of §4 apply. The mode is the keys present, never whether a list is empty |
-| `exec: {}` or `exec.allow: []` | all execs refused except the agent command; in the Landlock tier its ELF loader is granted for the kernel's own `PT_INTERP` load, and an `execve` of the loader itself is refused like any other unlisted binary (§4, amended 2026-09-23) |
-| no `deny_read:` | the built-in list applies: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.gnupg`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gh`, `~/.docker/config.json`, `~/.kube/config`, `~/.config/gcloud` (a file where the credential is the file, a directory where it is one of several files in it), the agents' own token stores `~/.claude/.credentials.json`, `~/.claude.json`, `~/.claude/backups` (Claude Code's copies of `~/.claude.json`), `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.gemini/.env`, `~/.gemini/mcp-oauth-tokens.json`, `~/.copilot/config.json`, `~/.copilot/mcp-oauth-config` and `~/.copilot/mcp-secrets`, and the stores of the tools an agent runs beside, `~/.azure`, `~/.config/op`, `~/.password-store`, `~/.pypirc`, `~/.cargo/credentials`, `~/.cargo/credentials.toml`, `~/.terraform.d/credentials.tfrc.json`, `~/.vault-token` and `~/.pgpass` (*amended 2026-10-25*, [ADR 0067](../../docs/adr/0067-agent-token-stores-and-credential-rows.md): the harness's own store is denied too, and a harness gets its credential from a variable its profile passes; a row absent at compile compiles no rule, but the Landlock ruleset, at tier landlock and in the tiers that compose it, enumerates the directory it would appear in, so a file created at it during the run is refused, as is anything else created directly in that directory; [the row list](../../docs/spec/builtin-deny-read.md) cites the vendor document that names each location), the long tail of credential stores, `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.my.cnf`, `~/.mylogin.cnf`, `~/.s3cfg`, `~/.boto`, `~/.config/rclone/rclone.conf`, `~/.rclone.conf`, `~/.gem/credentials`, `~/.local/share/gem/credentials`, `~/.config/composer/auth.json`, `~/.composer/auth.json`, `~/.m2/settings-security.xml`, `~/.config/doctl/config.yaml`, `~/.config/hub`, `~/.config/glab-cli/config.yml`, `~/.fly/config.yml`, `~/.supabase/access-token` and `~/.oci` (*amended 2026-11-02*, under the same rule and in the same row list; `~/.m2/settings.xml` and `~/.gradle/gradle.properties` stay readable, since each configures every build of its tool), Tego's own copy of the sign-ins `tego setup` saves, `~/.config/tego/agent.env` (*amended 2026-12-01*: the vendors' stores above were denied and this copy of the same tokens was not; the file is the row, the registry's contracts beside it stay readable), browser profile directories (Firefox, Chrome and its beta and unstable channels, Chromium, Brave, Edge and its beta and dev channels, Vivaldi, Opera, at their usual paths under `~/.config`, the snap paths `~/snap/firefox/common/.mozilla` and `~/snap/chromium/common/chromium`, and the flatpak directories `~/.var/app/<id>` of the same browsers; a browser installed elsewhere is not covered, name it in `deny_read:`), and `.env` files under the project root — the contract file's directory — and under the directory the run starts in, resolved at compile time; at tiers `cgroup` and `bpflsm` one created later beneath them is refused as well, by the built-in name entries (amended 2026-10-27, ADR 0043; tier `landlock` keeps the files resolved at compile time unless the run holds its reads, ADR 0069) (amended 2026-09-29: the snap, flatpak and beta/unstable channel browser paths were not in the compiler's list, so a snap Firefox profile stayed readable; the credential rows from `~/.npmrc` to `~/.config/gcloud` were applied by the compiler but not written here; amended 2026-09-24: the scan was rooted at the working directory alone, so a run started in a subdirectory left the project root's `.env` readable); `deny_read: []` disables it and `compile` warns |
+| `exec: {}` or `exec.allow: []` | all execs refused except the agent command; in the Landlock tier its ELF loader is granted for the kernel's own `PT_INTERP` load, and an `execve` of the loader itself is refused like any other unlisted binary (§4, amended 2026-09-23). *Amended 2026-12-24* ([ADR 0203](../../docs/adr/0203-an-empty-exec-section-stays-closed-across-files.md)): an `exec:` section with no key keeps this meaning over `extends`, whatever `deny` or `ask` list another file of the chain adds |
+| no `deny_read:` | the built-in list applies: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.gnupg`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gh`, `~/.docker/config.json`, `~/.kube/config`, `~/.config/gcloud` (a file where the credential is the file, a directory where it is one of several files in it), the agents' own token stores `~/.claude/.credentials.json`, `~/.claude.json`, `~/.claude/backups` (Claude Code's copies of `~/.claude.json`), `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.gemini/.env`, `~/.gemini/mcp-oauth-tokens.json`, `~/.pi/agent/auth.json`, `~/.pi/agent/mcp-auth.json`, `~/.copilot/config.json`, `~/.copilot/mcp-oauth-config` and `~/.copilot/mcp-secrets`, and the stores of the tools an agent runs beside, `~/.azure`, `~/.config/op`, `~/.password-store`, `~/.pypirc`, `~/.cargo/credentials`, `~/.cargo/credentials.toml`, `~/.terraform.d/credentials.tfrc.json`, `~/.vault-token` and `~/.pgpass` (*amended 2026-10-25*, [ADR 0067](../../docs/adr/0067-agent-token-stores-and-credential-rows.md): the harness's own store is denied too, and a harness gets its credential from a variable its profile passes; a row absent at compile compiles no rule, but the Landlock ruleset, at tier landlock and in the tiers that compose it, enumerates the directory it would appear in, so a file created at it during the run is refused, as is anything else created directly in that directory; [the row list](../../docs/spec/builtin-deny-read.md) cites the vendor document that names each location), the long tail of credential stores, `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.my.cnf`, `~/.mylogin.cnf`, `~/.s3cfg`, `~/.boto`, `~/.config/rclone/rclone.conf`, `~/.rclone.conf`, `~/.gem/credentials`, `~/.local/share/gem/credentials`, `~/.config/composer/auth.json`, `~/.composer/auth.json`, `~/.m2/settings-security.xml`, `~/.config/doctl/config.yaml`, `~/.config/hub`, `~/.config/glab-cli/config.yml`, `~/.fly/config.yml`, `~/.supabase/access-token` and `~/.oci` (*amended 2026-11-02*, under the same rule and in the same row list; `~/.m2/settings.xml` and `~/.gradle/gradle.properties` stay readable, since each configures every build of its tool), NixOS's secret places (*amended 2026-12-09*, ADR 0174: `~/.config/sops/age`, sops's default age key folder, `~/.config/sops-nix/secrets`, where home-manager's sops-nix module links the latest generation, and the places outside the home that sops-nix, agenix and NixOps write decrypted secrets to, `/run/secrets`, `/run/secrets.d`, `/run/secrets-for-users`, `/run/secrets-for-users.d`, `/run/agenix`, `/run/agenix.d`, `/run/keys` and `/var/lib/sops-nix`, and under the user's runtime directory, `secrets.d`, `agenix` and `agenix.d` of the home-manager modules; a place outside the home is a row only when it exists at compile, and an absent one compiles nothing and is never enumerated, so on a machine without them the compiled table is what it was; on any system `/run/secrets` is also where Docker Compose and Swarm mount a container's secrets, now refused unless the contract says otherwise), Tego's own copy of the sign-ins `tego setup` saves, `~/.config/tego/agent.env` (*amended 2026-12-01*: the vendors' stores above were denied and this copy of the same tokens was not; the file is the row, the registry's contracts beside it stay readable), the folders it keeps Codex's own login in, `~/.local/share/tego/codex-chatgpt` and `~/.local/share/tego/codex-api-key` (*amended 2026-12-25*: a contract file whose own `fs.write` names one of them is that agent's, and the row leaves its list), browser profile directories (Firefox, Chrome and its beta and unstable channels, Chromium, Brave, Edge and its beta and dev channels, Vivaldi, Opera, at their usual paths under `~/.config`, the snap paths `~/snap/firefox/common/.mozilla` and `~/snap/chromium/common/chromium`, and the flatpak directories `~/.var/app/<id>` of the same browsers; a browser installed elsewhere is not covered, name it in `deny_read:`), and `.env` files under the project root — the contract file's directory — and under the directory the run starts in, resolved at compile time (*amended 2026-12-25*: the scan does not enter a kernel interface file system mounted beneath them, as `/proc` and `/sys` are for a run that starts in `/`: no file is stored in one, and its folders come and go with other accounts' processes, which refused the contract at random); at tiers `cgroup` and `bpflsm` one created later beneath them is refused as well, by the built-in name entries (amended 2026-10-27, ADR 0043; tier `landlock` keeps the files resolved at compile time unless the run holds its reads, ADR 0069) (amended 2026-09-29: the snap, flatpak and beta/unstable channel browser paths were not in the compiler's list, so a snap Firefox profile stayed readable; the credential rows from `~/.npmrc` to `~/.config/gcloud` were applied by the compiler but not written here; amended 2026-09-24: the scan was rooted at the working directory alone, so a run started in a subdirectory left the project root's `.env` readable); `deny_read: []` disables it and `compile` warns |
 | no `fs.deny_write:`, or `fs.deny_write: []` (*added 2026-10-25*, [ADR 0071](../../docs/adr/0071-user-deny-write.md)) | no declared entry: only the built-in `deny_write` set (§2) refuses writes inside a write entry; `[]` adds nothing and never removes the built-in set, across `extends` either (a union) |
-| no `env:` | the launcher's environment plus the identity set; `env.pass` narrows it. Under a root launcher, a `HOME`, `USER` or `LOGNAME` naming root is the invoking user's |
-| no `limits:` | the machine config's ceilings (spec/config/v0). What holds is in the record: a launch's `run_start.applied_limits` is each limit file the launcher wrote, read back from the scope (GAPS C221); for memory, pids and cpu the value is the lowest ceiling along the cgroup chain above the scope, read once at the start, and a member whose ancestors could not be read is left out, as is every one of them when the mount is a private cgroup namespace's root, whose cgroups above are not visible |
+| no `env:` | the launcher's environment, less the variables that look like credentials (§9, *amended 2026-12-21*; `env.keep` names one the agent gets), plus the identity set; `env.pass` narrows it. Under a root launcher, a `HOME`, `USER` or `LOGNAME` naming root is the invoking user's |
+| no `limits:` | the machine config's ceilings (spec/config/v0). What holds is in the record: a launch's `run_start.applied_limits` is each limit file the launcher wrote, read back from the scope; for memory, pids and cpu the value is the lowest ceiling along the cgroup chain above the scope, read once at the start, and a member whose ancestors could not be read is left out, as is every one of them when the mount is a private cgroup namespace's root, whose cgroups above are not visible |
 | no `record:` | `summary` |
 | no `tier:` / `capture:` | `auto`: the highest at or below the machine config's ceiling |
 
@@ -85,6 +90,19 @@ section)`, `net_unrestricted` in `--json`).
 unix sockets the run's own only (no net: section)`, and `--json` adds `host_sockets_refused: true` beside
 `net_unrestricted: true`; under `host_sockets: true` the line reads `net unrestricted (no net: section,
 host_sockets: true)` (`TestCompileSaysUnrestricted`).
+*Amended 2026-12-21 ([ADR 0179](../../docs/adr/0179-a-contract-with-no-net-section-refuses-connections.md)):* a
+contract with no `net:` section gets the default section of §1's table, so wherever this document, written before that
+day, says "no `net:` section" or "with no `net:`" for the unrestricted state, read `net: {mode: open}`; the two lines
+above now end `(net: {mode: open})` and `(net: {mode: open}, host_sockets: true)`. With no `net:` section the net line
+reads `every destination refused but Tego's own and the entries below (no net: section)`, `--json` says
+`net_default: true`, and one warning, `net-default`, says why a connect is refused and how to open it (a written section,
+a profile's included, that leaves out a `models:` endpoint the agent connects to itself is warned of as
+`model-unreached`, amended 2026-12-25); a record-only
+compile (`tego run --observe`), which refuses nothing, is given neither that warning nor the `host_sockets` one
+below (`TestNetDefaultWarns`). A null `net:`
+stays a schema error, whose fix is `net: {}` or `net: {mode: open}`. `host_sockets: true` without `net:` has no
+effect, and compile warns `net-default` naming `net: {mode: open}`. `Canonical` writes the unrestricted state as
+`net: {mode: open}` and the default section as itself (R13).
 *Amended 2026-09-24:* the same refusal applies to each `limits:` key (absent is
 unbounded) and to `fs.deny_read` (absent is the built-in list only).
 *Amended 2026-10-19 (ADR 0017's 2026-10-19 generator note):* the `fs: {}` row said chmod was
@@ -94,6 +112,27 @@ under the write rules (agent-contract E35, 2026-09-29; CAPABILITIES `deny chmod`
 what every tier does, and the conformance oracle's mutation invariant no longer holds a chmod outside every write
 entry, while its `deny_write` invariant still holds chmod beneath a target where a plane decides. A tier that comes
 to claim `fs.deny_chmod` amends this row with its capability line.
+*Amended 2026-12-22 ([ADR 0041](../../docs/adr/0041-race-free-supervisor-decisions.md), "Attribute changes of a
+deny_write target are refused without a plane, 2026-12-22"):* a change of mode, owner, extended attribute or POSIX
+ACL at or beneath a `deny_write` target, built in or declared, is refused at tier `landlock` and at tier `cgroup` on
+the fanotify listener too, where until now only a decision plane refused it. No Landlock right covers such a change,
+so the supervisor decides each call (`chmod`, `fchmodat`, `fchmodat2`, the `chown` and xattr families, and by
+descriptor `fchmod`, `fchown`, `fsetxattr` and `fremovexattr`): `EACCES`, one `refused` line under the target's rule
+with op `chmod`, `chown` or `xattr`, written under `record: off` too. It is best effort, as that tier's other
+refusals of a target are (§2): the supervisor reads the pathname, or the file a descriptor's link names, and the
+kernel reads them again when the call goes on, so a second thread of a hostile program can change either in between;
+`fs.assurance: kernel` still refuses a run that cannot have the kernel decide. A descriptor whose file the supervisor
+cannot name (a program that made itself non-dumpable) is refused, rule `fd-unreadable`. The set is the one the write
+refusals read, so it holds the places of the built-in refusals too (ADR 0113): Tego's own folders (`~/.tego`,
+`/run/user/<uid>/tego`; rule `builtin.tego_surface`) and, under rule `builtin.host_ipc`, the user's runtime folder
+`/run/user/<uid>` and the tmux, screen, emacs, nvim, X11 and WSL session folders, the run's own runtime directory
+apart: a `chmod` of a file under `/run/user/<uid>` is refused as a write there is. An attribute change anywhere
+else stays allowed at every tier, and at these two tiers it is now a line under `record: summary` as well as `full`,
+as every other modification the supervisor is told of is. Nothing changes for a contract; a program that changed the mode
+of a git hook, a git config or a shell startup file inside a write folder now gets `EACCES`, as its write would.
+*Amended 2026-12-22 ([ADR 0033](../../docs/adr/0033-no-new-privs-at-every-tier.md), "Amendment 2026-12-22"):*
+`bpf(2)` is refused in every enforcing run, whatever the contract: `EPERM` from the run's filter, no line. Tiers
+`cgroup` and `bpflsm` refused it already; tier `landlock` left it to the kernel's own setting.
 
 `no net:` and `no exec:` are read off the merged contract by every component alike: the Landlock builder handles
 no net right, or adds `EXECUTE` to its read sets; tier 2 attaches no network program; `Evaluate` answers
@@ -128,7 +167,12 @@ was declared (`internal/runtime/enforce/cgroup`, `decideExec`).
 addresses and their local aliases are refused even if `net.allow` names them. Under a `net:` section, for a model
 declared by a non-localhost name, all undeclared destinations on its port are also refused (`models.port[host:port]`);
 only explicit unrelated `net.allow` destinations and the runtime's capture-listener grant may pass. This closes
-divergent DNS/direct-IP bypasses without restricting unrelated ports. *Amended 2026-10-05:* the port
+divergent DNS/direct-IP bypasses without restricting unrelated ports. *Amended 2026-12-25:* a destination that a
+`net.ask` entry names, or that an entry names for the other of TCP and UDP, is declared too. It is refused on that port
+as on any other (`rule: unmatched`), and what `net.ask` names is put to a person, who decides it (§5). Before, the
+reservation answered first, so a host to ask about on the port of the model, which is 443 for nearly every provider, was
+refused as `models.port[host:port]` and nobody was asked. The model's own addresses and local aliases stay refused
+whatever a person answers, also when a lookup finds them while the question waits. *Amended 2026-10-05:* the port
 reservation applied with no `net:` section too, which made a contract that declares no network policy refuse every
 other HTTPS host (`pip`, `npm`, `git` over https) at tier landlock, where `capture: auto` is the forwarder, and
 `compile` only warned (`model-port-restricted`, now removed). With no `net:` section the port is again not reserved,
@@ -194,9 +238,11 @@ listener alone, which marks files and not directories, the names can be listed. 
 happened: such an open's line is `allow` by the entry with the marker ` (directory: names visible, contents
 refused)`, never `refused`, and no count, receipt or reason message counts it as a refusal or as a read of a
 sensitive file (until v0.2.0-rc.6 it was recorded `refused`, `read-denied`, though the kernel let it through; public
-issue 161); a read gate (§3) now scores it as the read it is, and may refuse it. An inotify, fanotify or
-dnotify watch of it is refused at every tier (*amended 2026-11-02*; before, such a watch reported which of its files
-were opened and changed; not `fs.watch`, §7): a watch opens nothing, and neither Landlock nor a decision plane has a
+issue 161). A folder made during the run where a built-in row had nothing at the start (ADR 0067 D3) is listed the
+same way, and its line says the same (*amended 2026-12-25*, public issue 169). A read gate (§3) scores the listing as
+the read it is, and may refuse it. An inotify, fanotify or dnotify watch of the directory is refused at every tier
+(*amended 2026-11-02*; before, such a watch reported which of its files were opened and changed; not `fs.watch`, §7):
+a watch opens nothing, and neither Landlock nor a decision plane has a
 hook for one, so the seccomp filter of every enforcing run notifies `inotify_add_watch`, `fanotify_mark` and `fcntl`'s
 `F_NOTIFY` (dnotify, which watches the directory a descriptor holds, such as one the agent opened to list the target),
 and the supervisor refuses with `EACCES` a watch whose object a read of would be refused, or held for a person
@@ -230,6 +276,28 @@ creates declared `write` directories and refuses to start for other missing entr
 a glob: one holding `*`, `?` or `[` that names nothing is `path-missing` at `compile`. Identity is taken by `run`:
 each entry is opened `O_PATH` and the fd is held for the run, which pins the inode; the root tiers key the inode in
 BPF inode storage (ADR 0010), the Landlock tier adds rules from the same fds. A `(device, inode)` pair is never used.
+*Added 2026-12-19:* `run` makes one more folder: the one `env.set.TMPDIR` names when it lies strictly inside a declared
+`write` entry and is missing, so a contract that points `TMPDIR` into its writable folder starts with a `TMPDIR` that
+exists. A relative `TMPDIR` (`work/tmp`) is taken from the folder the run starts the agent in, which is the folder the
+contract's own relative paths are resolved against (E28): the folder `tego run` is typed in, or the agent's linked
+project; the variable keeps the value as written. Only that folder is made, never one above it, mode 0700, with the
+credentials a missing `write` directory is made with (the user the agent runs as), beneath the folder the entry's
+grant is on and with no symbolic link followed. The walk from the entry to the folder above `TMPDIR`'s is done with
+those credentials too, so the folder is made only where that user could make it by its path. A folder already at the
+name is used as it is, whoever made it and whatever its mode. A link or a file at the name, and a link, a missing folder
+or a folder that user may not pass through above it, stays as it is and nothing is made. No rule is added (the entry's
+own covers the folder), and no failure here stops a run: the entry is a place an earlier run's agent could fill, and a
+folder no rule depends on must not let one run keep the next from starting. `TMPDIR` is a folder by definition; no
+other `env.set` value is read (a value may name a file), and a `TMPDIR` that is a `write` entry itself, lies outside
+every one, lies in an entry the product added, or is covered by another `fs` rule inside the entry is left alone. A
+rule covers the folder when it lies at the folder or between it and the entry, written through the entry's declared
+path or through the path the entry's links resolve to. `compile` says so under the environment, in the line
+`tmpdir    env.set.TMPDIR is inside write entry <entry>: created by run when missing (that folder only, mode 0700)`,
+which names the entry and not the variable's value, since a page that shows the table hides every `env.set` value
+(`RuleTable.TempDirInWrite`; `TestTempDirInsideAWriteEntryIsMade`, `TestTempDirMakesNothingThroughWhatAnEarlierRunLeft`,
+`TestRootTempDirIsMadeOnlyWhereTheAgentCouldMakeIt`; in real runs `TestIntegrationTempDirIsMadeForTheRun`,
+`TestIntegrationTempDirLinkAnEarlierRunLeftStays`, `TestIntegrationTempDirOutsideEveryWriteEntryIsNotMade` and, at the
+root tiers, `TestRootTempDirAtARootTierIsTheAgents`).
 
 **The walk (root tiers).** At a hook the kernel walks the target's `(mount, dentry)` upward, crossing mount roots
 into the parent mount like `d_path` and Landlock do, bounded to 64 steps, and the **nearest ancestor with an entry for
@@ -309,6 +377,15 @@ it (union, not nearest-wins). So:
   name and read there (capability `fs.deny_read.moved`, false at tier landlock until ADR 0069's identity pinning);
   one written or replaced during the run from outside it and then moved; a device outside the mem and tty classes is
   refused while reads are held. `fs.reads: direct` keeps the entry `unenforced` as before.
+  *Amended 2026-11-03 and 2026-12-25 (ADR 0069):* the target is known by its identity within the run, so another name
+  does not make it readable there; and, so that the next run of the same rules cannot read it by that name, a rename, an
+  exchange or a hard link that would give a file the held reads refuse a name they do not refuse is refused too, under
+  the entry that hides it, reason `rename-` or `write-outside-contract` (supervisor R15d). A move between two refused
+  names is allowed. A directory's move is refused when the directory lies in such an entry and would leave it, when a
+  declared entry known at launch lies beneath it, or when a `.env` file known at launch does and the move takes it out
+  of the built-in names' reach (beneath or onto a dependency directory, out of every scope); a move to a place that is
+  refused whole is allowed. Best effort, on the copied names, as `fs.deny_write` is at this tier; a file made in the
+  directory since the run started is not seen there. `compile --test` answers the same.
 - Globs in `deny_read` are expanded at compile time to existing matches under `$HOME` and the worktree in every tier;
   files created later are not covered and `compile` says so. *Note 2026-09-30 (ADR 0039, a design, not built):* at
   tier bpflsm a glob whose last component is an exact name (the built-in `.env` scan's) will also be a name-keyed
@@ -338,7 +415,10 @@ it (union, not nearest-wins). So:
   refusal of a creation, link or rename onto a covered name; `compile --test` and the plane's rows answer with them.
   An entry the per-run caps leave out keeps only its expansion, and `compile` warns `unenforced` naming it; for a
   glob whose entry is kept, `compile`'s glob warning says files created later are covered at tiers cgroup and
-  bpflsm and not at tier landlock.
+  bpflsm and not at tier landlock. *Amended 2026-12-25 (ADR 0043):* a template, `.env.<name>.example`, `.sample`,
+  `.template` or `.dist` with no capital after `.env.`, is not on the list either. The scan makes no row for it, and
+  the prefix entry excepts by name each template the scan found, at most 16; a template the start did not find, or
+  one past that bound, stays covered by the name rule wherever name rules are enforced.
 - A landlocked task cannot `mount`, `move_mount`, `umount`, `remount` or `pivot_root` (§10).
 
 **One statement per tier, implemented once** (*amended 2026-09-28*, ADR 0028). The root tiers' walk and the
@@ -375,6 +455,17 @@ grants a link out of a directory only beneath a write entry.
 directory the walk of a protected path looks a name up in is a `contradiction`, whether that name is a symlink now, a
 directory a later `..` leaves (`registry: <w>/sub/x/../../reg` and a write over `<w>/sub`) or nothing yet, since the
 agent could make it a link and choose where the next walk lands.
+*Amended 2026-12-25 ([ADR 0207](../../docs/adr/0207-a-write-entry-is-not-led-out-by-the-agents-link.md)):* the same
+holds for what `fs.write` grants. An entry gives the run the place its path leads to. An entry whose way goes through a
+link that an agent may change gives nothing of its own: where an entry with no such link covers the place, it is left out
+(`redundant-rule`) and opens no protected place, else the rules are a `contradiction`. A link is an agent's to change
+where an entry reaches the folder it is in, or an `fs.ask` entry does, or the project of other rules in the user registry
+holds it. An entry at or below the working directory's `.tego` is granted only as it is there: a link on its way below
+the working directory is a `contradiction`, whoever made it. An exec entry that such a link leads at, above or into a
+`deny_read` place is a `contradiction` where the run may land at tier `landlock`, whose exec grants carry read access,
+and so is a `unix:` entry of `net.allow` that one leads outside the write entries. A written `deny_read`, `ask_read` or
+`deny_write` entry that goes through one is warned of (`linked-deny`). A name whose project's folder is reached through a
+link in the project of other rules has no project.
 *Amended 2026-10-16:* tego's runtime parent, `$XDG_RUNTIME_DIR/tego`, where every run keeps its private directory
 (its generated `CODEX_HOME`, its last-refusal mirror), is never writable from a contract either: a write or ask entry
 at, over or inside it is a `contradiction` (`run` checks it again, exit 125), and so is one over the invoking user's
@@ -386,17 +477,38 @@ Its reads are not denied (an open condition: another run's agent of the same uid
 covers it, the `auth.json` of a key typed at Codex's login screen included; docs/OPERATIONS.md gives the interim
 measure, *amended 2026-10-17*). Its writes are closed to enforcing runs only: an `--observe` run enforces no
 file-system rule, so its agent, like any of the user's processes outside tego, can write it (*amended 2026-10-17*).
+*Amended 2026-12-19:* `/run/user/<uid>/tego/slots` beneath it holds the helper slots kept for the person's own checks
+(ADR 0144): pathname sockets, which an enforcing run cannot bind there, as it can create nothing there.
+*Amended 2026-12-22 (§1's amendment of that day):* this said that where no decision plane decides (tier landlock, tier
+cgroup on its fanotify listener) a run could still change their mode and the folders'. Such a change is refused
+there too now, rule `builtin.tego_surface`: by the supervisor, on the name or the descriptor the run passed, best
+effort. The person's checks still give the folders mode 0700 again, for a change that got through all the same.
 
 **The built-in `deny_write` set** (agent-contract R20, added 2026-09-23) names what a write entry reaches that runs
 code outside the run when something else next reads it: the git hooks and config of the repositories the entry is or
-holds (found within one bounded budget per entry beneath an entry that is not itself one), of their submodules, and
-the directory each `core.hooksPath` names (Husky's `.husky`, a `.githooks`, including one the repository enclosing the
-entry names beneath it), the harness and editor settings (`.claude`, `.mcp.json`, `.cursor`, `.codex`, `.gemini`, `.vscode`) at the entry's
-root and at each repository's, the shell startup files at its root, and a home dotfile that resolves into it. In the root tiers' walk each is an entry nearer than the write entry that allows reads and refuses
+holds (found within one bounded budget per entry beneath it, a repository's own tree included), the files that point
+git at a repository's git directory (its `.git` when that is a file or a symlink, a git directory's `commondir`), the
+same of their submodules, and the directory each `core.hooksPath` names, taken where git's walk of the value lands
+(Husky's `.husky`, a `.githooks`, including one the repository enclosing the entry names beneath it), the harness and
+editor settings (`.claude`, `.mcp.json`, `.cursor`, `.codex`, `.gemini`, `.pi`, `.agents`, `AGENTS.override.md`, `.vscode`) at the entry's
+root and at each repository's, the shell startup files at its root, and a home dotfile that resolves into it (the shell and git files, the user's systemd manager settings `~/.config/systemd/user.conf`, and the folders `~/.config/systemd/user`, `user.control`, `user.conf.d`, `~/.local/share/systemd/user` and `~/.config/environment.d`). In the root tiers' walk each is an entry nearer than the write entry that allows reads and refuses
 writes, so nearest wins as for `deny_read`; a declared write entry at a target's own path drops it from the set.
 A target that is a symlink is held at the link's own place as well as where it leads, and at the link alone when it
 leads out of every write entry (*amended 2026-10-25*: such a link was left out, and the agent could
-replace it with a directory of its own). A file beneath a directory target with another hard link when compile runs
+replace it with a directory of its own).
+*Amended 2026-12-19 ([ADR 0177](../../docs/adr/0177-the-built-in-write-set-holds-the-names-on-the-way.md)):* the names on
+the way to a target are held in their folders as well: each symlink the target's walk follows in a folder a write entry
+covers, and the first name of that walk that is not there, so a home place, a repository's harness and editor settings,
+a git directory's hooks and configs and a `core.hooksPath` folder are targets whether or not they exist when the run
+starts (a shell startup name at a write entry's root, and a harness or editor name at the root of a write entry that is
+neither a repository nor the run's working folder, only while they exist). A held name refuses its removal, a rename at
+either end and its making, and, for one not there, the making of anything beneath it; so does a file where the way needs
+a folder, and a name too long for the plane is held at the nearest folder above it that fits. The folder's other names
+keep what the write entry grants, and each folder above a held name up to its write entry refuses its rename. A
+decision plane holds the names by their folder's inode, race-free; at tier landlock and on tier cgroup's listener the
+supervisor refuses, best effort, as for every target. The names have a budget (ADR 0177 decision 6), past which compile
+warns at the entry. `compile` prints a target not there in its table, marked missing, and `tego compile` notes them
+once per write entry with the lift; no finding says more of it unless `fs.assurance: kernel` refuses the run. A file beneath a directory target with another hard link when compile runs
 is keyed by the plane at its inode (a write through the other name walked to the write entry), once per
 file, as for the entries below.
 Landlock cannot express this denial beneath an allow without also preventing ordinary file creation around it.
@@ -411,7 +523,54 @@ warns `unenforced` once per target, and run_start's `best_effort` lists `deny_wr
 a compile error at a tier landlock the contract pins or the machine config holds). `compile` names the targets
 and reports bounded search failures: the repository search's as warnings under either setting, since it finds the
 targets, and the linked-file search's (below) as an error under `fs.assurance: kernel`, since it decides whether the
-plane holds a named target against a hard link. *Amended 2026-10-05 ([ADR 0041](../../docs/adr/0041-race-free-supervisor-decisions.md) D1 (a)):*
+plane holds a named target against a hard link. *Amended 2026-12-18:* those are the searches' count bounds
+(directories, entries, bytes, paths, files): the same tree, listed in the same order, is cut alike whether the machine
+is busy or quiet (a directory over a count is cut in the order the file system lists it). Their wall clock is
+no bound on what they cover: a search of either kind, the built-in scan for `.env` files or a glob's expansion that
+is still running after 30 s refuses the compile under either setting, with an `unenforced` error that names the
+search, its place and the limit; until then each stopped after 2 s (4 s for the repository search) and the compile
+went on with what it had and a warning, so a busy machine compiled fewer built-in refusals than a quiet one for the
+same contract. *Amended 2026-12-19:* where the agent sets what one walk costs, through links it planted, a work
+budget counted from the tree decides instead of the clock: the built-in scan for `.env` files resolves at most 256
+`.env` files that are symlinks, and the repository search makes at most 256 walks that pass through a symlink, for
+all write entries together (a placement of where a link leading nowhere would lead counts by the names it reads, and
+the links of a write entry's own spelling and the home directory's are not counted); past either the compile is
+refused under either setting, before the work is done, with an `unenforced` error that names the scan, what it
+counted and the budget, so one tree compiles, or is refused, alike on every machine. The clock stays as the backstop
+(docs/OPERATIONS.md, "A scan that runs out of time"). *Amended 2026-12-20:* the search goes on beneath each repository it
+finds, and beneath an entry that is one, after every entry's folders outside the repositories and the submodules found
+there (a repository's tree deeper than the search's depth is not named as a cut); the repository enclosing an entry is
+taken up for every entry; a path a `core.hooksPath`, an include, a `.git` file's `gitdir` or a `commondir` names is taken
+where the kernel's walk of it lands, as git takes it, and each link that walk passes is a name held on the target's way;
+the files that point git at a git directory are held as above (git's own writes to one, `git worktree move`, `repair`,
+`remove` and `prune`, `git submodule absorbgitdirs`, are refused with it), a `.git` symlink by its name, the folder it
+leads to being the git directory whatever that folder holds, a git directory's `commondir`, `config.worktree` and
+`hooks` by their names while they are not there, and for a linked worktree whose checkout lies outside every write
+entry, its folder under the repository's `worktrees/`, whole (git's own writes there, `git worktree lock` of it and
+the expiry of its reflog among them, are refused with it); a bare repository or a submodule's git
+directory under `modules/` is one while its config sets `core.repositoryformatversion`, whether or not its `HEAD`,
+`objects` and `refs` are there (a repository's root by its config only where it has no `.git`), and the search for
+submodules goes on beneath a folder it takes for one; *amended 2026-12-21:* the names git's search for a repository
+reads are held while they are not there, the `HEAD` at the root of a repository whose `.git` is a folder or a
+symlink, the `.git` at a bare repository's root, and the `.git` and `HEAD` in each folder above a repository that a
+write entry covers (a `HEAD` there that git would take holds the `commondir`, `objects` and `refs` beside it too),
+while the git directory's own `HEAD` stays the write entry's; and in each git directory the search takes up beneath a
+write entry no symbolic link may be made, and no rename or hard link may put one at a name there or bring in anything
+from outside every such git directory, at every tier, asked after every other rule (rule `git-dir-link`, the
+operation's reason; a write entry that names the git directory lifts nothing, one inside it decides beneath itself, so
+the rule holds in the rest of the git directory and a move from such an entry into it counts as one from outside;
+compile warns (`git-dir-checkout`) for a checkout of a linked worktree that lies in a listed git directory, as a bare
+repository keeps one, where no such entry covers it; a link that was there when the run started stays);
+in each repository what git reads whatever its configs say is taken before what the configs name, and one config's
+include and `core.hooksPath` values spend at most 4 of its repository's names;
+a file a git config includes (`include.path`, `includeIf.<condition>.path` whatever the condition, at most ten levels, as
+git reads them, the global configs' too) is held as a git config and read as one; a write entry's root that lies inside a
+repository, and the run's working folder where it lies inside one, hold the names `.git` and `HEAD` while they are not
+there (`.git` also while it is a symlink), as does each folder between them and that repository's root that a write
+entry covers (`git init` and `git clone .` are refused there with them); a git directory whose `objects` or `refs` is a
+symlink, as the repo tool lays out its checkouts, is one, and a `.git` symlink to a `.git` file is read as that file. The
+link budget counts no walk whose only link is its last name and whose link's text leads through no other link.
+*Amended 2026-10-05 ([ADR 0041](../../docs/adr/0041-race-free-supervisor-decisions.md) D1 (a)):*
 from 2026-10-03 to now every run with a target and no plane was refused; before that, and again now by
 default, such a run went ahead on the supervisor's best-effort refusal. The model and plane use the same compiled targets
 (`RuleTable.DenyWrite`). With git's config in the set, git's own writes to it (`git config`, `git remote add`,
@@ -422,8 +581,11 @@ for ordinary commands; not race-free at the no-root tier. Each entry is a litera
 `fs` path (a glob character is a `schema` error), and each one beneath a write entry is a rule of its own beside the
 built-in targets (`BuiltIn` false), named `fs.deny_write[<entry as declared>]`. It refuses what a built-in target
 refuses, at and beneath it: a write-open, a create, a truncate, an unlink, an rmdir, a rename at either end or of a
-directory above it, a link, a symlink, a mkdir, a mknod, and, where a decision plane decides, a chmod, chown or xattr
-change. Nearest wins: a write entry strictly beneath an entry reopens its own subtree (`write: [./, ./deploy/tmp/]` with
+directory above it, a link, a symlink, a mkdir, a mknod, and a chmod, chown or xattr
+change (*amended 2026-12-22:* at every tier; before, only where a decision plane decides). *Amended 2026-12-23:* a mkdir
+of a name that is there already makes nothing, and answers `EEXIST` with no line, as the kernel does, for every rule that
+would refuse it (ADR 0041's note of that date). Nearest wins: a write
+entry strictly beneath an entry reopens its own subtree (`write: [./, ./deploy/tmp/]` with
 `deny_write: [./deploy/]` leaves `deploy/tmp/` writable and the rest of `deploy/` refused), and the reopening entry is
 not redundant; its own name `deploy/tmp` stays the entry's, so a rename of it at either end and a create of the name
 (a mkdir, a mknod, a symlink, an exclusive create, a hard link's new name) are refused, while what it names stays
@@ -434,19 +596,24 @@ the entry naming the refusals it reaches. An entry is placed where it leads and,
 link's own place, where it is held even when it leads out of every write entry, since a link beneath a write entry can
 be replaced (the same holds for a built-in target). An entry at a write entry's own path is a contradiction; one outside every write entry and
 every `fs.ask` scope, or beneath another entry with no write entry between, is `redundant-rule` from the top-level file
-and silent from a profile; one that does not exist is `path-missing` from the top-level file and an `unenforced`
-warning from a profile, since no tier holds a name with no inode and the agent may create it; one only an `fs.ask`
-scope covers is kept from every approval. Enforcement is the built-in set's: race-free in the plane's inode rows (tier
-cgroup with lsm or fmod_ret, tier bpflsm), a hard link made before the run included, to a file entry or to a file
-beneath a directory entry, whose inode compile records for the plane when it has another link: one name
-per file, since the plane keys one fs row per inode, and none for a file whose every name lies beneath a deny_write
-place or whose inode another row the plane keys refuses modifying, while a file another row grants writing (an
-`fs.write` file entry) is a `contradiction` (*amended 2026-10-25*: each name was keyed, and a table two
+and silent from a profile; one that is not there yet is held by the names on its way, as a built-in target is (ADR 0177):
+each link its walk follows and the first name not there, with everything beneath that name, which no write entry reopens,
+at most 32 such names a contract; one no name can hold, or past the 32, is `path-missing` from the top-level file and an
+`unenforced` warning from a profile, an error under `fs.assurance: kernel` (the places of an agent's
+own folder that Tego itself lists, `.tego/pi/extensions/` for one, a run makes before it compiles, ADR 0181 B2, so a check
+made without a run keeps such an entry's row, marked missing, with no name held), and covers no other entry; one only an
+`fs.ask` scope covers is kept from every approval, with a `path-missing` warning when it is not there. Enforcement is the
+built-in set's: race-free in the plane's inode rows (tier cgroup with lsm or fmod_ret, tier bpflsm), a hard link made
+before the run included, to a file entry or to a file beneath a directory entry, whose inode compile records
+for the plane when it has another link: one name per file, since the plane keys one fs row per inode, and none for a
+file whose every name lies beneath a deny_write place or whose inode another row the plane keys refuses modifying,
+while a file another row grants writing (an `fs.write` file entry) is a `contradiction` (*amended 2026-10-25*: each name was keyed, and a table two
 of whose rows were one file ran on the fanotify listener at tier cgroup and was refused at tier bpflsm). The search
 adds at most 256 rows to the plane's 4096 (a table past them runs on the listener at tier cgroup and is refused at
-tier bpflsm, as any table) and is bounded; where a bound cuts it, compile warns at the entry, and under `fs.assurance:
-kernel` the cut is an error, since a file the search did not reach may be written through another name at every tier
-(*amended 2026-10-25*); best effort at
+tier bpflsm, as any table) and is bounded; where a count bound cuts it (entries read, levels, files keyed), compile
+warns at the entry, and under `fs.assurance: kernel` the cut is an error, since a file the search did not reach may be
+written through another name at every tier (*amended 2026-10-25*; *amended 2026-12-18:* a search still running after
+30 s refuses the compile under either setting, and no longer stops after 2 s with that warning); best effort at
 tier landlock and on the fanotify listener (supervisor R15c, on the copied pathname), where `compile` warns per entry
 "best effort at tier landlock", run_start's `best_effort` lists `fs.deny_write`, and `fs.assurance: kernel` refuses
 the run as it does for the built-in set.
@@ -516,6 +683,16 @@ The bounded implementation is specified in agent-contract R22a. Scores sum to at
 
 `exec.allow` entries are resolved paths or basenames; a basename matches the final component of the file's dentry
 after symlink resolution, and `compile` prints the resolved candidates on `PATH`.
+
+*Added 2026-12-09 (ADR 0174 D12):* an `exec.allow` entry `package:<name>` grants a Nix compiler toolchain's helper
+programs: `<name>` is resolved on the run's `PATH` through a root-owned chain to a store file, at the start of the run;
+its package must hold `nix-support/orig-cc` or `nix-support/orig-bintools` (the package that file names is read), Go's
+`share/go/pkg/tool`, or be rustc's wrapper whose target's package holds `lib/rustlib`, else compile refuses the entry
+(`package-not-toolchain`); the executable files of that package's `bin/`, `libexec/` and `share/go/pkg/tool/` (no `.so`)
+become exact-path rules (never by name, no tier-3 name row), except a file an `exec.deny` or `exec.ask` entry names by any
+of its names or its inode, a general interpreter of a kind `exec.allow` does not name, a file of a tool a command pattern
+constrains, and a script whose interpreter no rule grants. An exec it admits is recorded under `exec[package:<name>]`.
+`exec.deny` and `exec.ask` refuse the form at load.
 
 An exec entry (the command, an MCP server's command, an `exec.allow` entry or a pattern's command word) that is a
 `/proc` path, or reaches one by its symlinks or its `PATH` directory, is refused by `compile` (`exec-proc`, *added
@@ -606,7 +783,7 @@ prove coverage of every target an installed git reaches. Omitted later built-ins
   *Corrected 2026-11-12:* a dispatcher-derived applet has multicall provenance, including a stripped argv[0] name
   obtained through a supplied dispatcher identity or a shebang stage, and cannot satisfy this exact grant. A stage's
   invoked-as reading retains shebang provenance. The compiler excludes dispatcher identity bindings; no live
-  admission route was established by these supplied-facts cases. Live validation is owed in a guest.
+  admission route was established by these supplied-facts cases. Live validation has not been run in a virtual machine yet.
 - **A deny-list run's own `CODEX_HOME` is not a place to run from** (*added 2026-10-16*).
   The run grants the directory for writing on its own authority; an exec whose image, or whose directly-invoked
   loader's program, lies there is refused `codex-home-exec`, since a copy of a denied program under another name is
@@ -631,7 +808,9 @@ prove coverage of every target an installed git reaches. Omitted later built-ins
   rest), and an interpreter whose options make more readings than the row keeps (16), so that no reading names its
   script (*amended 2026-11-01*). In a run with command rules, an exec whose argv[0] was not read, unreadable or past
   the bound, is refused `args-unreadable` as well: a binary can read its applet from argv[0], so its names alone do
-  not settle what runs (*amended 2026-11-01*).
+  not settle what runs (*amended 2026-11-01*). An exec whose argv differed, in an element or in its length, between
+  two of the supervisor's reads of it is refused `args-raced` (EACCES), whatever the reads decided; a pointer array a
+  read could not read is a fault, not a change (ADR 0048 "One decision, one vector").
   *Amended 2026-11-03 (C49):* Node's row inventories 20.19.4 and 22.21.1 with native and V8 argv
   arities ([row reference](../../docs/spec/exec-command-rows.md#node)). Each reading stops Node options
   at the entry script, so ordinary script flags do not fork that reading. *Review correction:*
@@ -693,7 +872,23 @@ lists, so list such a binary only where all of it may run. *(Amended 2026-11-11.
 that choice; `exec.deny` and `exec.ask` command entries do: on a file of more than one link under a name uutils links
 its file under, or one named `coreutils`, they also read the applet upstream uutils picks by its names (a name ending
 in the tool's, `xrm`; a name ending in `utils` or `box` and the applet in argv[1]), ADR 0048 (2) 4 and
-docs/spec/exec-command-rows.md.
+docs/spec/exec-command-rows.md. *(Amended 2026-12-22, ADR 0174 D23.)* Where that file is the Rust core tools (uutils, as
+on Ubuntu 25.10 and later), recognised by its content and by being root's, an `exec.allow` entry, and every other grant
+that reaches the file, admits only the tool it names: a start of the file is admitted only when every name it could run
+under picks that one tool, and any other start of it is refused `exec.args[<tool>]`, or `exec.args[coreutils]` when its
+names pick no one tool (a link of another name, another `argv[0]`, the name `coreutils`), unless the contract lists
+`coreutils`, which admits every core tool. Where the run's start line lists `exec.rules/argv` as best effort, a
+program of the run that can trace another, rewrite its own arguments from a second thread as it starts one, or change
+a link or file a start reads while it starts, can start any core tool from that file; `exec.assurance: kernel`
+refuses those levels. A copy of the file is a program of the run's own, decided by its name as every copied program
+is, and can start any core tool; a name the installed build links without a tool of that name runs the tool its name
+ends with (on Ubuntu 26.04 nine checksum names run `sum`), and allowing such a name admits that tool; a version newer
+than those read is decided by the tool names Tego knows, and a name it does not know admits nothing. On Ubuntu's build a
+script that begins `#!/usr/bin/env` and whose own name ends with another core tool's (`install.sh`, `run_test.sh`,
+`models.py`, `vitest`) is refused, since the file can take the tool to run from a script's own name (`bash install.sh`
+starts it; an entry for that tool does not). On a build whose reading of a script's own name was not read, a script
+whose `#!` interpreter is that file is refused unless the contract lists `coreutils`. BusyBox and toybox keep the rule
+above.
 
 *Note 2026-11-11 (what this paragraph holds by tier and by build; no rule changes, `docs/GAPS.md` C63).*
 - **Which tier bounds what.** At tiers `cgroup` and `bpflsm` the refusal of another name is race-free: the kernel
@@ -855,7 +1050,7 @@ keeps the paragraph above.
 
 ## 5. Network
 
-*Note 2026-09-29 (ADR 0024 (7), accepted; built for step A, `TestPlaneReturnsOnlyZeroOrEACCES`; `socket_create`'s allowlist built, T13):* a plane decision returns 0 or -EACCES and nothing else, and refusals read EACCES in every tier once a plane mode is selected; fanotify's EPERM exception and tier 3's designed EPERM for exec end. Network verdicts stay on the per-run cgroup programs; `socket_create` adds the family allowlist (R14).
+*Note 2026-09-29 (ADR 0024 (7), accepted; built for step A, TestPlaneReturnsOnlyZeroOrEACCES; `socket_create`'s allowlist built, T13):* a plane decision returns 0 or -EACCES and nothing else, and refusals read EACCES in every tier once a plane mode is selected; fanotify's EPERM exception and tier 3's designed EPERM for exec end. Network verdicts stay on the per-run cgroup programs; `socket_create` adds the family allowlist (R14).
 
 *Amended 2026-09-24 (ADR 0018):* a `net:` section also bounds which sockets exist. `socket(2)` and `socketpair(2)`
 are admitted only as what the network rules govern — unix, netlink, and TCP, UDP and (with an ICMP entry) ping
@@ -888,7 +1083,36 @@ admit both TCP and UDP. Prefix an IP, hostname or CIDR destination with `tcp://`
 transport, for example `tcp://api.anthropic.com:443` or `udp://[2001:db8::1]:5353`. These are destination selectors,
 not URLs: paths, queries, user information and transport-specific port 0 are rejected. The selected transport
 is preserved through DNS refresh, supervisor evaluation, Landlock port rights and kernel rows. Hosts resolve at compile time and
-re-resolve on TTL in the launcher; the kernel map holds IP:port. A host name never admits a loopback, unspecified,
+re-resolve on TTL in the launcher; the kernel map holds IP:port.
+*Amended 2026-12-19 ([ADR 0176](../../docs/adr/0176-a-host-name-keeps-the-addresses-of-its-earlier-answers.md)):* a host
+name admits the addresses of its latest answer and, for five minutes after the launcher's last lookup that answered it,
+each address of an earlier answer, so a program that resolved the name a little before the launcher's lookup is not
+refused the address it got. Before, each successful lookup (every 60 seconds) replaced the entry's addresses. One entry
+holds at most 32 earlier addresses and one run's `net.allow` entries, with the entries its MCP servers' `url`s derive,
+256 between them (its `net.ask` entries their own 256), the ones answered longest ago going first; the latest answer is
+never dropped. `net.dns.max_stale` shortens the time to the 60 seconds plus `max_stale` when that is less, and nothing
+lengthens it. The time is judged at each decision by the supervisor at every tier; at tiers `cgroup` and `bpflsm` the
+kernel rows hold the same addresses and lose an earlier one at the launcher's next check after its time, within 5
+seconds, later while that check's own lookups wait on a resolver that does not answer (3 seconds for every four names
+due), or while the rows cannot be rewritten (tego's own log warns). When two names hold one address, the entry whose
+latest answer holds it is the one the address is matched to. An earlier address is held to
+every rule of this paragraph as a latest one is. A `net.ask` host name follows the same rule.
+*Amended 2026-12-25 (ADR 0176, note of that date):* an address that no entry holds, on a port and protocol that a
+`net.allow` or `net.ask` entry gives a host name, has the names of that port looked up before it is refused. The connect
+or send waits for the answers, 2 seconds at most, and is then decided once more by the rules, live blocks and addresses
+of that moment; the wait itself admits nothing. An address that a live block names, or of a class no such name admits, is
+refused at once. A name is looked up for this at most once in 2 seconds and a run starts at most 30 such rounds in any
+60, with about 1,200 lookups at most; calls to at most eight destinations wait at a time, and at most 48 calls, a further one is
+decided as it stands; an address that an answered round did not bring is refused without another for 60 seconds; a
+`sendmmsg` batch does not wait. On a port of a `models[]` guard's name no answer is used before that name's own has come or
+has not come in the 2 seconds; the ordinary lookups keep to that too.
+A datagram whose address or control messages the program changed while it waited is refused, `rule: datagram-changed`. At
+tiers `cgroup` and `bpflsm` the kernel rows have the address before the call goes on. The host names of the contract are
+also looked up when a connect or an addressed send is admitted as `net.resolver`, that is before the program's own
+question: each name whose last answer is older than 5 seconds, or 2 once it has changed in the run, in at most 30 rounds
+of their own in any 60 seconds, with about 1,200 lookups of their own at most; the call waits 250 milliseconds at most, is then decided
+once more, and its line says nothing of the wait. The launcher does not read the question. Still refused: an address the launcher's lookups do not return ([GAPS](../../docs/GAPS.md) C90).
+A host name never admits a loopback, unspecified,
 link-local (the cloud metadata endpoint `169.254.169.254` among them), other cloud-metadata or multicast address, nor
 one in the machine config's `denied_resolved_addresses`, whatever the resolver answers: `compile` drops such an address
 and warns, and the supervisor refuses one a refresh brings in, `rule: net.denied_resolved[<entry>]` (agent-contract
@@ -933,7 +1157,7 @@ return only `0` or `1` (enforce-cgroup-observe I3), and a `CGROUP_SOCK_ADDR` pro
 an unconnected datagram to a destination the contract does not admit, and for a connect only where the kernel's rows
 and the supervisor disagree. *Amended 2026-10-05:* the supervisor answers such a datagram itself,
 with the program's errno (`EPERM`, or `EACCES` where the decision plane decides unix names below 6.7), so the agent's
-errno is unchanged and the datagram's one ledger line is that refusal (it carries `op: send`, which a UDP socket's connect(2) line does not: GAPS C172). *Amended
+errno is unchanged and the datagram's one ledger line is that refusal (it carries `op: send`, which a UDP socket's connect(2) line does not). *Amended
 2026-10-16 (R13b):* a refused datagram of a shape the supervisor leaves to the kernel's own
 checks — an IPv4 or v4-mapped destination on an `AF_INET6` socket, UDP port 0, a datagram that is not UDP (an ICMP
 ping socket's), a relative unix name — is no longer continued to the program, which refused it with `EPERM` (or
@@ -942,7 +1166,9 @@ reads `EPERM` where the supervisor answers with the program's errno, and `EACCES
 either way. A datagram to a name under a write entry that names nothing reads the lookup's own `ENOENT` or `ENOTDIR`
 in every tier (supervisor R11a, `unix-absent`). Tier 3's `socket_connect` program returns an errno of its own choosing, and it is to
 return `-EACCES` (P1). `ECONNREFUSED` is never used for a refusal: it is what a real peer answers, and a relayed
-`ECONNREFUSED` is returned as it came and recorded `allow` (supervisor R9, I3), so the two must stay apart.
+`ECONNREFUSED` is returned as it came and recorded `allow` (supervisor R9, I3), so the two must stay apart. *Added
+2026-12-25:* under `net.own_servers` the supervisor gives that answer itself where the kernel says that nobody listens
+(ADR 0206), recorded `allow` too.
 *Settled 2026-09-23:* ARCHITECTURE §7 said `-ECONNREFUSED`, REASON-CHANNEL §1 said `-EPERM`, and
 the supervisor's spec carried the three values as an open conflict. This section said
 `-EACCES`, which is what the supervisor has always returned, and every document now says the same.
@@ -956,7 +1182,18 @@ an allow is exposed to a sibling thread's rewrite; a refusal needs no race). *Am
 `best_effort`, so under `net.dns.mode: off` a lookup sent from an unconnected socket reached the machine resolver
 while the same lookup from a connected socket was refused at its connect. Each is refused now, in every tier, and a
 refused line never carries `best_effort` (spec/record/v1/README.md). ICMP and raw datagram sockets match by
-host with port 0. *Disclosed 2026-10-16 (GAPS C34):* an admitted datagram, or a relayed connect
+host with port 0. *Amended 2026-12-25 (ADR 0041's note of that day), a name lookup's address probe:* a UDP connect that
+no entry admits, to port 0, 9 or 65535 of an IP address or to an address and port that an entry of `net.allow` or
+`net.ask` names for TCP, on a socket that was never used, is made for the agent on that
+socket after it was shut for sending and for receiving. The agent gets the kernel's own answer, so a lookup orders its
+addresses as it does without Tego. Every later send on that socket fails with `EPIPE`, whatever address it is connected
+to, and it receives no datagram. Stated limit: an ICMP error still reaches it, and with `IP_RECVERR` set the agent can
+read the bytes that error quotes, which whoever can forge one for that socket chooses. The line is `allow`, rule
+`net.lookup-probe`. A deny, a built-in rule, a live block, a gate, a source route, a socket that is connected, bound or
+has data waiting, any other kind of socket, any other port and an observe run have no such
+connect and are decided as above. It is so in every tier; at the root tiers the run's own programs admit that one connect
+of that one socket, and refuse the address otherwise. `compile --test` answers `refused` for such an address: the agent
+cannot reach it. *Disclosed 2026-10-16 (GAPS C34):* an admitted datagram, or a relayed connect
 on a socket no net gate covers, that carries a source route (an `IP_RETOPTS` control message, or `IP_OPTIONS` LSRR or
 SSRR or `IPV6_RTHDR` set on the socket, which an unprivileged task may set, LSRR and SSRR only where the kernel lacks
 the CVE-2026-53249 restriction) is sent first to the route's first hop,
@@ -982,6 +1219,9 @@ messages route, and the supervisor's read before a relay is a snapshot such a ri
 can still take a connect or datagram to the blocked host first. The resolver is read from `/etc/resolv.conf` at run start (127.0.0.53 under systemd-resolved) and
 allowed on UDP and TCP 53 in every tier (glibc falls back to TCP on truncation); DNS is recorded as `net proto=udp|tcp`.
 On Landlock ABI 10+ (Linux 7.2) the port rule is also applied in-kernel; the address check stays in the supervisor.
+Port 53 has that rule where the run has its resolver, with or without a `net.allow` entry; under
+`net.dns.mode: off` or `broker` only an entry that names port 53 gives it (*amended 2026-12-24*, ADR 0179's table of
+cases).
 Explicit listener declarations and their distinct per-tier address/port guarantees are implemented.
 They supersede the original assumption that the schema declared no listen ports.
 An omitted listener list adds no new listener restriction, and a `net:` section alone admits no TCP listener: an
@@ -991,6 +1231,36 @@ never sees, is refused by the supervisor and recorded. *Amended 2026-11-02, clos
 section and no `net.listen` (`EACCES`, `net-not-allowed`), as the supervisor refuses `listen(2)`; unix listens are
 unchanged (GAPS C44). `compile` no longer warns `io-uring` for it. An explicit empty list refuses new binds/listens,
 and a nonempty list grants its declared endpoints subject to the tier's capabilities and requested assurance.
+*Added 2026-12-19:* `compile` prints a declared list after the destinations, `listen    N entries` and a row for each
+entry in the destinations' columns, and `--json` carries it as `net_listen`, each entry in a destination's shape:
+absent when the contract declares no list, `[]` for an explicit empty one (`TestCompileShowsListeners`,
+`TestRuleTablePrintsListeners`). Before, neither form said anything about listeners.
+
+**The agent's own servers** (*added 2026-12-25*, [ADR 0206](../../docs/adr/0206-an-agent-may-run-its-own-servers.md)).
+`net.own_servers: true` holds at tier landlock; at tiers cgroup and bpflsm it admits nothing and `compile` warns
+`unenforced`. It is a `stricter` key whose `true` only the top-level contract can write. It adds to `net.allow`, `net.ask`
+and `net.listen`:
+
+- A TCP bind to a loopback address (127.0.0.0/8, `::1`, the v4-mapped form) on any port, 0 included, is admitted, rule
+  `own_servers`. One to all addresses is made on `127.0.0.1` (`::ffff:127.0.0.1` on a socket of both families) or on `::1`
+  (a socket with `IPV6_V6ONLY`), and the line names both addresses. A `net.listen` entry that names the bind comes first and
+  leaves it as it is. One to any other address stays refused `unmatched`, with `EADDRNOTAVAIL` in place of `EACCES`: tools
+  that look for a free port pass over such an address. A listen is admitted on a loopback address and a port, for a socket
+  the supervisor bound. It ends
+  `EADDRINUSE` where a program outside the run listens on that port at the other loopback address, or where a connect to it
+  is not refused although nobody listens yet (the machine sends the port elsewhere). A listen that a `net.listen` entry
+  admits is made even so, and the key then admits no connect to its port.
+- A TCP connect to a loopback address, or to `0.0.0.0` or `::`, which the kernel reads as one, is admitted when the socket
+  that would take it is one the supervisor bound for the run. Where no socket would, it ends `ECONNREFUSED`, recorded
+  `allow` with that errno. Every other one stays refused `unmatched`, and `what` says that a program outside the run listens
+  there. A connection that did not end at such a socket is cut and refused, and `what` says that. A server bound for both
+  families is reached by `::1` too.
+- It comes last: Tego's own ports, live blocks, `net.allow`, `net.ask`, the gate (whose ask is a refusal here) and the
+  ports kept for a model decide first. A decision made without a run, as `tego rules test` makes one, cannot know who
+  listens: there such a connect reads `unmatched`.
+- No TCP socket of the run shares its port: `SO_REUSEPORT` is answered as set and stays off. `SO_BINDTODEVICE` and
+  `SO_BINDTOIFINDEX` on a TCP socket are refused `EPERM`, and `TCP_FASTOPEN_CONNECT` `EOPNOTSUPP`.
+- UDP and Unix sockets, and a run under `net: {mode: open}` or `--observe`, are as without the key.
 DNS tunnelling through the allowed resolver is a stated limit shared with every host-based tool.
 
 **Unix sockets with no `net:` section** (*added 2026-10-24*, ADR 0070). The unix-only state of §1: a socket a
@@ -1204,17 +1474,21 @@ are unchanged.
 
 *Amended 2026-10-27 ([ADR 0047](../../docs/adr/0047-fs-ask-mutations-made-on-pinned-names.md), designed 2026-10-20):* inside an `fs.ask` scope that asks, unlink, rmdir, mkdir, rename (no flag, `RENAME_NOREPLACE`, `RENAME_EXCHANGE`), symlink and link are approval operations too, under hold `mutation`: the person is shown each name where the mutation will act (a rename's or a link's new name, or a symlink's stored target, as `target2`), and an approval makes exactly that mutation on the directories the supervisor pinned, as the agent (its credentials, umask, root and cwd), so a symlink swapped during the hold cannot redirect it. Every end must lie in the one scope (else `EXDEV`, unsupported, before anyone is asked); no approval reaches a protected target, a directory above one, any entry's own path, tego's own state or a `deny_read`, and a live block refuses one before the ask and again after the answer. An approved open does not license a later rename: a write made as a temporary file renamed over the target (Claude Code's Write tool) is two questions, the create and the rename, and a standing answer for a rename names both ends. A mutation the kernel would fail anyway (a missing name to remove, an existing name to make) is not asked. truncate, chmod, chown, xattr writes and mknod stay refused.
 
+*Amended 2026-12-25 ([ADR 0047](../../docs/adr/0047-fs-ask-mutations-made-on-pinned-names.md), one yes covers a file's replacement):* a program that replaces a file by removing it first (git, `cp --remove-destination`, `install`, `mv` from another folder), or by moving it aside first, is asked once. The question about the removal of a regular file, or its move to another name, says that a yes also lets the program write that name anew; after a yes, the next open that would create exactly that name, by the same process, is completed as an approved open is, with no second question. It must still pass everything an approved open must pass once the answer came: the live blocks, the scope's identity, protected targets, name rules. The yes covers one open of that one name in the folder the person was shown. It does not cover another process, a child of the first one included, nor a rename or a link onto the name; and it is over when the name is there again, whoever made it, when the process has ended, and when the run's rules or live blocks have changed. The removal of a folder, a link, a socket or a device, the move of a finished temporary file to its place, a question a gate scored, and one about a name whose write the person refused with `always` say nothing of this and cover nothing. A standing answer covers what its own question said.
+
 Approval authorizes the open attempt, not guaranteed target success. A create/truncate may complete before notification withdrawal or descriptor delivery failure. The separate human filesystem event reports `operation_completed` and `fd_delivered`; a vanished notification reports `result_unknown` with no fabricated syscall return, and so does a delivery the kernel took as answered without installing the descriptor, which is then answered nothing again (the delivery's ioctl runs with the supervisor thread's signals blocked, which leaves only a stop, a freeze or a ptrace interrupt of tego itself able to cause it; ADR 0008, amended 2026-10-16). The approved filesystem effect has no rollback guarantee.
 
-`net.ask` requires explicit `tcp://host:port` entries. `ask.hold` chooses `connect` (default: the syscall and copied address/socket are held), `first_write` (a private loopback relay accepts the connect and bounded buffered bytes, then asks before connecting or delivering to upstream), or `request` (an authenticated fixed-model HTTP forwarder applies static policy, reads a complete bounded body under deadlines, then asks before upstream dispatch). The relay changes the socket's visible peer to loopback, and original sends may enter kernel buffers: it guarantees held delivery, not a transparent parked send syscall. UDP, Unix, raw/MPTCP approvals, opaque TLS request inspection, CONNECT and WebSocket request holds are unsupported and fail closed. *Amended 2026-10-19:* `net.ask` also takes `unix:<path>` and `unix:@<name>` entries, matched as a `net.allow` `unix:` entry is (§5), and only under `ask.hold: connect`, which compile requires of a contract that lists one. A unix connect whose name reaches the place such an entry names (§5: a pathname scope is a place, whatever spelling reaches it) and that nothing admits is held at the syscall; an approval is carried out as the agent and connects at that place only (a name the agent repoints elsewhere during the wait is decided where it then leads, with no person's authority), and a denial or timeout refuses it with `EACCES`. At tiers 2 and 3 an approved abstract name needs the run's kernel to admit that one connect; where it cannot, the connect is refused `ask-unavailable` before anyone is asked. UDP and raw approvals stay unsupported. *Amended 2026-10-19:* `net.ask` also takes `udp://host:port` and a bare `host:port`, which names TCP and UDP as a `net.allow` entry does, each with a port (so `ask: ["queue.internal:5672"]` compiles as written), under `ask.hold: connect` only: an addressed UDP datagram or a UDP connect to such a destination that nothing admits is held, asked as op `send` or `connect` with target `udp://ip:port`, and once approved relayed from the address and payload copied before the wait (supervisor R13d); an approval also covers that socket's later datagrams to that destination, and another socket is asked again or answered by a standing `--always`. At tiers 2 and 3 the run's kernel admits each relayed operation by a one-shot grant. A `sendmmsg` batch to such a destination stays refused, and a UDP connect of an `AF_INET6` socket to an IPv4 peer is refused `ask-unavailable` at tiers 2 and 3. UDP approval is therefore no longer among the unsupported ones above; raw and MPTCP approvals still are (an MPTCP socket is refused at `socket(2)` under any `net:` section, ADR 0018).
+`net.ask` requires explicit `tcp://host:port` entries. `ask.hold` chooses `connect` (default: the syscall and copied address/socket are held), `first_write` (a private loopback relay accepts the connect and bounded buffered bytes, then asks before connecting or delivering to upstream), or `request` (an authenticated fixed-model HTTP forwarder applies static policy, reads a complete bounded body under deadlines, then asks before upstream dispatch). The relay changes the socket's visible peer to loopback, and original sends may enter kernel buffers: it guarantees held delivery, not a transparent parked send syscall. UDP, Unix, raw/MPTCP approvals, opaque TLS request inspection, CONNECT and WebSocket request holds are unsupported and fail closed. *Amended 2026-10-19:* `net.ask` also takes `unix:<path>` and `unix:@<name>` entries, matched as a `net.allow` `unix:` entry is (§5), and only under `ask.hold: connect`, which compile requires of a contract that lists one. A unix connect whose name reaches the place such an entry names (§5: a pathname scope is a place, whatever spelling reaches it) and that nothing admits is held at the syscall; an approval is carried out as the agent and connects at that place only (a name the agent repoints elsewhere during the wait is decided where it then leads, with no person's authority), and a denial or timeout refuses it with `EACCES`. At tiers 2 and 3 an approved abstract name needs the run's kernel to admit that one connect; where it cannot, the connect is refused `ask-unavailable` before anyone is asked. UDP and raw approvals stay unsupported. *Amended 2026-10-19:* `net.ask` also takes `udp://host:port` and a bare `host:port`, which names TCP and UDP as a `net.allow` entry does, each with a port (so `ask: ["queue.internal:5672"]` compiles as written), under `ask.hold: connect` only: an addressed UDP datagram or a UDP connect to such a destination that nothing admits is held, asked as op `send` or `connect` with target `udp://ip:port`, and once approved relayed from the address and payload copied before the wait (supervisor R13d); an approval also covers that socket's later datagrams to that destination, and another socket is asked again or answered by a standing `--always`. At tiers 2 and 3 the run's kernel admits each relayed operation by a one-shot grant. A `sendmmsg` batch to such a destination stays refused, and a UDP connect of an `AF_INET6` socket to an IPv4 peer is refused `ask-unavailable` at tiers 2 and 3. UDP approval is therefore no longer among the unsupported ones above; raw and MPTCP approvals still are (an MPTCP socket is refused at `socket(2)` under any `net:` section, ADR 0018). *Amended 2026-12-25 (ADR 0041's note of that day):* the UDP connects a name lookup makes to compare a host's addresses are not asked about where only a `tcp://` entry names the host; a bare `host:port` names UDP too, so each of them is asked, and compile warns of such a host (`ask-names-udp`).
 
 `ask.timeout` defaults to 5 minutes, or 4 minutes for request holds; explicit timeout must be positive and at most 1 hour. `ask.max_pending` defaults to 64 and permits 1..64; it bounds unanswered asks, so a `first_write` relay counts until its approved first delivery, and a run's established relays are bounded separately at 256 (amended 2026-10-05). Missing `ask` with declared scopes uses connect defaults. Unknown/duplicate/null fields and invalid scalar types are refused. Ordinary allows take precedence; protected state and credential guards cannot be approved. Observe, setuid and io_uring opt-in cannot combine with ask.
 
 Request retries coalesce only with identical sender birth, fixed authority, method, path/query, complete body and credential/header hashes. Their metadata contains neither body nor credential. Only one upstream dispatch receives approval; replay storage shares the existing bounded capture budget, and an oversized or unavailable replay answers with an error rather than dispatching again. A finished replay holds that budget for its retry window (650 s) and is released when the window ends, whether or not another request asks (*amended 2026-10-05:* it was released only by the next request-ask's sweep, so a run that asked nothing more kept approved responses pinned and could refuse later bodies 413). The HTTP body bound applies before asking; an incomplete or oversized body is refused.
 
-`tego ask <run> [ask_id] [--json]` lists or inspects pending operations; a listed rule cut at 64 bytes or target cut at 128 is marked `rule_truncated` or `target_truncated`, and the inspection returns both whole (amended 2026-10-26, ADR 0122). `approve` and `deny` answer one pending identifier exactly once. The local broker authenticates the packet writer, checks a live pidfd, and rejects governed run members and descendants as administrators. The CLI independently verifies the live launcher/lock and broker peer. Ledger acceptance of both ask and answer precedes operation completion; append failure ends the run. Timeout records `ask-timeout`; denial records `ask-denied`; missing broker, kernel support, cancellation, capacity exhaustion or teardown records `ask-unavailable`. A `first_write` delivery records its refusal even when it ends before an answer line exists, and an approved one records whether the upstream connection and first delivery succeeded; its ask re-checks the connecting process, not the thread, which may exit after its connect (amended 2026-10-05: such refusals left only the connect's `allow` line, and an exited connecting thread was refused unasked). No ask path uses `CONTINUE`. Root TCP completion additionally requires one exact cookie/destination credit, atomically consumed by the destination hook and revoked on every outcome. Adopted or external cgroups without the launcher's filter/broker remain unavailable.
+`tego ask <run> [ask_id] [--json]` lists or inspects pending operations; a listed rule cut at 64 bytes or target cut at 128 is marked `rule_truncated` or `target_truncated`, and the inspection returns both whole (amended 2026-10-26, ADR 0122); a cut keeps the value's start and its end around `…`, so a path keeps its file name (amended 2026-12-19: the cut kept the first bytes, and two answers on files of one deep folder listed alike). `approve` and `deny` answer one pending identifier exactly once. The local broker authenticates the packet writer, checks a live pidfd, and rejects governed run members and descendants as administrators. The CLI independently verifies the live launcher/lock and broker peer. Ledger acceptance of both ask and answer precedes operation completion; append failure ends the run. Timeout records `ask-timeout`; denial records `ask-denied`; missing broker, kernel support, cancellation, capacity exhaustion or teardown records `ask-unavailable`. A `first_write` delivery records its refusal even when it ends before an answer line exists, and an approved one records whether the upstream connection and first delivery succeeded; its ask re-checks the connecting process, not the thread, which may exit after its connect (amended 2026-10-05: such refusals left only the connect's `allow` line, and an exited connecting thread was refused unasked). No ask path uses `CONTINUE`. Root TCP completion additionally requires one exact cookie/destination credit, atomically consumed by the destination hook and revoked on every outcome. Adopted or external cgroups without the launcher's filter/broker remain unavailable.
 
 *Added 2026-10-06 (standing answers):* `tego approve` and `tego deny` take `--always`. The answer then also stands for the rest of this run, for a later request with the same operation, the same contract rule and the same exact target (an `open`'s path, a `connect`'s `ip:port`), and for none other: a request that differs in any of the three is held as before, so an answer never reaches the scope, a sibling path or another endpoint. It does not contradict "never grants the scope permanently": the approval of one open still authorizes one open, and a later identical open is answered by the recorded standing answer, not by a grant on the scope. A held request already waiting for the same key is answered with it, once the human's answer line is recorded: the standing answer takes effect only then, so an `--always` cancelled, closed or refused by the ledger before its answer line is written answers once and stands for nothing (the CLI says so), and a second `--always` for a key whose first is still being recorded is refused (`ask: another always answer for the same operation, rule and target is being recorded`) with the request still pending. For a file the key is the path, not how it is opened: an approved append also covers a later truncate or create of that path, since the ask line shows the path and not the flags. Each such automatic answer is its own `ask` and `answer` pair in the ledger, the answer's `by` reading `standing:<ask_id of the human answer>`; the human answer's `by` ends in ` always`. Standing answers live in the broker and end with the run, and count against the cap of open asks while their two lines are written; at most 256 are kept, and an `--always` that cannot be kept leaves the request pending (`ask: this request cannot be remembered` or `ask: too many standing decisions in this run`), so it can be answered once. An `--always` already chosen and still being recorded holds its place among the 256 (amended 2026-10-16), so an answer line ends in ` always` only for an answer that stands: before, two answers chosen at once could both pass the check and the later-recorded one, its line already saying ` always`, stood for nothing. *Amended 2026-10-16:* what stands is decided by the recorded line, not by what became of its own request afterwards: an `--always` (or a `timeout always`) whose line is in the ledger stands even when its request's owner is cancelled between that line and the install (a held thread killed as the answer was written). The cancellation refuses that one request's operation (it is answered `ask-unavailable` to the agent, and the CLI says the answer stands though this request's operation was refused); only a run already shutting down installs nothing, as it answers no later request. Before, such a cancellation installed nothing and the line named a standing answer that never stood, so a later identical request was held again and could be answered otherwise. Rejected: keeping the undo (it is the false line), and writing a second line that withdraws the standing answer (the ledger would carry a retraction nobody decided, for a cause that concerns one thread, not the key). A scored gate request and a `first_write` or `request` hold are never remembered: their approval is bound to the score or the bytes the approver saw. A missing answer is never an approval: a timeout refuses, as before (`ask-timeout`), and no contract key makes it allow.
+
+*Added 2026-12-18 (standing answers across restarts):* `ask.remember: <duration>` (1 minute to 30 days, at most the machine's `retention`) keeps the answers of `tego approve --always` and `tego deny --always` for the agent's later runs, each until its request was first held plus the duration. The key opts in: without it an answer ends with its run, byte for byte as before. A later run takes them only from the agent's last run in `chain.log`, proved by the digest `chain.log` anchors for its `run_end` and by its own closing line naming the run of the agent that came just before it there (never a run id's time or a clock; a late or repeated line, or a run that ended beside it, carries nothing), and only when the agent, the contract (what it says, with its profiles and the machine baseline), the tego build, the tier, the invoking user, the host, the command after `--` and the folder are equal; any doubt, an earlier run's record that cannot be read or is missing, a run directory with no readable first line, or a run of the agent with no `chain.log` line, carries nothing and the run asks. Only a person's answers for the keys the broker remembers carry: never an alternate file, a timeout's refusal, an approval under an `fs.ask_read` rule that opens a built-in credential entry to asking, or an answer under the root-only approval floor, and an approval is not passed on while a live block a person placed is in the run's set. A run that cannot keep answers (the root-only floor; and, as a second line, an agent that runs as root or whose contract sets `setuid: true`, which a contract with `ask` and a root launcher already refuse) starts with none and says so. `tego ask standing` lists the answers a live run holds and `tego ask forget` takes one or all back, each recorded before it is removed. `ask` is part of the contract hash, so the key is too.
 
 *Added 2026-10-16:* `ask.on_timeout` says what an ask nobody answers leaves behind.
 `refuse`, the default and the behaviour before the key existed, refuses the operation once (`ask-timeout`), so an agent
@@ -1280,8 +1554,9 @@ fence entry of its access class covers the held file, as before; one that lands 
 request back (it is answered `ask-unavailable` by `cancelled`, so `tego ask` and the dashboard no longer list it), and
 one in force when an answer comes back refuses the open whatever the answer, before anything is opened. Either refusal
 names the block's rule (`live.block[read:...]`, read-denied for an open that reads), never the ask's. Before, an ask
-made before the block landed stayed answerable, and an approval delivered the file the block named. A held mutation is
-refused after the answer as before (above), but not taken back while it waits.
+made before the block landed stayed answerable, and an approval delivered the file the block named. Since 2026-12-25 a
+held mutation is taken back the same way, for a block on either of its pinned names (ADR 0047); before, it stayed
+listed and was refused only once answered.
 
 *Amended 2026-10-27 (net), a live block outranks the answer to a held connect.* The same holds for a
 connect held for a `net.ask` scope or a gate's ask range, and an addressed UDP datagram held for a `udp://` scope: a
@@ -1298,9 +1573,9 @@ before it is sent, and one a block refuses drops the approval, so the socket is 
 Under `ask.hold: first_write` the relay asks at the agent's first write and applies the same rule there: a block in
 force at the connect refuses it before a relay is reserved, one in force at the first write refuses the delivery before
 anyone is asked, one landing while the person decides takes the request back, and an approval after the block, or a
-block that lands while the relay dials, delivers nothing (a `refused` `first_write` line under the block's rule; a
-request taken back keeps its answer's `ask-unavailable` refusal). Before, an approval reached the destination the block
-named.
+block that lands while the relay dials, delivers nothing (a `refused` `first_write` line under the block's rule, for a
+request a block took back too since 2026-12-25; one taken back for no block is `ask-unavailable` under the ask's
+rule). Before, an approval reached the destination the block named.
 
 *Decided 2026-10-16 ([ADR 0057](../../docs/adr/0057-fs-ask-read-and-alternates.md) D3), an ask beneath a write
 entry.* One rule for both kinds of ask: an ordinary grant takes precedence over an ask (above), so an ask at or
@@ -1365,7 +1640,7 @@ target: the answer is `approved: false` with no refusal reason, so anything that
 operation, and every path that turns an answer into a refusal (a timeout, a shutdown, a ledger that refuses the line)
 delivers nothing. `--always` is allowed and keyed exactly as an approval's (op, rule, exact target): every later
 identical request is given the same file, by the descriptor the person's command passed (the broker keeps it until the
-run ends), checked anew each time, as its own recorded ask and answer pair;
+run ends, and never into the agent's later runs under `ask.remember`), checked anew each time, as its own recorded ask and answer pair;
 it is allowed because the person's choice is as bounded as an approval (one file, the agent's credentials, every check
 repeated per delivery) and an agent retrying a read the person already answered should not be held again. Whether the
 agent's credentials are the right bound was decided as: they are the existing held open's (an approval cannot grant
@@ -1408,11 +1683,11 @@ in, every `fs.ask_read` entry and every implicit entry; every file a declared `d
 the built-in `deny_read` list under the home directory, or a file beneath one, whether or not it existed when the table
 compiled and whatever `deny_read` says (a glob's rows are the files that existed then, and compile skips a built-in path
 that does not exist; the table carries them as `DenyReadPatterns`, matched also ASCII case folded); and any file named
-as the built-in `.env` list names secrets (`.env`, `.env.*` but its examples), wherever it lies, so a mistyped
+as the built-in `.env` list names secrets (`.env`, `.env.*` but its examples and templates), wherever it lies, so a mistyped
 `.env.example`, `~/keys/new.pem` or a `~/.netrc` written during the run never hands the agent the secret. For a held
 write, also: a file of a built-in `deny_write` class by its names alone, wherever it lies (beneath a `.git`, a `hooks/`
 file, a `config` or `config.worktree`; a `.git` file; a file beneath `.husky` or `.githooks`; anything beneath
-`.claude`, `.mcp.json`, `.cursor`, `.codex`, `.gemini` or `.vscode`; a shell startup name such as `.bashrc` or `.zshenv`,
+`.claude`, `.mcp.json`, `.cursor`, `.codex`, `.gemini`, `.pi`, `.agents`, `AGENTS.override.md` or `.vscode`; a shell startup name such as `.bashrc` or `.zshenv`,
 or `fish/config.fish`; `.gitconfig` or `git/config`), since the compiled `deny_write` sets hold only what compile found
 beneath a write entry or an `fs.ask` scope; every `deny_write` target; and every file outside every write entry and
 `fs.ask` scope: a write alternate is a file the contract lets the agent write, or be asked to write. And, for any held
@@ -1596,7 +1871,11 @@ forwarder`, `DOCKER_HOST` when `docker:` is present. `compile` warns when the co
 `HTTPS_PROXY` while `capture: forwarder`.
 
 *Added 2026-10-25 ([ADR 0067](../../docs/adr/0067-agent-token-stores-and-credential-rows.md)):* with no `env.pass` in
-the merged contract the agent inherits the launcher's whole environment, and `compile` (and `tego run`, though not an
+the merged contract the agent inherits every variable of the launcher's environment that `env.deny` and Tego's own
+refusals do not remove (Tego's own refusals are the runtime's: every `TEGO_*` name of the launcher's environment is
+left out, as `compile` drops a `TEGO_*` name from an `env.pass` list; the run sets its own `TEGO_*` names after that, in
+both modes, and with them `TEGO_CONFIG` when the launcher had one, so a `tego` started inside the run reads the same
+machine config; a build with the test hooks also passes the launcher's `TEGO_TEST_*` names, a product build none), and `compile` (and `tego run`, though not an
 adoption's compile, whose process has its own environment, nor that of a contract tego generated, `tego watch` with no
 `--boundary`, whose user cannot add `env.pass`; *amended 2026-10-26*) warns once,
 `secret-env`, when that environment holds variables whose names look like credentials: `GITHUB_TOKEN`, `GH_TOKEN`,
@@ -1608,6 +1887,26 @@ variables the agent needs" (*amended 2026-10-25*: the fix also said "or extend
 tego/no-secrets", a built-in profile, and the working
 fix is `env.pass`). No variable is removed: a tool the agent runs may need one (`gh` with `GH_TOKEN`), and an `env.pass`
 list is the author's choice of what passes. An `env.pass` list, empty included, never draws the warning.
+
+*Amended 2026-12-21 ([ADR 0067](../../docs/adr/0067-agent-token-stores-and-credential-rows.md) D5; the paragraph above is
+the old behaviour):* with no `env.pass` the run **leaves out** every inherited variable whose name or value looks like a
+credential (`pkg/policy/credshape`: a name ending, after a prefix of its own that is not only underscores, in
+`_TOKEN`, `_ACCESSTOKEN`, `_AUTHTOKEN`, `_SECRET`, `_KEY`, `_APIKEY`, `_PASSWORD`, `_PASSWD`, `_PASS`, `_PWD`,
+`_PASSPHRASE`, `_PAT`, `_JWT`, `_CREDENTIAL`, `_CREDENTIALS` or `_CONNECTION_STRING` but not `_PUBLIC_KEY`, a few
+prefixes such as `AWS_BEARER_TOKEN_` and `TF_TOKEN_`, a few exact names such as `PGPASSWORD` and `SECRET_KEY_BASE`,
+case ignored, and a camelCase name ending in `Password`, `Secret` or `Token` in its own case; a value that as a whole is
+a known vendor token, a PEM private key, a URL with a password or a Slack webhook; ADR 0067 D5 has the whole list),
+unless `env.keep` names it. `env.keep: [NAME, ...]` lists
+the variables the agent gets although they look like credentials; under a pass list its names pass as the list's do; it
+concatenates across `extends`; `env.deny` wins over it; a `TEGO_*` or forwarder-owned name leaves it with the
+`env-runtime-reserved` warning. The value of a proxy variable (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, any case) is not
+checked. A contract with `env.pass` is unchanged, and so is one Tego generated (`tego watch` or `tego adopt` without
+`--boundary`), whose run passes every variable. A variable `env.set` sets or `env.deny` removes is the contract's, not the
+filter's. `secret-env` now names the variables the run will leave out, with the fix "name in env.keep each one the agent
+needs (its model key, for example)". `run_start` records `env_filter` (`pass`, `credentials`, `whole`) and the names left
+out (`env_dropped`, `env_dropped_more`: spec/record/v1). The filter acts on the environment the agent starts with: a file
+a variable names is the `deny_read` list's business, and a credential in a shape the list does not know, under an
+ordinary name, still passes (GAPS A21).
 
 ## 10. Containers and mount namespaces inside the run
 

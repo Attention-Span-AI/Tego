@@ -68,7 +68,7 @@ before this record:
    are never stored; both `/rules/new` and `/rules/change/preview` bypass shared caching for every peer.
    Earlier GETs did not render differently by peer class; this branch introduces the first such GETs.
 5. **The CLI writers refuse a caller inside a run.** `tego unblock` and a `tego rule` write that is not a narrowing
-   refuse when `runscope.InRun` says this process sits inside a run's cgroup (or cannot tell: outside the initial
+   (every `tego rule` write since the amendment below) refuse when `runscope.InRun` says this process sits inside a run's cgroup (or cannot tell: outside the initial
    cgroup namespace it fails closed, so inside a container with a private cgroup namespace, Docker's default on
    cgroup v2, both refuse), with the same sentence and `[governed]`. `tego block` and narrowings stay open:
    they only take away. `runact.SelfGoverned` (with `runact.ErrGoverned`) is the same answer for the dashboard's
@@ -77,6 +77,15 @@ before this record:
    both ways, since a pause stops a run's work and a resume restarts it; a same-uid process outside every run can
    still write the run's `cgroup.freeze` itself). `tego approve` and `tego deny` were already refused by `ask.sock`'s peer check
    (`internal/platform/peer`, `run-member`).
+   *Amended 2026-12-25 (public issue 196):* `tego rules import`, `tego rules edit` and `tego rules create --force` over
+   a rules file that is there refuse the same way, since each replaces rules a later run is held to. One test walks
+   every command (`internal/cli/governed_walk_test.go`): a new one is listed there as refusing, or with why it need not.
+   *Amended 2026-12-25 (`tego rule`):* from inside any run `tego rule` writes nothing, in either direction, as `tego
+   route` and `tego unblock` do; `--dry-run` still prints the diff. Before, a narrowing was written into any contract
+   the run could name a record line of, another agent's included, and changed what that agent may do next time. Who
+   narrowed their own next run this way now has a person run the same command outside every run; to be narrower while
+   it runs, a run blocks itself with `tego block`. A process of the same user outside every run can still write the
+   rules file itself.
 6. **A listener proves it is this dashboard without being given the link** (*added 2026-11-16*). `GET
    /_tego/identity?challenge=<64 hex digits>` answers `HMAC-SHA256(sign-in token, "tego-dashboard-v1\n" | challenge |
    "\n" | scope)` in hex, where the scope is the SHA-256 of the effective machine configuration after every
@@ -746,6 +755,30 @@ recorded creation time, runs this `tego.exe` as this user and is the only listen
 challenge sent through `[::1]:<port>` comes back with the expected proof; otherwise it stops its own relay and
 starts one, once.
 
+*Amended 2026-12-23 (waits).* No clock ends a start, on Linux or on Windows: a busy computer takes as long as it takes,
+and "did not start" is said only of a program that ended. The command waits for its `wsl.exe` children's answer or end,
+and for the relay's one status line or its end; after a few seconds it says that it is still starting, and Ctrl-C leaves
+any of the waits with 130 and stops what the command itself started. While it starts, the hidden relay holds a pipe from
+the command that started it, and ends when that pipe closes, so a closed window leaves no relay behind. Two limits stay.
+A relay found running has 15 seconds to carry the challenge, because its connection may be dead without saying so
+(after sleep, for example); past them it is replaced once, and a new relay is waited for as long as it lives. The
+question for WSL's networking mode has 20 seconds, because its answer only says a certain failure early. In Linux the
+wait for the user's service manager ends by systemd's own state (the manager failed, the system's start is over
+without it, or it is active and its bus socket, which it opens before that, is not there), with a 60 second limit only
+where systemd does not answer. Where that wait ends without a bus, the line says which of the two it was, and no longer
+that the services are still starting.
+
+A start that somebody stopped (`tego dashboard --stop` in another terminal, or a stop of its unit) is said to be
+stopped, not to have failed. The dashboard writes one last line into its log when it is told to stop; one stopped
+before it handled signals leaves an empty log and a unit that ended cleanly, where a failed start leaves words or a
+failed unit.
+
+Two terminals may start the dashboard at once, and the second start then takes the place of the first: the unit has one
+name. Each start therefore marks the unit it makes (its description; a unit a configuration declares is known by its
+`InvocationID`). A start whose unit was replaced waits for the dashboard that runs now and gives its link, and Ctrl-C
+stops the unit of its own start alone. `systemctl` stops by name, so a start that takes the name between that question
+and the stop could still be stopped.
+
 **Why Linux processes cannot reach `[::1]:<port>`.** Measured (M2 below): no process in Tego's distribution (its
 user, another uid, root) or in a second distribution (a user, root) connected to the Windows listener at `::1`,
 `127.0.0.1`, `localhost`, the gateway, the host's or its own addresses, in NAT or in mirrored networking. After the
@@ -777,6 +810,19 @@ stops anything) and refuses when `$TEGO_CONFIG` is set, so a caller cannot choos
 Windows launcher's call sets none. A unit that is not running is released without a count. The count is the invoking user's
 ledger root's: a run of root or another account, a run with its own `--ledger` and a scheduled agent between its runs are not
 counted, and Linux may then stop under them (said in the install guide's Known limits).
+
+*Amended 2026-12-25 (the Windows command).*
+
+- **Ports.** Before, Windows listened on whatever port Tego's Linux named. Now a port of the dashboard's own (8484 to
+  8499) is taken as before, and for any other port the Windows command asks `Linux wants the dashboard on port N of this
+  PC. Open it? [y/N]`; without a console window the answer is no, and the message says to run `tego dashboard` in a
+  window. Reason: the port is the Linux side's choice, and the listener is the person's. A person who configured another
+  port answers the question each time the dashboard is opened.
+- **Stopping.** Ending the relay has three answers: ended, gone, refused. Only a relay that is ended or gone loses its
+  record. One that may run and cannot be ended or looked into (started from an administrator window) keeps it, and
+  `tego dashboard --stop` says to run it in such a window. Before, it said that no relay was running.
+- **Uninstall.** `tego uninstall` no longer ends the relay before the question; the installer ends it after a yes.
+- **Log.** `relay.log` is emptied while the relay runs, too, before it would pass 1 MiB.
 
 **Not claimed.** Programs of the same Windows user are the person's own trust domain, as same-uid programs are on
 Linux: they can connect to the relay, drive the browser, or read the open link while it is unused. Root in any WSL
@@ -844,5 +890,5 @@ activation floor also requires complete run_start validation at its exact revisi
 Managed approval badges say
 "Approval recorded" and keep operation completion separate. Policy drift reports
 "the approval policy file changed since this run started" with the root stop and
-relaunch remedy in the user guide. Root/kernel operation qualification is
-**owed in a guest** and remains a merge blocker.
+relaunch remedy in the user guide. The operation as root on a real
+kernel has not been run in a virtual machine yet.

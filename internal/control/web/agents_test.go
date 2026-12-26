@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -89,6 +89,7 @@ func TestAgentsHomeUsesGuideFact(t *testing.T) {
 }
 
 func TestAgentsWithRecordedVerifiedMachine(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.Finished)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)
@@ -201,7 +202,7 @@ func TestAgentsRendersEveryFieldOfTheSpec(t *testing.T) {
 	for _, want := range []string{
 		"triage-worker", "Verified", "claude", "Previously seen", "Not in the latest scan", "codex", "Seen by scan",
 		"The list of remembered programs is in use right now", "reached its size limit", "The scan saw 2 programs inside a Tego run", "Tego protects the saved scan and the list of remembered programs against ordinary writes", "This scan looked at your own programs only.", "Not looked at", "Other people's accounts on this computer.", "3 refusals",
-		"Saved scan", "Fresh", "Scanned at", "A program run by the same user outside Tego can change this saved scan.", "tego scan", "Refresh saved result",
+		"Saved scan", "Fresh", "Scanned at", "(less than a minute ago).", "A program run by the same user outside Tego can change this saved scan.", "tego scan", "Refresh saved result",
 		"At least 4 refusals today.", "the real number can be higher", "Other programs", "When the scan ran, it saw 7 other programs running.", "/usr/bin/make", "Settings found", "/home/u/.gemini/settings.json",
 		"Older scan results", "What this scan covered and what it did not", "/old/bin/agent", "Other users' agents are not looked at.", "1 recorded run · 2 seen by scan",
 	} {
@@ -482,6 +483,7 @@ func TestAgentsForgetWithoutAService(t *testing.T) {
 }
 
 func TestAgentsInTheNavigationAndTheTour(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, t.TempDir())
 	s.cfg.Agents = agentsFixture{v: richAgentsView()}
 	c := login(t, s)
@@ -489,8 +491,8 @@ func TestAgentsInTheNavigationAndTheTour(t *testing.T) {
 	if !strings.Contains(body, `<a href="/agents" aria-current="page">`) {
 		t.Errorf("Agents is not the current page in the navigation: %.600s", body)
 	}
-	if more := get(t, s, c, "/more"); !strings.Contains(more, `href="/agents">Agents</a>`) {
-		t.Error("More does not link Agents")
+	if more := get(t, s, c, "/more"); strings.Contains(more, `href="/agents">Agents</a>`) || !strings.Contains(more, `href="/overview">Overview</a>`) {
+		t.Error("More lists Agents, which the bottom bar has, or lacks Overview, which it does not")
 	}
 	f := guidetest.Make(t, guidetest.Fresh)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {

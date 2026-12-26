@@ -1,14 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
 import (
 	"html"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/attention-span-ai/tego/internal/control/rules"
 	"github.com/attention-span-ai/tego/internal/control/runact"
@@ -43,15 +45,54 @@ func savedWithBlock(t *testing.T) (*Server, string, string) {
 	preview := do(s, "GET", line+"?a=block&level=0", "127.0.0.1:8484", c).Body.String()
 	saved := follow(t, s, c, post(s, line, url.Values{"csrf": {s.csrf}, "a": {"block"}, "level": {"0"}, "base": {baseOf(t, preview)}, "now": {actRun}}, own, "", c))
 	if bs, err := runact.Blocks(s.cfg.Ledger, actRun); err != nil || len(bs) != 1 || bs[0].Key() != "exec:git" {
-		t.Fatalf("live blocks after the save: %+v %v", bs, err)
+		js, jerr := rulefile.ReadJournal(s.cfg.Ledger)
+		t.Fatalf("live blocks after the save: %+v %v; the journal, which holds the reason: %+v %v", bs, err, js, jerr)
 	}
 	return s, line, saved
+}
+
+// TestASaveWhoseTimeIsSpentPlacesNoLiveBlock: the time of a request ends after its save is written and before the live
+// block of "Also apply now" is placed (a busy disk held the save). The rule stays saved, no block is on the run, and the
+// page and the journal both say the block was not placed and why, with no word that it might have been.
+func TestASaveWhoseTimeIsSpentPlacesNoLiveBlock(t *testing.T) {
+	s, c, contract, _ := askServer(t)
+	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))
+	line := "/runs/" + actRun + "/lines/4"
+	preview := do(s, "GET", line+"?a=block&level=0", "127.0.0.1:8484", c).Body.String()
+	form := url.Values{"csrf": {s.csrf}, "a": {"block"}, "level": {"0"}, "base": {baseOf(t, preview)}, "now": {actRun}}
+	unhurried := s.bound
+	s.bound = time.Nanosecond // the save is written in this process; only the block's helper asks what is left
+	saved := post(s, line, form, own, "", c)
+	s.bound = unhurried
+	page := follow(t, s, c, saved)
+
+	const why = "the time of this request is spent"
+	mustContain(t, "the page of the save", page, "Saved: Cannot run git, from the next run", "Not placed on run", why)
+	for _, wrong := range []string{"Not known whether it was placed", "ev-live-chip"} {
+		if strings.Contains(page, wrong) {
+			t.Errorf("the page of the save says %q of a block nobody placed", wrong)
+		}
+	}
+	if b, err := os.ReadFile(contract); err != nil || strings.Contains(string(b), "- git") {
+		t.Errorf("the contract still allows git after the save: %v\n%s", err, b)
+	}
+	if bs, err := runact.Blocks(s.cfg.Ledger, actRun); err != nil || len(bs) != 0 {
+		t.Errorf("live blocks: %+v %v, want none", bs, err)
+	}
+	js, err := rulefile.ReadJournal(s.cfg.Ledger)
+	if err != nil || len(js) == 0 || len(js[len(js)-1].Live) != 1 {
+		t.Fatalf("journal %+v %v, want it to end with the block's outcome", js, err)
+	}
+	if l := js[len(js)-1].Live[0]; l.OK || l.Pending || !strings.Contains(l.Err, why) {
+		t.Errorf("the journal's outcome %+v, want not placed: %s", l, why)
+	}
 }
 
 // TestUndoLiftsLiveBlockFromEventPage: the Saved panel's Undo of a narrowing applied live offers, ticked, to lift the
 // live block it placed on this run; undoing with the box lifts it from the run's overlay, the line says so, and the
 // journal records the lift on the revert. Without the box the block stays and the line says that instead.
 func TestUndoLiftsLiveBlockFromEventPage(t *testing.T) {
+	t.Parallel()
 	t.Run("lift", func(t *testing.T) {
 		s, line, saved := savedWithBlock(t)
 		v, form := undoFields(t, saved)
@@ -108,6 +149,16 @@ func TestUndoLiveLine(t *testing.T) {
 			{Err: "not lifted: the run is not running", Lift: true}}},
 			"The 2 live blocks it placed are being lifted: within about a second their runs may do that again. " +
 				"A live block it placed was not lifted: the run is not running; remove it on the run's page."},
+		{"a lift not answered, in the service's words", rules.Reverted{Lifted: []rules.LiveResult{
+			{Block: "exec:git", Lift: true, Pending: true, Err: "it is not known whether it was lifted: no answer came in time"}}},
+			"It is not known whether a live block it placed was lifted: no answer came in time. If the run's page still shows it, remove it there."},
+		{"two lifts not answered, one failed", rules.Reverted{Lifted: []rules.LiveResult{{Lift: true, Pending: true}, {Lift: true, Pending: true},
+			{Err: "not lifted: the run is not running", Lift: true}}},
+			"It is not known whether 2 live blocks it placed were lifted: no answer came in time. If a run's page still shows one, remove it there. " +
+				"A live block it placed was not lifted: the run is not running; remove it on the run's page."},
+		{"a return not answered, in the service's words", rules.Reverted{Restored: []rules.LiveResult{
+			{Block: "exec:cat", Pending: true, Err: "it is not known whether it was put back: no answer came in time"}}},
+			"It is not known whether the live block exec:cat was put back: no answer came in time. If the run's page does not show it, place it again there."},
 		{"kept", rules.Reverted{Kept: []rules.LiftOption{{Mine: true}, {Mine: true}}},
 			"The 2 live blocks it placed stay on their runs until they end or you remove them on the run's page."},
 		{"kept, not provably its own", rules.Reverted{Kept: []rules.LiftOption{{}}},
@@ -133,6 +184,7 @@ var histUndo = regexp.MustCompile(`(?s)<form class="rc-undo" method="post" actio
 // on a running run, a ticked box that also lifts it; POST /rules/revert with it lifts the block and the Undone page
 // says so, and the History then reads "lifted on" for the revert.
 func TestUndoLiftFromHistory(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	cs, err := s.cfg.Rules.(*rules.Service).Contracts()

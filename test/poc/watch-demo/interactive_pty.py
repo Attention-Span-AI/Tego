@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # interactive_pty.py — proves an interactive program works under 'tego watch': it starts a shell on a real
 # pseudo-terminal, types into it, presses Ctrl-C on a running command and checks the terminal size, the way a person

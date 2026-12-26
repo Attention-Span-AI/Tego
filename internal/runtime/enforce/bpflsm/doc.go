@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package bpflsm is tier 3, the BPF LSM tier (the minimal form of ADR 0024, docs/FEATURES.md): the
 // decision plane (bpf/decide.bpf.c) in LSM mode over the tier-2 backend, never a second backend beside it.

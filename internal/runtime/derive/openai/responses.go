@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package openai
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -25,12 +26,16 @@ func responsesWhole(body []byte) (id, model string, usage *record.Usage, err err
 	return b.ID, b.Model, &u, nil
 }
 
-// responsesStream reads a streamed Responses API answer: the usage is the one the response.completed event's response
-// states. Every other event is passed over (their response objects carry usage null while the answer is
-// being made). A stream that ends without that event (a response.incomplete or response.failed one included, whose
-// payload this parser does not read) states no usage, and so an answer whose spend cannot be read; a second
-// response.completed is refused as a repeated usage report.
+// errClosedBare is a stream closed by response.incomplete or response.failed whose response states no usage.
+var errClosedBare = errors.New("openai: the answer's closing event states no usage")
+
+// responsesStream reads a streamed Responses API answer: the usage is the one the response object of its closing
+// event states, response.completed, response.incomplete or response.failed. Every other event is passed over (their
+// response objects carry usage null while the answer is being made). A stream with no closing event states no usage,
+// and so does an incomplete or failed one whose usage is null; a second closing event is refused as a repeated usage
+// report.
 func responsesStream(body []byte, wireSSE bool) (id, model string, usage *record.Usage, err error) {
+	closed := false
 	err = scanSSE(body, wireSSE, func(f frame) error {
 		data, skip, err := payload(f.data)
 		if skip || err != nil {
@@ -43,22 +48,28 @@ func responsesStream(body []byte, wireSSE bool) (id, model string, usage *record
 		if ev.Type == "" {
 			ev.Type = f.name
 		}
-		if ev.Type != EventResponseCompleted {
+		switch ev.Type {
+		case EventResponseCompleted, EventResponseIncomplete, EventResponseFailed:
+		default:
 			return nil
 		}
-		if usage != nil {
-			return fmt.Errorf("%w: response stream repeated %s", ErrSchema, EventResponseCompleted)
+		if closed {
+			return fmt.Errorf("%w: response stream repeated its closing event with %s", ErrSchema, ev.Type)
 		}
+		closed = true
 		if len(ev.Response) == 0 {
-			return fmt.Errorf("%w: %s without a response", ErrSchema, EventResponseCompleted)
+			return fmt.Errorf("%w: %s without a response", ErrSchema, ev.Type)
 		}
 		var b respBody
 		if err := unmarshal(ev.Response, &b, respShape); err != nil {
-			return fmt.Errorf("%w: %s response: %w", ErrSchema, EventResponseCompleted, err)
+			return fmt.Errorf("%w: %s response: %w", ErrSchema, ev.Type, err)
 		}
 		id, model = b.ID, b.Model
 		if b.Usage == nil {
-			return fmt.Errorf("%w: %s response states no usage", ErrSchema, EventResponseCompleted)
+			if ev.Type == EventResponseCompleted {
+				return fmt.Errorf("%w: %s response states no usage", ErrSchema, ev.Type)
+			}
+			return nil
 		}
 		u, err := b.Usage.record()
 		if err != nil {
@@ -69,6 +80,9 @@ func responsesStream(body []byte, wireSSE bool) (id, model string, usage *record
 	})
 	if err != nil {
 		return "", "", nil, err
+	}
+	if closed && usage == nil {
+		return id, model, nil, errClosedBare
 	}
 	return id, model, usage, nil
 }

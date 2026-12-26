@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -40,6 +40,9 @@ type queryChip struct {
 // facetItem is one facet value: the address that adds it to the query (or drops it when the query already has it),
 // the address that leaves it out, and its count.
 type facetItem struct {
+	// Key is the value as the query writes it ("kind:net"): what the list's merge knows the entry by when a filter
+	// reorders the list, so the focus and the kept place stay with the value (static/place.js).
+	Key          string
 	Label, Title string
 	Count        int
 	AddURL       string
@@ -401,7 +404,7 @@ func facetGroups(lq *logsQuery, fs *ledgerview.Facets, snap *ledgerview.Snapshot
 			l, title := label(v.Value)
 			add, active := lq.toggled(ledgerview.Token{Key: key, Value: v.Value})
 			not, _ := lq.toggled(ledgerview.Token{Key: key, Value: v.Value, Neg: true})
-			g.Items = append(g.Items, facetItem{Label: l, Title: title, Count: v.Count, Active: active,
+			g.Items = append(g.Items, facetItem{Key: key + ":" + v.Value, Label: l, Title: title, Count: v.Count, Active: active,
 				AddURL: lq.with("/logs", add, nil), NotURL: lq.with("/logs", not, nil)})
 		}
 		return g
@@ -417,7 +420,7 @@ func facetGroups(lq *logsQuery, fs *ledgerview.Facets, snap *ledgerview.Snapshot
 	out := []facetGroup{
 		group("Verdict", "verdict", fs.Verdict, words(verdictWords, "verdict")),
 		group("Kind", "kind", fs.Kind, words(kindWords, "kind")),
-		group("Program", "prog", fs.Program, func(v string) (string, string) { return v, "prog:" + v }),
+		group("Program", "prog", fs.Program, func(v string) (string, string) { return programFacet(v, fs.ProgramFolders[v]) }),
 		group("Host", "host", fs.Host, func(v string) (string, string) { return v, "host:" + v }),
 		group("Rule", "rule", fs.Rule, func(v string) (string, string) {
 			if fs.MixedRules[v] {
@@ -433,6 +436,22 @@ func facetGroups(lq *logsQuery, fs *ledgerview.Facets, snap *ledgerview.Snapshot
 		}),
 	}
 	return slices.DeleteFunc(out, func(g facetGroup) bool { return len(g.Items) == 0 })
+}
+
+// programFacet is a Program facet value in words and its title: a name that ran from one folder says it in the title,
+// one that ran from several says how many in its label, so two programs of one name are not read as one, and lists them
+// in the title (prog:<folder> narrows to one).
+func programFacet(name string, folders []string) (label, title string) {
+	label, title = name, "prog:"+name
+	switch len(folders) {
+	case 0:
+	case 1:
+		title += " · from " + folders[0]
+	default:
+		label = name + " · " + strconv.Itoa(len(folders)) + " folders"
+		title += " · from " + strings.Join(folders, ", ")
+	}
+	return label, title
 }
 
 // facetRule is a Rule facet value in words and its title. A rule whose every line is of a watched run (tier observe)

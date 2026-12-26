@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package decide is the decision core (ADR 0028): the one package that owns the verdict model of every tier,
 // so compile --test, the tier-1 and tier-2 records, tier 2's fanotify listener and tier 3's plane cannot

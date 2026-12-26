@@ -1,12 +1,14 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package budgetwindow
 
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/pricetable"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -96,9 +99,14 @@ type spec struct {
 	source *record.ContractSource
 	start  time.Time
 	spends []int
-	end    bool
+	// usage is further responses, as they are; together stamps every response of the run in one minute.
+	usage    []record.Usage
+	together bool
+	end      bool
 	// lost ends the writer with no run_end, as a launcher killed with its agent leaves a run.
 	lost bool
+	// segment splits the run's record at this size (ledger.WithSegmentBytes); 0 is one file.
+	segment int64
 }
 
 func (f *fixture) run(s spec) string {
@@ -106,7 +114,8 @@ func (f *fixture) run(s spec) string {
 	id := f.runID(s.start)
 	dir := filepath.Join(f.root, id)
 	c := &clock{wall: s.start}
-	w, err := ledger.Open(dir, record.RunRef{ID: id, Agent: "retriever"}, ledger.WithClock(c), ledger.WithAnchor(f.anchor))
+	w, err := ledger.Open(dir, record.RunRef{ID: id, Agent: "retriever"}, ledger.WithClock(c), ledger.WithAnchor(f.anchor),
+		ledger.WithSegmentBytes(s.segment))
 	if err != nil {
 		f.t.Fatalf("Open: %v", err)
 	}
@@ -115,15 +124,21 @@ func (f *fixture) run(s spec) string {
 		Command: []string{"agent"}, Cwd: "/w", ContractSource: s.source}); err != nil {
 		f.t.Fatalf("WriteRunStart: %v", err)
 	}
+	var responses []record.Usage
 	for _, in := range s.spends {
+		responses = append(responses, record.Usage{Input: in})
+	}
+	for _, u := range append(responses, s.usage...) {
 		ev := &record.Event{Kind: record.KindSSLResponse, Source: record.SourceForwarder, PID: 1, TID: 1}
-		if err := ev.SetPayload(record.SSLResponsePayload{Model: "m", Status: 200, ParserVersion: "1", Usage: &record.Usage{Input: in}}); err != nil {
+		if err := ev.SetPayload(record.SSLResponsePayload{Model: "m", Status: 200, ParserVersion: "1", Usage: &u}); err != nil {
 			f.t.Fatal(err)
 		}
 		if err := w.Append(ev); err != nil {
 			f.t.Fatalf("Append: %v", err)
 		}
-		c.wall = c.wall.Add(time.Minute)
+		if !s.together {
+			c.wall = c.wall.Add(time.Minute)
+		}
 	}
 	if s.lost {
 		if err := w.Abandon(); err != nil {
@@ -134,6 +149,11 @@ func (f *fixture) run(s spec) string {
 		if err := w.Close(record.RunEndPayload{Reason: record.RunEndExit}); err != nil {
 			f.t.Fatalf("Close: %v", err)
 		}
+	}
+	if !s.lost && !s.end {
+		// A run left open stays open for the test's life: a writer nothing refers to is collected, its file closed and
+		// its lock freed, and the run then reads as ended (the "live run" test failed about once in a hundred).
+		f.t.Cleanup(func() { runtime.KeepAlive(w) })
 	}
 	return id
 }
@@ -161,6 +181,33 @@ func TestReadSumsAnEarlierRun(t *testing.T) {
 	}
 	if tokens(res) != 600 || res.Runs != 1 || len(res.Lost) != 0 {
 		t.Fatalf("carry %d tokens from %d runs, lost %v; want 600 from 1", tokens(res), res.Runs, res.Lost)
+	}
+}
+
+// A bounded input is priced at the dearest rate it may have been billed at. The count carried into the next run keeps
+// that mark, also beside a reported one of the same minute, so the earlier run costs what it was charged live.
+func TestReadCarriesABoundedInputAsOne(t *testing.T) {
+	f := newFixture(t)
+	f.run(spec{source: sourceA, start: now.Add(-time.Hour), together: true, end: true, usage: []record.Usage{
+		{Input: 1000, Output: 10, InputBound: true, OutputBound: true},
+		{Input: 1000, Output: 10},
+	}})
+	res, err := f.read(f.runID(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := &pricetable.PriceTable{Models: map[string]pricetable.ModelPrice{"m": {InputPerMTok: 2, OutputPerMTok: 10, CacheWritePerMTok: 3}}}
+	var carried float64
+	for _, c := range res.Carry {
+		cost, ok := table.Cost(c.Usage)
+		if !ok {
+			t.Fatalf("carried %+v is unpriced", c.Usage)
+		}
+		carried += cost
+	}
+	live := (1000*3 + 10*10 + 1000*2 + 10*10) / 1e6
+	if math.Abs(carried-live) > 1e-12 {
+		t.Fatalf("the carried cost is %v, the live one %v: %+v", carried, live, res.Carry)
 	}
 }
 

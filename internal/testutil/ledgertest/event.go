@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package ledgertest builds typed, validated events for tests. It does not invent
 // ledger hashes or chain links; a real ledger writer remains responsible for them.

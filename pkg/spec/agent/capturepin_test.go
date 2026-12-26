@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -60,6 +60,7 @@ func TestPinnedUprobeKeepsTheBaseURL(t *testing.T) {
 // user's Codex config.toml it copies into the run's.
 // Env-runtime-reserved on ANTHROPIC_BASE_URL-and-peers wherever the forwarder runs.
 func TestEveryForwarderVarIsReserved(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, name := range identity.ForwarderVarNames {
 		t.Run(name, func(t *testing.T) {
@@ -96,6 +97,7 @@ func TestEveryForwarderVarIsReserved(t *testing.T) {
 // want lists the fixes of every model-direct-bypass warning, Load's first, then Compile's.
 // Model-direct-bypass under a pinned uprobe.
 func TestModelDirectBypassUnderAPinnedUprobe(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	const (
 		remove      = "remove it from net.allow"
@@ -156,6 +158,7 @@ func TestModelDirectBypassUnderAPinnedUprobe(t *testing.T) {
 // names, so a trailing dot, brackets, case or a longer IPv6 spelling still draws E27's warning.
 // Model-direct-bypass whatever the models[] host's spelling.
 func TestModelDirectBypassWhateverTheHostSpelling(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, host := range []string{"api.example.com", "API.Example.com", "api.example.com.", `"[::1]"`, `"[0:0::1]"`, `"[::ffff:127.0.0.1]"`} {
 		t.Run(host, func(t *testing.T) {
@@ -177,5 +180,43 @@ func TestModelDirectBypassWhateverTheHostSpelling(t *testing.T) {
 				t.Fatalf("models[].host %s: %d model-direct-bypass warnings, want 1\n%s", host, n, render(ds))
 			}
 		})
+	}
+}
+
+// TestModelDirectBypassNamesTheRealCauseOfTheLowering: a run whose tiers stop at landlock because a root tier's checks
+// failed (the run's probe narrows WithTiers) is not told the machine has a tier ceiling: the words name the build or the
+// failed checks, and the command that says which; a machine ceiling is named as one.
+func TestModelDirectBypassNamesTheRealCauseOfTheLowering(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.project, "agent.yaml")
+	f.file(path, "version: 0\nname: a\ncommand: [python]\ncapture: uprobe\n"+
+		"models:\n  - { provider: anthropic, host: api.anthropic.com, port: 443 }\n"+
+		"net:\n  allow: [\"api.anthropic.com:443\"]\n", 0o644)
+	c, ds, err := Load(path, f.profiles())
+	if err != nil {
+		t.Fatalf("load: %v\n%s", err, render(ds))
+	}
+	for name, tc := range map[string]struct {
+		machineTier string
+		want, not   string
+	}{
+		"tiers narrowed to landlock": {"", "a root tier's checks failed here: tego machine check says which", "tier ceiling"},
+		"machine ceiling":            {"landlock", "the machine's tier ceiling is landlock", "checks failed"},
+	} {
+		m := *f.machine
+		m.Tier = tierCeil(backend.Tier(tc.machineTier))
+		_, cds, err := Compile(c, &m, append(f.opts(), WithTiers(backend.TierLandlock))...)
+		if err != nil {
+			t.Fatalf("%s: compile: %v\n%s", name, err, render(cds))
+		}
+		var msg string
+		for _, d := range cds {
+			if d.Code == CodeModelDirectBypass {
+				msg = d.Message
+			}
+		}
+		if !strings.Contains(msg, tc.want) || strings.Contains(msg, tc.not) {
+			t.Errorf("%s: the warning says %q, want it to say %q and not %q", name, msg, tc.want, tc.not)
+		}
 	}
 }

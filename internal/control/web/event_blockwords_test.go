@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ var rawBlockKey = regexp.MustCompile(`(title="|Block )(exec|net|path|read|write)
 // titles of the blocks it placed) say Program, Destination, File or folder, as the run page does, never the raw key
 // ("exec:/usr/bin/curl", "Block path").
 func TestEventLiveBlockLabelsUseRuleWords(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))
 	line := "/runs/" + actRun + "/lines/4"

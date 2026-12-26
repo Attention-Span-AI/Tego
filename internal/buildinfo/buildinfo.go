@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package buildinfo is the version, commit and date both binaries print (tego version, tego-control version;
 // docs/VERSIONING.md §1), from one set of link-time values, so a matched pair says the same.

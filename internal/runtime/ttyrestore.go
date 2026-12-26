@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -17,7 +17,10 @@ import (
 // screen and once on the main one), the alternate screen left (?1049l), the cursor shown (?25h), the mouse
 // modes off (?1000l ?1002l ?1003l ?1006l), bracketed paste off (?2004l) and focus events off (?1004l). A
 // terminal ignores a sequence it does not know, and popping an empty stack leaves no flag set.
-const terminalReset = "\x1b[<u\x1b[?1049l\x1b[<u\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l"
+//
+// ?1049l also puts the cursor back to its saved place, on the main screen too: to the top where nothing was saved, and the
+// next lines would be written over older ones. So the place is saved first (ESC 7; each screen keeps its own).
+const terminalReset = "\x1b[<u\x1b7\x1b[?1049l\x1b[<u\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l"
 
 // errBackground is a terminal whose foreground process group is not this process's: the job at the front
 // owns its modes, and this process setting them would take SIGTTOU.

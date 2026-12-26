@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,7 +16,7 @@ import (
 
 // TestRootLaunchedRunIsSaidToBeSudos: a run launched with sudo keeps its folder root's, so a person's dashboard cannot read
 // it. Every page that meets that says what is true (the run was launched with sudo, its folder is root's until it
-// ends, so this dashboard cannot show or change it live; run the command with sudo or open the dashboard as root), never
+// ends, so this dashboard cannot show or change it live; the words name the sudo command that answers it), never
 // the failed system call, and a refusal for another reason keeps its own words.
 func TestRootLaunchedRunIsSaidToBeSudos(t *testing.T) {
 	if testutil.RerunAsOrdinaryUser(t) { // root can open the folder: an ordinary uid, the person's dashboard, cannot

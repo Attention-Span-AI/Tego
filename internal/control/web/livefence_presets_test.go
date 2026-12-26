@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -69,6 +69,7 @@ var forOptions = regexp.MustCompile(`<option value="([a-z0-9]+)"(?: selected="se
 // TestShortPresetsOffered: the run page's Block now form and the Rules page's Lift… and Grant… forms offer 2, 4, 15
 // and 30 minutes before the long limits, and every value a select offers is one untilOf knows.
 func TestShortPresetsOffered(t *testing.T) {
+	t.Parallel()
 	s, c, _ := liveFenceServer(t)
 	for _, page := range []string{"/runs/" + adjRun, "/rules?run=" + adjRun} {
 		w := do(s, "GET", page, "127.0.0.1:8484", c)

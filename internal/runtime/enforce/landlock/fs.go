@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
@@ -38,7 +40,79 @@ func (bd *builder) fsEntries() error {
 			return err
 		}
 	}
+	bd.tempDir()
 	return nil
+}
+
+// afterTempDirWalked, set by this package's tests, runs once the folder above TMPDIR's is held and before the mkdir,
+// so a test puts something at the name there with no clock involved.
+var afterTempDirWalked func()
+
+// tempDir makes the folder env.set.TMPDIR names when it lies inside a write entry and is missing
+// (agent.RuleTable.TempDirInWrite): a contract that points TMPDIR into its one writable folder starts with a
+// TMPDIR that exists. Only that folder is made, mode 0700, beneath the folder the entry's grant is on and with no
+// link followed on the way: the entry is a place an earlier run's agent could fill, so what it left at a name is never
+// walked through and never replaced. The whole walk and the mkdir are the agent's (asAgent), so the folder is made
+// only where the agent could make it by its path. No rule is added; the entry's own covers the folder.
+//
+// Nothing here stops a launch. A folder above TMPDIR's that is missing, is a link or is not the agent's to pass
+// through, a mkdir the file system refuses: each leaves the run with a TMPDIR that is not there, and changes nothing
+// else. A folder already at the name is used as it is, whoever made it and whatever its mode. A refusal here would
+// let one run's agent keep the next from starting, for a folder no rule depends on.
+func (bd *builder) tempDir() {
+	t, ok := bd.rt.TempDirInWrite()
+	if !ok {
+		return
+	}
+	idx, held := bd.fds.paths[t.Entry.Path]
+	if !held {
+		return
+	}
+	var granted unix.Stat_t
+	if unix.Fstat(bd.fds.open[idx].FD, &granted) != nil {
+		return
+	}
+	_ = bd.asAgent(func() error { return makeTempDir(t, &granted) }) // best effort, as the comment above says
+}
+
+// makeTempDir is tempDir's walk and mkdir. The entry's folder is opened again by its resolved path with no link on it,
+// and used only if it is the folder the grant is on (granted): hold opened the entry following links, and a path that
+// leads elsewhere by now is not made into.
+func makeTempDir(t agent.TempDir, granted *unix.Stat_t) error {
+	root, err := beneath.Root(resolvedOr(t.Entry.Resolved, t.Entry.Path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }() // an O_PATH descriptor: nothing to flush
+	var opened unix.Stat_t
+	if err := root.Fstat(&opened); err != nil {
+		return err
+	}
+	if granted.Dev != opened.Dev || granted.Ino != opened.Ino {
+		return unix.ESTALE
+	}
+	parent, err := beneath.Walk(root, t.Entry.Path, filepath.Dir(t.Rel))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }() // an O_PATH descriptor: nothing to flush
+	if afterTempDirWalked != nil {
+		afterTempDirWalked()
+	}
+	return mkdirat(parent, filepath.Base(t.Rel), 0o700)
+}
+
+// asAgent runs fn with the credentials a missing write directory is made with: on a thread holding the dropped uid and
+// gid and no capabilities at a root launch (runAsAgent), as this process otherwise.
+func (bd *builder) asAgent(fn func() error) error {
+	if !bd.run.Drop {
+		return fn()
+	}
+	var ferr error
+	if err := runAsAgent(bd.run.DropUID, bd.run.DropGID, func() { ferr = fn() }); err != nil {
+		return err
+	}
+	return ferr
 }
 
 // writeEntry holds a write entry with the full read+write+create+remove set masked by the ABI. A
@@ -47,6 +121,9 @@ func (bd *builder) fsEntries() error {
 // child drops to (Run.Drop), so the agent owns it and DAC lets it create inside; the mkdir is then also
 // judged as that user's, so a parent the user may not write into refuses it.
 func (bd *builder) writeEntry(r agent.FSRule) error {
+	if r.ProjectTemp != "" {
+		return bd.projectTemp(r)
+	}
 	idx, err := bd.hold(r.Path, kindWrite, bd.writeMask(r))
 	if err == nil && r.RuntimeIno != 0 {
 		return bd.sameRuntimeDir(idx, r)
@@ -57,7 +134,7 @@ func (bd *builder) writeEntry(r agent.FSRule) error {
 	if err == nil || !r.Missing || !errors.Is(err, ErrPathVanished) {
 		return err
 	}
-	if merr := bd.mkdirWrite(r.Path); errors.Is(merr, os.ErrNotExist) {
+	if merr := bd.mkdirWrite(r.Path, 0o755); errors.Is(merr, os.ErrNotExist) {
 		return fmt.Errorf("%w: creating write entry %q: %w", ErrPathVanished, r.Path, merr) // its parent went
 	} else if merr != nil && !errors.Is(merr, os.ErrExist) {
 		// A parent this user may not write into: nothing vanished, and saying so sent the reader to the wrong place.
@@ -98,25 +175,44 @@ func (bd *builder) sameStandardDevice(idx int, r agent.FSRule) error {
 	return nil
 }
 
-// mkdirWrite creates a missing write directory: as this process when there is nothing to drop to, and
+// mkdirWrite creates a missing write directory at path with mode: as this process when there is nothing to drop to, and
 // otherwise on a thread holding the dropped uid and gid and no capabilities (mkdirAs). Creating it as the
 // agent rather than chowning it afterwards leaves no window in which a path the user controls could be
 // swapped for a link, and a chown through it hand root's file to the user.
-func (bd *builder) mkdirWrite(path string) error {
-	if !bd.run.Drop {
-		return os.Mkdir(path, 0o755)
-	}
-	return mkdirAs(path, bd.run.DropUID, bd.run.DropGID)
+func (bd *builder) mkdirWrite(path string, mode os.FileMode) error {
+	return bd.mkdirIn(nil, path, mode)
 }
 
-// mkdirAs is sys.RunAs around os.Mkdir; a test replaces it to see which credentials were asked for.
-var mkdirAs = func(path string, uid, gid int) error {
+// mkdirIn is mkdirWrite of name beneath the held folder at, or of the path name when at is nil. Beneath a held folder the
+// name is made where the descriptor is, whatever has been put at the folder's path since.
+func (bd *builder) mkdirIn(at *sys.FD, name string, mode os.FileMode) error {
+	if !bd.run.Drop {
+		return mkdirat(at, name, mode)
+	}
+	return mkdirAs(at, name, mode, bd.run.DropUID, bd.run.DropGID)
+}
+
+// mkdirat is mkdirat(2) of name in the held folder at, or mkdir(2) of the path name when at is nil.
+func mkdirat(at *sys.FD, name string, mode os.FileMode) error {
+	if at == nil {
+		return os.Mkdir(name, mode)
+	}
+	return at.Borrow(func(n int) error { return unix.Mkdirat(n, name, uint32(mode.Perm())) })
+}
+
+// mkdirAs is mkdirat as the given user and group with no capabilities; a test replaces it to see which credentials were asked for.
+var mkdirAs = func(at *sys.FD, name string, mode os.FileMode, uid, gid int) error {
 	var merr error
-	want := sys.TaskCreds{EUID: uint32(uid), EGID: uint32(gid), FSUID: uint32(uid), FSGID: uint32(gid), Groups: []uint32{uint32(gid)}}
-	if err := sys.RunAs(want, func() { merr = os.Mkdir(path, 0o755) }); err != nil {
+	if err := runAsAgent(uid, gid, func() { merr = mkdirat(at, name, mode) }); err != nil {
 		return err
 	}
 	return merr
+}
+
+// runAsAgent runs fn on a thread holding uid and gid and no capabilities; a test replaces it to run fn as itself.
+var runAsAgent = func(uid, gid int, fn func()) error {
+	want := sys.TaskCreds{EUID: uint32(uid), EGID: uint32(gid), FSUID: uint32(uid), FSGID: uint32(gid), Groups: []uint32{uint32(gid)}}
+	return sys.RunAs(want, fn)
 }
 
 // writeMask is the rights a write entry grants: the compiler's write set plus the read set (a write

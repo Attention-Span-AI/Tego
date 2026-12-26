@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # mounts-bindwrite: ADR 0017 space 5, ADR 0011 (amended 2026-11-19, round 5): a read-write bind mount of a write entry
 # (walias, the review's F1 and F6 case: the home or the project bound elsewhere). Landlock keys the write grant to the
 # entry's inode, so the bind is granted too, and compile models it so: the entry's other name is a write entry of the

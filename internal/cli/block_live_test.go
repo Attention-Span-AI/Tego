@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -49,15 +49,19 @@ func appendGap(t *testing.T, dir, run string, seq int, kind, value string, seria
 	}
 }
 
-// TestBlockWatchedRun: a block on a tego watch run is written (the first line keeps its form) and says it is recorded,
-// not enforced; --list says the same of it.
+// TestBlockWatchedRun: a block on a tego watch run is written and says on its first line that it is marked, never
+// blocked, and then that it is recorded, not enforced; --list says the same of it.
 func TestBlockWatchedRun(t *testing.T) {
 	dir, id, _ := liveRun(t)
 	rewriteStart(t, dir, `"tier":"landlock"`, `"tier":"observe"`)
 	code, out, errs := run(t, "block", id, "exec", "curl")
-	if code != identity.ExitOK || !strings.HasPrefix(out, id+": blocked live.block[exec:curl]\n") ||
+	if code != identity.ExitOK || !strings.HasPrefix(out, id+": marked live.block[exec:curl]\n") ||
 		!strings.Contains(out, "recorded, not enforced: run "+id+" is a tego watch run") || strings.Contains(out, "puts it in force") {
 		t.Fatalf("block on a watched run: exit %d stdout %q stderr %q", code, out, errs)
+	}
+	if code, out, _ := run(t, "block", id, "exec", "curl"); code != identity.ExitOK ||
+		!strings.HasPrefix(out, id+": already marked live.block[exec:curl]\n") {
+		t.Errorf("the same block again on a watched run: exit %d stdout %q", code, out)
 	}
 	code, out, _ = run(t, "block", "--list", id)
 	if code != identity.ExitOK || !strings.Contains(out, "Recorded, not enforced: this run is only watched") {

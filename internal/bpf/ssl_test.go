@@ -1,45 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package bpf
 
 import (
 	"encoding/binary"
 	"errors"
-	"os"
-	"path/filepath"
-	"regexp"
-	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"unsafe"
 )
-
-// Fixed attach cookies are the wire between the Go offset planner and the C
-// dispatcher. A mismatch would capture a call with a different handler ABI.
-func TestSSLMultiCookiesMatchDispatcher(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "bpf", "uprobe_ssl.bpf.c"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name  string
-		value uint64
-	}{
-		{"WRITE", SSLCookieWrite}, {"WRITE_EX", SSLCookieWriteEx},
-		{"READ", SSLCookieRead}, {"READ_EX", SSLCookieReadEx}, {"FREE", SSLCookieFree},
-	} {
-		pattern := `(?m)^#define TEGO_SSL_COOKIE_` + tc.name + ` ([0-9]+)(?:UL)?$`
-		match := regexp.MustCompile(pattern).FindStringSubmatch(string(b))
-		if match == nil {
-			t.Fatalf("missing fixed cookie %s", tc.name)
-		}
-		value, err := strconv.ParseUint(match[1], 10, 64)
-		if err != nil || value != tc.value {
-			t.Fatalf("%s cookie C=%s Go=%d", tc.name, match[1], tc.value)
-		}
-	}
-}
 
 // TestSSLStructSizes pins the capture wire widths to what bpf/include/events.h produces, the same way
 // TestStructSizes does for the record's own structs.
@@ -231,54 +199,6 @@ func TestDecodeSSLChunkSizeClasses(t *testing.T) {
 	}
 }
 
-// TestSSLSizingMatchesEventsH reads bpf/include/events.h and asserts the capture sizing this package mirrors:
-// the size classes, the read bound and the hole reasons. A drift makes the decoder refuse every record of a
-// class, or read a hole's reason as another.
-func TestSSLSizingMatchesEventsH(t *testing.T) {
-	t.Parallel()
-	b, err := os.ReadFile(filepath.Join("..", "..", "bpf", "include", "events.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(b)
-	value := func(name string) uint64 {
-		t.Helper()
-		m := regexp.MustCompile(`(?m)^\s*(?:#define\s+)?` + name + `\s*=?\s*\(?([0-9UL* ]+)\)?,?\s`).FindStringSubmatch(src)
-		if m == nil {
-			t.Fatalf("events.h names no %s", name)
-		}
-		v := uint64(1)
-		for _, f := range strings.Split(m[1], "*") {
-			f = strings.TrimRight(strings.TrimSpace(f), "UL")
-			var n uint64
-			for _, c := range f {
-				n = n*10 + uint64(c-'0')
-			}
-			v *= n
-		}
-		return v
-	}
-	for name, want := range map[string]uint64{
-		"TEGO_SSL_CHUNK_MAX":       SSLChunkMax,
-		"TEGO_SSL_CLASS_SMALL":     SSLClassSmall,
-		"TEGO_SSL_CLASS_MEDIUM":    SSLClassMedium,
-		"TEGO_SSL_MAX_CALL_NS":     SSLMaxCallNS,
-		"TEGO_SSL_HOLE_NONE":       uint64(SSLHoleNone),
-		"TEGO_SSL_HOLE_UNREADABLE": uint64(SSLHoleUnreadable),
-		"TEGO_SSL_HOLE_STALE":      uint64(SSLHoleStale),
-		"TEGO_SSL_HOLE_EVICTED":    uint64(SSLHoleEvicted),
-		"TEGO_SSL_HOLE_NOLENGTH":   uint64(SSLHoleNoLength),
-	} {
-		if got := value(name); got != want {
-			t.Errorf("%s is %d in events.h, %d in ssl.go", name, got, want)
-		}
-	}
-	if SSLMaxCallNS < 10*60*1_000_000_000 {
-		t.Errorf("SSLMaxCallNS %d is below the SDKs' 10-minute request timeout: a slow answer would be a hole",
-			uint64(SSLMaxCallNS))
-	}
-}
-
 // TestDecodeSSLClose covers SSL_free's record: its pointer and header come back, and a record that is short, of
 // another kind or of another size is refused rather than read.
 func TestDecodeSSLClose(t *testing.T) {
@@ -333,40 +253,4 @@ func FuzzDecodeSSLChunk(f *testing.F) {
 			t.Fatalf("data slice runs past the record")
 		}
 	})
-}
-
-// TestSSLSourceMatchesBinding reads bpf/uprobe_ssl.bpf.c and asserts that the required and optional program names and their
-// sections are exactly what this package promises. bpf/tests pins the sections of the objects it knows;
-// this is the capture object's own half of that check, and it needs neither clang nor a kernel.
-func TestSSLSourceMatchesBinding(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join("..", "..", "bpf", "uprobe_ssl.bpf.c")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	src := string(b)
-	re := regexp.MustCompile(`(?m)^SEC\("(uprobe(?:\.multi)?|uretprobe(?:\.multi)?)"\)\nint ([A-Za-z0-9_]+)\(`)
-	var names, sections []string
-	for _, m := range re.FindAllStringSubmatch(src, -1) {
-		sections = append(sections, m[1])
-		names = append(names, m[2])
-	}
-	if !slices.Equal(names, SSLPrograms) {
-		t.Fatalf("programs in the C = %v, SSLPrograms = %v", names, SSLPrograms)
-	}
-	want := []string{"uprobe", "uprobe", "uprobe", "uprobe", "uretprobe", "uprobe", "uprobe.multi", "uretprobe.multi"}
-	if !slices.Equal(sections, want) {
-		t.Errorf("sections = %v, want %v", sections, want)
-	}
-	for _, m := range CaptureMaps {
-		if !strings.Contains(src, m) {
-			t.Errorf("the C never mentions %s", m)
-		}
-	}
-	// R2 is a userspace rule, but the object must not make it impossible: one program serves both _ex
-	// write variants, so the two symbols share a hook and userspace picks exactly one of them.
-	if got := SSLEntryPrograms[ProgSSLWriteEx]; !slices.Equal(got, []string{"SSL_write_ex2", "SSL_write_ex"}) {
-		t.Errorf("SSLEntryPrograms[%s] = %v, want SSL_write_ex2 before SSL_write_ex (R2)", ProgSSLWriteEx, got)
-	}
 }

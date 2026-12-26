@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
@@ -358,6 +359,42 @@ func TestUpdateDoesNotApplyToABuildFromSource(t *testing.T) {
 		r := newUpdateRig(v)
 		if code := r.run("y\n"); code != identity.ExitUsage || len(r.ran) != 0 || !strings.Contains(r.out.String(), "was not installed from a release") {
 			t.Errorf("version %q: exit %d, ran %q\n%s", v, code, r.ran, r.out)
+		}
+	}
+}
+
+func TestUpdateOfAProgramInTheNixStoreSaysTheNixWay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		how     nixos.Method
+		version string
+		want    []string
+	}{
+		{"module", nixos.System, "v0.2.0-rc.7+nix.5881682", []string{"installed by Nix", "nix flake update tego", "sudo nixos-rebuild switch --flake ."}},
+		{"home-manager", nixos.HomeManager, "v0.2.0", []string{"nix flake update tego", "home-manager switch --flake ."}},
+		{"nix profile", nixos.Profile, "v0.2.0", []string{"nix profile upgrade tego"}},
+		{"unknown", nixos.Unknown, "dev", []string{"nix profile upgrade tego", "nixos-rebuild switch", "home-manager switch"}},
+	} {
+		for _, check := range []bool{false, true} {
+			r := newUpdateRig(tc.version)
+			r.env.self = "/nix/store/abc-tego/bin/tego"
+			r.env.nix = tc.how
+			r.env.check = check
+			code := r.run("y\n")
+			out := r.out.String()
+			if code != identity.ExitUsage || len(r.urls) != 0 || len(r.ran) != 0 {
+				t.Errorf("%s check=%v: exit %d, fetched %v, ran %v\n%s", tc.name, check, code, r.urls, r.ran, out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("%s check=%v: %q missing:\n%s", tc.name, check, w, out)
+				}
+			}
+			for _, bad := range []string{"was not installed from a release", "curl -fsSL", "TEGO_PREFIX"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("%s: a Nix install is offered %q:\n%s", tc.name, bad, out)
+				}
+			}
 		}
 	}
 }

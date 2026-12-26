@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
@@ -43,6 +44,17 @@ func secretWhy(t ledgerview.SecretTouch) string {
 		return k
 	}
 	return "Known secret"
+}
+
+// ownSignIn says that a touched path is a sign-in file of the agent r ran, "" for any other file and for one a rule of the
+// person's names. The Secrets box says it in place of the offer to refuse the file, which can sign the agent out. It says
+// no more than whose the file is: an agent signed in by a variable runs without it, and it may hold tool servers' tokens.
+func ownSignIn(t ledgerview.SecretTouch, r *ledgerview.Run) string {
+	a := agentknow.ByProgram(r.CommandAgent())
+	if a == nil || t.Rule != "" || agentknow.LoginKind(t.Path) == "" || !ledgerview.AgentOwn(a.Name, t.Path) {
+		return ""
+	}
+	return a.Display + "'s own sign-in file"
 }
 
 // tailCut keeps a path's end, where its file name is: "…/home/.ssh/id_rsa".

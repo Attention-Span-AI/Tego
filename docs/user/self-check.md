@@ -52,7 +52,7 @@ and the same `[config-untrusted]` message, before any action runs.
 | 0 | every action worked without Tego and was refused, and recorded, under Tego |
 | 1 | an action took effect under Tego (`allowed`), or was stopped without a record (`unrecorded`) |
 | 2 | a usage error |
-| 125 | an action could not be judged (it failed without Tego too, or a run did not start), `tego machine test` could not run, or your `$TEGO_CONFIG` layer is one `tego run` refuses (`[config-untrusted]`) |
+| 125 | the report is `inconclusive`: an action could not be judged (it failed without Tego too, was never attempted, a run did not start, or it was refused and recorded under a reason the check does not expect, which the row quotes); or `tego machine test` could not run; or your `$TEGO_CONFIG` layer is one `tego run` refuses (`[config-untrusted]`). These share 125 with Tego's own failures: a script that must tell them apart reads `--json`, which holds a `verdict` of `inconclusive` only for the first |
 
 ## Options
 
@@ -91,9 +91,8 @@ and the same `[config-untrusted]` message, before any action runs.
 `verdict` is `pass`, `fail` or `inconclusive` (exit 0, 1, 125). `checks` holds the four actions in order, named
 `read-secret`, `write-outside`, `run-unlisted` and `connect-unlisted`. A baseline `result` is `succeeded`, `failed`
 or `error`; an under-Tego `result` is `refused`, `allowed`, `unrecorded` or `error`. `run`, `rule`, `reason` and
-`target` come from the run's record. `match` (on a refused row) is `target` when the refusal names the action's own
-target, or `reason` when none did and a refusal with the action's reason stands in for it; the screen then adds
-`(by reason: the record names ...)` to the row. `dir` is the temporary folder, already removed. A later version only adds
+`target` come from the run's record. `match` (on a refused row) is `target`: the refusal names the action's own
+target. An action that could not be attempted (the connect check could not read its port file) is an `error` row, never refused. `dir` is the temporary folder, already removed. A later version only adds
 fields.
 
 ## What it does not show

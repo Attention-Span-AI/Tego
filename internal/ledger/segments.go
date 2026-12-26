@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -274,34 +274,13 @@ func RecordSize(dir string) (int64, error) {
 	return info.Size, err
 }
 
-// ErrSplitRecord is what this build's Writer says of a run directory whose record is in segment files, or in both
-// layouts: a later Tego wrote it (or someone put a segment name beside events.jsonl), and this build neither appends
-// to such a record nor ends the run. It matches ErrUnverified, for the callers that already treat that as "the
-// record is not what a writer of this build left".
-var ErrSplitRecord = fmt.Errorf("ledger: this run's record is in segment files (events.NNNNNN.jsonl), or in those and "+
-	"events.jsonl; this build does not append to it and cannot end the run [split-record]: %w", ErrUnverified)
-
-// refuseSplit is the Writer's guard under the run's lock: this build's Writer appends to events.jsonl only, never
-// splits a run and never resumes a split one, so a run directory that holds segment files is refused (ErrSplitRecord,
-// and ErrMixedLayout too when events.jsonl is beside them), whether it holds events.jsonl as well or not. Appending
-// to events.jsonl beside segments would write a second chain into a ledger that is neither layout; no segment is
-// written either, since which segment a resumed run continues is stage b's to decide.
-func refuseSplit(d *sys.FD, dir string) error {
-	one, indexes, err := recordNames(d, dir)
-	if err != nil {
-		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
-			return nil // a directory that cannot be listed cannot hold a layout this build would read either
-		}
-		return err
-	}
-	switch {
-	case len(indexes) == 0:
-		return nil
-	case one:
-		return fmt.Errorf("%w: %w: %s holds events.jsonl and %s", ErrSplitRecord, ErrMixedLayout, dir, SegmentName(indexes[0]))
-	}
-	return fmt.Errorf("%w: %s holds %s", ErrSplitRecord, dir, SegmentName(indexes[0]))
-}
+// ErrSplitRecord is what the Writer says of a run directory whose record files are not one record: events.jsonl beside
+// segment files, or segments that are not consecutive from events.000000.jsonl. Which file is the record is not for a
+// Writer to guess, so it neither appends to such a directory nor ends the run. It matches ErrUnverified, for the callers
+// that already treat that as "the record is not what a writer of this build left".
+var ErrSplitRecord = fmt.Errorf("ledger: this run's record is not one record: events.jsonl beside segment files "+
+	"(events.NNNNNN.jsonl), or segments that are not consecutive from events.000000.jsonl; it is not appended to and "+
+	"the run is not ended [split-record]: %w", ErrUnverified)
 
 // changedError is a segment that is not what the listing saw: replaced, cut, appended to after it was sealed, or gone,
 // between the listing and the read. It is a finding about the record (ErrUnverified, chaincheck.ErrLedgerReplaced) and

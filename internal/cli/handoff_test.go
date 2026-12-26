@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -41,7 +42,44 @@ func TestRulesHandoffResolvesSessionAfterFlags(t *testing.T) {
 	}
 }
 
-// TestRulesHistoryAndUndoHandOff: `tego rules history` and `tego rules undo` are tego-control's: the engine hands each
+// TestAStopWhileTheHandoffOpensEndsTheCommand: a stop that arrives while tego-control is being verified starts nothing. The
+// exec would drop the signal, and a dashboard stopped as it started ran on until systemd killed it. Without a stop the
+// same command is handed over.
+func TestAStopWhileTheHandoffOpensEndsTheCommand(t *testing.T) {
+	oldOpen, oldExec := openControl, execControl
+	t.Cleanup(func() { openControl, execControl = oldOpen, oldExec })
+	for _, c := range []struct {
+		noun string
+		stop bool
+		code int
+		says string
+	}{
+		{"serve", true, identity.ExitOK, ""},
+		{"rules", true, identity.ExitError, "tego rules: interrupted"},
+		{"serve", false, handoff.Exit(handoff.CodeUnpinned), "handed over"},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		openControl = func() (*handoff.Binary, error) {
+			if c.stop {
+				cancel()
+			}
+			return &handoff.Binary{}, nil
+		}
+		execs := 0
+		execControl = func(*handoff.Binary, []string, []string) error {
+			execs++
+			return &handoff.Error{Code: handoff.CodeUnpinned, What: "handed over", Fix: "none"}
+		}
+		var errs strings.Builder
+		code := handOff(ctx, c.noun, nil, &errs)
+		cancel()
+		if code != c.code || (execs == 0) != c.stop || !strings.Contains(errs.String(), c.says) || c.says == "" && errs.Len() > 0 {
+			t.Errorf("%s, stopped %v: exit %d after %d execs, says %q", c.noun, c.stop, code, execs, errs.String())
+		}
+	}
+}
+
+// TestRulesHistoryAndUndoHandOff:`tego rules history` and `tego rules undo` are tego-control's: the engine hands each
 // over with its verb, its one flag, and every other word after "--", in the order typed, so a word that starts with a dash
 // is never read as a flag there. A first word that is a session's name is not read as a run id here, since the arguments
 // are an agent or a file and a change id; the handoff happens once, and the engine reads nothing of its own standard input

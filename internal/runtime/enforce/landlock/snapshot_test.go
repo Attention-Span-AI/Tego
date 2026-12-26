@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -22,13 +22,20 @@ import (
 // replaced by a new inode is too, on a file system that does not renumber files (ADR 0010's overlayfs doubt aside).
 func TestDenyReadSnapshotRefusesWhatTheListingDidNotGrant(t *testing.T) {
 	root := tempDir(t)
-	mkTree(t, root, "secret/key", "old/g.txt", "moved/m.txt", "replaced/r.txt", "readme", "work/w.txt")
+	mkTree(t, root, "secret/key", "old/g.txt", "moved/m.txt", "replaced/r.txt", "readme", "work/w.txt", "gone/", "gone.txt")
 	rt := denyTable([]string{filepath.Join(root, "secret")})
 	rt.FS = append(rt.FS, fsRule(agent.FSWrite, filepath.Join(root, "work")))
-	h, _ := prepare(t, 7, rt)
+	h := prepareKeeping(t, 7, rt)
 	refuses := h.DenyReadSnapshot()
 	if refuses == nil {
 		t.Fatal("a run with an enforced deny_read keeps no snapshot")
+	}
+	// Listed names that go away, as another test's do in the shared folder above root: the file system gives their
+	// inode numbers to the next files made unless the ruleset keeps the inodes.
+	for _, name := range []string{"gone", "gone.txt"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mkTree(t, root, "late/f.txt", "late/sub/", "late.txt", "old/late.txt", "box/")
 	for _, mv := range [][2]string{{"moved", "renamed"}, {"work", "box/work"}, {"replaced", "replaced.old"}} {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -39,6 +39,30 @@ func TestDelegationRemedyByPlace(t *testing.T) {
 			}
 			if !strings.HasSuffix(err.Error(), "; fix: "+c.want) {
 				t.Errorf("the refusal reads %q", err.Error())
+			}
+		})
+	}
+}
+
+// TestEnableFixByPlace: the fix for a controller missing from a user's cgroup subtree names the user@.service drop-in on a
+// host and on WSL, and in a container, where no systemd runs to read one, the container's cure (EnableFix used to name
+// user@.service.d there).
+func TestEnableFixByPlace(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind whereami.Kind
+		drop bool
+	}{{"host", whereami.Host, true}, {"WSL", whereami.WSL, true}, {"container", whereami.Container, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			was := whereami.Here
+			whereami.Here = func() whereami.Kind { return c.kind }
+			t.Cleanup(func() { whereami.Here = was })
+			got := EnableFix([]string{ControllerCPU}, "/sys/fs/cgroup", false, map[string]bool{"cpu": true})
+			if has := strings.Contains(got, "user@.service.d"); has != c.drop {
+				t.Errorf("fix %q names the user@.service.d drop-in: %v, want %v", got, has, c.drop)
+			}
+			if c.kind == whereami.Container && got != whereami.ContainerCgroupCure {
+				t.Errorf("fix %q, want the container's cure", got)
 			}
 		})
 	}

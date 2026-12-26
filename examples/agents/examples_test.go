@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agents
 
@@ -83,7 +83,8 @@ func bareMachine(t *testing.T) standIn {
 	// fails exec-not-on-path there.
 	// codex.yaml names the programs a Codex task uses (cat, ls and mkdir beside bash and git); a name compile cannot
 	// find on PATH is an exec-not-on-path error.
-	for _, name := range []string{"claude", "codex", "bash", "git", "python3", "make", "go", "env", "mcp-postgres", "cat", "ls", "mkdir",
+	// pi.yaml names Pi and the programs that start it (node through env, and the installer's launcher: sh, readlink).
+	for _, name := range []string{"claude", "codex", "pi", "node", "readlink", "bash", "git", "python3", "make", "go", "env", "mcp-postgres", "cat", "ls", "mkdir",
 		"touch", "grep", "sed", "head", "tail", "find", "wc", "tr", "sort", "codex-code-mode-host",
 		"sh", "awk", "sleep", "seq", "locale", "locale-check", "kubectl"} {
 		if err := os.WriteFile(filepath.Join(m.bin, name), stand, 0o755); err != nil {
@@ -112,7 +113,7 @@ func bareMachine(t *testing.T) standIn {
 func machine(t *testing.T) standIn {
 	t.Helper()
 	m := bareMachine(t)
-	for _, s := range []setupStep{installProfiles, installSDK, makeConfigDir, codexFiles, codexChatGPTHome, makeVenv, mcpServerFile, tegoBinary} {
+	for _, s := range []setupStep{installProfiles, installSDK, makeConfigDir, codexFiles, codexChatGPTHome, makeVenv, mcpServerFile, tegoBinary, piInstall, crewaiFolders} {
 		s.do(t, m)
 	}
 	if err := os.MkdirAll(filepath.Join(m.work, "in"), 0o755); err != nil {
@@ -227,7 +228,7 @@ func requireDirectConnectRefused(t *testing.T, name string) {
 
 // requireConnectRefused asks the compiled rule table itself, through `compile --test`, which is what a user runs to
 // check a contract, whether a direct connect to hostPort is refused in every tier. It fails the test on any row that
-// is not refused, so a contract that stops restricting the network (no net: section at all, which
+// is not refused, so a contract that stops restricting the network (net: {mode: open}, which
 // spec/policy/SEMANTICS.md §1 reads as "deny nothing") fails it.
 func requireConnectRefused(t *testing.T, name, hostPort string) {
 	t.Helper()

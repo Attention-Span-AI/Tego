@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide_test
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,11 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
+
+// The tests describe a source tree with every tier, whichever edition they run in.
+func init() {
+	backend.RebuildAdvice = cmp.Or(backend.RebuildAdvice, "use a tego built with the BPF objects")
+}
 
 // liveFenceTable compiles a cgroup contract with an exec allow-list holding a whole directory, an exec.deny entry, a
 // deny_read entry and a net section, plus the live: section live writes for the program directory, and returns the

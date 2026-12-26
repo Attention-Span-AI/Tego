@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // element of the panel that carries that id, so "Check the change" and Confirm come into view in the sticky aside;
 // the Deny notice's "Make it permanent" redirect and a not-saved confirm land there too.
 func TestActLandsOnCheck(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 
@@ -54,6 +55,7 @@ func TestActLandsOnCheck(t *testing.T) {
 // second tab) says calmly, in the panel's short paths, that the read is already never allowed, on the one #act-check
 // element, with no red alert and no "profile" wording.
 func TestNeverAllowReopened(t *testing.T) {
+	t.Parallel()
 	s, c, _, proj := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 	preview := do(s, "GET", line+"?a=block&level=1", "127.0.0.1:8484", c).Body.String()

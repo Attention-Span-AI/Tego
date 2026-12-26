@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -284,5 +284,23 @@ func TestInstallerSpeaksOfTheBusAsTegoStartDoes(t *testing.T) {
 	code, out, _ := run(t, "version")
 	if code != identity.ExitOK || !regexp.MustCompile(`(?m)^guide=setup$`).MatchString(out) {
 		t.Errorf("tego version exited %d and has no guide=setup line: the installer would say nothing of the dashboard:\n%s", code, out)
+	}
+}
+
+// TestNoUserBusOnNixOS: on NixOS the bus is an option of the system configuration (services.dbus), not a package to
+// install, so the line names the option and the switch, and never "install the package of nixos".
+func TestNoUserBusOnNixOS(t *testing.T) {
+	p := classifyUserBus(userBusFacts{Systemd: true, UID: 1000, RuntimeDir: true, Distro: "nixos"})
+	if !p.found() {
+		t.Fatal("no problem found")
+	}
+	all := p.Why + "\n" + strings.Join(p.Fix, "\n") + "\n" + p.Alt
+	for _, want := range []string{"no message bus", "services.dbus.enable = true", "sudo nixos-rebuild switch", "log in again", "tego serve"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("lacks %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "install the package") || strings.Contains(all, "apt") {
+		t.Errorf("a package is named on NixOS:\n%s", all)
 	}
 }

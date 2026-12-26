@@ -1,14 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
+	"container/heap"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
@@ -63,7 +65,7 @@ func (b *fsBuilder) resolveDenyWrite(entries []string) []userDenyWrite {
 		}
 		p := b.k.abs(raw)
 		if e := b.k.baselineMember(baselineIndex("fs.deny_write", i)); e != nil {
-			p, _ = WalkedPath(e.Expanded)
+			p, _ = b.k.walked(e.Expanded)
 		}
 		u := userDenyWrite{baseline: b.k.baselineMember("fs.deny_write."+strconv.Itoa(i)) != nil, raw: raw, pos: b.k.pos("fs.deny_write." + strconv.Itoa(i)), path: p,
 			resolved: filepath.Clean(b.k.resolve(p))}
@@ -71,20 +73,26 @@ func (b *fsBuilder) resolveDenyWrite(entries []string) []userDenyWrite {
 		if dir := filepath.Dir(p); dir != p {
 			u.name = filepath.Join(filepath.Clean(b.k.resolve(dir)), filepath.Base(p))
 		}
+		// A link that leads to nothing resolves to itself. It leads to where its walk would put the file, so the entry
+		// holds the link at its own inode and the file by its name, as for a link that leads somewhere.
+		if mode, err := b.k.look(u.name, false); err == nil && mode == syscall.S_IFLNK && u.name == u.resolved && !u.baseline {
+			if w := b.k.walkTarget(p); w.placed {
+				u.resolved = filepath.Clean(w.place)
+			}
+		}
 		out = append(out, u)
 	}
 	return out
 }
 
-// reopens reports whether the write entry resolved at w lies strictly beneath an fs.deny_write entry, where nearest wins
-// makes it the grant beneath itself rather than a narrower duplicate of the write entry above (E10).
-func (b *fsBuilder) reopens(w string) bool {
-	for _, u := range b.userDW {
-		if u.resolved != w && isAncestorOrSelf(u.resolved, w) {
-			return true
-		}
+// denied is where the contract's fs.deny_write entries lead: a write entry strictly beneath one is the grant beneath
+// itself, by nearest wins, and no narrower duplicate of the write entry above (E10).
+func (b *fsBuilder) denied() *placeIndex {
+	places := make([]string, len(b.userDW))
+	for i, u := range b.userDW {
+		places[i] = u.resolved
 	}
-	return false
+	return newPlaceIndex(places, b.k.o.placeWork)
 }
 
 // compileDenyWrite compiles fs.deny_write into RuleTable.DenyWrite, after the built-in set: each entry beneath a write
@@ -94,38 +102,29 @@ func (b *fsBuilder) reopens(w string) bool {
 //   - an entry at a write entry's own path is a contradiction, from any file: the two say opposite things of one place;
 //   - an entry outside every write entry and every fs.ask scope refuses nothing that is not refused already: redundant
 //     from the top-level file, silent from a profile, which cannot know its users' write entries;
-//   - an entry that does not exist has no inode for any tier to hold, and the agent may create it: path-missing from the
-//     top-level file, an unenforced warning from a profile;
+//   - an entry that does not exist is held by the names on its way, its row marked Missing (ADR 0177, holdDeclared); one
+//     no name can hold, which the agent may create, is path-missing from the top-level file and an unenforced finding from
+//     a profile (denyWriteNotHeld); one a run makes first (WithMadeAtStart, a check's option) keeps its row with no names;
 //   - an entry beneath another with no write entry between is covered by it: redundant from the top-level file, silent
-//     from a profile.
+//     from a profile. An entry nothing holds covers none (declaredDenyWrites).
 //
-// An entry only an fs.ask scope covers joins RuleTable.AskDenyWrite instead (fsAsk), so no approval opens it.
-func (b *fsBuilder) compileDenyWrite(writes []writePath) {
+// An entry only an fs.ask scope covers joins RuleTable.AskDenyWrite instead (fsAsk), so no approval opens it; one that is
+// not there has a path-missing warning, from any file and at every tier.
+func (b *fsBuilder) compileDenyWrite(writes *writeIndex) {
 	k := b.k
-	asks := k.askScopesResolved()
-	type placed struct {
-		u      userDenyWrite
-		inside bool // beneath a write entry, not only an fs.ask scope
-	}
-	var kept []placed
+	d := &declaredDenyWrites{writes: writes, asks: newPlaceIndex(k.askScopesResolved(), k.o.placeWork)}
+	k.declaredDW = d
 	for _, u := range b.userDW {
 		top := u.pos.File == k.top && !u.baseline
-		if w, ok := writeAt(writes, u.resolved); ok {
+		if w, ok := writes.at(u.resolved); ok {
 			pos, raw := b.writeEntry(w.declared)
 			k.ds.errorf(u.pos, CodeContradiction, "fs.deny_write %q%s names the place of write entry %q (line %d): one refuses "+
 				"every modification there and the other grants it", u.raw, resolvedNote(u.path, u.resolved), raw, pos.Line).
 				fix("remove one of the two; to refuse part of the write entry, name that part in fs.deny_write")
 			continue
 		}
-		// Placed at each of its places: a symlink beneath a write entry leading out of every one is held at
-		// its name, or the agent could replace the link.
-		inWrite, inAsk := false, false
-		for _, at := range u.places() {
-			_, w := enclosingWrite(writes, at)
-			inWrite = inWrite || w
-			inAsk = inAsk || slices.ContainsFunc(asks, func(a string) bool { return isAncestorOrSelf(a, at) })
-		}
-		if !inWrite && !inAsk {
+		governed, inWrite := d.governed(u)
+		if len(governed) == 0 {
 			if top {
 				k.ds.warnf(u.pos, CodeRedundantRule, "fs.deny_write %q%s lies outside every write entry, where every "+
 					"modification is refused already", u.raw, resolvedNote(u.path, u.resolved)).
@@ -134,94 +133,355 @@ func (b *fsBuilder) compileDenyWrite(writes []writePath) {
 			continue
 		}
 		if _, err := os.Stat(u.path); err != nil {
-			if top {
-				k.ds.errorf(u.pos, CodePathMissing, "fs.deny_write %q: %s does not exist, so no tier has an inode to hold, "+
-					"and the agent may create it", u.raw, u.path).
-					fix("create it (an empty file or directory) before the run, or remove the entry")
-			} else {
-				k.ds.warnf(u.pos, CodeUnenforced, "fs.deny_write %q: %s does not exist, so no tier holds it, and the agent "+
-					"may create it beneath the write entry", u.raw, u.path).
-					fix("create it (an empty file or directory) before the run to have it refused")
+			switch {
+			case missing(err) && k.o.madeAtStart != nil && k.o.madeAtStart(k.o.cwd, u.path):
+				d.keep(placedDenyWrite{u: u, governed: governed, inside: inWrite, toMake: true})
+			case missing(err) && !u.baseline:
+				d.keep(placedDenyWrite{u: u, governed: governed, inside: inWrite, absent: true})
+			case missing(err):
+				k.denyWriteNotHeld(u, "a machine baseline's entry is held at its inode alone")
+			case top:
+				k.ds.errorf(u.pos, CodePathMissing, "fs.deny_write %q: %s could not be looked at (%s), so no tier has an inode "+
+					"to hold", u.raw, u.path, errnoText(err)).
+					fix("name a place this user may look at, or remove the entry")
+			default:
+				k.ds.warnf(u.pos, CodeUnenforced, "fs.deny_write %q: %s could not be looked at (%s), so no tier holds it",
+					u.raw, u.path, errnoText(err)).
+					fix("let this user look at it to have it refused")
 			}
 			continue
 		}
-		kept = append(kept, placed{u: u, inside: inWrite})
+		d.keep(placedDenyWrite{u: u, governed: governed, inside: inWrite})
 	}
-	// reopened: a write entry lies strictly beneath outer and at or above inner.
-	reopened := func(outer, inner string) bool {
-		return slices.ContainsFunc(writes, func(w writePath) bool {
-			return w.resolved != outer && isAncestorOrSelf(outer, w.resolved) && isAncestorOrSelf(w.resolved, inner)
-		})
+	d.settle(func(p *placedDenyWrite) bool { return b.addDenyWrite(p, d) })
+	k.rt.DenyWrite = besideBuiltIns(k.rt.DenyWrite, d.rows)
+	for _, u := range d.pastShare {
+		// Said once every entry is taken up, so that each line has the whole count.
+		k.denyWriteNotHeld(u, fmt.Sprintf("the fs.deny_write entries not there yet hold at most %d names together: %d are used, "+
+			"and this contract asks for %d", maxHeldDeclared, b.heldSet.spent[heldDeclared], len(d.asked)))
 	}
-	// matters: a place beneath a write entry or an fs.ask scope, where the entry refuses what nothing else does.
-	matters := func(at string) bool {
-		_, w := enclosingWrite(writes, at)
-		return w || slices.ContainsFunc(asks, func(a string) bool { return isAncestorOrSelf(a, at) })
+	for _, p := range d.kept {
+		if !p.settled && p.u.pos.File == k.top && !p.u.baseline {
+			k.ds.warnf(p.u.pos, CodeRedundantRule, "fs.deny_write %q%s lies beneath another fs.deny_write entry with no "+
+				"write entry between, which refuses every modification there already", p.u.raw, resolvedNote(p.u.path, p.u.resolved)).
+				fix("remove the narrower entry")
+		}
 	}
-	// coveredBy: another entry than kept[i] refuses every modification at the place at already: one with a place at
-	// it (the earlier of two at one place), or above it with no write entry between.
-	coveredBy := func(i int, at string) bool {
-		for j := range kept {
-			if j != i && slices.ContainsFunc(kept[j].u.places(), func(s string) bool {
-				if s == at {
-					return j < i
+}
+
+// addDenyWrite adds the row of p, which no other entry covers, and false when no name holds it and it was reported.
+func (b *fsBuilder) addDenyWrite(p *placedDenyWrite, d *declaredDenyWrites) (held bool) {
+	k := b.k
+	r := FSRule{Path: p.u.spelled(), Kind: FSDenyWrite, Raw: p.u.raw, Pos: p.u.pos, Resolved: p.u.resolved, Unenforced: true,
+		Missing: p.toMake || p.absent}
+	b.metaDeclared(&r, p.u.pos)
+	if !p.inside {
+		k.askDenyWrite = append(k.askDenyWrite, r) // asked by path, there or not
+		if p.absent {
+			// No tier's own finding names this entry, and a name typed wrong leaves the place meant open to an approval.
+			k.ds.warnf(p.u.pos, CodePathMissing, "fs.deny_write %q: %s is not there yet, and no approval lets a run make it",
+				p.u.raw, p.u.path).
+				fix("check the spelling if you meant a place that is there")
+		}
+		return true
+	}
+	// Where it leads comes first, then a link held at its name alone (userDenyWrite.places).
+	under := p.governed[slices.IndexFunc(p.governed, func(g governedPlace) bool { return g.write.resolved != "" })].write
+	if p.absent {
+		names, why, fits := b.holdDeclared(p.u, d)
+		switch {
+		case why != "":
+			k.denyWriteNotHeld(p.u, why)
+			return false
+		case !fits:
+			d.pastShare = append(d.pastShare, p.u)
+			return false
+		}
+		r.Names = names
+	}
+	d.rows = append(d.rows, r)
+	if len(r.Names) > 0 {
+		// Its finding waits until the plane's map has fitted the names (heldNamesFit), which can still leave it out.
+		k.heldTargets = append(k.heldTargets, denyTarget{rule: r, what: "fs.deny_write", under: under, pass: heldDeclared})
+		return true
+	}
+	_, entry := b.writeEntry(under.declared)
+	k.warnUserDenyWrite(r, entry)
+	return true
+}
+
+// placedDenyWrite is an fs.deny_write entry that lies beneath a write entry or an fs.ask scope.
+type placedDenyWrite struct {
+	u userDenyWrite
+	// governed are the entry's places that matter: beneath a write entry or an fs.ask scope, where the entry refuses what
+	// nothing else does.
+	governed []governedPlace
+	inside   bool // beneath a write entry, not only an fs.ask scope
+	toMake   bool // not there, and the run that compiles this makes it first (WithMadeAtStart)
+	absent   bool // not there, and nothing makes it before the run
+	// settled says the entry has a row or was reported; one that is not is covered by others. unheld says it was
+	// reported: nothing holds it, so it covers no other entry. due says it waits to be taken up (settle).
+	settled, unheld, due bool
+}
+
+// governedPlace is one place of an entry, the nearest write entry at or above it (none in an fs.ask scope alone), and
+// how far up the search for an entry that covers it has come: no entry below from covers it, or ever will.
+type governedPlace struct {
+	at    string
+	write writePath
+	from  string
+	// on is the place whose entry covers this one, whose leaning lists the entry; nil before the first.
+	on *deniedPlace
+}
+
+// declaredDenyWrites is the contract's fs.deny_write entries, in its order, with the write entries and the fs.ask scopes
+// that decide which of them cover which.
+type declaredDenyWrites struct {
+	writes *writeIndex
+	asks   *placeIndex
+	kept   []placedDenyWrite
+	places map[string]*deniedPlace // of the kept entries
+	// due are the entries the next settle takes up, by position.
+	due positions
+	// rows are the table's rows of the entries, in the order taken up.
+	rows []FSRule
+	// asked are the names the entries not there yet ask for beside those the table holds already, and pastShare the
+	// entries whose names passed maxHeldDeclared.
+	asked     map[string]bool
+	pastShare []userDenyWrite
+	// byRow finds the entries of a row (giveWay), made at the first question.
+	byRow map[denyWriteRow][]int
+}
+
+// denyWriteRow is what an entry's row says of it.
+type denyWriteRow struct {
+	pos Pos
+	raw string
+}
+
+// positions is a heap of entries by their position in the contract, the first on top.
+type positions []int
+
+func (h positions) Len() int           { return len(h) }
+func (h positions) Less(i, j int) bool { return h[i] < h[j] }
+func (h positions) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *positions) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *positions) Pop() any {
+	last := len(*h) - 1
+	i := (*h)[last]
+	*h = (*h)[:last]
+	return i
+}
+
+// governed is the places of u that matter (placedDenyWrite.governed), and whether a write entry covers one. The entry is
+// asked at each of its places: a symlink beneath a write entry leading out of every one is held at its name, or the agent
+// could replace the link.
+func (d *declaredDenyWrites) governed(u userDenyWrite) (governed []governedPlace, inWrite bool) {
+	for _, at := range u.places() {
+		w, ok := d.writes.enclosing(at)
+		inWrite = inWrite || ok
+		if !ok {
+			_, ok = d.asks.above(at)
+		}
+		if ok {
+			governed = append(governed, governedPlace{at: at, write: w, from: at})
+		}
+	}
+	return governed, inWrite
+}
+
+// keep adds the entry p after the ones kept, to be taken up.
+func (d *declaredDenyWrites) keep(p placedDenyWrite) {
+	if d.places == nil {
+		d.places = map[string]*deniedPlace{}
+	}
+	i := len(d.kept)
+	for _, at := range p.u.places() {
+		c := d.places[at]
+		if c == nil {
+			c = &deniedPlace{}
+			d.places[at] = c
+		}
+		c.entries = append(c.entries, i)
+	}
+	p.due = true
+	d.kept, d.due = append(d.kept, p), append(d.due, i)
+}
+
+// settle takes up, with add, each entry no other covers, in the contract's order. add says whether the entry is held. One
+// that is not covers nothing, so the entries it alone covered are taken up in turn: a later one in its place in the
+// order, an earlier one in the next round. Each entry is taken up at most once.
+func (d *declaredDenyWrites) settle(add func(p *placedDenyWrite) (held bool)) {
+	for len(d.due) > 0 {
+		round := d.due
+		d.due = nil
+		heap.Init(&round)
+		for len(round) > 0 {
+			i := heap.Pop(&round).(int)
+			p := &d.kept[i]
+			p.due = false
+			if p.settled || d.covered(i) {
+				continue
+			}
+			p.settled = true
+			if add(p) {
+				continue
+			}
+			for _, j := range d.unhold(i) {
+				if j > i {
+					heap.Push(&round, j)
+				} else {
+					d.due = append(d.due, j)
 				}
-				return isAncestorOrSelf(s, at) && !reopened(s, at)
-			}) {
+			}
+		}
+	}
+}
+
+// unhold says that nothing holds kept[i], and returns the entries to ask about again: at each of its places the entry
+// that is now the first there, or, where none is left, all that leaned on the place.
+func (d *declaredDenyWrites) unhold(i int) []int {
+	d.kept[i].unheld = true
+	var again []int
+	for _, at := range d.kept[i].u.places() {
+		c := d.places[at]
+		var ask []int
+		if j, ok := c.other(d, i); ok {
+			ask = []int{j}
+		} else {
+			ask, c.leaning = c.leaning, nil
+		}
+		for _, j := range ask {
+			if p := &d.kept[j]; !p.settled && !p.due {
+				p.due = true
+				again = append(again, j)
+			}
+		}
+	}
+	return again
+}
+
+// covered reports whether others refuse every modification at each place of kept[i] that matters: placed by where it
+// leads alone, an entry whose link lies outside the covering entry was dropped, and the link left replaceable.
+func (d *declaredDenyWrites) covered(i int) bool {
+	for g := range d.kept[i].governed {
+		if !d.coveredAt(i, &d.kept[i].governed[g]) {
+			return false
+		}
+	}
+	return true
+}
+
+// coveredAt reports whether another entry than kept[i] refuses every modification at the place g: one with a place at
+// it (the earlier of two at one place), or above it with no write entry between. The entry is then listed as leaning on
+// that place, and the next question goes on from there, since an entry that covers nothing now never will.
+func (d *declaredDenyWrites) coveredAt(i int, g *governedPlace) bool {
+	for at := range atOrAbove(g.from) {
+		if c := d.places[at]; c != nil {
+			if j, ok := c.other(d, i); ok && (at != g.at || j < i) {
+				if c != g.on {
+					g.on, g.from = c, at
+					c.leaning = append(c.leaning, i)
+				}
 				return true
 			}
 		}
-		return false
+		if at == g.write.resolved {
+			return false // it grants beneath itself, whatever lies above it
+		}
 	}
-	for i, p := range kept {
-		// Covered when every place of it that matters is (placed by where it leads alone, an entry whose link lies outside
-		// the covering entry was dropped, and the link left replaceable).
-		covered := !slices.ContainsFunc(p.u.places(), func(at string) bool { return matters(at) && !coveredBy(i, at) })
-		if covered {
-			if p.u.pos.File == k.top && !p.u.baseline {
-				k.ds.warnf(p.u.pos, CodeRedundantRule, "fs.deny_write %q%s lies beneath another fs.deny_write entry with no "+
-					"write entry between, which refuses every modification there already", p.u.raw, resolvedNote(p.u.path, p.u.resolved)).
-					fix("remove the narrower entry")
+	return false
+}
+
+// giveWay reports with report the entry of the row r, whose names the plane's map had no room for.
+func (d *declaredDenyWrites) giveWay(r FSRule, report func(userDenyWrite)) {
+	if d.byRow == nil {
+		d.byRow = map[denyWriteRow][]int{}
+		for i, p := range d.kept {
+			at := denyWriteRow{pos: p.u.pos, raw: p.u.raw}
+			d.byRow[at] = append(d.byRow[at], i)
+		}
+	}
+	for _, i := range d.byRow[denyWriteRow{pos: r.Pos, raw: r.Raw}] {
+		if p := &d.kept[i]; p.settled && !p.unheld {
+			report(p.u)
+			d.due = append(d.due, d.unhold(i)...)
+			return
+		}
+	}
+}
+
+// holdDeclared is the names that hold the fs.deny_write entry u, which is not there, as a target of the built-in set is
+// held (ADR 0177): each symlink its walk follows and the first name not there, in the folders a write entry covers,
+// charged to the declared entries' share, a name the table holds already free of charge. why says what keeps the names
+// from holding it, "" when they do, and fits is false when the share has no room for them: unlike a target of the set, an
+// entry is held whole or reported, since the person named it. No names and no why is a link that leads out of every write
+// entry, held at its own inode (linkRows). An entry is not held by a name that has a write entry or an fs.ask scope at or
+// beneath it: a held name is asked before nearest wins, so it would refuse there what the contract grants.
+func (b *fsBuilder) holdDeclared(u userDenyWrite, own *declaredDenyWrites) (names []HeldName, why string, fits bool) {
+	d := b.heldSet
+	found, w := d.namesOnTheWay(u.path)
+	if !w.placed {
+		return nil, "a link on its way loops, or leads through a folder that cannot be searched", true
+	}
+	links, cost := 0, 0
+	for _, n := range found {
+		if !n.Missing && n.Path == u.spelled() {
+			continue // the entry's own link, held at its inode
+		}
+		if len(filepath.Base(n.Path)) > maxHeldNameLen {
+			return nil, "the name " + filepath.Base(n.Path) + " is longer than the " + strconv.Itoa(maxHeldNameLen) + " bytes a held name may have", true
+		}
+		if n.Missing {
+			if g, ok := d.writes.beneath(n.Path); ok {
+				return nil, "it would be held at " + n.Path + " with all that lies beneath it, and the write entry " + g.declared + " lies there", true
 			}
-			continue
+			if a, ok := own.asks.beneath(n.Path); ok {
+				return nil, "it would be held at " + n.Path + " with all that lies beneath it, and the fs.ask scope " + own.asks.places[a] + " lies there", true
+			}
+		} else if links++; links > maxHeldLinks {
+			return nil, "more than " + strconv.Itoa(maxHeldLinks) + " links lie on its way", true
 		}
-		r := FSRule{Path: p.u.spelled(), Kind: FSDenyWrite, Raw: p.u.raw, Pos: p.u.pos, Resolved: p.u.resolved, Unenforced: true}
-		b.metaDeclared(&r, p.u.pos)
-		if !p.inside {
-			k.askDenyWrite = append(k.askDenyWrite, r)
-			continue
+		if !d.held[n.Path] {
+			cost++
 		}
-		k.rt.DenyWrite = beforeBuiltInAt(k.rt.DenyWrite, r)
-		under, ok := enclosingWrite(writes, r.Resolved)
-		if !ok {
-			under, _ = enclosingWrite(writes, p.u.name) // a link held at its name alone
-		}
-		b.warnUserDenyWrite(r, under)
+		names = append(names, n)
 	}
+	if _, writable := d.writes.enclosing(u.resolved); writable && !hasMissing(names) {
+		return nil, "no name on its way can be held", true
+	}
+	for _, n := range names {
+		if !d.held[n.Path] {
+			if own.asked == nil {
+				own.asked = map[string]bool{}
+			}
+			own.asked[n.Path] = true
+		}
+	}
+	if d.spent[heldDeclared]+cost > maxHeldDeclared {
+		return nil, "", false
+	}
+	d.spent[heldDeclared] += cost
+	for _, n := range names {
+		d.held[n.Path] = true
+	}
+	return names, "", true
 }
 
-// beforeBuiltInAt adds the fs.deny_write rule r to the table's deny_write rules: just before a built-in target placed
-// where r is, else at the end. A built-in target is never left out for an entry: it is never reopened
-// and it holds its own link spelling, which the entry need not carry, so leaving it out let a nested write entry, or a
-// replaced link, past R20. Every index answers with the lowest position that reaches a path, so where the entry
-// reaches, the refusal names it as declared, and where a write entry reopens it, the built-in target still refuses.
-func beforeBuiltInAt(rules []FSRule, r FSRule) []FSRule {
-	for j := range rules {
-		if rules[j].BuiltIn && rules[j].Resolved == r.Resolved {
-			return slices.Insert(rules, j, r)
-		}
+// denyWriteNotHeld says that no tier holds the fs.deny_write entry u, which is not there, and why, so the agent may
+// create it: path-missing from the top-level file, and from a profile an unenforced warning, which is an error under
+// fs.assurance: kernel (a baseline's stays a warning, since the baseline refuses such a launch itself).
+func (k *compiler) denyWriteNotHeld(u userDenyWrite, why string) {
+	const msg = "fs.deny_write %q: %s does not exist, and no tier holds it (%s), so the agent may create it beneath the write entry"
+	const fix = "create it (an empty file or directory) before the run"
+	switch {
+	case u.pos.File == k.top && !u.baseline:
+		k.ds.errorf(u.pos, CodePathMissing, msg, u.raw, u.path, why).fix("%s, or remove the entry", fix)
+	case !u.baseline && k.rt.FilesystemAssurance() == FSAssuranceKernel:
+		k.ds.errorf(u.pos, CodeUnenforced, msg, u.raw, u.path, why).fix("%s, or drop fs.assurance: kernel to run with this warning", fix)
+	default:
+		k.ds.warnf(u.pos, CodeUnenforced, msg, u.raw, u.path, why).fix("%s to have it refused", fix)
 	}
-	return append(rules, r)
-}
-
-// writeAt is the write entry placed at res, if any.
-func writeAt(writes []writePath, res string) (writePath, bool) {
-	for _, w := range writes {
-		if w.resolved == res {
-			return w, true
-		}
-	}
-	return writePath{}, false
 }
 
 // askScopesResolved is every literal fs.ask scope, placed: an fs.deny_write entry beneath one is kept from its approvals
@@ -244,33 +504,51 @@ func (k *compiler) askScopesResolved() []string {
 // decides; by default a warning that the entry is best effort at tier landlock (and on tier cgroup's fanotify
 // listener), recorded in run_start's best_effort as fs.deny_write; under fs.assurance: kernel an error at a tier landlock
 // the contract pins or the machine config holds, since every run there is refused, and a warning elsewhere.
-func (b *fsBuilder) warnUserDenyWrite(r FSRule, under writePath) {
-	k := b.k
+// entry is the write entry it lies beneath, as declared.
+func (k *compiler) warnUserDenyWrite(r FSRule, entry string) {
 	if k.heldAt(backend.TierBPFLSM) {
 		return
 	}
-	_, entry := b.writeEntry(under.declared)
 	name := r.RuleName() + resolvedNote(r.Path, r.Resolved)
+	if len(r.Names) > 0 {
+		name += " (not there yet: a run may not make it"
+		if note := heldNote(denyTarget{rule: r}); note != "" {
+			name += "; " + note
+		}
+		name += ")"
+	}
+	// alike lets many of one reason print in short (WriteDiagnostics). An entry held by a name that is not there yet is
+	// always printed, since what the run may not make is its own to say; the shared names bound how many there are.
+	alike := func(reason string) string {
+		if len(r.Names) > 0 {
+			return ""
+		}
+		return reason
+	}
 	if k.rt.FilesystemAssurance() != FSAssuranceKernel {
 		k.ds.warnf(r.Pos, CodeUnenforced, "%s: %s; best effort at tier landlock (and tier cgroup on the fanotify listener): "+
 			"Landlock cannot deny beneath the write entry %q, so the seccomp supervisor refuses a modification there on its "+
 			"copied pathname, which a path or symlink swapped between its check and the kernel's own lookup, or a hard link "+
 			"made before the run, can still get past, and run_start lists %s in best_effort; a decision plane (tier cgroup "+
 			"with lsm or fmod_ret, or bpflsm) refuses it race-free", name, UserDenyWriteLabel, entry, BestEffortUserDenyWrite).
-			fix("set fs.assurance: kernel to refuse a run no decision plane enforces it in, or run at a root tier with a decision plane")
+			fixByLevels("set fs.assurance: kernel to refuse a run no decision plane enforces it in, or run at a root tier with a decision plane",
+				"grant write to folders that do not hold it").
+			ofLevel().alike = alike("fs.deny_write best effort")
 		return
 	}
 	if k.rt.Tier == backend.TierLandlock && !k.buildCapped {
 		k.ds.errorf(r.Pos, CodeUnenforced, "%s: fs.assurance: kernel needs a kernel decision plane to refuse modifications "+
 			"beneath the write entry %q, and tier landlock has none, so every run of this contract is refused before the "+
 			"child starts", name, entry).
-			fix("run at a root tier with a kernel decision plane (tier: cgroup with lsm/fmod_ret, or bpflsm), or drop "+
-				"fs.assurance: kernel to run with the supervisor's best-effort refusal (%s)", UserDenyWriteLabel)
+			fixByLevels("run at a root tier with a kernel decision plane (tier: cgroup with lsm/fmod_ret, or bpflsm), or drop "+
+				"fs.assurance: kernel to run with the supervisor's best-effort refusal (%s)",
+				"drop fs.assurance: kernel to run with the supervisor's best-effort refusal (%s)", UserDenyWriteLabel)
 		return
 	}
 	k.ds.warnf(r.Pos, CodeUnenforced, "%s: %s; fs.assurance: kernel refuses a run no kernel decision plane decides (tier "+
 		"landlock, tier cgroup on the fanotify listener) before the child starts", name, UserDenyWriteLabel).
-		fix("run where a decision plane loads (tier cgroup with lsm/fmod_ret, or bpflsm)")
+		fixByLevels("run where a decision plane loads (tier cgroup with lsm/fmod_ret, or bpflsm)", "drop fs.assurance: kernel").
+		ofLevel().alike = alike("fs.deny_write needs a plane")
 }
 
 // The bounds of the search for linked files beneath the deny_write directory targets (searchDenyWriteLinked). What it
@@ -280,10 +558,10 @@ const (
 	// (decide.PlaneRowsMax, 4096), past which the table would fall back from the plane altogether.
 	maxDenyWriteLinked = 256
 	// maxDenyWriteLinkEntries is how many directory entries the search reads for the targets together;
-	// maxDenyWriteLinkDepth how many levels beneath a target it descends; maxDenyWriteLinkTime how long it takes.
+	// maxDenyWriteLinkDepth how many levels beneath a target it descends. Its wall clock is the scans' guard
+	// (scanGuardTime), which refuses the compile.
 	maxDenyWriteLinkEntries = 1 << 15
 	maxDenyWriteLinkDepth   = 16
-	maxDenyWriteLinkTime    = 2 * time.Second
 )
 
 // searchDenyWriteLinked walks each deny_write directory target, an fs.deny_write directory entry or a built-in one
@@ -295,25 +573,36 @@ const (
 // target), what a symlink leads to, and anything for a table held at tier landlock, where no plane decides and no tier
 // sees the other name (the entry's best-effort warning says so). A search a bound cuts, or one that meets a directory
 // it cannot list, is reported at the target (linkSearchCut).
-func (b *fsBuilder) searchDenyWriteLinked(writes []writePath) {
+func (b *fsBuilder) searchDenyWriteLinked(writes *writeIndex) {
 	k := b.k
 	if k.heldAt(backend.TierLandlock) {
 		return
 	}
-	s := &linkSearch{left: maxDenyWriteLinkEntries, end: time.Now().Add(maxDenyWriteLinkTime), writes: writes,
-		seen: map[string]bool{}, files: map[fileKey]int{}, cutShort: k.namePredictionUnavailable}
+	s := &linkSearch{left: maxDenyWriteLinkEntries, guard: k.scanGuard(scanLinks), writes: writes,
+		seen: map[string]bool{}, files: map[fileKey]int{}, cutShort: k.namePredictionUnavailable, acc: k.acc, failed: k.probeFailed}
 	for i := range k.rt.DenyWrite {
 		// A built-in directory target is searched too: the same alias reaches a hook. No write entry reopens one, so
 		// its search skips none.
 		r := &k.rt.DenyWrite[i]
-		if fi, err := os.Lstat(r.Resolved); err != nil || !fi.IsDir() {
+		if mode, err := k.look(r.Resolved, false); err != nil || mode != syscall.S_IFDIR {
 			continue
 		}
 		s.why, s.at, s.reopens, s.pos = "", i, r.IsDeclaredDenyWrite(), r.Pos
-		if w, ok := enclosingWrite(writes, r.Resolved); ok && !r.IsDeclaredDenyWrite() {
-			s.pos, _ = b.writeEntry(w.declared) // a built-in target's findings are at the write entry it lies beneath
+		if !r.IsDeclaredDenyWrite() {
+			if w, ok := writes.enclosing(r.Resolved); ok {
+				s.pos, _ = b.writeEntry(w.declared) // a built-in target's findings are at the write entry it lies beneath
+			}
 		}
-		s.walk(r.Resolved, 0)
+		s.walk(filepath.Clean(r.Resolved), 0) // clean, as the names beneath it are spelled (entryPath)
+		if s.late {
+			// The clock never decides which files are keyed: a search still running when its guard ends refuses the
+			// compile, under every fs.assurance. (Until 2026-12-18 it warned and went on, except under kernel.)
+			d := k.scanOutOfTime(s.pos, r.RuleName()+resolvedNote(r.Path, r.Resolved)+": the search beneath it for files with another hard link "+
+				"(all deny_write folders share the limit)",
+				"remove what slows the search beneath "+r.Resolved+" (a deep or very large tree), or name the files to protect in fs.deny_write, which the plane keys at their own inodes")
+			d.everyTier = false // no search runs for a table held at tier landlock
+			break
+		}
 		if s.why != "" {
 			k.linkSearchCut(r, s.pos, s.why)
 		}
@@ -491,23 +780,28 @@ type linkedFile struct {
 // by the directory entries it reads.
 type linkSearch struct {
 	left    int
-	end     time.Time
-	writes  []writePath
+	guard   scanGuard
+	writes  *writeIndex
 	at      int  // the rt.DenyWrite index of the target being walked
 	pos     Pos  // where that target's findings are positioned
 	reopens bool // a write entry beneath the current target reopens its subtree (an fs.deny_write entry's)
 	seen    map[string]bool
 	files   map[fileKey]int // found's index of each file
 	found   []linkedFile
-	why     string // the bound that cut the walk of the current target, "" while none has
+	why     string // the count bound that cut the walk of the current target, "" while none has
+	late    bool   // the search's guard ended (scanGuardTime): the compile is refused
 	// cutShort is compiler.namePredictionUnavailable: a listing a permission failure stopped is one root finishes.
 	cutShort func(path string, err error)
+	// acc and failed are the compile's (access.refused, compiler.probeFailed): a listing a folder of the agent's own
+	// refused refuses the compile.
+	acc    *access
+	failed func(err error)
 }
 
 func (s *linkSearch) walk(dir string, depth int) {
 	switch {
-	case time.Now().After(s.end):
-		s.why = "its time limit (" + maxDenyWriteLinkTime.String() + ")"
+	case s.late || s.guard.over():
+		s.late = true
 		return
 	case depth > maxDenyWriteLinkDepth:
 		s.why = strconv.Itoa(maxDenyWriteLinkDepth) + " levels beneath the entry"
@@ -527,12 +821,30 @@ func (s *linkSearch) walk(dir string, depth int) {
 		if err != nil && s.cutShort != nil {
 			s.cutShort(dir, err)
 		}
+		var partial *partialListError
+		if !errors.As(err, &partial) && permission(err) {
+			// A folder of the agent's own whose mode takes its owner's read or search away refuses the compile, which
+			// names it (access.refused); the search ends there.
+			if d := s.acc.refused("open", dir, err, needList); d.refusal != nil {
+				s.failed(d.refusal)
+				return
+			}
+		}
 		s.why = "a directory it could not list whole, " + dir
 		return
 	}
+	// The files are looked at from dir, opened once (os.Root): each lstat of a full path walked every folder above
+	// it again, and a target as deep as a core.hooksPath value can name, 1400 folders, made 32 000 files cost 2.7 s.
+	var at *os.Root
+	opened := false
+	defer func() {
+		if at != nil {
+			_ = at.Close()
+		}
+	}()
 	for _, e := range es {
-		p := filepath.Join(dir, e.Name())
-		if s.reopens && slices.ContainsFunc(s.writes, func(w writePath) bool { return w.resolved == p }) {
+		p := entryPath(dir, e.Name())
+		if _, write := s.writes.at(p); s.reopens && write {
 			continue // a write entry reopens it (nearest wins)
 		}
 		switch {
@@ -540,7 +852,13 @@ func (s *linkSearch) walk(dir string, depth int) {
 			s.walk(p, depth+1)
 		case e.Type().IsRegular() && !s.seen[p]:
 			s.seen[p] = true
-			s.record(p, e)
+			if at == nil && !opened {
+				at, _ = os.OpenRoot(dir)
+				opened = true // once a folder: a failed open is not asked again for each file
+			}
+			if !s.record(p, e, at) {
+				return
+			}
 		}
 		if s.why != "" {
 			return
@@ -548,20 +866,67 @@ func (s *linkSearch) walk(dir string, depth int) {
 	}
 }
 
-// record counts p, a regular file the walk met, under its file's identity when it has another hard link.
-func (s *linkSearch) record(p string, e os.DirEntry) {
-	fi, err := e.Info()
-	if err != nil || nlinkOf(fi) < 2 {
-		return
+// entryPath is filepath.Join(dir, name) for a clean dir and a name a listing returned (never "", ".", ".." or one
+// holding a slash), without Join's cleaning of the whole path again for every name.
+func entryPath(dir, name string) string {
+	if dir == "/" {
+		return "/" + name
+	}
+	return dir + "/" + name
+}
+
+// record counts p, a regular file the walk met, under its file's identity when it has another hard link. at is p's
+// directory opened, nil where it could not be: the entry's own lstat of p is the answer then. A look at p that a
+// permission refusal stopped (a folder that lists but may not be searched) is told to unlooked, and one the machine
+// failed refuses the compile (access.failureOf); record answers false for both: the walk of that folder ends there. A
+// file gone since the listing is the tree's answer.
+func (s *linkSearch) record(p string, e os.DirEntry, at *os.Root) bool {
+	var fi os.FileInfo
+	var err error
+	if at != nil {
+		fi, err = linkSearchLstat(at, e.Name())
+	} else {
+		fi, err = e.Info()
+	}
+	switch {
+	case err != nil && permission(err):
+		s.unlooked(p, err)
+		return false
+	case err != nil:
+		if f := s.acc.failureOf("lstat", p, err, needName); f != nil {
+			s.failed(f)
+			return false
+		}
+		return true
+	case nlinkOf(fi) < 2:
+		return true
 	}
 	key, ok := fileKeyOf(fi)
 	if !ok {
-		return
+		return true
 	}
 	if i, dup := s.files[key]; dup {
 		s.found[i].met++
-		return
+		return true
 	}
 	s.files[key] = len(s.found)
 	s.found = append(s.found, linkedFile{key: key, path: p, at: s.at, pos: s.pos, met: 1, nlink: nlinkOf(fi)})
+	return true
+}
+
+// linkSearchLstat is the hard-link search's look at a file from its opened folder; a variable so a test can fail it.
+var linkSearchLstat = (*os.Root).Lstat
+
+// unlooked is a look at the file p that the permission refusal err stopped, told as a refused listing is: a folder of
+// the agent's own on its way refuses the compile, naming it (access.refused); any other cuts the search there, since a
+// file the search cannot look at may have another hard link.
+func (s *linkSearch) unlooked(p string, err error) {
+	if s.cutShort != nil {
+		s.cutShort(p, err)
+	}
+	if d := s.acc.refused("lstat", p, err, needName); d.refusal != nil {
+		s.failed(d.refusal)
+		return
+	}
+	s.why = "a file it could not look at, " + p
 }

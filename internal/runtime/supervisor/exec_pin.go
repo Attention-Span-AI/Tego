@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -43,6 +43,11 @@ var ErrExecPinsFull = errors.New("supervisor: the run's exec pin map is full")
 // whose pin is not written: the exec continues unpinned, as if the write were lost, for the plane to refuse.
 var pinSkipTestHook func(image string) bool
 
+// denyWritePlaneOnlyTestHook, set only in a binary built with -tags tegotesthooks (exec_pin_testhook.go), leaves the
+// deny_write set to the plane where a plane decides the run: the loop's early refusal (Loop.denyWrite) answers
+// nothing, so a test can show the plane alone refuses.
+var denyWritePlaneOnlyTestHook bool
+
 // ruleExecPin names an exec refused because no pin could carry its decision (ADR 0048 (8): rule exec.pin,
 // pin_unavailable): the kernel would refuse or kill it, so this loop refuses it with the errno it answers.
 const ruleExecPin = "exec.pin"
@@ -56,12 +61,30 @@ func pinRefusal() execDecision {
 	return execDecision{rule: ruleExecPin, verdict: record.VerdictRefused, reason: record.ReasonExecNotAllowed, answer: respErrno(refusalErrno)}
 }
 
+// heldRead is a read of an exec's vector that a decision other than the run's own command rules relied on: a live
+// command-word block's matcher (liveWords) or the MCP relay gate's judgement (mcpRelayGate). The pin holds it too, so
+// the kernel holds the exec to every element any of its decisions read (ADR 0048, "One decision, one vector").
+type heldRead struct {
+	argv     []string
+	complete bool
+}
+
+// longer is whichever of two reads holds more of the vector. Reads of one exec agree on the elements both hold, or
+// the exec was refused args-raced before its pin.
+func (h heldRead) longer(o heldRead) heldRead {
+	if len(o.argv) > len(h.argv) || len(o.argv) == len(h.argv) && o.complete {
+		return o
+	}
+	return h
+}
+
 // pinExec writes the pin of an exec this loop is about to continue (ADR 0048 (3) "Write"): after its decision and the
 // ID_VALID that closes it, immediately before CONTINUE. The pin holds what the decision read: the image's identity as
 // the kernel holds it, its final name, bprm->filename, the form and #! chain a run with command rules read, and the
-// argv elements the decision read (the whole vector under an exec gate, whose decision reads it). An error is the
-// exec's refusal (pinRefusal); n.gone says the notification went away while it read.
-func (l *Loop) pinExec(c *compiled, n *notif, r *reader, dirfd int32, raw string, img execImage, cmd execCommand, gateArgv []string, argvAddr uint64) (uint32, error) {
+// argv elements the decision read (the whole vector under an exec gate, whose decision reads it), or the longer read
+// another decision relied on (held). An error is the exec's refusal (pinRefusal); n.gone says the notification went
+// away while it read.
+func (l *Loop) pinExec(c *compiled, n *notif, r *reader, dirfd int32, raw string, img execImage, cmd execCommand, gateArgv []string, argvAddr uint64, held heldRead) (uint32, error) {
 	if !img.kidOK {
 		return 0, fmt.Errorf("%w: the image's kernel identity could not be read", execpin.ErrUnpinnable)
 	}
@@ -77,6 +100,10 @@ func (l *Loop) pinExec(c *compiled, n *notif, r *reader, dirfd int32, raw string
 		switch cmd.form {
 		case execmatch.FormDirect:
 			e.Form = execpin.FormDirect
+			if len(held.argv) > e.K {
+				// A live block or the relay gate decided on more of the vector than the command rules read.
+				e.Argv, e.Complete, e.K = held.argv, held.complete, len(held.argv)
+			}
 		case execmatch.FormScript:
 			// The script pin covers binfmt_script's whole vector, which keeps argv[1:].
 			e.Form = execpin.FormScript
@@ -97,8 +124,8 @@ func (l *Loop) pinExec(c *compiled, n *notif, r *reader, dirfd int32, raw string
 			return 0, fmt.Errorf("%w: an image whose form is unknown", execpin.ErrUnpinnable)
 		}
 		// Every read the pin covers must be the one the command rules decided on: a later read that differs is the
-		// vector changed under the decision.
-		if k := min(cmd.res.K, len(cmd.argv)); len(e.Argv) < k || !slices.Equal(e.Argv[:k], cmd.argv[:k]) {
+		// vector changed under the decision (reader.sawArgv compares every element any two reads found).
+		if k := min(cmd.res.K, len(cmd.argv)); r.argvRaced || len(e.Argv) < k || !slices.Equal(e.Argv[:k], cmd.argv[:k]) {
 			return 0, fmt.Errorf("%w: the vector changed between two reads", execpin.ErrUnpinnable)
 		}
 	case c.cmds == nil && hasGate:

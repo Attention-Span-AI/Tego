@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -8,13 +8,14 @@ import (
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/check/learn"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // nearSecretWords is what a withheld item's comment says about it. It is what the leak rule saw (ledgerview.Verdict: a
 // first contact next to a secret read, with the send getting through), never what was sent: no line holds a send's bytes.
 const nearSecretWords = "first reached next to a secret read, so secrets may have gone there"
 
-// Withhold is a least-privilege proposal (the text learn.Proposal.Contract writes) with every net.allow item that
+// Withhold is a least-privilege proposal (the text learn.Proposal.Text writes) with every net.allow item that
 // names one of dests ("host:port", where a leaking run's secrets went: ledgerview.Verdict.NeverAllow) turned into a
 // "# NOT allowed" comment, and the dests it withheld, in the order dests names them. A contract made from a run that
 // leaked must never allow where the secrets went (QA PW-1): learn proposes every address the run reached, the
@@ -39,7 +40,7 @@ func Withhold(text string, dests []string) (string, []string) {
 	closeAllow := func() {
 		if allowAt >= 0 && dropped > 0 && ipKept == 0 {
 			// Learn left the resolver out because another TCP or UDP entry was there, and none is left: put it back,
-			// or Landlock would grant the run no port 53 (learn.ResolverItem).
+			// as learn keeps it for an older Tego (learn.ResolverItem).
 			for _, i := range resolverAt {
 				lines[i], _ = learn.ResolverItem(lines[i])
 				kept++
@@ -63,8 +64,8 @@ func Withhold(text string, dests []string) (string, []string) {
 			inNet = false
 			continue
 		}
-		if indent <= 2 && strings.HasPrefix(trimmed, "allow:") {
-			closeAllow()
+		if indent <= 2 && !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "- ") {
+			closeAllow() // the next key of the section: the items of net.listen are no destinations
 			if trimmed == "allow:" {
 				allowAt = i
 			}
@@ -120,12 +121,13 @@ func Withhold(text string, dests []string) (string, []string) {
 	if len(names) > 1 {
 		that = "those addresses"
 	}
-	warn := "# WARNING: secrets may have gone to " + strings.Join(names, ", ") + ": first reached next to a secret read. The proposal leaves " + that +
+	// The warning is one line, as every comment of a proposal is.
+	warn := "# WARNING: secrets may have gone to " + record.Printable(strings.Join(names, ", ")) + ": first reached next to a secret read. The proposal leaves " + that +
 		" out. Review every entry before you use it."
 	return warn + "\n" + strings.Join(lines, "\n"), names
 }
 
-// netItem reads a net.allow item line as Contract writes it, trimmed: `- "tcp://D"`, optionally followed by two
+// netItem reads a net.allow item line as learn writes it, trimmed: `- "tcp://D"`, optionally followed by two
 // spaces and `# note`. ok is false for any other line, and for a scheme other than tcp:// or udp://.
 func netItem(trimmed string) (value, note string, ok bool) {
 	rest, found := strings.CutPrefix(trimmed, `- "`)

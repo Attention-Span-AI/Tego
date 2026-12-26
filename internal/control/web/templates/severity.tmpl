@@ -1,10 +1,10 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 {{/* severity: a person's own severity rules (severity.go), above the built-in ones; first match wins. Severity only
      sorts and colours: the policy decides what is blocked. */}}
 {{define "content"}}{{with .Data}}{{$csrf := $.CSRF}}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/rules">Contracts</a></nav>
 <div class="head"><div>{{if $.Tour}}<h2>{{else}}<h1>{{end}}Severity{{if $.Tour}}</h2>{{else}}</h1>{{end}}<p class="lede" title="Severity sorts and colours; your contract decides what is refused"><span data-number="shared.policy">Sorting only · never changes what is refused</span></p></div></div>
-{{if .Off}}<section class="panel"><div class="empty"><h2>Not available here</h2></div></section>{{else}}
+{{if .Off}}<section class="panel"><div class="empty"><h2>Not available here</h2><p>This dashboard was started without a folder for your own severity rules, so it cannot list or add them. The built-in rules still sort what it shows.</p></div></section>{{else}}
 <section class="panel" aria-labelledby="h-own"><div class="panel-head"><h2 id="h-own">Your rules</h2><span class="soft" title="{{.File}}">First match wins</span></div>
 {{if .Rules}}<div class="tw"><table class="t"><caption class="sr">Your severity rules, first match first</caption><thead><tr><th scope="col">Channel</th><th scope="col">Contains</th><th scope="col">Severity</th><th scope="col"><span class="sr">Remove</span></th></tr></thead>
 <tbody>{{range $r := .Rules}}<tr><td>{{if $r.Channel}}{{$r.Channel}}{{else}}Any{{end}}</td><td class="mono">{{$r.Match}}</td><td><span class="sev sev-{{$r.Severity}}">{{$r.Severity}}</span></td>

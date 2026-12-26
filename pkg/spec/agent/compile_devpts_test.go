@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 // ordinary directories beside /dev. A devpts mount elsewhere must therefore
 // never be admitted by a write grant, including a bind of a slave alone.
 func TestCompileRefusesDevptsAliases(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work := filepath.Join(f.project, "work")
 	alias := filepath.Join(work, "pts")

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -50,7 +50,8 @@ func TestWatchFooterNeverNamesARoutineSocket(t *testing.T) {
 			}
 		}
 	}
-	conn("unspec", "net.unspec", record.VerdictObserved, 6)
+	conn("unspec", "net.unspec", record.VerdictObserved, 2)
+	conn("203.0.113.9:0", agent.LookupProbeRule, record.VerdictAllow, 4)
 	conn("family(16)", "route-query", record.VerdictAllow, 1)
 	conn("151.101.0.223:443", "unmatched", record.VerdictObserved, 3)
 	conn("family(40)", "unmatched", record.VerdictObserved, 1)
@@ -71,7 +72,7 @@ func TestWatchFooterNeverNamesARoutineSocket(t *testing.T) {
 		t.Fatalf("receipt exit %d", code)
 	}
 	for _, want := range []string{"\nConnections\n  4 connections to 2 places.\n", "    family(40)  1  recorded, not blocked\n",
-		"  Also 7 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket), not counted above.\n"} {
+		"  Also 7 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send), not counted above.\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("receipt lacks %q:\n%s", want, out)
 		}

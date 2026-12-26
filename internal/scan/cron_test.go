@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package scan
 
@@ -257,7 +257,7 @@ func FuzzCronFile(f *testing.F) {
 		}
 		for _, row := range x {
 			switch row.Program {
-			case "claude-native", "codex-native", "gemini-native", "opencode-native", "claude-node", "codex-node", "gemini-node-bin", "gemini-node-dist", "opencode-node":
+			case "claude-native", "codex-native", "gemini-native", "opencode-native", "claude-node", "codex-node", "gemini-node-bin", "gemini-node-dist", "opencode-node", "pi-native", "pi-node":
 			default:
 				t.Fatal("noncatalog command retained")
 			}
@@ -318,7 +318,7 @@ func TestCronAllOutputChannels(t *testing.T) {
 	// A process check requires a boot identity even when this fixture has no A rows.
 	s.Boot = result.Path("11111111-2222-4333-8444-555555555555")
 	s.Status = "ok"
-	for _, name := range []string{"claude", "codex", "gemini", "opencode"} {
+	for _, name := range []string{"claude", "codex", "gemini", "opencode", "pi"} {
 		s.Rules = append(s.Rules, result.Rule{ID: "cron-" + name, Name: name, Origin: "catalog"})
 	}
 	sourceIDs := map[string]string{}

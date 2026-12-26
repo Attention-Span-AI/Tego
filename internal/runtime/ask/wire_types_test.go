@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -43,7 +43,7 @@ func TestBrokerTypesMatchWire(t *testing.T) {
 		}
 	}
 	score := 3
-	req := Request{Score: &score, GateRule: "g", AskID: "q-1", Op: "o", Target: "t", Target2: "t2", Rule: "r", Hold: "h", PID: 1, TID: 2,
+	req := Request{Score: &score, GateRule: "g", AskID: "q-1", Op: "o", Target: "t", Target2: "t2", Rule: "r", Hold: "h", PID: 1, TID: 2, CoversCreate: true,
 		Alternates: NewAlternateCheck(func(*AlternateFile) (string, error) { return "", nil })}
 	back := requestOf(req.wire())
 	back.Alternates = req.Alternates

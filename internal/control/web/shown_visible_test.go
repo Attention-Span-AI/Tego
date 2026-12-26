@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -238,6 +238,7 @@ func TestBidiNameOnApprovalCardAndLogs(t *testing.T) {
 
 // TestBidiNoRawHiddenOnAnyPage: no page, region, row or line shows the run's U+202E as itself.
 func TestBidiNoRawHiddenOnAnyPage(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, bidiFixture(t))
 	c := login(t, s)
 	paths := []string{"/", "/runs", "/runs/" + bidiRun, "/runs/" + bidiRun + "/refusals", "/runs/" + bidiRun + "/refusals?view=lines",
@@ -250,7 +251,7 @@ func TestBidiNoRawHiddenOnAnyPage(t *testing.T) {
 	for seq := 0; seq <= 8; seq++ {
 		paths = append(paths, "/runs/"+bidiRun+"/lines/"+strconv.Itoa(seq), "/logs/line?run="+bidiRun+"&seq="+strconv.Itoa(seq))
 	}
-	for _, p := range paths {
+	for _, p := range presentPages(paths...) {
 		w := do(s, "GET", p, "127.0.0.1:8484", c)
 		if w.Code != http.StatusOK {
 			t.Errorf("%s: %d", p, w.Code)

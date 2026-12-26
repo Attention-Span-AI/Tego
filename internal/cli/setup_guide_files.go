@@ -1,42 +1,46 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
-// guideParent resolves the machine's directory layout, then pins the folder that holds the file.
+// guideParent resolves the machine's directory layout, then pins the folder that holds the file, making it first when create is set.
 // Only that folder must belong to the caller; its write permissions do not expose a private file.
 func guideParent(home, rel string, create bool) (*os.File, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("home must be absolute")
 	}
 	full := filepath.Join(home, filepath.Dir(rel))
-	if create {
-		if err := os.MkdirAll(full, 0700); err != nil {
-			return nil, err
-		}
+	there, missing, err := guideFolderThere(full)
+	if err == nil && missing != "" && !create {
+		err = &fs.PathError{Op: "open", Path: full, Err: unix.ENOENT}
 	}
-	resolved, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		return nil, err
 	}
-	owned, err := sys.Own(unix.Open(resolved, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0))
+	owned, err := openGuideFolder(there, missing)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := owned.Release(resolved)
+	dir, err := owned.Release(filepath.Join(there, missing))
 	if err != nil {
 		_ = owned.Close()
 		return nil, err
@@ -47,7 +51,7 @@ func guideParent(home, rel string, create bool) (*os.File, error) {
 			return err
 		}
 		if st.Uid != uint32(os.Geteuid()) {
-			return fmt.Errorf("folder belongs to someone else: %s", full)
+			return foreignFolderError(home, full)
 		}
 		return nil
 	})
@@ -56,6 +60,55 @@ func guideParent(home, rel string, create bool) (*os.File, error) {
 		return nil, err
 	}
 	return dir, nil
+}
+
+// guideFolderThere is the last folder on the way to full that is there, with the person's own links on it resolved, and the
+// path beneath it of full's folders that are missing, "" when none is.
+func guideFolderThere(full string) (there, missing string, err error) {
+	for at := full; ; at = filepath.Dir(at) {
+		there, err = filepath.EvalSymlinks(at)
+		if err == nil || !errors.Is(err, fs.ErrNotExist) || at == "/" {
+			return there, missing, err
+		}
+		missing = filepath.Join(filepath.Base(at), missing)
+	}
+}
+
+// openGuideFolder makes the folders missing beneath there, both as guideFolderThere read them, and opens the last one. A link that
+// came to be on the way since then is refused, so nothing is made or opened where it leads.
+func openGuideFolder(there, missing string) (*sys.FD, error) {
+	root, err := beneath.Root(there)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }() // an O_PATH descriptor: nothing to flush
+	if _, err := beneath.MkdirAll(context.Background(), root, there, missing, 0o700); err != nil {
+		return nil, err
+	}
+	held, err := beneath.Walk(root, there, missing)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = held.Close() }() // an O_PATH descriptor: nothing to flush
+	return held.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+}
+
+// foreignFolderError says that the folder full, under home, is not the caller's. When a link on the way (the person's
+// own, as on a machine whose home folders are links into a persistent disk) leads to the folder that is someone else's,
+// it names the link: it is the part the person can change.
+func foreignFolderError(home, full string) error {
+	rel, err := filepath.Rel(home, full)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("folder belongs to someone else: %s", full)
+	}
+	at := home
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, part)
+		if st, err := os.Lstat(at); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s; the folder it leads to belongs to someone else", identity.LinkRefusedWords(at))
+		}
+	}
+	return fmt.Errorf("folder belongs to someone else: %s", full)
 }
 
 // openGuideAt transfers the newly opened descriptor from its owner to the file used for I/O.
@@ -78,6 +131,13 @@ func openGuideAt(dir *os.File, name string, flags int, mode uint32) (*os.File, e
 // errUnsafeGuideFile marks a file the guide will not read or replace: not a regular file, someone else's, a link, or,
 // for a secret, open to group or others.
 var errUnsafeGuideFile = errors.New("unsafe file")
+
+// Two kinds of errUnsafeGuideFile, for a secret that is the caller's own regular file: errReadableGuideFile when others
+// could read it and only the caller change it, and errChangeableGuideFile when others could change it.
+var (
+	errReadableGuideFile   = fmt.Errorf("%w", errUnsafeGuideFile)
+	errChangeableGuideFile = fmt.Errorf("%w", errUnsafeGuideFile)
+)
 
 // ownGuideFile refuses a file that is not a regular file of the caller's own.
 func ownGuideFile(st *unix.Stat_t) error {
@@ -124,8 +184,11 @@ func readGuideDataMax(home, rel string, secret bool, max int64) ([]byte, error) 
 		if err := ownGuideFile(&st); err != nil {
 			return err
 		}
+		if secret && st.Mode&0022 != 0 {
+			return fmt.Errorf("%w: %s can be changed by group or others", errChangeableGuideFile, rel)
+		}
 		if secret && st.Mode&0044 != 0 {
-			return fmt.Errorf("%w: %s is readable by group or others", errUnsafeGuideFile, rel)
+			return fmt.Errorf("%w: %s is readable by group or others", errReadableGuideFile, rel)
 		}
 		if max > 0 && st.Size > max {
 			return fmt.Errorf("%s is too large (over %d bytes)", rel, max)
@@ -189,16 +252,19 @@ func replaceGuideSecret(home, rel string, text []byte) error {
 }
 
 // guideStage is the folder, under home, in which the temporary copy of rel is made before it is renamed into place: ""
-// for the folder rel is in, and ~/.tego for a saved sign-in. Every run read-denies ~/.tego (R6a), so a copy there is
-// never a second readable file of a credential; one made beside agent.env would be granted to a run that started while
-// a save was in flight (the ruleset grants each name the folder has at that moment), and the rename would then hand
-// that run the new file.
+// for the folder rel is in, and ~/.tego for a saved sign-in and an agent's own login. Every run read-denies ~/.tego
+// (R6a), so a copy there is never a second readable file of a credential; one made beside agent.env would be granted to
+// a run that started while a save was in flight (the ruleset grants each name the folder has at that moment), and the
+// rename would then hand that run the new file.
 func guideStage(rel string) string {
-	if rel == agentEnvRel {
+	if rel == agentEnvRel || agentknow.KeptAt(rel) != nil {
 		return ".tego"
 	}
 	return ""
 }
+
+// guideCopies begins the name of the copy a file is written to before it is renamed into place.
+const guideCopies = ".tego-save-"
 
 // guideRenameat is unix.Renameat, a variable so a test sees which folder the copy is renamed from.
 var guideRenameat = func(oldDir *os.File, old string, newDir *os.File, name string) error {
@@ -223,7 +289,7 @@ func publishGuideFileVia(home, rel string, text []byte, mode os.FileMode, stage 
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
 	}
-	tmp := ".tego-save-" + hex.EncodeToString(random[:])
+	tmp := guideCopies + hex.EncodeToString(random[:])
 	from := dir
 	if stage != "" {
 		sd, err := guideParent(home, filepath.Join(stage, name), true)

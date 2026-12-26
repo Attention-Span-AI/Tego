@@ -1,4 +1,4 @@
-# C0: owed certificate measurements
+# C0: certificate measurements still to be made
 
 No lab repository exists yet and none of these files has run on GitHub. These are exact lab files, not product
 signing. The lab signs only a fixed public blob. Do not copy these permissions into the receipt agent job.
@@ -26,5 +26,5 @@ That public record is permanent, including after the lab repository or workflow 
    acceptance record. A green job or successful verify-blob alone does not satisfy C0.
 
 Only after these measurements may the signing implementation rely on deployed certificate mappings. B1-3 must
-still implement strict comparison and trust bootstrapping, and the full hosted acceptance set remains owed.
+still implement strict comparison and trust bootstrapping, and the full set of runs on GitHub's machines is still to be made.
 No GitHub repository, workflow run, API write or signing operation was performed while preparing this fixture.

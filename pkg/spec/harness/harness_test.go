@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package harness
 
@@ -8,7 +8,7 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	for in, want := range map[string]Name{"": Auto, "auto": Auto, "claude-code": ClaudeCode, "codex": Codex, "generic": Generic, "none": None} {
+	for in, want := range map[string]Name{"": Auto, "auto": Auto, "claude-code": ClaudeCode, "codex": Codex, "pi": Pi, "generic": Generic, "none": None} {
 		if got, err := Parse(in); err != nil || got != want {
 			t.Errorf("Parse(%q) = %q, %v; want %q", in, got, err, want)
 		}
@@ -23,6 +23,9 @@ func TestParse(t *testing.T) {
 func TestDetectAndResolve(t *testing.T) {
 	for cmd, want := range map[string]Name{
 		"/usr/local/bin/claude": ClaudeCode, "claude": ClaudeCode, "/opt/codex": Codex,
+		"pi": Pi, "/home/u/.local/bin/pi": Pi,
+		// A name that only holds the two letters is another program.
+		"/usr/bin/pip": Generic, "/usr/bin/pi-hole": Generic,
 		"/usr/bin/python3": Generic, "/usr/bin/claude-wrapper": Generic, "": Generic,
 	} {
 		if got := Auto.Resolve(cmd); got != want {

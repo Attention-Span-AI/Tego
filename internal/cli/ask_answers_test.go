@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -114,6 +114,11 @@ func TestAskOfAnEndedRunSaysTheRecordedAnswer(t *testing.T) {
 	}
 	if code, _, errs := run(t, "ask", id, unknown); code != identity.ExitFinding || !strings.Contains(errs, id+" has ended; nothing waits for an answer") {
 		t.Errorf("an id the ledger does not hold: exit %d stderr %q", code, errs)
+	}
+	for _, q := range []string{unknown, unknown[:8]} {
+		if code, _, errs := run(t, "ask", "forget", id, q); code != identity.ExitFinding || !strings.Contains(errs, id+" has ended; its answers stand in no run") {
+			t.Errorf("ask forget %s: exit %d stderr %q", q, code, errs)
+		}
 	}
 }
 

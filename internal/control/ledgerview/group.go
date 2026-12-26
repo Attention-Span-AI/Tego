@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -239,7 +239,7 @@ func groupRun(r *Run, rm *runMatch, by string, sens Sensitive) *runGroups {
 			g.rows[key] = row
 		}
 		row.Lines++
-		if e.Refused() {
+		if e.Refused() { // lines, as the Verdict facet counts them: the Logs page is the record's lines (the column says so)
 			row.Refused++
 		}
 		if e.TS.Before(row.First) {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -87,7 +87,7 @@ func TestEachKindAndAction(t *testing.T) {
 		{"exec ask not in the grammar", execOK, Ask, false, nil, nil, ErrRefused},
 		{"refused exec allow", execNo, Allow, false, []string{"    - /usr/bin/curl # from run r-1 line #7, 2026-10-25"}, nil, nil},
 		{"net block", netOK, Block, false, nil, []string{"    - api.example.com:443 # the API"}, nil},
-		{"net ask", netOK, Ask, false, []string{"  ask:", "    - api.example.com:443 # from run r-1 line #7, 2026-10-25"}, []string{"    - api.example.com:443 # the API"}, nil},
+		{"net ask", netOK, Ask, false, []string{"  ask:", "    - tcp://api.example.com:443 # from run r-1 line #7, 2026-10-25"}, []string{"    - api.example.com:443 # the API"}, nil},
 		{"refused net allow", netNo, Allow, false, []string{"    - evil.example:443 # from run r-1 line #7, 2026-10-25"}, nil, nil},
 		{"refused net ask", netNo, Ask, false, []string{"    - evil.example:443 # from run r-1 line #7, 2026-10-25"}, nil, nil},
 	}
@@ -130,6 +130,79 @@ func TestEachKindAndAction(t *testing.T) {
 	}
 }
 
+// TestAListenSaysWhatToWrite: no rule is made from a line about a port or a socket the program opened, and the answer
+// names the entry a person can write. It never becomes a net.allow entry: that would open a connection.
+func TestAListenSaysWhatToWrite(t *testing.T) {
+	for _, c := range []struct {
+		kind record.Kind
+		p    record.NetPayload
+		want string
+	}{
+		{record.KindNet, record.NetPayload{Op: "bind", Proto: "tcp", Dst: "127.0.0.1:8080"}, `listen: ["tcp://127.0.0.1:8080"]`},
+		{record.KindNet, record.NetPayload{Op: "listen", Proto: "tcp", Dst: "[::1]:8080"}, `listen: ["tcp://[::1]:8080"]`},
+		{record.KindNet, record.NetPayload{Op: "bind", Proto: "udp", Dst: "0.0.0.0:5353"}, `listen: ["udp://0.0.0.0:5353"]`},
+		{record.KindNet, record.NetPayload{Op: "bind", Proto: "unix", Dst: "unix:/run/app/s.sock"}, `listen: ["unix:/run/app/s.sock"]`},
+	} {
+		for _, a := range []Action{Allow, Ask, Block} {
+			_, err := apply(t, ev(t, c.kind, record.VerdictRefused, "unmatched", record.ReasonNetNotAllowed, c.p), a, false)
+			if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s %s, %v: %v, want ErrUnsupported and %s", c.p.Op, c.p.Dst, a, err, c.want)
+			}
+		}
+	}
+}
+
+// TestOwnServersHint: the key that lets the agent run its own servers is named for a refused listen or connect of TCP on
+// this computer, first of the two things to write, and for nothing it would not open.
+func TestOwnServersHint(t *testing.T) {
+	net := func(op, proto, dst, what string) *record.Event {
+		return ev(t, record.KindNet, record.VerdictRefused, "unmatched", record.ReasonNetNotAllowed, record.NetPayload{Op: op, Proto: proto, Dst: dst, What: what})
+	}
+	mirror := func(op, target, what string) *record.Event {
+		return ev(t, record.KindRefused, "", "unmatched", record.ReasonNetNotAllowed, record.RefusedPayload{Op: op, Target: target, What: what})
+	}
+	builtin := net("bind", "tcp", "127.0.0.1:7433", "")
+	builtin.Rule = agent.BuiltinTegoSurface
+	allowed := net("connect", "tcp", "127.0.0.1:3000", "")
+	allowed.Verdict = record.VerdictAllow
+	for _, tc := range []struct {
+		name string
+		e    *record.Event
+		want bool
+	}{
+		{"a listen", net("bind", "tcp", "127.0.0.1:3000", ""), true},
+		{"a listen on every address", net("listen", "tcp", "[::]:3000", ""), true},
+		{"a connect", net("", "tcp", "[::1]:41000", ""), true},
+		{"its mirror", mirror("connect", "127.0.0.1:41000", ""), true},
+		{"a listen's mirror", mirror("bind", "0.0.0.0:3000", ""), true},
+		{"another program's port", net("", "tcp", "127.0.0.1:5432", record.WhatOutsidePort), false},
+		{"its mirror", mirror("connect", "127.0.0.1:5432", record.WhatOutsidePort), false},
+		{"a connection that was cut", net("", "tcp", "127.0.0.1:3000", record.WhatCut), false},
+		{"a listen on the network", net("bind", "tcp", "192.0.2.1:3000", ""), false},
+		{"a connect to the network", net("", "tcp", "192.0.2.1:443", ""), false},
+		{"UDP", net("bind", "udp", "127.0.0.1:5353", ""), false},
+		{"a name lookup's mirror", mirror("connect", "127.0.0.53:53", ""), false},
+		{"a Unix socket", net("bind", "unix", "unix:/run/app/s.sock", ""), false},
+		{"Tego's own port", builtin, false},
+		{"an allowed connect", allowed, false},
+		{"no line", nil, false},
+	} {
+		if got := OwnServersHint(tc.e); (got != "") != tc.want {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+	for _, e := range []*record.Event{net("bind", "tcp", "127.0.0.1:3000", ""), mirror("listen", "127.0.0.1:3000", "")} {
+		_, err := apply(t, e, Allow, false)
+		if !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("a rule was made from a listen: %v", err)
+		}
+		key, entry := strings.Index(err.Error(), "own_servers: true"), strings.Index(err.Error(), "to open this port alone")
+		if key < 0 || entry < key {
+			t.Errorf("%s: the key is not named first: %v", e.Kind, err)
+		}
+	}
+}
+
 // TestSpliceKeepsOtherBytes: adding one entry to a block list changes one line and keeps every other byte, odd
 // indentation included.
 func TestSpliceKeepsOtherBytes(t *testing.T) {
@@ -157,6 +230,17 @@ func TestDenyReadNeverEmptied(t *testing.T) {
 	}
 }
 
+// TestRefusedWriteOfABuiltInTargetNamesTheLift: tego rule never lifts a built-in deny_write target (a systemd user
+// place, a git hook, a shell startup file), and its refusal says how the person lifts it: naming the place in fs.write.
+func TestRefusedWriteOfABuiltInTargetNamesTheLift(t *testing.T) {
+	e := ev(t, record.KindRefused, "", "fs.deny_write[/home/u/.config/systemd/user]", record.ReasonWriteOutsideContract,
+		record.RefusedPayload{Op: "open", Target: "/home/u/.config/systemd/user/a.service"})
+	_, err := apply(t, e, Allow, false)
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "naming that place in fs.write yourself: /home/u/.config/systemd/user itself") {
+		t.Errorf("allowing a built-in target's write: %v, want a refusal that names the lift and the place", err)
+	}
+}
+
 // TestNeverWidenOrTouchBuiltins: a read refused by a built-in entry is never lifted, a folder of / is refused, and a
 // deny-list switch of exec is refused.
 func TestNeverWidenOrTouchBuiltins(t *testing.T) {
@@ -181,6 +265,54 @@ func TestNeverWidenOrTouchBuiltins(t *testing.T) {
 	n := ev(t, record.KindNet, record.VerdictAllow, "", "", record.NetPayload{Proto: "tcp", Dst: "1.2.3.4:443"})
 	if _, err := Apply(Request{Contract: []byte(noNet), ContractPath: cpath, Event: n, Action: Block}); !errors.Is(err, ErrRefused) {
 		t.Errorf("a net: section made from one event: %v", err)
+	}
+	// With no net: section the run has the default one (ADR 0179), so a refused connect is the usual event, and no
+	// action may answer that the network is open: each is refused with what the default refuses and what to write.
+	// The refusal speaks of this file, since a plan reads no profile: under one that writes a net: section the run
+	// has that section, so "this contract has no net: section" would be false there.
+	refused := ev(t, record.KindRefused, "", "unmatched", record.ReasonNetNotAllowed, record.RefusedPayload{Op: "connect", Target: "1.2.3.4:443"})
+	for _, a := range []Action{Allow, Ask, Block} {
+		_, err := Apply(Request{Contract: []byte(noNet), ContractPath: cpath, Event: refused, Action: a})
+		if !errors.Is(err, ErrRefused) {
+			t.Errorf("%s on a refused connect of a contract with no net: section: %v, want a refusal", a, err)
+			continue
+		}
+		if msg := err.Error(); strings.Contains(msg, "not restricted") || strings.Contains(msg, "this contract has no net: section") ||
+			!strings.Contains(msg, "this file has no net: section, so unless a profile it extends writes one, every destination but Tego's own and its models' hosts is refused") ||
+			!strings.Contains(msg, "write the net: section yourself") {
+			t.Errorf("%s: the refusal does not say what the default refuses and what to write: %v", a, err)
+		}
+	}
+}
+
+// TestNetOpenTakesNoEntry: net: {mode: open} takes no other net: key, so neither tego rule nor the change form plans a
+// net.allow or net.ask entry beside it (the compiler would refuse the text as a contradiction): each is refused in
+// words that say what to write instead. A block of a connect the open form allowed stays refused as before.
+func TestNetOpenTakesNoEntry(t *testing.T) {
+	open := strings.Replace(base, "net:\n  allow:\n    - api.example.com:443 # the API\n", "net: {mode: open}\n", 1)
+	if open == base {
+		t.Fatal("the fixture's net: section moved")
+	}
+	const want = "this file has net: {mode: open}, which allows every destination and takes no other net: key"
+	guarded := ev(t, record.KindRefused, "", "models[1.2.3.4:443]", record.ReasonNetNotAllowed, record.RefusedPayload{Op: "connect", Target: "1.2.3.4:443"})
+	allowed := ev(t, record.KindNet, record.VerdictAllow, "", "", record.NetPayload{Proto: "tcp", Dst: "1.2.3.4:443"})
+	for _, tc := range []struct {
+		e *record.Event
+		a Action
+	}{{guarded, Allow}, {guarded, Ask}, {allowed, Ask}} {
+		_, err := Apply(Request{Contract: []byte(open), ContractPath: cpath, Event: tc.e, Action: tc.a})
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "net.allow") {
+			t.Errorf("%s on %s under net: {mode: open}: %v, want a refusal %q", tc.a, tc.e.Kind, err, want)
+		}
+	}
+	if _, err := Apply(Request{Contract: []byte(open), ContractPath: cpath, Event: allowed, Action: Block}); !errors.Is(err, ErrRefused) {
+		t.Errorf("a block of a connect net: {mode: open} allowed: %v, want a refusal", err)
+	}
+	for _, key := range []string{"net.allow", "net.ask"} {
+		_, err := ApplyEdits(EditRequest{Contract: []byte(open), ContractPath: cpath, Edits: []Edit{{OpAdd, key, "example.com:443"}}, Check: okCheck})
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("the change form's %s entry beside net: {mode: open}: %v, want a refusal %q", key, err, want)
+		}
 	}
 }
 

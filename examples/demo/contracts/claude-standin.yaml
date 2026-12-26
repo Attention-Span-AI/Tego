@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The stand-in Claude Code (test/e2e/reason-claude/fakeclaude, built as a binary named claude) under Tego, for
 # demo.sh reason-hook. Because the command is claude, tego provisions its PostToolUse hook: after a refused tool
 # call the hook appends the reason to the tool result, so the model's next request says what was refused and by
@@ -28,7 +28,8 @@ fs:
 exec:
   deny: ["git push"]
 net:
-  allow: ["unix:/var/run/nscd/socket"]
+  # The name-service socket is not allowed: beside net.dns.mode: off it would let the run resolve names through the daemon (ADR 0174 D13).
+  allow: []
   dns:
     mode: "off"
 env:

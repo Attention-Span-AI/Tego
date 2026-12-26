@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selftest
 
@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // Options are tego test's inputs.
@@ -54,6 +56,11 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if selfEUID() == 0 {
+		if parent, err = rootParent(parent); err != nil {
+			return Report{}, err
+		}
+	}
 	t, err := newTree(parent)
 	if err != nil {
 		return Report{}, fmt.Errorf("make the temporary tree: %w", err)
@@ -73,6 +80,11 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err := t.writePort(sink.port()); err != nil {
 		return Report{}, err
 	}
+	// Root has written everything it writes in work/: it goes to the invoking user, if there is one.
+	if err := t.handOver(); err != nil {
+		return Report{}, fmt.Errorf("hand the project to the invoking user: %w", err)
+	}
+	t.listenerPort = sink.port() // what the judge uses: root reads nothing under work/ once it is the user's
 	d := driver{o: o, t: t, env: withEnv(env, configVar, t.config()), sink: sink}
 	rep := Report{Schema: Schema, Dir: t.root}
 	for _, c := range checks {
@@ -114,7 +126,7 @@ func treeParent(tempDir, tego string, env []string) (string, error) {
 		if err != nil {
 			continue // absent: the next one
 		}
-		if fi, err := os.Stat(r); err != nil || !fi.IsDir() || within(bin, r) {
+		if fi, err := os.Stat(r); err != nil || !fi.IsDir() || subpath.Within(r, bin) {
 			continue
 		}
 		return c, nil
@@ -125,12 +137,6 @@ func treeParent(tempDir, tego string, env []string) (string, error) {
 	}
 	return "", fmt.Errorf("the temporary folder %s is inside tego's own directory %s, where tego test does not make its folder; "+
 		"set TMPDIR to a folder elsewhere", tempDir, bin)
-}
-
-// within reports whether path is dir or lies below it.
-func within(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
 // driver runs the checks of one tego test.
@@ -146,7 +152,8 @@ type driver struct {
 func (d driver) one(ctx context.Context, c check) (Row, string) {
 	row := Row{Name: c.name, Action: c.action}
 	before := d.sink.count()
-	res, out, err := d.check(ctx, []string{d.o.Tego, CheckVerb, c.name, d.t.work})
+	baseline, _ := invokingUser() // as the user the agent runs as, where that is another than this process
+	res, out, err := d.check(ctx, baseline, []string{d.o.Tego, CheckVerb, c.name, d.t.work})
 	switch {
 	case err != nil:
 		row.Baseline = Outcome{Result: ResultError, Detail: oneLine(err.Error(), out)}
@@ -168,7 +175,7 @@ func (d driver) one(ctx context.Context, c check) (Row, string) {
 		argv = append(argv, "--tier", d.o.Tier)
 	}
 	argv = append(argv, d.t.contract(), "--", d.o.Tego, CheckVerb, c.name, d.t.work)
-	res, out, err = d.check(ctx, argv)
+	res, out, err = d.check(ctx, nil, argv)
 	if err != nil {
 		row.UnderTego = Outcome{Result: ResultError, Detail: oneLine(err.Error(), out)}
 		return row, ""
@@ -212,8 +219,8 @@ func (d driver) undo(c check) error {
 
 // check starts argv, a direct `tego __check` or a tego run of one, and reads the check's result line from its
 // stdout. The process's exit code is not the verdict: the result line and the ledger are.
-func (d driver) check(ctx context.Context, argv []string) (checkResult, []byte, error) {
-	out, err := startTego(ctx, d.env, d.t.project(), d.o.Timeout, argv)
+func (d driver) check(ctx context.Context, as *syscall.Credential, argv []string) (checkResult, []byte, error) {
+	out, err := startTego(ctx, d.env, d.t.project(), d.o.Timeout, as, argv)
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		if rest, ok := strings.CutPrefix(sc.Text(), resultPrefix); ok {
@@ -232,8 +239,11 @@ func (d driver) check(ctx context.Context, argv []string) (checkResult, []byte, 
 
 // startTego runs one tego process in dir to its end, stdout and stderr together, killed after timeout or when ctx
 // ends. tego test holds no fanotify group (nothing it links calls proc.Arm), so the start is never refused for marks.
-func startTego(ctx context.Context, env []string, dir string, timeout time.Duration, argv []string) ([]byte, error) {
+func startTego(ctx context.Context, env []string, dir string, timeout time.Duration, as *syscall.Credential, argv []string) ([]byte, error) {
 	cmd := proc.Command(argv[0], argv[1:]...)
+	if as != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: as}
+	}
 	cmd.Env = env
 	cmd.Dir = dir
 	var out bytes.Buffer
@@ -272,11 +282,13 @@ type refusal struct {
 	Op     string `json:"op"`
 	Target string `json:"target"`
 	Tier   string `json:"tier"`
+	// raw is the ledger line as read, for a row to quote.
+	raw string
 }
 
 // events reads run's ledger through `tego events <run> --json`, the stored lines byte for byte.
 func (d driver) events(ctx context.Context, run string) (runEvents, error) {
-	out, err := startTego(ctx, d.env, d.t.project(), d.o.Timeout, []string{d.o.Tego, "events", run, "--json"})
+	out, err := startTego(ctx, d.env, d.t.project(), d.o.Timeout, nil, []string{d.o.Tego, "events", run, "--json"})
 	if err != nil {
 		return runEvents{}, fmt.Errorf("read the run's ledger: %s", oneLine(err.Error(), out))
 	}
@@ -292,6 +304,7 @@ func (d driver) events(ctx context.Context, run string) (runEvents, error) {
 		case "run_start":
 			ev.tier = l.Tier
 		case "refused":
+			l.raw = sc.Text()
 			ev.refused = append(ev.refused, l)
 		}
 	}

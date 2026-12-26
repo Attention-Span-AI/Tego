@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -68,6 +68,11 @@ func (m *Machine) Effective() []Value {
 	settingRow("ask.notify", strings.Join(m.Ask.Notify.Value, ","), m.Ask.Notify.Source)
 	settingRow("record.ringbuf", m.Record.Ringbuf.Value.String(), m.Record.Ringbuf.Source)
 	ceiling("record.max_run_bytes", m.Record.MaxRunBytes.Value.String(), m.Record.MaxRunBytes.Source, m.Record.MaxRunBytes.Bounded)
+	segmentBytes := "off"
+	if m.Record.SegmentBytes.Value > 0 {
+		segmentBytes = m.Record.SegmentBytes.Value.String()
+	}
+	settingRow("record.segment_bytes", segmentBytes, m.Record.SegmentBytes.Source)
 	settingRow("bpf.linger", FormatDuration(m.BPF.Linger.Value), m.BPF.Linger.Source)
 	settingRow("bpf.ring_budget", m.BPF.RingBudget.Value.String(), m.BPF.RingBudget.Source)
 	settingRow("bpf.plane", m.BPF.Plane.Value, m.BPF.Plane.Source)

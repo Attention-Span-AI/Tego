@@ -145,12 +145,6 @@
       "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
     }
   },
-  "internal/runtime/enforce/cgroup/approval_reap_integration_test.go": {
-    "TestApprovalReapHelper": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
   "internal/runtime/enforce/cgroup/backend_realkernel_test.go": {
     "TestPrepareUsesRealKernelByDefault": {
       "count": 1,
@@ -177,180 +171,16 @@
       "why": "Pure query/map benchmark fixture: deliberate logical paths and entry counts, with compilation/setup outside the measured operation."
     }
   },
-  "internal/runtime/enforce/cgroup/bpf_edges_integration_test.go": {
-    "TestUnspecifiedDestinationIsRefused": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestShortConnectRecordReadsNoStack": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNameMaxRecordIsWhole": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestV1HierarchyDoesNotTouchTheRun": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/denyread_submount_integration_test.go": {
-    "TestFanotifyMarksMountsBeneathADeniedTree": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/execpins_integration_test.go": {
-    "TestPlaneExecPinsOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/fanotify_bench_integration_test.go": {
-    "BenchmarkFanotifyRoundTrip": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/fanotify_closer_integration_test.go": {
-    "TestHeldCloseEndsTheListenerBeforeTheDescriptorLimit": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestFanotifyAllowedOpensKeepTheListener": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestUnmarkAllFlushesOnlyTheMountMarks": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/fanotify_thread_integration_test.go": {
-    "TestFanotifyDistinguishesSiblingReads": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/freeze_integration_test.go": {
-    "TestFreezeHelper": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/integration_test.go": {
-    "requireFanotify": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestFanotifyRefusesDeniedRead": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestFanotifyListenerDeathFailsOpen": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestPrepareOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/linger_integration_test.go": {
-    "TestALingeringBuildIsAdoptedAndSweptOnlyWhenIdle": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestIntegrationABuildWhoseTimerDiedIsRemovedAtTheNextPrepare": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
   "internal/runtime/enforce/cgroup/mapped_rules_test.go": {
     "TestMappedDestinationsFollowTheIPv4Rows": {
       "count": 1,
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
     }
   },
-  "internal/runtime/enforce/cgroup/mounts_integration_test.go": {
-    "TestFanotifyMarksEveryBindMount": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
   "internal/runtime/enforce/cgroup/negativewrite_test.go": {
     "protectedWriteTable": {
       "count": 1,
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
-    }
-  },
-  "internal/runtime/enforce/cgroup/nestedrunset_integration_test.go": {
-    "TestEveryNestedCgroupIsInTheRunSetBeforeATaskCanJoinIt": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/net_integration_test.go": {
-    "TestNetVerdictOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetUnrestrictedOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetRefreshOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/net_links_integration_test.go": {
-    "TestNetLinksHelper": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/network_control_integration_test.go": {
-    "TestNetworkControlsOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkListenAutobindOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkListenWithoutNetListenOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkImportedListenOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkExpiryOnRealKernel": {
-      "count": 2,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestConnectApprovalOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestDatagramApprovalOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkDatagramAndByteLimitsOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "checkUDPReplyWindow": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestNetworkReservationRowsAreBoundedOnRealKernel": {
-      "count": 2,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
     }
   },
   "internal/runtime/enforce/cgroup/network_control_test.go": {
@@ -367,48 +197,6 @@
     "TestSocketFamiliesNeedTheFilterAndAKernelBackstop": {
       "count": 2,
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_adopt_integration_test.go": {
-    "TestPlaneRunAdoptsThePinnedPlane": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_keyed_integration_test.go": {
-    "TestPlaneRunKeyedFilesAreTheInodesItDecides": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_listener_import_integration_test.go": {
-    "TestPlaneImportedUnixBindOnRealKernel": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_mounttopology_integration_test.go": {
-    "TestPlaneRunWalksTheMountTreeAsItStands": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_topology_integration_test.go": {
-    "TestPlaneAdoptedProcessCannotChangeMountTopology": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: live root tasks receive plane rows without Landlock or seccomp, isolating the topology floor; CLI adoption and compiled conformance fixtures cover contract acceptance."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_stale_integration_test.go": {
-    "TestPlaneStaleRowsOfTheSlotsLastRunAreAbsent": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_stalelink_integration_test.go": {
-    "TestPlaneStaleLinkOverARecreatedBuildIsNotAdopted": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
     }
   },
   "internal/runtime/enforce/cgroup/plane_test.go": {
@@ -449,12 +237,6 @@
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
     }
   },
-  "internal/runtime/enforce/cgroup/rmdir_integration_test.go": {
-    "TestRmdirOfANestedCgroupDeletesItsRunSetRow": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
   "internal/runtime/enforce/cgroup/rules_test.go": {
     "table": {
       "count": 1,
@@ -471,88 +253,10 @@
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
     }
   },
-  "internal/runtime/enforce/cgroup/sockcreate_integration_test.go": {
-    "TestAttachNamesALegacyExclusiveProgramAbove": {
-      "count": 1,
-      "why": "Explicit fault/counterfactual input: malformed, changed or unavailable compiler/kernel state must fail closed; no ordinary contract is claimed."
-    },
-    "TestSockCreateIsAttachedAndRefusesOutsideTheAllowlist": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestSockCreateRunsAreANDedWhenNested": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/startcost_integration_test.go": {
-    "TestSecondLauncherAdoptsTheBuildsPinnedObjects": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestExecOnlyMarkAsksForNoOpenEvent": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestDirectoryMovedIntoADeniedTreeIsStillAsked": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/doctorbuilds_integration_test.go": {
-    "TestIntegrationALingeringBuildALiveRunNeedsIsListedKept": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: an empty cgroup-tier table prepares a real build whose run set doctor's listing reads; no contract acceptance is asserted."
-    },
-    "checkBuildMemlock": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: a lingering build whose pinned objects' memlock is compared with bpftool's; no contract acceptance is asserted."
-    }
-  },
-  "internal/runtime/enforce/cgroup/stoprearm_e2e_integration_test.go": {
-    "TestIntegrationStopRearmsABuildWhoseTimerDied": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/teardown_integration_test.go": {
-    "TestBuildRemovalReleasesLinksBeforeReturn": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/teardown_plane_integration_test.go": {
-    "TestPlaneRemovalReleasesLinksBeforeReturn": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
   "internal/runtime/enforce/cgroup/tiers_crosscheck_test.go": {
     "r4Table": {
       "count": 1,
       "why": "Kernel policy/map ABI oracle: partial rows, slot/generation or callback states intentionally isolated from compile/launch; real backend fixture uses contracttest.BuildAt."
-    }
-  },
-  "internal/runtime/enforce/cgroup/unix_approval_integration_test.go": {
-    "TestUnixApprovalRowsPurgedOnRealMaps": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/unix_integration_test.go": {
-    "table": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    },
-    "TestUnixRowsPurgedOnRealMaps": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
-    }
-  },
-  "internal/runtime/enforce/cgroup/upgrade_integration_test.go": {
-    "TestTwoBuildsCoexistWithoutInterference": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
     }
   },
   "internal/runtime/supervisor/ask_open_test.go": {
@@ -583,6 +287,12 @@
     "denyWriteRuleTable": {
       "count": 1,
       "why": "Kernel mechanism fixture: partial map/record/credential inputs and fixed actor identity; contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
+    }
+  },
+  "internal/runtime/supervisor/absentread_test.go": {
+    "TestReadOfAMissingFileBesideAnAbsentRowIsNotRefused": {
+      "count": 1,
+      "why": "Explicit compiler-output input: one AbsentDenyRead row with the At name compile would predict, so the loop's file-read verdict for a missing name beneath it is checked alone; compile's own prediction of At is covered by pkg/spec/agent's absent-row tests."
     }
   },
   "internal/runtime/supervisor/exec_absent_test.go": {
@@ -639,12 +349,6 @@
       "why": "Pure supervisor decision fixture: fixed simulated notification memory and resolver/kernel state; real-tree mutation decisions use contracttest.Build."
     }
   },
-  "internal/runtime/enforce/cgroup/kernel_stalelink_integration_test.go": {
-    "TestStaleSharedLinkOverARecreatedBuildIsNotAdopted": {
-      "count": 1,
-      "why": "Explicit fault/counterfactual input: malformed, changed or unavailable compiler/kernel state must fail closed; no ordinary contract is claimed."
-    }
-  },
   "internal/runtime/observe/chain_held_test.go": {
     "TestRecorderExplainsReferByTheHeldInode": {
       "count": 1,
@@ -669,12 +373,6 @@
     "nameTable": {
       "count": 1,
       "why": "Synthetic name-entry table (ADR 0043): the built-in .env pair over one scope as compile makes it, for the listener's and Prepare's name decisions over chosen paths; compiled-contract parity is held by the decision core's tests and the guest's governed-run cell."
-    }
-  },
-  "internal/runtime/enforce/cgroup/plane_namemap_integration_test.go": {
-    "TestPlaneNameRowsFillAndClear": {
-      "count": 1,
-      "why": "Kernel mechanism fixture: name rows written into a real slot's name map and cleared at Detach; a partial table whose only job is the map's fill and teardown, not an executable contract."
     }
   },
   "internal/runtime/observe/plane_names_test.go": {
@@ -733,10 +431,14 @@
       "why": "Synthetic holdability input (ADR 0025 amendment): one deny_read row over a modeled mount table with a part of its tree mounted outside it, for the plane's fallback or refusal; no contract acceptance is asserted."
     }
   },
-  "internal/runtime/enforce/cgroup/parload_integration_test.go": {
-    "newLauncher": {
+  "internal/runtime/supervisor/exec_corefiles_test.go": {
+    "coreTable": {
       "count": 1,
-      "why": "Kernel mechanism fixture: the loader's equality and fault tests Prepare a run over an empty rule table and compare what the kernel holds; no contract is claimed, and contract acceptance is covered separately by actual CLI and compiled conformance fixtures."
+      "why": "Explicit compiler-output input: a table whose only command rule is one GNU coreutils file constrained to the tools a test names, ls by default (CoreFiles and an index holding it, with the fake kernel's identity of the file, which compile cannot produce), so the supervisor's own reads of it (c.cmds, the held-file check, an admitted start's rule name) are checked alone; compile's own derivation of CoreFiles is covered by pkg/spec/agent's compile_coreapplets_test.go."
+    },
+    "rustCoreTable": {
+      "count": 1,
+      "why": "Explicit compiler-output input: coreTable's twin for the Rust core tools' one file, held to the tools a test names, ls by default (CoreFiles, Uutils and an index holding both, with the fake kernel's identity of the file, which compile cannot produce), so the supervisor's own reads of it (the held-file check, an admitted start's rule name, the pin's guard) are checked alone; compile's own derivation is covered by pkg/spec/agent's compile_rustcore_test.go."
     }
   }
 }

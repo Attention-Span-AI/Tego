@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -142,7 +142,12 @@ func (l *Loop) deliverPty(n *notif, slave *sys.FD, flags int, p string) {
 		return
 	}
 	atomic.StoreUint32(&n.sent, 1)
-	if err := k.DeliverPty(n.id, slave, flags); err != nil {
+	l.at(n, stageSend)
+	err = k.DeliverPty(n.id, slave, flags)
+	if err == nil || replyLost(err) {
+		l.settle(n) // ADDFD|SEND is one ioctl: the task is released, or the kernel holds the notification as answered
+	}
+	if err != nil {
 		if !replyLost(err) {
 			l.ptyRefuse(n, h.resolved)
 		}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -14,6 +14,7 @@ import (
 // Two editor paths can review the same final bytes while retaining different
 // request metadata. A later review must not replace the earlier proposal.
 func TestBuilderStructuredReviewSurvivesEquivalentRawReview(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "cat"}}}
@@ -39,6 +40,7 @@ func TestBuilderStructuredReviewSurvivesEquivalentRawReview(t *testing.T) {
 // Restoring either quoted placeholder yields the same exact secret-bearing
 // candidate. Each original input must retain its own reviewed proposal.
 func TestBuilderRawReviewSurvivesEquivalentPlaceholderSpelling(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	original := baseText + "env:\n  set:\n    TOKEN: private-collision-value\n"
 	writeFile(t, f.contract, original)
@@ -67,6 +69,7 @@ func TestBuilderRawReviewSurvivesEquivalentPlaceholderSpelling(t *testing.T) {
 }
 
 func TestBuilderStructuredReviewSurvivesReorderedEdits(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "cat"}, {"remove", "exec.allow", "ls"}}}

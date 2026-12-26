@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -145,5 +145,167 @@ func TestCommandFactsDirEntry(t *testing.T) {
 	got = Evaluate(rt, agent.Action{Kind: agent.ActionExec, Path: "/work/git/git", Argv: []string{"git", "push"}}, backend.TierLandlock)
 	if got.Verdict != agent.VerdictRefused || got.Rule != "exec.deny[git push]" {
 		t.Errorf("/work/git/git push under a directory grant: %+v, want refused exec.deny[git push] (its basename is git)", got)
+	}
+}
+
+// TestExecCommandAsksOnlyATableThatHasRules: the supervisor asks the command rules only of a table that has some
+// (HasRules), so compile --test and the dashboard's facts must not show a refusal the run does not make. A table whose
+// only command entries are lifted (a worded entry beside a bare one) has none, and a dispatch past the matcher's bounds
+// would be refused command-unresolved by the index alone.
+func TestExecCommandAsksOnlyATableThatHasRules(t *testing.T) {
+	lifted := func() *agent.RuleTable {
+		var ps []*execmatch.Pattern
+		for _, e := range []string{"kubectl", "kubectl get"} {
+			p, err := execmatch.Parse(e, execmatch.ListAllow, rows.Builtin())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ps = append(ps, p)
+		}
+		ec := &agent.ExecCommands{Index: execmatch.NewIndex(rows.Builtin(), ps, execmatch.IndexOptions{})}
+		for _, p := range ps {
+			ec.Entries = append(ec.Entries, agent.ExecCommandEntry{Pattern: p})
+		}
+		return &agent.RuleTable{Contract: &agent.Contract{Exec: &agent.ExecSection{Allow: []string{"kubectl", "kubectl get"}}},
+			ExecCommands: ec, Tier: backend.TierLandlock, Reach: []backend.Tier{backend.TierLandlock}, Record: agent.RecordSummary}
+	}
+	argv := []string{"busybox", "busybox", "busybox", "busybox", "busybox", "busybox", "kubectl", "get", "pods"}
+	f := execmatch.Facts{Requested: "busybox", Image: "busybox", Argv0: "busybox", Argv: argv, ArgvComplete: true}
+	rt := lifted()
+	if rt.ExecCommands.HasRules() {
+		t.Fatal("the table has command rules: the case proves nothing")
+	}
+	if got := rt.ExecCommands.Index.Decide(&f); got.Outcome != execmatch.OutcomeRefused || !got.Overflow {
+		t.Fatalf("the index alone: %+v, want the overflow refusal the case needs", got)
+	}
+	if got := ExecCommand(rt, &f); got.Outcome != execmatch.OutcomeNone || !got.Final {
+		t.Errorf("a table with no command rules decided an exec: %+v", got)
+	}
+	// With a rule the table asks, as the run does: a deny entry makes the same dispatch refuse.
+	rt = commandTable(t, "deny: rm -r")
+	if got := ExecCommand(rt, &f); got.Outcome != execmatch.OutcomeRefused || !got.Overflow {
+		t.Errorf("a table with a deny entry: %+v, want refused command-unresolved", got)
+	}
+}
+
+// TestCommandFactsCoreFile: a compile --test row whose floor rule grants a GNU coreutils file the table constrains
+// (ADR 0174 D18) is decided as a start of that file, as the run decides it: `ls` started as rm is refused exec.args[rm],
+// and as ls it is allowed.
+func TestCommandFactsCoreFile(t *testing.T) {
+	rt := commandTable(t, "allow: ls")
+	id := execmatch.ID{Dev: 3, Ino: 77}
+	core := "/nix/store/x-coreutils/bin/coreutils"
+	rt.Exec = []agent.ExecRule{{Raw: "ls", Path: "/sw/bin/ls", Resolved: core, Basename: "ls", ByName: true, Verdict: agent.VerdictAllow, Source: agent.ExecSourceAllow}}
+	rt.CoreFiles = []agent.CoreFile{{ID: id, Path: core, Names: []string{"ls"}}}
+	p, err := execmatch.Parse("ls", execmatch.ListAllow, rows.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.ExecCommands.Index = execmatch.NewIndex(rows.Builtin(), []*execmatch.Pattern{p}, execmatch.IndexOptions{Applets: map[execmatch.ID][]string{id: {"ls"}}})
+	got := Evaluate(rt, agent.Action{Kind: agent.ActionExec, Path: "/sw/bin/ls", Argv: []string{"rm", "-rf", "src"}}, backend.TierLandlock)
+	if got.Verdict != agent.VerdictRefused || got.Rule != "exec.args[rm]" {
+		t.Errorf("ls started as rm: %+v, want refused exec.args[rm]", got)
+	}
+	if got := Evaluate(rt, agent.Action{Kind: agent.ActionExec, Path: "/sw/bin/ls", Argv: []string{"ls", "x"}}, backend.TierLandlock); got.Verdict != agent.VerdictAllow {
+		t.Errorf("ls: %+v, want allow", got)
+	}
+}
+
+// TestCommandFactsCoreFileScript: a script row whose #! interpreter is a core tools file held to names is decided as the
+// run decides it (ADR 0174 D18 and D23): the file's identity is the interpreter's, never the script's; the names are the
+// #! path and the script's own, as spelled and not as the walk landed them; and what a script's own name may do is the
+// build's. The tables are Ubuntu's layout (a hard link per tool), NixOS's Rust package and NixOS's GNU file (one link
+// the profile's names all lead to).
+func TestCommandFactsCoreFileScript(t *testing.T) {
+	id := execmatch.ID{Dev: 3, Ino: 77}
+	const ubuntu, store = "/usr/lib/cargo/bin/coreutils/env", "/nix/store/u-uutils/bin/coreutils"
+	type row struct {
+		name    string
+		a       agent.Action
+		refused string // the refusal's rule, "" for an allow
+	}
+	script := func(path, spelled, interp, landed string) agent.Action {
+		return agent.Action{Kind: agent.ActionExec, Path: path, Spelled: spelled, Script: landed, ScriptSpelled: interp, ScriptArg: "bash"}
+	}
+	for name, tc := range map[string]struct {
+		kind, path, resolved string
+		rust                 execmatch.UutilsFile
+		rows                 []row
+	}{
+		"Ubuntu": {agent.CoreKindRust, "/usr/bin/env", ubuntu, execmatch.UutilsFile{Checked: true, Build: "0.10.0", Names: []string{"env", "ls", "rm", "install"}}, []row{
+			{"a name that ends with no tool", script("/w/build.py", "", "/usr/bin/env", ubuntu), ""},
+			{"a name that ends with a tool", script("/w/install.sh", "", "/usr/bin/env", ubuntu), "exec.args[install]"},
+			{"the name the agent spells decides", script("/w/build.py", "/w/install.sh", "/usr/bin/env", ubuntu), "exec.args[install]"},
+			{"a row no walk landed", agent.Action{Kind: agent.ActionExec, Path: "/w/install.sh", Script: "/usr/bin/env"}, "exec.args[install]"},
+		}},
+		"NixOS, the Rust package": {agent.CoreKindRust, "/sw/bin/env", store, execmatch.UutilsFile{Build: "0.13.0", Names: []string{"env", "ls", "rm", "install"}}, []row{
+			{"a name that ends with no tool", script("/w/build.py", "", "/usr/bin/env", store), "exec.args[coreutils]"},
+			{"a name that ends with a tool", script("/w/install", "", "/usr/bin/env", store), "exec.args[install]"},
+			{"env started by its path", agent.Action{Kind: agent.ActionExec, Path: store, Spelled: "/usr/bin/env"}, ""},
+			{"the package's own link by its path", agent.Action{Kind: agent.ActionExec, Path: store}, "exec.args[coreutils]"},
+		}},
+		"NixOS, GNU's file": {"", "/sw/bin/env", store, execmatch.UutilsFile{}, []row{
+			{"a name that ends with no tool", script("/w/build.py", "", "/usr/bin/env", store), ""},
+			{"a name that ends with a tool", script("/w/install.sh", "", "/usr/bin/env", store), ""},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := commandTable(t, "allow: env")
+			rt.Exec = []agent.ExecRule{
+				{Raw: "env", Path: tc.path, Resolved: tc.resolved, Basename: "env", ByName: true, Verdict: agent.VerdictAllow, Source: agent.ExecSourceAllow},
+				{Raw: "/w/", Path: "/w", Resolved: "/w", IsDir: true, Verdict: agent.VerdictAllow, Source: agent.ExecSourceAllow},
+			}
+			rt.CoreFiles = []agent.CoreFile{{ID: id, Kind: tc.kind, Path: tc.resolved, Names: []string{"env"}}}
+			o := execmatch.IndexOptions{Applets: map[execmatch.ID][]string{id: {"env"}}}
+			if tc.kind == agent.CoreKindRust {
+				files := map[execmatch.ID]execmatch.UutilsFile{id: tc.rust}
+				rt.ExecCommands.Uutils = files
+				o = execmatch.IndexOptions{Uutils: files, UutilsTools: map[execmatch.ID][]string{id: {"env"}}}
+			}
+			rt.ExecCommands.Index = execmatch.NewIndex(rows.Builtin(), nil, o)
+			for _, r := range tc.rows {
+				got := Evaluate(rt, r.a, backend.TierLandlock)
+				want := agent.VerdictAllow
+				if r.refused != "" {
+					want = agent.VerdictRefused
+				}
+				if got.Verdict != want || r.refused != "" && got.Rule != r.refused {
+					t.Errorf("%s: %+v, want %s %s", r.name, got, want, r.refused)
+				}
+			}
+		})
+	}
+}
+
+// TestCommandFactsRustCoreFile: a compile --test row whose floor rule grants the Rust core tools' file the table holds
+// to its grants' tools (ADR 0174 D23) is decided as a start of that file, as the run decides it, through whichever hard
+// link of the file the row's entry leads to: `cat` started as rm is refused exec.args[rm], and as cat it is allowed.
+func TestCommandFactsRustCoreFile(t *testing.T) {
+	rt := commandTable(t, "allow: ls")
+	id := execmatch.ID{Dev: 3, Ino: 77}
+	const dir = "/usr/lib/cargo/bin/coreutils/"
+	rt.Exec = []agent.ExecRule{
+		{Raw: "ls", Path: "/usr/bin/ls", Resolved: dir + "ls", Basename: "ls", ByName: true, Verdict: agent.VerdictAllow, Source: agent.ExecSourceAllow},
+		{Raw: "cat", Path: "/usr/bin/cat", Resolved: dir + "cat", Basename: "cat", ByName: true, Verdict: agent.VerdictAllow, Source: agent.ExecSourceAllow},
+	}
+	rt.CoreFiles = []agent.CoreFile{{ID: id, Kind: agent.CoreKindRust, Path: dir + "ls", OtherPaths: []string{dir + "cat"}, Names: []string{"cat", "ls"}}}
+	files := map[execmatch.ID]execmatch.UutilsFile{id: {Checked: true, Build: "0.2.2", Names: []string{"ls", "cat", "rm"}}}
+	rt.ExecCommands.Uutils = files
+	rt.ExecCommands.Index = execmatch.NewIndex(rows.Builtin(), nil, execmatch.IndexOptions{Uutils: files, UutilsTools: map[execmatch.ID][]string{id: {"cat", "ls"}}})
+	for _, tc := range []struct {
+		path string
+		argv []string
+		want agent.Verdict
+		rule string
+	}{
+		{"/usr/bin/cat", []string{"rm", "-rf", "src"}, agent.VerdictRefused, "exec.args[rm]"},
+		{"/usr/bin/cat", []string{"cat", "f"}, agent.VerdictAllow, ""},
+		{"/usr/bin/ls", []string{"x"}, agent.VerdictRefused, "exec.args[coreutils]"},
+		{"/usr/bin/ls", []string{"ls", "-l"}, agent.VerdictAllow, ""},
+	} {
+		got := Evaluate(rt, agent.Action{Kind: agent.ActionExec, Path: tc.path, Argv: tc.argv}, backend.TierLandlock)
+		if got.Verdict != tc.want || tc.rule != "" && got.Rule != tc.rule {
+			t.Errorf("%s as %v: %+v, want %s %s", tc.path, tc.argv, got, tc.want, tc.rule)
+		}
 	}
 }

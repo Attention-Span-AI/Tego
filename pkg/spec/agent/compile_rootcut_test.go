@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -99,7 +99,9 @@ func TestRootCutDenyWriteSearch(t *testing.T) {
 		}},
 		{"a candidate whose link leads behind a folder it may not search", func(t *testing.T, w string) (string, bool) {
 			// The walk lists w and does not follow the link; only the probe of the candidate .claude walks it. Root's
-			// probe lands outside every write entry and holds the link's own name, a row this user's table lacks.
+			// probe lands outside every write entry and holds the link's own name, a row this user's table lacks. The
+			// folder is another account's: one of this user's own refuses the compile (TestLockedFolderRefuses).
+			asAnotherAccount(t)
 			locked := filepath.Join(filepath.Dir(w), "locked")
 			mkdirs(t, filepath.Join(locked, "claude"))
 			if err := os.Symlink(filepath.Join(locked, "claude"), filepath.Join(w, ".claude")); err != nil {
@@ -259,6 +261,9 @@ func TestExecMapScanNamesAFolderItCannotList(t *testing.T) {
 	w := filepath.Join(f.project, "w")
 	mkdirs(t, filepath.Join(w, "lib"))
 	holds := restrict(t, filepath.Join(w, "lib"), 0o311)
+	// Another account's folder: one of this user's own that its owner may not list refuses the compile
+	// (TestOwnPlaceListedOrReadRefuses) before any warning.
+	asAnotherAccount(t)
 	_, ds := f.compile(f.load("version: 0\nname: cut\ncommand: [\"python\"]\nfs:\n  write: [./w]\nexec:\n  allow: [python]\n"),
 		WithTiers(backend.TierCgroup))
 	got := render(ds)
@@ -299,7 +304,9 @@ func TestRootCutPathSearchAndGitProbes(t *testing.T) {
 			f := newFixture(t)
 			_, _, _ = f.compileErr(f.load("version: 0\nname: cut\ncommand: [\"python\"]\nexec:\n  allow: ["+filepath.Join(locked, "tool")+"]\n"), r.option())
 		}},
-		{"a git directory's layout probe", func(r *cutRecorder) { isGitDir(filepath.Join(locked, "gd"), r.cutFn) }},
+		{"a git directory's layout probe", func(r *cutRecorder) {
+			(&denySearch{known: map[fileID]*gitDirInfo{}, cutShort: r.cutFn}).isGitDir(filepath.Join(locked, "gd"))
+		}},
 		{"a git directory's own stat", func(r *cutRecorder) {
 			s := &denySearch{known: map[fileID]*gitDirInfo{}, cutShort: r.cutFn}
 			s.info(filepath.Join(locked, "gd"))

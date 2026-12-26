@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Serves the streamable transport at /mcp and the HTTP+SSE one at /sse + /messages, recording every request
 // (method, path, content-type, body) and its response (status, content-type, body) as JSON lines in argv[2].
 const http = require('http'); const fs = require('fs'); const c = require('./common.cjs');

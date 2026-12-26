@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -56,9 +56,9 @@ func TestNULIsRefused(t *testing.T) {
 // A cold start that did not confirm its user scope tells the person to try the same command again, and the command
 // that shows why when that fails twice: the doctor command the installer prints, built from the same entry.
 func TestStartupFailureWordsSayWhatToDo(t *testing.T) {
-	got := startupFailureWords("Linux did not confirm its required user scope within 90 seconds")
+	got := startupFailureWords("Linux exited before confirming its required user scope")
 	for _, want := range []string{
-		"Linux startup did not complete (Linux did not confirm its required user scope within 90 seconds).",
+		"Linux startup did not complete (Linux exited before confirming its required user scope).",
 		"type the same command again",
 		"nothing was changed by this try",
 		"If it fails a second time",

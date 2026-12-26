@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The skips CI's unprivileged integration step allows (scripts/skipgate.sh): `CGO_ENABLED=0 go test -tags integration
 # ./...` as the runner user in its systemd user manager. The step runs every unit test too, so this list holds
@@ -13,12 +13,15 @@ internal/platform/sys TestExecveGainHelper # helper process for TestExecveAfterC
 internal/platform/sys TestKernelWithoutPidfdThreadHelper # helper process for TestKernelWithoutPidfdThread
 internal/platform/sys TestPidfdSignalBlockedThreadHelper # helper process for TestPidfdSendSignalTargetsTheThreadGroup
 internal/runtime/mcprelay TestHolderHelper # helper process for TestRealProcsTellAHiddenProcessFromOneThatHoldsNothing
+internal/runtime/launch TestSignalScopeReparentHelper # helper process for TestSignalScopeLayerKeepsReparenting (it applies the open deputy's signal-scope layer to itself, so it runs in a child of the test)
 internal/platform/sys TestInheritedHelper # helper process for TestInheritedKinds, TestInheritedSealed and TestInheritedRefusesStdio (Inherited's seal needs a process that made no owner)
 internal/watch/watcher TestThreadKilledAloneHelper # helper process for TestIntegrationAThreadKilledAloneGivesNoSignal
 internal/platform/sys TestCloseInheritedFromHelper # helper process for TestCloseInheritedFrom
 internal/platform/sys TestMakeUndumpableHelper # helper process for TestMakeUndumpable (a process that made itself undumpable, looked at from outside)
 internal/scan TestUndumpableScanHelper # helper process for TestScanSaysAnUndumpableProcessIsUnreadable (a launcher that made itself undumpable, looked at by the scan)
+pkg/spec/agent TestProbeSweepPart # helper process for TestProbeSweep (each sweeps its share of the fixtures: the probes a case fails are the whole process's)
 internal/platform/peer TestSelfInANamespaceOfItsOwnHelper # helper process for TestSelfInANamespaceOfItsOwn (the run-membership rule inside a cgroup namespace of its own)
+internal/rulefile TestWithoutOpenat2Helper # helper process for TestWithoutOpenat2 (the rule journal's tests where a seccomp filter refuses openat2)
 internal/setup TestWithoutOpenat2Helper # helper process for TestWithoutOpenat2 (the setup tests where a seccomp filter refuses openat2)
 internal/testutil TestNoFDLeakChild # TestNoFDLeakFailsOnALeak's child
 internal/testutil TestLeakChild # TestLeakCheckMainFailsOnALeak's child
@@ -26,8 +29,6 @@ internal/testutil TestOneCPUChild # TestOwnTimeLeavesOutRunQueueWaits's and Test
 internal/testutil TestStdioChild # TestGuardedStdioLeakCheckMainFailsOnAClosedStdin's child
 internal/runtime/enforce/cgroup TestBuildLockHelper # helper process for the build-lock tests
 internal/runtime/enforce/cgroup TestSlotHelper # helper process for the slot-table tests
-internal/runtime/enforce/cgroup TestConcurrentSetupWatchdogLifecycle/build_skips/setup # skips by design in every environment: the test makes the compiler step call t.Skip to prove the watchdog is never armed before the build finishes; not an environment limit
-internal/runtime/enforce/cgroup TestConcurrentSetupWatchdogLifecycle/tier_skips/setup # skips by design in every environment: the test makes the tier check call t.Skip to prove the watchdog is released when setup leaves early; not an environment limit
 internal/cli TestStopLockHolderHelper # helper process that holds a run's lock as the stand-in launcher for the stop tests
 internal/runlock TestHoldLockHelper # helper process that holds a run's lock as the stand-in launcher for the launcher-identity tests (TestLauncherGone, TestLauncherOfUnknownAndExited)
 internal/control/web TestHelperLockHolder # helper process that holds a run's lock as the stand-in launcher for the dashboard Stop tests
@@ -48,6 +49,9 @@ internal/cli TestScanAdvancedDropEveryThread # needs root in a guest: irreversib
 internal/doctor TestTestHookWithoutAProbeCgroup # reaching the attach step needs a program the kernel loaded, so root
 internal/platform/hostaddr TestIntegrationPolicyRuleTables # needs root: adding a policy rule and a route is CAP_NET_ADMIN, in a network namespace of the test's own
 internal/runtime/enforce/landlock TestRootMissingWriteDirIsTheDroppedUsers # needs root to create a directory as another uid
+internal/runtime/enforce/landlock TestRootProjectTempIsTheDroppedUsers # needs root to make the temporary folder as another uid
+internal/runtime/enforce/landlock TestRootTempDirIsMadeOnlyWhereTheAgentCouldMakeIt # needs root to make TMPDIR's folder as another uid
+internal/runtime/enforce/landlock TestRootASiblingKeepsItsRuleForTheRun # needs root: mounts an overlay and a tmpfs beside a deny_read target and drops the kernel's caches
 internal/runtime/supervisor TestDeputyWalkRefusesItsOwnProcOnEveryMount # needs root: mounts a procfs instance and two bind mounts
 internal/watch/watcher TestIntegrationWatcherSeesAFakeAgentItsChildAndTheirExit # needs root: the proc connector is a multicast netlink group that needs CAP_NET_ADMIN
 internal/watch/watcher TestIntegrationOverrunResynchronisesWithTheRealKernel # needs root: the proc connector is a multicast netlink group that needs CAP_NET_ADMIN
@@ -79,10 +83,6 @@ internal/cli TestIntegrationAdoptReleaseCommand # needs root: an adoption moves 
 internal/cli TestAdoptEnvCleanupEndsTheAgentsBackgroundJobs # needs root: the adoption tests' environment makes a cgroup for its agent and ends processes of another parent
 internal/cli TestIntegrationAdoptAppliesPidsAndCPUCeilings # needs root: an adoption moves another process between cgroups and loads tier 2's programs
 internal/cli TestIntegrationAdoptRefusesATreeOverItsPidsCeiling # needs root: an adoption moves another process between cgroups and loads tier 2's programs
-test/vm/cmd/permlistener TestIntegrationDenyRefusesOneFileAndNoOther # needs root: a fanotify permission group needs CAP_SYS_ADMIN, and the test mounts a tmpfs
-test/vm/cmd/permlistener TestIntegrationAllowTouchDecidesOnTheMarkedMountWithoutDeadlock # needs root: a fanotify permission group needs CAP_SYS_ADMIN, and the test mounts a tmpfs
-test/vm/cmd/permlistener TestIntegrationADecisionThatStallsIsLetThroughAtTheDeadline # needs root: a fanotify permission group needs CAP_SYS_ADMIN, and the test mounts a tmpfs
-test/vm/cmd/permlistener TestIntegrationStopReleasesAnOpenerMidDecision # needs root: a fanotify permission group needs CAP_SYS_ADMIN, and the test mounts a tmpfs
 internal/handoff TestHandoffRefusesRootAsRoot # needs root: the refusal at a real euid 0 (ADR 0100 (1b))
 internal/handoff TestHandoffMemfdNoexecOnTheKernel # needs root: it sets vm.memfd_noexec in a new pid namespace (CAP_SYS_ADMIN)
 internal/handoff TestHandoffRefusesNoexecMountAsRoot # needs root: it mounts a noexec tmpfs (CAP_SYS_ADMIN)
@@ -101,16 +101,8 @@ internal/runtime/enforce/cgroup TestNewListenerSettlesOnTheLoop # the same threa
 internal/runtime/hoststate TestOpenHostAsRoot # needs root: the trusted directory is root's (runs in root-suites, which requires it to pass)
 
 # Integration-only helper processes.
-internal/runtime/enforce/cgroup TestBPFEdgesHelper # helper only
-internal/runtime/enforce/cgroup TestFreezeHelper # helper process only
-internal/runtime/enforce/cgroup TestFreezeSleeper # helper process only
-internal/runtime/enforce/cgroup TestFreezeStageChild # helper process only
-internal/runtime/enforce/cgroup TestMovedHelper # helper process only
-internal/runtime/enforce/cgroup TestNetHelper # helper process only
 internal/runtime/enforce/landlock TestStrictClientFilterHelper # helper process for TestStrictClientFilterOnRealKernel
 internal/runtime/enforce/landlock TestStrictRouteHelper # helper process for TestStrictFilterInterfaceLists
-internal/runtime/enforce/cgroup TestNetLinksHelper # helper process only
-internal/runtime/enforce/cgroup TestUnixHelper # helper process only
 
 # Root only, or needs CAP_BPF/CAP_SYS_ADMIN, a writable bpffs or the root cgroup: root-suites runs them.
 internal/doctor TestIntegrationAsRoot # D6's functional probe, D7's program loads and D8's fanotify round trip need root (CAP_BPF, CAP_SYS_ADMIN)
@@ -132,7 +124,6 @@ internal/doctor TestIntegrationPlaneProbeRejectsAFlippedNameAnswer # the plane p
 internal/doctor TestIntegrationKnownAnswerChildIsSeenThroughProcRoot # the known answers' child makes a mount namespace and mounts a tmpfs, as root (CAP_SYS_ADMIN)
 internal/doctor TestIntegrationDoctorCancelledDuringThePlaneLeavesNothing # the plane probe loads and attaches programs as root (CAP_BPF, CAP_SYS_ADMIN)
 internal/doctor TestIntegrationPlanePinRoundTrip # pinning on bpffs needs root
-internal/runtime/enforce/cgroup TestDoctorDuringALiveTier2RunChangesNoVerdict # tier 2 and doctor's D7 need root
 test/conformance TestMemfdControlSeesTheSysctl # its child is pid 1 of a pid namespace of its own and raises that namespace's vm.memfd_noexec, which needs root
 internal/runtime/cgroup TestIntegrationAHelperOutlivesItsLaunchersCgroup # needs root: a helper is placed in tego.slice at the cgroup2 root
 internal/runtime/cgroup TestIntegrationThePlacementFixReadByAnotherUserNamesSudo # needs root: starts processes of uids 4243 and 4242
@@ -167,34 +158,11 @@ internal/runtime TestRootLauncherRefusesGroupHostState # needs root: /run/tego a
 internal/runtime TestFileCapabilityCopyIsRefused # needs root: setting security.capability and mounting a tmpfs (ADR 0042 (3)(a))
 internal/runtime TestAmbientIncidentalCapabilityRunsLandlock # needs root: handing a user an ambient capability (ADR 0042 (3)(a))
 internal/runtime TestRootRunStartNamesTheSudoAccount # needs root: the case is sudo tego run at tier cgroup (ADR 0073 root arm)
+internal/runtime TestRootLookupWithNoAddressEntry # needs root: a lookup at tiers cgroup and bpflsm under a contract that names no address (ADR 0179); TestIntegrationLookupWithNoAddressEntry is tier landlock's
 internal/runtime TestIntegrationAWindowHoldsAgainstItsOwnAgent # needs root and SUDO_UID: the case is a launcher of an ordinary user and root's at tiers cgroup and bpflsm, each with an agent that attacks an earlier run's ledger (ADR 0165); it runs in root-suites
 internal/runtime TestIntegrationAWindowHoldsAgainstItsOwnAgent/* # the same, per launcher and tier
 internal/runtime TestRootAgentHasItsOwnAccountsHome # needs root: the case is sudo tego run (identity-config.md R3a)
 internal/platform/proc TestStartIdentityOutlivesPidReuse # needs root: reissuing a chosen pid through ns_last_pid needs CAP_SYS_ADMIN
-internal/runtime/enforce/cgroup TestPlaceRingOnARealOuter # creating a ring outer needs CAP_BPF
-internal/runtime/enforce/cgroup TestRingUseWhileRingsComeAndGo # needs root to pin maps
-internal/runtime/enforce/cgroup TestReclaimTakesOnlyRingsNoRunHolds # needs root to pin maps
-internal/runtime/enforce/cgroup TestDirectoryMovedIntoADeniedTreeIsStillAsked # cannot create a cgroup for the run: mkdir /sys/fs/cgroup/tego-it-moved-3761146: permission denied
-internal/runtime/enforce/cgroup TestFanotifyAllowedOpensKeepTheListener # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyGroupOpens # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyKernelRefusesAnErrnoFromThisGroup # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyListenerDeathFailsOpen # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyMarkAndUnmark # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestResponseForAnOpenerThatIsGoneIsSwallowed # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyMarksEveryBindMount # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestFanotifyMarksMountsBeneathADeniedTree # operation not permitted
-internal/runtime/enforce/cgroup TestFanotifyDistinguishesSiblingReads # needs root or CAP_SYS_ADMIN for the real fanotify permission group
-internal/runtime/enforce/cgroup TestFanotifyRefusesDeniedRead # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestHeldCloseEndsTheListenerBeforeTheDescriptorLimit # cannot create a cgroup for the run: mkdir /sys/fs/cgroup/tego-it-closer-3761146: permission denied
-internal/runtime/enforce/cgroup TestInsertRunRefusesAnotherRunsRow # creating a BPF map needs CAP_BPF (kernel.unprivileged_bpf_disabled): creating map: map create: operation not permitted (MEMLOCK may be too l
-internal/runtime/enforce/cgroup TestKilledListenerReleasesTheMount # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestPurgeSlotOverRealMaps # creating a BPF map needs CAP_BPF (kernel.unprivileged_bpf_disabled): creating map: map create: operation not permitted (MEMLOCK may be too l
-internal/runtime/enforce/cgroup TestRunMembersMatchesProc # make cgroup /ey-res11-3761146 needs root: mkdir /sys/fs/cgroup/ey-res11-3761146: permission denied
-internal/runtime/enforce/cgroup TestStageExecUnderGCNeverWaitsOnItsOwnGroup # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestStoppedListenerHoldsItsMountUntilContinued # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestTier2DenyReadSecondNameRefused # root
-internal/runtime/enforce/cgroup TestUnmarkAllFlushesOnlyTheMountMarks # fanotify needs CAP_SYS_ADMIN: cgroup: fanotify unavailable: fanotify_init: operation not permitted (tier 2 needs CAP_SYS_ADMIN)
-internal/runtime/enforce/cgroup TestV1HierarchyDoesNotTouchTheRun # loading the tier-2 objects needs cap_bpf,cap_perfmon,cap_net_admin (or cap_sys_admin); run as root
 internal/runtime/observe TestIntegrationLostCounterCountsItsOwnSlot # creating BPF maps and writing to bpffs needs root (CAP_BPF and a writable /sys/fs/bpf)
 internal/runtime/observe TestIntegrationARunWithNoRingReadsNothing # creating BPF maps and writing to bpffs needs root (CAP_BPF and a writable /sys/fs/bpf)
 internal/runtime/observe TestIntegrationARunWithNoRingReadsItsActivityStamp # creating BPF maps and writing to bpffs needs root (CAP_BPF and a writable /sys/fs/bpf)
@@ -212,6 +180,7 @@ internal/runtime/supervisor TestLookupInOneNeverMountsAnAutomountPoint # needs r
 internal/runtime/supervisor TestLookupInOneResolvesFromTheTasksRoot # needs root: roots a thread at a directory (chroot, kvm-run.sh)
 internal/runtime/supervisor TestLookupInOneLeavesAProcfsRootToTheComponentWalk # needs root: roots a thread at /proc (chroot, kvm-run.sh)
 internal/runtime/supervisor TestHeldOpenDifferentialAcrossMounts # needs root: bind, overlay and nosymfollow mounts and a symlink of another owner under the harness directory (kvm-run.sh)
+internal/runtime/supervisor TestHeldRequestsFollowLinksAsTheKernelDoes # needs root: a nosymfollow mount, and symlinks and a file of another owner (kvm-run.sh)
 internal/runtime/supervisor TestIntegrationUnixRelayDotDotOnBtrfs # needs root: mounts the btrfs fixture under the harness directory (kvm-run.sh)
 internal/runtime/supervisor TestIntegrationUnixRelayRebindOnBtrfs # needs root: mounts the btrfs fixture under the harness directory (kvm-run.sh)
 internal/runtime/supervisor TestIntegrationUnixRelayMagicBindOnBtrfs # needs root: mounts the btrfs fixture under the harness directory (kvm-run.sh)
@@ -236,47 +205,6 @@ internal/runtime/capture/uprobe TestIntegrationEvictedReadIsAGap # needs the com
 internal/runtime/capture/uprobe TestIntegrationStopReadsTheLostCounterLast # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/capture/uprobe TestLoadCaptureObject # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/capture/uprobe TestConcurrentFirstLoadsOfTheCaptureObjectAllSucceed # needs the compiled objects: bpf: object bindings are not generated
-internal/runtime/enforce/cgroup TestALingeringBuildIsAdoptedAndSweptOnlyWhenIdle # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestIntegrationABuildWhoseTimerDiedIsRemovedAtTheNextPrepare # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestIntegrationStopRearmsABuildWhoseTimerDied # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestIntegrationABuildWhoseRunSetCannotBeReadIsKeptAndShown # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestIntegrationBuildMemlockIsBpftoolsSum # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestIntegrationALingeringBuildALiveRunNeedsIsListedKept # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestExecOnlyMarkAsksForNoOpenEvent # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestNameMaxRecordIsWhole # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestNetRefreshOnRealKernel # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestNetUnrestrictedOnRealKernel # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestNetLinksOutliveTheLauncher # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestNetVerdictOnRealKernel # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestTransportSelectorsOnRealKernel # needs root and compiled objects: actual TCP/UDP selector admission and kernel/model attribution
-internal/runtime/enforce/cgroup TestEveryNestedCgroupIsInTheRunSetBeforeATaskCanJoinIt # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestRmdirOfANestedCgroupDeletesItsRunSetRow # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestTwoBuildsCoexistWithoutInterference # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestPrepareOnRealKernel # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestSecondLauncherAdoptsTheBuildsPinnedObjects # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestShortConnectRecordReadsNoStack # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestSockCreateIsAttachedAndRefusesOutsideTheAllowlist # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestSockCreateRunsAreANDedWhenNested # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestAttachNamesALegacyExclusiveProgramAbove # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestTier2RunEndToEnd # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ConcurrentRunsOfOneBuild # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestACancelledTestRunLeavesNoRowOfItsBuild # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestE2ERecorderLinesSayWhatTheAgentSaw # tier 2 needs root: it loads BPF programs and a fanotify group
-internal/runtime/enforce/cgroup TestTier2UnixEndToEnd # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2DatagramLineIsTheKernels # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ReaperEndsAnOrphanOnlyOnceItsTreeIsGone # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ConcurrentReapersEndAnOrphanOnce # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2AReapersDeathLeavesTheRunToTheSweep # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2RunRefusesWithoutItsReaper # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ANormalRunLeavesNoReaper # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestIntegrationLingerZeroKillRemovesTheBuild # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestIntegrationABuildOutlivesItsLastLauncherWhileAKilledOnesRunLives # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestIntegrationAKilledTimerLeavesTheBuildUntilStop # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ConnectHasOneLine # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTier2ArmsAfterTheStageExec # tier 2 needs root: run as `sudo go test -tags integration` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestUnixRowsPurgedOnRealMaps # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestUnixVerdictOnRealKernel # built without the compiled objects; add -tags tegobpf
-internal/runtime/enforce/cgroup TestUnspecifiedDestinationIsRefused # built without the compiled objects; add -tags tegobpf
 internal/runtime/observe TestIntegrationEveryRecordNamesItsProcessStart # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/observe TestIntegrationExitIsTheThreadGroups # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/observe TestIntegrationFSOpsResolveThroughTheDirectoryIndex # needs the compiled objects: bpf: object bindings are not generated
@@ -306,105 +234,52 @@ internal/runtime TestMainProcessOOMIsReasonOOM # the memory controller may not b
 internal/runtime/cgroup TestIntegrationZeroLimitsStayAtKernelDefault # controllers may not be delegated to the user's subtree
 internal/runtime/cgroup TestIntegrationExplicitZeroCapIsWritten # controllers may not be delegated to the user's subtree
 internal/runtime/cgroup TestIntegrationDetectRefusesTheHostTree # no canonical delegated subtree on the host
-internal/runtime/enforce/cgroup TestPlaneRunEndToEnd # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneUserDenyWrite # the decision plane needs root: covered by the privileged tegobpf guest suite (ADR 0071)
-internal/runtime/enforce/cgroup TestPlaneRunDropsAndNamesByPath # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneRunExecEntryPrecedence # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneRunExecOutcomes # kernel exec outcomes need root and pinned result hooks: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecCommandRulesEndToEnd # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecMissWritesNoLine # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecMissObserveRace # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecSearchOracle # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecMagicLinkOracle # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecProcDirOracle # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneExecAutomountIsNoMiss # the decision plane and a debugfs mount need root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneRunBtrfsSubvolumeInodeIdentity # the decision plane and a loop mount need root: covered by the privileged tegobpf guest suite, which loads btrfs (VM_MODULES)
-internal/runtime/enforce/cgroup TestPlaneRunKeyedFilesAreTheInodesItDecides # the decision plane needs root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneRunWalksTheMountTreeAsItStands # the decision plane and bind mounts need root: covered by the privileged tegobpf guest suite
-internal/runtime/enforce/cgroup TestPlaneRunNamesTrueUnderRenamesAndMountMoves # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneSeqcountStress # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTierBPFLSMRunEndToEnd # tier bpflsm needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestTierRunEndsWithItsMainProcess # tiers cgroup and bpflsm need root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneCapBoundaryNeverEMFILE # a run at a root tier needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneConcurrentRunsOfOneBuildAreIsolated # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneSecondRunAdoptsThePlane # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneLauncherKillLeavesTheRunDecidedAndTheReaperPurges # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneRunRefusesIOUring # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestIOUringSocketsMeetTheKernelBackstops # tier cgroup needs root: a root `tego run` of a test build
-internal/runtime/enforce/cgroup TestPlaneRunFillMismatchFailsPrepare # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneRunMulticallLinks # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneExecMapRunEndToEnd # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestPlaneCountersBecomeGapsAtRunEnd # the decision plane needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
 internal/runtime/observe TestIntegrationRecorderStopDuringStartupClosesOwnedMaps # needs root/CAP_BPF: production pinned-map startup/stop cleanup (make vm-root-test)
-
-internal/runtime/enforce/cgroup TestNetworkControlsOnRealKernel # needs root/CAP_BPF: actual network listener/ingress/resource mechanisms
-internal/runtime/enforce/cgroup TestNetworkListenAutobindOnRealKernel # needs root/CAP_BPF: actual ephemeral listener policy
-internal/runtime/enforce/cgroup TestNetworkImportedListenOnRealKernel # needs root/CAP_BPF: actual imported listener policy
-internal/runtime/enforce/cgroup TestNetworkListenWithoutNetListenOnRealKernel # needs root/CAP_BPF: the plane's TCP listen refusal under a net: section with no net.listen (D28)
-internal/runtime/enforce/cgroup TestNetworkExpiryOnRealKernel # needs root/CAP_BPF: actual kernel expiry boundary
-internal/runtime/enforce/cgroup TestConnectApprovalOnRealKernel # needs root/CAP_BPF: actual one-shot connect credits
-internal/runtime/enforce/cgroup TestDatagramApprovalOnRealKernel # needs root/CAP_BPF: actual one-shot UDP datagram and connect credits
-internal/runtime/enforce/cgroup TestNetworkDatagramAndByteLimitsOnRealKernel # needs root/CAP_BPF: actual network packet/resource limits
-internal/runtime/enforce/cgroup TestPlaneImportedUnixBindOnRealKernel # needs root/CAP_BPF: actual imported Unix bind admission
-internal/runtime/enforce/cgroup TestPlaneRunUnixListenerOutcomes # needs root: actual decision-plane CLI Unix listener outcomes
-internal/runtime/enforce/cgroup TestPlaneRunBindLookupFailureIsTheKernels # needs root: actual decision-plane line of a Unix bind whose lookup fails
-internal/runtime/enforce/cgroup TestPlaneRunControlPtraceIsRunScoped # needs root: actual decision-plane ptrace attach and traceme outcomes in governed runs
-internal/runtime/enforce/cgroup TestPlaneRunControlKeyringIsTheContractsOptIn # needs root: actual decision-plane key_permission outcomes in governed runs
-internal/runtime/enforce/cgroup TestPlaneRunControlBPFIsRefused # needs root: actual decision-plane bpf(2) outcomes in governed runs
-internal/runtime/enforce/cgroup TestPlaneRunControlScratchCgroupGoesWithItsLiveTask # needs root: a task is moved into a cgroup of the test's own and the cell ends with it alive
-
-internal/runtime/enforce/cgroup TestPlaneRunApprovedFSAskKeepsDescriptorOnlyGrant # needs root: actual decision-plane CLI and outside administrator FS approval
-internal/runtime/enforce/cgroup TestPlaneRunWriteAlternateIsPutToTheGate # needs root: actual decision-plane run, a held fs.ask write answered by an outside tego alternate under a write gate
-internal/runtime/enforce/cgroup TestPlaneRunPureReaderUnderRecordOffIsWarnedAndStalls # needs root: actual decision-plane runs of a pure reader and a pure writer under record: off and full with stall_after
-internal/runtime/enforce/cgroup TestPlaneRunStallFollowsWhatTheSupervisorAnswers # needs root: actual decision-plane runs of a pure connector, reader and writer under a read gate or an fs.ask scope, with stall_after
-internal/runtime/enforce/cgroup TestPlaneRunReadGateScoresAReadWriteOpen # needs root: actual decision-plane runs of an O_RDONLY and an O_RDWR open of a file a read gate refuses
-
-internal/runtime/enforce/cgroup TestOldRunMembershipMapIsNotAdopted # needs root/CAP_BPF: incompatible pinned membership map adoption
 
 internal/runtime TestDNSBrokerCLIOnRealKernel # needs root/SUDO credentials: actual governed DNS CLI and detached reaper fixture
 
 internal/runtime TestDNSBrokerOrphanCleanupOnRealKernel # needs root/SUDO credentials: actual governed DNS CLI and detached reaper fixture
 
-internal/runtime/enforce/cgroup TestPlaneProbeRowsOwnListenerMapThroughFillAndClose # needs root/CAP_BPF: actual private probe fill and listener map lifecycle
-internal/bpf TestObjectSpecCacheLoadsFreshCopyOnThisKernel # needs compiled objects and CAP_BPF: load a fresh copy after mutating a warm cached spec
+internal/runtime TestHostNameEarlierAddressesOnRealKernel # needs root/SUDO credentials: a governed run at each tier, with a bind mount over /etc/resolv.conf
+internal/runtime TestHostNameNewAddressOnRealKernel # the same, for an address none of Tego's lookups had returned
+
+internal/runtime TestIntegrationNetDefaultRefusesAndOpenAllows # its cgroup and bpflsm rows need root/SUDO credentials (root-suites); unprivileged it runs tier landlock's row
+internal/runtime TestIntegrationNetDefaultAdmitsTheModelHostAlone # its cgroup and bpflsm rows need root/SUDO credentials (root-suites); unprivileged it runs tier landlock's row
 
 # ADR 0026 (8): optional TLS multi attach types selected by a real kernel probe.
-internal/bpf TestObjectsLoadOnThisKernel/uprobe_ssl/tego_ssl_multi_enter # actual uprobe_multi feature probe unsupported; required individual TLS programs still load
-internal/bpf TestObjectsLoadOnThisKernel/uprobe_ssl/tego_ssl_multi_return # actual uprobe_multi feature probe unsupported; required individual TLS programs still load
 
 # ADR 0043 (NAME-BPF): name entries in a governed run.
-internal/runtime/enforce/cgroup TestPlaneNameEntriesRunEndToEnd # needs root: actual decision-plane runs with name entries, at cgroup and bpflsm
 # Limits R4, the kernel activity stamp (ACTIVITY-BPF): runs at a root tier under record: off.
-internal/runtime/enforce/cgroup TestAReadingAgentUnderRecordOffIsNotAStall # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestAnIdleAgentUnderRecordOffStallsAtTier2 # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestAStreamingModelResponseIsNotAStall # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestASilentModelStalls # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
-internal/runtime/enforce/cgroup TestRecordOffWithoutStallBudgetPlacesNoProbe # tier 2 needs root: run as `sudo go test -tags integration,tegobpf` or `make vm-root-test`
 internal/runtime/capture/uprobe TestIntegrationRecordOffStampsWithoutCapture # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/capture/uprobe TestIntegrationRecordOffActivityIsIsolated # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/capture/uprobe TestIntegrationRecordOffTLSCallCost # needs the compiled objects: bpf: object bindings are not generated
 internal/runtime/capture/uprobe TestIntegrationRecordOffActivityStartCost # needs the compiled objects: bpf: object bindings are not generated
 # enforce-plane §10.1 cold attribution (perf-cold C1): the verifier statistics the attribution parses are the kernel's own.
-internal/bpf TestLoadStatsMatchKernel # loads trace_proc with the verifier's statistics: needs compiled objects and CAP_BPF
 internal/runtime TestRootAskUnix # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
 internal/runtime TestIntegrationStandardDevicesLandlock # needs root: a mknod look-alike of /dev/null on a tmpfs mount of its own, and the run at tier landlock launched by the invoking user (ADR 0158)
 internal/runtime TestRootStandardDevices # needs root: a mknod look-alike of /dev/null on a tmpfs mount of its own, and a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0158)
+internal/runtime TestRootLookupProbe # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
 internal/runtime TestRootAskUDP # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
 internal/runtime TestRootClientDirectory # needs root: a root launcher's client directory for the MCP relay's file: chown to another account, DAC as another account, a /run of another owner, a sweep beside another account's directory (public issue 98)
 internal/runtime TestRootMCPRelayGate # needs root: a root launcher at tiers cgroup and bpflsm, where a plane decides the run's execs (ADR 0126 §4 "The gate")
+internal/runtime TestRootMCPRelayRefusesAttach # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0126, amendment 2026-12-21)
+internal/runtime TestRootMCPRelayServerTakesTheRunsEnvironment # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0126, amendment 2026-12-21 (4))
+internal/runtime TestRootMCPRelayRefusesAnotherStart # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0126, amendment 2026-12-23)
+internal/runtime TestRootMCPRelayCarriesOnlyTheDeclaredProgram # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0126, amendment 2026-12-22 (8))
 internal/runtime TestRootAskMutation # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0047)
+internal/runtime TestRootAskReplaceNeverLosesTheFile # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0047)
+internal/runtime TestRootRememberedAnswersCarryAcrossRestarts # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (ADR 0175)
+internal/runtime TestRootApprovedWriteNamesItsAsk # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user (an approved write and delete name their ask)
 internal/runtime TestRootRouteChangesRefused # needs root: a setuid-root program in a root-tier run, the agent dropped to the invoking user (ADR 0128); covered by the root-suites job
 internal/runtime TestRootStrictInterfaceLists # needs root: a root launcher at tiers cgroup and bpflsm under net.assurance: kernel, the agent dropped to the invoking user (ADR 0128's amendment); covered by the root-suites job
 internal/runtime TestRootStrictImportStillClosed # needs root: a root launcher at tiers cgroup and bpflsm under net.assurance: kernel, the agent dropped to the invoking user (ADR 0128's amendment); covered by the root-suites job
 internal/runtime TestRootStrictHeldOpens # needs root: a root launcher at tiers cgroup and bpflsm with held opens under net.assurance: kernel, the agent dropped to the invoking user (ADR 0128's amendment); covered by the root-suites job
 internal/runtime TestRootLiveBlockInPlane # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map (ADR 0124's amendment); the root suites run it
-internal/runtime TestRootLiveBlockIdentityMismatch # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map and a row changed in it (ADR 0124's amendment); the root suites run it
-internal/runtime TestRootLiveBlockPathUnresolved # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map (ADR 0124's amendment); the root suites run it
-internal/runtime TestRootLiveBlockDormantBlockWaitsForItsInstant # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment); the root suites run it
-internal/runtime TestRootLiveBlockNameKeys # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map and a row changed in it (ADR 0124's amendment); the root suites run it
-internal/runtime TestRootLiveBlockDormantInATimeNamespace # needs root and util-linux's unshare --time --boottime: a root launcher in a time namespace at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment of 2026-11-26); the root suites run it
-internal/runtime TestRootLiveBlockTimedUnblockWithoutThePlaneClock # needs root and util-linux's unshare --time: a root launcher with its children in another time namespace at tiers cgroup and bpflsm with the kernel plane's live-block map (ADR 0124's amendment of 2026-11-26); the root suites run it
-internal/runtime TestRootLiveBlockLiftedBesideABlockInForceIsHeld # needs root: a root launcher at tiers cgroup and bpflsm with the kernel plane's live-block map, about a minute a plane mode (ADR 0124's amendment of 2026-11-26); the root suites run it
+internal/runtime TestRootDenyWritePlacesHeldByName # needs root: a root launcher at tiers cgroup and bpflsm, the plane's names held in their folders (ADR 0177); the root suites run it
+internal/runtime TestRootDenyWritePlacesPlaneAlone # needs root: a root launcher at tiers cgroup and bpflsm, the plane's names held with the plane alone deciding (ADR 0177); the root suites run it
+internal/runtime TestRootDeclaredDenyWriteNotThereYet # needs root: a root launcher at tiers cgroup and bpflsm, the contract's own deny_write entries not there yet held by name (ADR 0177); the root suites run it
+internal/runtime TestRootDenyWriteEntriesThatAreOneFile # needs root: a root launcher at tiers cgroup and bpflsm, two deny_write entries on one file held as one plane row (ADR 0177); the root suites run it
+internal/runtime TestRootDenyWriteOfAFileAnotherProcessMade # needs root: a root launcher at tiers cgroup and bpflsm, the plane's names asked of a write-open (ADR 0177); the root suites run it
 internal/runtime TestRootLiveBlockOnCommandWords # needs root: a root launcher at tiers landlock, cgroup and bpflsm with a live block on a command's words (ADR 0171); the root suites run it
 internal/runtime TestRootOlderLauncherRefusesACommandBlock # needs root, and a tego built from the revision before command blocks that only a row stages (ADR 0171); the row runs it
 internal/runtime TestIntegrationDenyReadSnapshotAtRootTiers # needs root: a root launcher at tiers cgroup and bpflsm with the agent dropped to the invoking user (ADR 0069 amendment, C45); the root suites run it
@@ -414,13 +289,9 @@ internal/runtime TestIntegrationAskUnixScopeSpellings/bind-mount_alias # needs r
 # ADR 0048 P2 K6: real runs at a plane cell with command rules, pinned (and the unpinned control).
 
 # Opt-in measurements: a budget check that reads a big ledger copy named in its environment, and skips without one.
-internal/control/web TestBuilderGovernedPreviewsCannotEvictPersonsReview/* # skips, naming the times, only when other work on the host leaves even a person's own check slow (over a second) or starves the lowest-priority checks of every CPU; a governed request's priority itself is held in internal/contracts (TestGovernedHelperWorkerRunsAtTheLowestPriority) and, while the load runs, by this test
 pkg/policy/execmatch/rows TestStagedReadDifferential # opt-in: decides about 6.5 million staged prefixes only when TEGO_STAGED_DIFF is set (ADR 0048, 2026-11-11 amendment), and the nightly fuzz workflow's staged-read-differential job sets it (34 s); TestPrefixFinalHoldsEveryRow holds the same property in every run
 # D-ATTRIB: PRD R9's retriever run at the root tiers (capture-derive R42).
 internal/runtime TestRootRetrieverRunTiesActionsToReplies # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
-internal/runtime/enforce/cgroup TestPlaneNameRowsFillAndClear # needs root: a decision-plane slot's name map filled by Prepare and cleared by Detach and the reaper (CAP_BPF)
-internal/runtime/enforce/cgroup TestPlaneNameMapAdoption # needs root: a pinned plane whose name map pin is removed is not adopted (CAP_BPF)
-internal/runtime/enforce/cgroup TestCompactedTableStaysAtBPFLSM # needs root: an auto run at tier bpflsm of a table the plane holds only by compaction (CAP_BPF, a cgroup)
 
 # The node row's differential tests run node itself and need one of the captured versions (v20.19.4 or v22.21.1).
 pkg/policy/execmatch/rows TestNodeRowCodeDifferential # compares the node row with node 20.19.4/22.21.1's own reading; skips without node, under -short, or for an unpinned version
@@ -429,6 +300,13 @@ pkg/policy/execmatch/rows TestNodeRowModulesDifferential # compares the node row
 pkg/policy/execmatch/rows TestNodeRowGeneratedDifferential # compares the node row with node 20.19.4/22.21.1's own reading; skips without node, under -short, or for an unpinned version
 pkg/policy/execmatch/rows TestNodeInventoryDifferential # checks installed node inventories and actual script paths; skips only where node is absent
 pkg/policy/execmatch/rows TestNodeReviewDifferential # executes the security review argv; skips only without node
+internal/adapters/pi TestRequestsGoToTheListenerOfTheirAddress # runs the Pi extension under node; skips where node is not installed
+internal/adapters/pi TestThePersonIsToldOfAModelWithNoRoute # runs the Pi extension under node; skips where node is not installed
+internal/runtime TestIntegrationOwnServersOfRealTools/node_true # runs node's own web server in a run; skips where node is not installed
+internal/runtime TestIntegrationOwnServersOfRealTools/node_false # runs node's own web server in a run; skips where node is not installed
+internal/runtime TestIntegrationOwnServersOfNpm # runs npm run dev in a run; skips where npm is not installed
+internal/adapters/pi TestARefusalListedAtTheEndKeepsPiGoingOnce # runs the Pi extension under node; skips where node is not installed
+internal/adapters/pi TestTheRelaysServersAreRegisteredInPi # runs the Pi extension under node; skips where node is not installed
 
 internal/runtime/supervisor TestOpenLabelAppArmorHiddenAncestors # AppArmor policy test: root required, skips when AppArmor is inactive
 internal/runtime/supervisor TestOpenLabelWithoutSecurityFSList # AppArmor discovery test: root required, skips when AppArmor is inactive
@@ -440,12 +318,11 @@ internal/runtime TestIntegrationHeldOpenSameAppArmorProfileWithoutLSMList # root
 internal/runtime/supervisor TestOpenLabelDockerAppArmor # dedicated Docker container with docker-default, exercised by the disposable Docker harness
 
 internal/runtime TestRootBuiltinRefusals # needs root: cgroup and bpflsm built-in boundary
-internal/runtime/enforce/cgroup TestPlaneRunIOUringListenerOutcomes # needs root: ring startup refusal at root tiers
-internal/runtime/enforce/cgroup TestRootBuiltinRefusalsPeer # needs root: actual native Unix peer refusal in both plane modes
+internal/runtime TestRootWatchOfADenyReadTargetIsRefused # needs root: the watch refusals at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootRunsCannotTakeTheKeptHelperSlots # needs root: the invoking user's launcher at landlock and a root launcher at cgroup and bpflsm, and a person's check of that user
 
 internal/runtime/observe TestMissCountersFollowAttachedPrograms # needs root, bpffs and the compiled objects; exercised in the tegobpf KVM root suite
 internal/runtime/observe TestMissingActiveMissInstanceIsUncertain # needs root, bpffs and the compiled objects; exercised in the tegobpf KVM root suite
-internal/doctor TestCaptureStackInvariantOnThisKernel # needs root to load and read back capture programs and attach uprobes; every full kernel row requires this test in a guest
 # These checks read component notes or the tier plan, which are not part of this repository.
 tools/deadcodereport TestNoSpecNamesATestOnlyFunction # required component documents are not part of this repository; a tree that keeps frozen copies in an archive folder reads them there and runs the test
 tools/rulecheck TestSpecsDoNotNameSymbolsThatNeverExisted # required component documents are not part of this repository; a tree that keeps frozen copies in an archive folder reads them there and runs the test
@@ -464,7 +341,24 @@ internal/cli TestGuideChildrenStop/* # requires an available pseudo-terminal
 internal/cli TestGuideDumbInterrupt/* # requires an available pseudo-terminal
 internal/runtime TestIntegrationHeldOpenTOMOYO # needs the dedicated root TOMOYO activation guest; held-label-tests.sh requires this test without skips
 internal/runtime TestIntegrationTOMOYOProfileProofDifferential # needs the dedicated root TOMOYO guest booted for the differential (TEGO_VM_TOMOYO_HALF=differential); held-label-tests.sh requires this test without skips
-internal/doctor TestIntegrationProbeProcessExitDropsProgramsAndLinks # BPF object IDs and privileged probe exits require root in a guest
 internal/doctor TestIntegrationAPlaneProbeOfARunStopsAtTheSelectedMode # the plane probe loads and attaches programs as root (CAP_BPF, CAP_SYS_ADMIN)
 
 # Known, stated defects: a test skipped in every build until its fix lands (the unit list holds the same line).
+internal/doctor TestRootAutoTiersAreOnlyTiersWhoseProbePassed # needs root: tier auto's probe runs only for a root process
+internal/runtime TestRootSelfTestAtTheRootTiers # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootPauseAndResumeAtTheRootTiers # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootPauseManyCyclesAtTierCgroup # needs root: a root launcher at tier cgroup, the agent dropped to the invoking user
+internal/runtime TestRootDeputyPlacement # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootDeputyPinSurvivesTheMove # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootDeputyMoveFailure # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootAgentCannotStopTheDeputy # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootRecordShape # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootStoppedDeputyDoesNotHoldTheRunsEnd # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootDenyWriteNestedRepositoryHooks # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootDenyWriteGitReads # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootRunCannotReadOtherProcessesEnviron # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user
+internal/runtime TestRootLauncherKeepsTheReceiptInTheUsersLedger # needs root: a root launcher at tiers cgroup and bpflsm
+internal/runtime TestIntegrationLauncherKeepsTheReceiptInTheUsersLedger # a tree with uncommitted changes builds a +dirty binary, and tego run keeps no receipt for a build that is not exact (receipt.Exact); a clean checkout runs it
+internal/runtime TestRootLaunchOverARunDirectoryAtModeZero # needs root: a root launcher at tiers cgroup and bpflsm
+internal/runtime TestRootLockedRunHoldsALooseningMCPSwitchAtTheRootTiers # needs root: a root launcher at tiers cgroup and bpflsm
+internal/runtime TestRootTempDirAtARootTierIsTheAgents # needs root: a root launcher at tiers cgroup and bpflsm, the agent dropped to the invoking user

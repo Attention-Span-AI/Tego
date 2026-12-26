@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -19,6 +19,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -78,8 +79,9 @@ func firstWriteRefusedRules(t *testing.T, dir string) []string {
 // TestFirstWriteLiveBlockRecordsTheBlock: under ask.hold first_write the person is asked by the relay at the agent's
 // first write, and a live block naming the destination outranks that ask as it outranks a held connect's:
 // a block in force at the first write refuses the delivery unasked, under the block's rule; one that lands while the
-// person decides takes the request back (answered ask-unavailable by cancelled, which emitAsk's mirror refuses); and an
-// approval that comes back after the block landed is refused under the block's rule, never recorded as a delivery.
+// person decides takes the request back (answered ask-unavailable by cancelled) and refuses it under the block's rule
+// too; and an approval that comes back after the block landed is refused under the block's rule, never recorded as a
+// delivery. A request taken back for no block keeps the ask's rule.
 func TestFirstWriteLiveBlockRecordsTheBlock(t *testing.T) {
 	const rule = "live.block[net:api.example.com]"
 	closed, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -103,35 +105,62 @@ func TestFirstWriteLiveBlockRecordsTheBlock(t *testing.T) {
 		}
 	})
 
-	t.Run("lands while the person decides", func(t *testing.T) {
-		r, dir := firstWriteRunner(t, time.Minute)
-		var blocked atomic.Bool
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			firstWriteSendUnless(t, r, req, dst, func() string {
-				if blocked.Load() {
-					return rule
-				}
-				return ""
-			})
-		}()
-		for deadline := time.Now().Add(5 * time.Second); len(ledgerLines(t, dir)) == 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the first write was never asked about")
+	// A request taken back is refused on one line under the root-only approval floor too.
+	for mode, start := range map[string]func(*testing.T) (*runner, string){
+		"":                      func(t *testing.T) (*runner, string) { return firstWriteRunner(t, time.Minute) },
+		", root-only approvals": ownerOnlyFirstWriteRunner,
+	} {
+		t.Run("lands while the person decides"+mode, func(t *testing.T) {
+			r, dir := start(t)
+			var blocked atomic.Bool
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				firstWriteSendUnless(t, r, req, dst, func() string {
+					if blocked.Load() {
+						return rule
+					}
+					return ""
+				})
+			}()
+			testutil.Eventually(t, func() bool { return len(ledgerLines(t, dir)) > 0 }, "the first write is asked about")
+			blocked.Store(true)
+			select {
+			case <-done:
+			case <-time.After(testutil.TimeLeft(t)):
+				t.Fatal("the first write was still asked about after a block of its destination landed")
 			}
-		}
-		blocked.Store(true)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the first write was still asked about 5 s after a block of its destination landed")
-		}
-		want := []string{"ask connect", "answer connect", "refused first_write ask-unavailable"}
-		if got := ledgerLines(t, dir); strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Fatalf("ledger %q, want %q", got, want)
-		}
-	})
+			want := []string{"ask connect", "answer connect", "refused first_write net-not-allowed"}
+			if got := ledgerLines(t, dir); strings.Join(got, "|") != strings.Join(want, "|") {
+				t.Fatalf("ledger %q, want %q", got, want)
+			}
+			if got := firstWriteRefusedRules(t, dir); len(got) != 1 || got[0] != rule {
+				t.Fatalf("refused rules %q, want %s", got, rule)
+			}
+		})
+
+		t.Run("taken back for no block"+mode, func(t *testing.T) {
+			r, dir := start(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				firstWriteSendUnless(t, r, req, dst, func() string { return "" })
+			}()
+			testutil.Eventually(t, func() bool { return len(ledgerLines(t, dir)) > 0 }, "the first write is asked about")
+			// Closing the relays takes the pending request back, as the run's end does.
+			if err := r.askRelays.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			want := []string{"ask connect", "answer connect", "refused first_write ask-unavailable"}
+			if got := ledgerLines(t, dir); strings.Join(got, "|") != strings.Join(want, "|") {
+				t.Fatalf("ledger %q, want %q", got, want)
+			}
+			if got := firstWriteRefusedRules(t, dir); len(got) != 1 || got[0] != req.Rule {
+				t.Fatalf("refused rules %q, want %s", got, req.Rule)
+			}
+		})
+	}
 
 	t.Run("an approval after the block", func(t *testing.T) {
 		r, dir := firstWriteRunner(t, time.Minute)

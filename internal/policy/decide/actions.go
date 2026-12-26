@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -15,10 +15,11 @@ import (
 
 // evalLink answers a hard link, link(2) or linkat(2): Path the existing file, DestPath the new name. It is the
 // supervisor's recordLink at tiers 1 and 2: at tier 2 a link out of a deny_read the listener enforces by path is
-// refused (R15d, DenyReadMoveTarget), a built-in deny_write target at either end is refused (R15c), each end is
-// decided as Landlock's hook_path_link decides it (decideFS, decideMoveDest: MAKE_REG and REFER asked of the end's
-// directory, never of the file, after tier 2's nearest-wins walk at the end itself), and a link across directories may
-// not give the file a file right the ruleset does not grant where it was (LinkGainsBy: an exec.allow directory's EXECUTE
+// refused (R15d, DenyReadMoveTarget), and at tier landlock one that gives a file the held reads refuse a name they do
+// not (HeldMoveRefused), a built-in deny_write target at either end is refused (R15c), each end is decided as
+// Landlock's hook_path_link decides it (decideFS, decideMoveDest: MAKE_REG and REFER asked of the end's directory,
+// never of the file, after tier 2's nearest-wins walk at the end itself), and a link across directories may not give
+// the file a file right the ruleset does not grant where it was (LinkGainsBy: an exec.allow directory's EXECUTE
 // included). An allowed link is named by the source directory's grant, as the run's line is. At tier 3 the plane's
 // path_link decides it (PlaneEvaluator.link), and the Landlock floor under the plane after it (LandlockLinkRefusal);
 // this is the root model it is held to, composed the same way.
@@ -36,6 +37,9 @@ func evalLink(rt *agent.RuleTable, a agent.Action, tier backend.Tier) agent.Eval
 		if r, ok := rt.DenyReadMoveTarget(src, false); ok {
 			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: r.RuleName(), Reason: reason}
 		}
+	}
+	if r, refused := heldMoveRefusal(rt, a, src, dst, tier, func() (*FSIndex, *HeldReadIndex) { return NewFSIndex(rt), NewHeldReadIndex(rt) }); refused {
+		return r
 	}
 	// The source is an existing file; the new name is made (DenyWriteNameTarget).
 	if r, ok := rt.DenyWriteTarget(src, false); ok {
@@ -66,20 +70,23 @@ func evalLink(rt *agent.RuleTable, a agent.Action, tier backend.Tier) agent.Eval
 }
 
 // evalAttr answers an attribute change of the file at Path: chmod, chown or an extended attribute, a POSIX ACL
-// included. No Landlock ABI governs one and no tier-1 or tier-2 mechanism refuses one (CAPABILITIES fs.deny_chmod),
-// so it is allowed, named as the supervisor's recordAttr names its line: the write entry that covers the path, else
-// the nearest entry, else unmatched. Where a decision plane decides (the bpflsm column: tier bpflsm, and tier cgroup
-// in a plane mode), path_chmod, path_chown and the xattr and ACL hooks refuse it at or beneath a built-in deny_write
-// target, and their walk refuses what it cannot finish.
+// included. In an enforcing tier it is refused at or beneath a deny_write target, as every modification of one is
+// (evalDenyWrite): by the supervisor on the copied name at tier landlock and on tier cgroup's listener, and where a
+// decision plane decides (the bpflsm column: tier bpflsm, and tier cgroup in a plane mode) by path_chmod, path_chown
+// and the xattr and ACL hooks, whose walk also refuses what it cannot finish. Anywhere else no Landlock ABI governs
+// one and no tier refuses one (CAPABILITIES fs.deny_chmod), so it is allowed, named as the supervisor's recordAttr
+// names its line: the write entry that covers the path, else the nearest entry, else unmatched.
 func evalAttr(rt *agent.RuleTable, a agent.Action, tier backend.Tier) agent.EvalResult {
 	if a.Path == "" {
 		return invalidAction()
 	}
 	p := Canonical(rt, cleanPath(a.Path))
-	if tier == backend.TierBPFLSM {
-		if r, ok := rt.DenyWriteTarget(p, false); ok {
-			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: r.RuleName(), Reason: agent.FSReason(agent.ActionFSAttr)}
+	if tier != backend.TierObserve {
+		if refused, ok := evalDenyWrite(rt, agent.ActionFSAttr, p); ok {
+			return refused
 		}
+	}
+	if tier == backend.TierBPFLSM {
 		if _, steps, ok := nearestFS(rt, p); (ok && steps > agent.MaxWalk) || (!ok && pathDepth(p) > agent.MaxWalk) {
 			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.UnmatchedRule, Reason: record.ReasonPathUnresolved}
 		}

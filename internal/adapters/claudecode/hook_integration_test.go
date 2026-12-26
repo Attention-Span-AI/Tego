@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -155,7 +155,7 @@ limits:
 	}{{"home", inHome}, {"nohome", inNoHome}} {
 		if rc, e := read(half.name+"1.rc"), read(half.name+"1.err"); strings.TrimSpace(rc) != "0" || e != "" {
 			t.Errorf("%s, first hook: exit %s, stderr %q", half.name, rc, e)
-		} else if got := context(t, read(half.name+"1.out"), EventPostToolUse); got != want {
+		} else if got := additionalContext(t, read(half.name+"1.out"), EventPostToolUse); got != want {
 			t.Errorf("%s, first hook told:\n%s\nwant\n%s", half.name, got, want)
 		}
 		if rc, o, e := read(half.name+"2.rc"), read(half.name+"2.out"), read(half.name+"2.err"); strings.TrimSpace(rc) != "0" || o != "" || e != "" {

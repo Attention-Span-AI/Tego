@@ -710,6 +710,7 @@
             "dep-codex",
             "dep-opencode",
             "dep-gemini",
+            "dep-pi",
             "dep-langgraph-js",
             "dep-langgraph",
             "dep-crewai",

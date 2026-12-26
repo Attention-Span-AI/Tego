@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # tag-twins_test.sh: scripts/tag-twins.py against a throwaway module whose packages are each one of the cases it
 # must tell apart: a package the tag changes nothing in (a twin), one the tag gives a test file, one the tag gives

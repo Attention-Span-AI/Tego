@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -116,6 +116,15 @@ var testMissing = map[string]bool{
 }
 
 func testExecutable(p string) bool { return !testMissing[p] }
+
+// Contract is Text for a proposal that must have one: a ReadBackError ends the test.
+func (p *Proposal) Contract() string {
+	text, err := p.Text()
+	if err != nil {
+		panic(err)
+	}
+	return text
+}
 
 // section is the lines of the contract's top-level key (fs, exec, net) up to the next blank line.
 func section(contract, key string) []string {

@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
 package supervisor
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"strings"
@@ -38,21 +39,22 @@ func (sysKernel) BindRaw(fd int, sa []byte) error {
 // answered (R11a, recordRunSocket): the implicit admit of a socket under a write entry holds only for a socket a
 // process of the run bound. Under a net: section with no listener policy the filter notifies bind for that record
 // alone, and the bind is continued as before, with no line: the kernel decides it, as it
-// did when bind was not notified. An observe run's filter carries the same arm, and its binds are continued the
-// same way, listener policy or not: before it, an observe run's filter did not notify bind at all.
+// did when bind was not notified. An observe run's binds are continued too, listener policy or not, and each has a
+// line (watchedListener): what a program listens on is what a contract learned from the run has to name.
 func handleBind(l *Loop, n *notif) {
 	if c := l.table.Load(); c.pol.Rules.Builtins != nil && !c.pol.Observe {
 		if l.builtinBind(n, c) {
 			return
 		}
 	}
-	if c := l.table.Load(); c.pol.Rules.Listen == nil && c.pol.Rules.Builtins == nil || c.pol.Observe {
+	if c := l.table.Load(); c.pol.Rules.Listen == nil && c.pol.Rules.Builtins == nil && !c.ownServers || c.pol.Observe {
 		r := l.newReader(n)
 		raw := r.sockaddr(n.args[1], socklen(n.args[2]))
 		if n.gone {
 			return
 		}
-		switch d := parseSockaddr(raw); {
+		d := parseSockaddr(raw)
+		switch {
 		case !r.ok():
 			// The address could not be read — at tier landlock, a non-dumpable task's (ssh-agent) — so whether
 			// this binds a pathname socket, which one, and where, is unknown: remembered as an unrecorded bind at no
@@ -62,6 +64,15 @@ func handleBind(l *Loop, n *notif) {
 			l.recordRunSocket(n, d, l.boundPath(r, d))
 		case d.isUnix() && len(d.abstract) > 0 && (c.hostSockets || c.pol.Rules.Builtins != nil):
 			l.recordRunAbstract(n)
+		}
+		if c.pol.Observe {
+			if d.isUnix() && d.unixPath != "" {
+				if p := l.boundPath(r, d); p != "" {
+					d.unixPath = p // an entry for it holds a whole path
+				}
+			}
+			l.watchedListener(n, c, d, "bind", noteOr(r, ""))
+			return
 		}
 		l.respond(n, respContinue())
 		return
@@ -107,7 +118,7 @@ func handleBind(l *Loop, n *notif) {
 		}
 		return
 	}
-	defer l.closeDup(t.dup)
+	defer func() { l.closeDup(t.dup) }()
 	proto := protoOf(t.sockType, t.sockProto, d)
 	if d.isInet() {
 		if match, allowed := agent.MatchBind(c.pol.Rules.Listen, d.ap, proto); allowed {
@@ -121,6 +132,21 @@ func handleBind(l *Loop, n *notif) {
 	// withheld BIND_TCP right when a net section declares no listeners.
 	if d.isInet() && proto == protoTCP && !c.netOpen && c.pol.Rules.Listen == nil {
 		dec = refuse(ruleUnmatched)
+	}
+	at := raw
+	var plan ownPlan
+	own := false
+	if c.ownServers && d.isInet() && proto == protoTCP {
+		plan, own = l.ownBind(c, &t, d, raw)
+		switch {
+		case !own || dec.allowed:
+		case plan.admits:
+			dec, at = verdictOf{rule: ruleOwnServers, allowed: true}, plan.raw
+		default:
+			// A tool that looks for a free port tries it at every address of the machine. It passes over an address that is
+			// not there, and takes EACCES for a port in use: the dev server of webpack would try every port and find none.
+			dec.errno = unix.EADDRNOTAVAIL
+		}
 	}
 	if rule := c.builtinNet(d, proto); rule != "" {
 		dec = refuse(rule)
@@ -143,12 +169,22 @@ func handleBind(l *Loop, n *notif) {
 	if err == nil && socklen(n.args[2]) < kernelAddrMin(d.family) {
 		err = unix.EINVAL
 	}
-	if err == nil {
-		err = binder.BindRaw(t.dup, raw)
+	switch {
+	case err != nil:
+	case dec.rule == ruleOwnServers:
+		err = l.inTurn(c, func() error { return l.bindOwn(n, t.dup, at) })
+	default:
+		err = l.inTurn(c, func() error { return binder.BindRaw(t.dup, at) })
 	}
-	if err == nil {
+	if err == nil && dec.rule != ruleOwnServers {
 		l.rememberListenerBind(t.dup, d, proto, dec.rule)
 	}
+	if err == nil && own {
+		if bound := l.rememberOwn(t.dup, plan.sock); dec.rule == ruleOwnServers && bound != d.String() {
+			dec.bound = bound
+		}
+	}
+	l.dropDup(&t)
 	l.finishBind(n, c, d, proto, dec, err, false)
 }
 
@@ -299,7 +335,7 @@ func (l *Loop) finishListenerOp(n *notif, c *compiled, d dest, proto string, dec
 	}
 	switch {
 	case !dec.allowed:
-		l.respond(n, respErrno(refusalErrno))
+		l.respond(n, respErrno(cmp.Or(dec.errno, refusalErrno)))
 	case continued:
 		l.respond(n, respContinue())
 	default:
@@ -319,13 +355,13 @@ func (l *Loop) finishListenerOp(n *notif, c *compiled, d dest, proto string, dec
 		errno = unix.EIO
 	}
 	if !dec.allowed && !c.pol.Observe {
-		errno = refusalErrno
+		errno = cmp.Or(dec.errno, refusalErrno)
 	}
 	ret := int64(0)
 	if errno != 0 {
 		ret = -int64(errno)
 	}
-	l.emitFor(n, ev, bindPayload{NetPayload: record.NetPayload{Proto: proto, Dst: d.String(), Op: op, SyscallRet: ret, SyscallErrno: int(errno)}, BestEffort: continued || !dec.allowed && c.pol.Observe})
+	l.emitFor(n, ev, bindPayload{NetPayload: record.NetPayload{Proto: proto, Dst: d.String(), Bound: dec.bound, Op: op, SyscallRet: ret, SyscallErrno: int(errno)}, BestEffort: continued || !dec.allowed && c.pol.Observe})
 }
 
 // recordRunAbstract remembers the socket a task of the run is binding to an abstract name in the unix-only state (ADR

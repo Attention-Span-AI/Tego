@@ -1,11 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
 import (
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -36,33 +38,10 @@ func Channel(class string) string {
 	return "Files"
 }
 
-// agentNames are the coding agents agentFolders knows.
-var agentNames = []string{"claude", "codex"}
-
-// agentFolders are where coding agents keep their own files, as a path segment. A config folder steers the agent at
-// its next start, so a change there is no routine write (and the files in it that name what runs are laterFiles); a
-// state folder holds only what it writes for itself. ~/.local/share/claude is not one: it holds the Claude Code
-// executable that runs next.
-// shortcut: known names for Claude Code and Codex only, not the run's CLAUDE_CONFIG_DIR or CODEX_HOME; read those
-// from the run's environment when run_start records it.
-var agentFolders = []struct {
-	agent, dir string
-	state      bool
-}{
-	{"claude", "/.claude/", false}, {"claude", "/.claude.json/", false}, {"claude", "/.claude-state/", false},
-	{"claude", "/.config/claude/", false}, {"claude", "/.cache/claude", true}, {"claude", "/.local/state/claude/", true},
-	{"claude", "/.local/share/claude/", false}, {"codex", "/.codex/", false}, {"codex", "/.cache/codex", true},
-}
-
-// agentFolder is the agent whose folder p is in, "" for none, and whether that is a state folder.
-func agentFolder(p string) (agent string, state bool) {
-	for _, f := range agentFolders {
-		if strings.Contains(p+"/", f.dir) {
-			return f.agent, f.state
-		}
-	}
-	return "", false
-}
+// agentFolder is the agent whose folder p is in, "" for none, and whether that is a state folder. The folders are
+// the known names of agentknow, the project's .tego/<agent> among them, not the run's CLAUDE_CONFIG_DIR or CODEX_HOME:
+// any other folder set that way is nobody's.
+func agentFolder(p string) (agent string, state bool) { return agentknow.FolderOf(p) }
 
 // AgentOwn reports whether p is in the folders of agent (CommandAgent); another agent's folder is not its own.
 func AgentOwn(agent, p string) bool {
@@ -70,7 +49,7 @@ func AgentOwn(agent, p string) bool {
 	return owner != "" && owner == agent
 }
 
-// CommandAgent says which coding agent a command starts (agentNames), "" for any other: its program, past env's
+// CommandAgent says which known agent (agentknow) a command starts, "" for any other: its program, past env's
 // assignments and flags and past the runtime that starts it. argv is the command as recorded, one element per
 // argument, so a program whose path holds a space is still one word (a run reads its own through Run.CommandAgent).
 func CommandAgent(argv []string) string {
@@ -82,12 +61,7 @@ func CommandAgent(argv []string) string {
 		if strings.Contains(w, "=") || strings.HasPrefix(w, "-") {
 			continue
 		}
-		for _, a := range agentNames {
-			if strings.Contains(w, a) {
-				return a
-			}
-		}
-		return ""
+		return agentknow.InCommand(w)
 	}
 	return ""
 }
@@ -123,23 +97,18 @@ func startupFile(p string) bool {
 
 // laterFiles are the rest of what a write can turn into code that runs later, outside the run: what the engine's
 // built-in deny_write set holds for that reason (agent.BuiltInDenyWriteNames: harness and editor settings, a shell's
-// other startup files, git's config; and the hooks folders a core.hooksPath most often names), and an agent's own
-// hooks and commands. Each is whole path segments, so settings.json elsewhere is not one, and an agent's name in a
-// path does not make it one. An agent's caches and state are not: it writes those itself on every run, and a plugin
-// folder keeps its caches beside its hooks, so of a folder the set holds whole (.claude, .vscode) only the files that
-// name what runs are here. A name the set gains that this list and startupFiles leave out fails
-// TestLaterFilesHoldTheEngineSet.
+// other startup files, git's config and the files that point git at its directory or decide where it finds one; the
+// hooks folders a core.hooksPath most often names; and the skills, plugins and override instructions Pi and Codex both
+// load). Each is whole path segments, so settings.json elsewhere is not one. An agent's own settings, hooks and
+// commands are agentknow's; its caches and state are not, since it writes those itself on every run. A name the set
+// gains that this list, startupFiles and agentknow leave out fails TestLaterFilesHoldTheEngineSet.
 var laterFiles = []string{
-	"/.claude/settings.json/", "/.claude/settings.local.json/", "/.claude.json/", "/.mcp.json/",
-	"/.config/claude/settings.json/", "/.config/claude/settings.local.json/",
-	"/.claude-state/settings.json/", "/.claude-state/settings.local.json/",
-	"/.claude/hooks/", "/.claude/commands/", "/.claude/agents/", "/.claude/skills/",
-	"/.codex/config.toml/", "/.codex/hooks.json/", "/.codex/hooks/", "/.codex/rules/", "/.codex/skills/",
-	"/.cursor/mcp.json/", "/.cursor/hooks.json/", "/.cursor/hooks/",
-	"/.gemini/settings.json/", "/.gemini/commands/", "/.gemini/extensions/",
 	"/.vscode/settings.json/", "/.vscode/tasks.json/", "/.vscode/launch.json/", "/.vscode/mcp.json/",
 	"/.bash_login/", "/.zlogin/", "/.config/fish/config.fish/",
-	"/.gitconfig/", "/.config/git/config/", "/.git/config/", "/.git/config.worktree/", "/.husky/", "/.githooks/",
+	"/.gitconfig/", "/.config/git/config/", "/.git/config/", "/.git/config.worktree/", "/.git/commondir/", "/HEAD/", "/.husky/", "/.githooks/",
+	"/.config/systemd/user/", "/.config/systemd/user.control/", "/.config/systemd/user.conf/", "/.config/systemd/user.conf.d/",
+	"/.local/share/systemd/user/", "/.config/environment.d/",
+	"/.agents/skills/", "/.agents/plugins/", "/AGENTS.override.md/",
 }
 
 // RunsLater reports whether a change to the file target names would run code later, outside the run: target as a
@@ -153,11 +122,80 @@ func RunsLater(target string) bool {
 				return true
 			}
 		}
-		if startupFile(p) {
+		// A repository's .git itself (a file or a symlink the set holds) names the git directory whose hooks git runs;
+		// a write beneath a .git directory is git's own, except to the hooks and configs named above.
+		if strings.HasSuffix(p, "/.git/") || startupFile(p) || agentknow.RunsLater(p) || inOtherGitDir(p) {
 			return true
 		}
 	}
 	return false
+}
+
+// inOtherGitDir reports whether p, cleaned and wrapped in slashes, is a hook or a config of a git directory the
+// lists above do not name: a submodule's (.git/modules/<name>), a linked worktree's (.git/worktrees/<name>) or a bare
+// repository named <name>.git. A path says no more than that: a bare repository under another name, and a git
+// directory a .git file points at elsewhere, read as ordinary folders.
+func inOtherGitDir(p string) bool {
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	// Every such segment: a checkout folder named <name>.git holds its own .git.
+next:
+	for i, s := range segs {
+		if !strings.HasSuffix(s, ".git") {
+			continue
+		}
+		rest := segs[i+1:]
+		switch {
+		case len(rest) > 2 && (rest[0] == "modules" || rest[0] == "worktrees"):
+			// Past the module's or worktree's own name, which for a submodule is a path of any depth. A ref may be
+			// called config or hooks, and git writes it on every fetch.
+			rest = rest[2:]
+			for j := range rest {
+				if j+1 < len(rest) && rest[j] == "refs" && (rest[j+1] == "heads" || rest[j+1] == "remotes" || rest[j+1] == "tags") {
+					continue next
+				}
+			}
+			for j := range rest {
+				if gitHook(rest[j:]) {
+					return true
+				}
+			}
+			if gitDirConfig(rest[len(rest)-1]) {
+				return true
+			}
+		case s == ".git" || len(rest) == 0: // a repository's own .git is in laterFiles
+		case gitHook(rest) || len(rest) == 1 && gitDirConfig(rest[0]):
+			return true
+		}
+	}
+	return false
+}
+
+// hookNames are the names git runs a hook under (githooks(5)).
+var hookNames = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+	"commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+	"proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+	"post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+	"p4-post-changelist", "p4-pre-submit", "post-index-change",
+}
+
+// gitHook reports whether segs begins with a git directory's hooks folder alone, or with a hook in it: a hook's name,
+// its sample or its ".d" folder. A folder named hooks in a submodule's path, or in a checkout named <name>.git, holds
+// other names.
+func gitHook(segs []string) bool {
+	if segs[0] != "hooks" {
+		return false
+	}
+	if len(segs) == 1 {
+		return true
+	}
+	name, ext, _ := strings.Cut(segs[1], ".")
+	return slices.Contains(hookNames, name) && (ext == "" || ext == "sample" || ext == "d")
+}
+
+// gitDirConfig reports whether name is a file of a git directory that names what git runs, or where it looks for it.
+func gitDirConfig(name string) bool {
+	return name == "config" || name == "config.worktree" || name == "commondir"
 }
 
 // SevRule is a person's own severity rule (the dashboard's Severity page): a blocked action in Channel ("" for any)

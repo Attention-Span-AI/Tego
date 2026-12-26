@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # lib.sh -- the setup run.sh and soak.sh share (README.md). It is sourced, never run. Everything it makes lives under
 # $root, and nothing it starts touches the real ~/.tego, ~/.claude, ~/.codex or ~/.ssh.

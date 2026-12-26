@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -19,14 +19,15 @@ func TestShellAssetsServedUnderTheCSP(t *testing.T) {
 	c := login(t, s)
 	for _, tc := range []struct{ path, ctype, starts string }{
 		{"/static/fonts/anton.woff2", "font/woff2", "wOF2"},
-		{"/static/tokens.css", "text/css", "/* SPDX-License-Identifier: Apache-2.0 */"},
-		{"/static/app.css", "text/css", "/* SPDX-License-Identifier: Apache-2.0 */"},
-		{"/static/mvp.css", "text/css", "/* SPDX-License-Identifier: Apache-2.0 */"},
-		{"/static/phone.css", "text/css", "/* SPDX-License-Identifier: Apache-2.0 */"},
-		{"/static/guide.css", "text/css", "/* SPDX-License-Identifier: Apache-2.0 */"},
-		{"/static/guide.js", "javascript", "// SPDX-License-Identifier: Apache-2.0"},
-		{"/static/copy.js", "javascript", "// SPDX-License-Identifier: Apache-2.0"},
-		{"/static/theme.js", "javascript", "// SPDX-License-Identifier: Apache-2.0"},
+		{"/static/tokens.css", "text/css", "/* SPDX-License-Identifier: AGPL-3.0-only */"},
+		{"/static/app.css", "text/css", "/* SPDX-License-Identifier: AGPL-3.0-only */"},
+		{"/static/mvp.css", "text/css", "/* SPDX-License-Identifier: AGPL-3.0-only */"},
+		{"/static/phone.css", "text/css", "/* SPDX-License-Identifier: AGPL-3.0-only */"},
+		{"/static/guide.css", "text/css", "/* SPDX-License-Identifier: AGPL-3.0-only */"},
+		{"/static/guide.js", "javascript", "// SPDX-License-Identifier: AGPL-3.0-only"},
+		{"/static/pause.js", "javascript", "// SPDX-License-Identifier: AGPL-3.0-only"},
+		{"/static/copy.js", "javascript", "// SPDX-License-Identifier: AGPL-3.0-only"},
+		{"/static/theme.js", "javascript", "// SPDX-License-Identifier: AGPL-3.0-only"},
 		{"/static/sprite.svg", "image/svg+xml", "<!--"},
 	} {
 		w := do(s, "GET", tc.path, "127.0.0.1:8484", c)

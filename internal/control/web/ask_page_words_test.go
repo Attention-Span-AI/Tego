@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
 // Tests of the sign-in page (no token, a used and an expired one-time code), the honest give-up words, the
@@ -138,7 +140,7 @@ func f3Serve(s *Server, r *http.Request) *http.Response {
 }
 
 // TestR9F3AskWords: a Codex ask older than 30 s says Codex has likely given up and when Tego refuses it (the run's
-// ask.timeout), on the card and in the banner; a fresh ask keeps giveUp's words and carries the late words for
+// ask.timeout), on the card and in the banner; a fresh ask says how long the agent waits and carries the late words for
 // live.js; paths read against the run's home; the request shows its id in view, then its line.
 func TestAskWords(t *testing.T) {
 	s, c := f3Server(t)
@@ -162,7 +164,7 @@ func TestAskWords(t *testing.T) {
 		!strings.Contains(text, "q-late · line #1") {
 		t.Error("the request's id is not in view on the card beside its line (DASH-G10: it is the id tego approve takes)")
 	}
-	// The fresh ask: giveUp's words now, the late ones for live.js at ask + 30 s.
+	// The fresh ask: the words for an agent that may still wait now, the late ones for live.js at ask + 30 s.
 	lateAt := f3Now.Add(-5 * time.Second).Add(harnessWait).Format(time.RFC3339Nano)
 	if !strings.Contains(ap, `data-late-at="`+lateAt+`" data-late="some agents give up after about 30 s; Tego refuses it when its time runs out">some agents give up after about 30 s</span>`) {
 		t.Errorf("the fresh ask's note does not carry its late words for %s", lateAt)
@@ -189,14 +191,33 @@ func TestWaitOf(t *testing.T) {
 		m          askMeta
 		at         time.Duration
 		text, late string
+		op         string
+		limit      time.Duration // harnessWait when it is 0
 	}{
-		{"codex fresh", askMeta{Harness: "codex", Timeout: 5 * time.Minute}, 10 * time.Second, "Codex gives up at about 30 s", "Codex has likely given up; Tego refuses it at 5 m"},
-		{"codex at 30 s", askMeta{Harness: "codex", Timeout: 5 * time.Minute}, 30 * time.Second, "Codex has likely given up; Tego refuses it at 5 m", ""},
-		{"codex late, odd timeout", askMeta{Harness: "codex", Timeout: 90 * time.Second}, 3 * time.Minute, "Codex has likely given up; Tego refuses it at 1 m 30 s", ""},
-		{"no timeout known", askMeta{}, time.Minute, "some agents give up after about 30 s; Tego refuses it when its time runs out", ""},
+		{name: "pi", m: askMeta{Harness: "pi", Timeout: 5 * time.Minute}, at: 10 * time.Second,
+			text: "Pi waits for you, unless it gave its command a time limit; Tego refuses it at 5 m"},
+		{name: "pi an hour later", m: askMeta{Harness: "pi"}, at: time.Hour,
+			text: "Pi waits for you, unless it gave its command a time limit; Tego refuses it when its time runs out"},
+		{name: "pi's call of a tool server", m: askMeta{Harness: "pi", Timeout: 5 * time.Minute}, at: 30 * time.Second, op: "mcp_tool", limit: time.Minute,
+			text: "Pi gives up on a tool server at about 1 m", late: "Pi has likely given up; Tego refuses it at 5 m"},
+		{name: "claude code", m: askMeta{Harness: "claude-code", Timeout: 5 * time.Minute}, at: time.Minute, limit: 2 * time.Minute,
+			text: "Claude Code goes on without a command after about 2 m, and may leave it waiting",
+			late: "Claude Code goes on without a command after about 2 m, and may leave it waiting; Tego refuses it at 5 m"},
+		{name: "claude code's call of a tool server", m: askMeta{Harness: "claude-code", Timeout: 5 * time.Minute}, at: time.Second, op: "mcp_tool",
+			text: "some agents give up after about 30 s", late: "some agents give up after about 30 s; Tego refuses it at 5 m"},
+		{name: "codex fresh", m: askMeta{Harness: "codex", Timeout: 5 * time.Minute}, at: 10 * time.Second,
+			text: "Codex gives up at about 30 s", late: "Codex has likely given up; Tego refuses it at 5 m"},
+		{name: "codex at 30 s", m: askMeta{Harness: "codex", Timeout: 5 * time.Minute}, at: 30 * time.Second,
+			text: "Codex has likely given up; Tego refuses it at 5 m"},
+		{name: "codex late, odd timeout", m: askMeta{Harness: "codex", Timeout: 90 * time.Second}, at: 3 * time.Minute,
+			text: "Codex has likely given up; Tego refuses it at 1 m 30 s"},
+		{name: "no timeout known", at: time.Minute, text: "some agents give up after about 30 s; Tego refuses it when its time runs out"},
 	} {
-		w := waitOf(tc.m, asked, asked.Add(tc.at))
-		if w.Text != tc.text || w.Late != tc.late || (tc.late != "" && !w.LateAt.Equal(asked.Add(harnessWait))) {
+		if tc.limit == 0 {
+			tc.limit = harnessWait
+		}
+		w := waitOf(tc.m, ledgerview.Ask{TS: asked, Op: tc.op}, asked.Add(tc.at))
+		if w.Text != tc.text || w.Late != tc.late || (tc.late != "" && !w.LateAt.Equal(asked.Add(tc.limit))) {
 			t.Errorf("%s: %+v, want %q then %q", tc.name, w, tc.text, tc.late)
 		}
 	}

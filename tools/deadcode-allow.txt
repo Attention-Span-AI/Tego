@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # ADR 0029 (4): every function deadcode finds unreachable from ./cmd/tego in any analyzed profile
 # (linux amd64/arm64 x plain, integration, tegobpf, integration+tegobpf) is classified here by exact
 # function, one per line: <import path>.<function>\t<class>\t<reason>. Classes (tools/deadcodereport):
@@ -13,6 +13,10 @@
 #   reflection   reached through a call the analysis does not follow (encoding/json decoder methods)
 # A function only its own package's tests call is not classified: it moves into those tests. A
 # classification no profile finds is stale and fails the ratchet, so this list only shrinks with the code.
+
+# internal/agentknow
+github.com/attention-span-ai/tego/internal/agentknow.InCommand	control-only	internal/control/ledgerview's CommandAgent reads the agent a command starts from it, in tego-control
+github.com/attention-span-ai/tego/internal/agentknow.LoginKind	control-only	internal/control/web's file kinds read an agent's login files from it, in tego-control
 
 # internal/bpf
 github.com/attention-span-ai/tego/internal/bpf.GoString	test-api	internal/runtime/enforce/cgroup integration tests print kernel names with it
@@ -33,26 +37,14 @@ github.com/attention-span-ai/tego/internal/check/gaps.LiveWords	test-api	interna
 github.com/attention-span-ai/tego/internal/check/learn.ResolverItem	control-only	internal/control/rulesview puts the machine's resolver back with it when Withhold drops the last TCP or UDP entry
 github.com/attention-span-ai/tego/internal/check/livestatus.FromStart	control-only	internal/control/rulesview reads a run_start's facts with it
 github.com/attention-span-ai/tego/internal/check/livestatus.State.Refuses	control-only	internal/check/inforce asks it, and only internal/control/rulesview calls inforce
-github.com/attention-span-ai/tego/internal/check/rule.ApplyEdits	control-only	internal/control/rules applies a form's edits with it
+github.com/attention-span-ai/tego/internal/check/receipt.RefusedSentenceRuns	control-only	internal/control/ledgerview.ReceiptRefusedWordsRuns gives the pages that add up runs (Detections, Refusals by hour, the Overview) the receipt's sentence for a run whose refused reads leave no line
 github.com/attention-span-ai/tego/internal/check/rule.CommandEntry	control-only	internal/control/rules names the command a rule from an event may name with it
-github.com/attention-span-ai/tego/internal/check/rule.Direction.join	control-only	ApplyEdits, reached as it is
 github.com/attention-span-ai/tego/internal/check/rule.EditKeys	control-only	internal/control/rules lists the lists a form may change with it
 github.com/attention-span-ai/tego/internal/check/rule.Entries	control-only	internal/control/rules reads a contract's list entries with it
 github.com/attention-span-ai/tego/internal/check/rule.EntryLevel	control-only	internal/control/rules finds which folder an ask entry decided with it
 github.com/attention-span-ai/tego/internal/check/rule.HostOf	control-only	internal/control/rules offers the whole-host scope with it
 github.com/attention-span-ai/tego/internal/check/rule.RunCommands	control-only	internal/control/rules reads the commands a contract starts by itself with it
 github.com/attention-span-ai/tego/internal/check/rule.Target.Verb	control-only	internal/control/rules words the event's action with it
-github.com/attention-span-ai/tego/internal/check/rule.checkEntry	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editComment	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.add	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.dropUnder	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.never	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.order	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.plan	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.push	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.editPlanner.remove	control-only	ApplyEdits, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.hasString	control-only	ApplyEdits and Entries, reached as it is
-github.com/attention-span-ai/tego/internal/check/rule.relaxesMore	control-only	ApplyEdits, reached as it is
 github.com/attention-span-ai/tego/internal/check/askpair.Book.Bytes	test-api	internal/control/ledgerview tests read the weight of a run's open asks with it
 github.com/attention-span-ai/tego/internal/check/askpair.Book.Get	test-api	internal/control/ledgerview tests read one open ask with it
 github.com/attention-span-ai/tego/internal/check/askpair.Book.Each	control-only	internal/control/ledgerview lists the open asks of a run in the order they were asked with it
@@ -61,13 +53,29 @@ github.com/attention-span-ai/tego/internal/check/livestatus.StatusAt	control-onl
 # internal/askclient
 github.com/attention-span-ai/tego/internal/askclient.WithVia	control-only	internal/control/web sends an answer given in the dashboard with the word that says so (actions.go)
 
+# internal/cli
+github.com/attention-span-ai/tego/internal/cli.Register	pending	the point where a feature in a package of its own adds its command, built ahead of its first caller
+github.com/attention-span-ai/tego/internal/cli.RegisterFeatureData	pending	the point where such a feature names the data that tego uninstall may remove, built ahead of its first caller
+github.com/attention-span-ai/tego/internal/cli.RegisterHelpGroup	pending	the point where such a feature adds its lines to tego help -a, built ahead of its first caller
+github.com/attention-span-ai/tego/internal/cli.RegisterUninstallNote	pending	the point where such a feature says what it keeps before tego uninstall asks, built ahead of its first caller
+
+# internal/doctor, internal/profilesrc
+github.com/attention-span-ai/tego/internal/doctor.RegisterNote	pending	the point where such a feature adds a line to tego doctor, built ahead of its first caller
+github.com/attention-span-ai/tego/internal/profilesrc.SetSlot	pending	the slot for one more source of profiles, asked by prefix, built ahead of its first caller
+
 # internal/contracts
-github.com/attention-span-ai/tego/internal/contracts.RegisterHelperOperation	control-only	internal/control/pathcheck registers fixed control-image filesystem operations at initialization
+github.com/attention-span-ai/tego/internal/contracts.SetHelperEnvForTest	test-api	internal/control/cli's test binary gives its helpers GORACE=atexit_sleep_ms=0, so a race build's one-second sleep at exit is not paid on every helper start
+github.com/attention-span-ai/tego/internal/contracts.OwnHelperPool	test-api	the test binaries of the packages above it take a helper pool of their own with it, off the user's
+github.com/attention-span-ai/tego/internal/contracts.OwnHelpersLeft	test-api	internal/control/web's and internal/control/rulesview's tests hold with it that no helper of theirs outlives them
+github.com/attention-span-ai/tego/internal/contracts.ownHelpers	test-api	OwnHelpersLeft's one look at the sockets of the test binary's own pool
+github.com/attention-span-ai/tego/internal/contracts.ownKeptSlotRoot	test-api	OwnHelperPool's folder for the test binary's own kept helper slots, off the user's runtime folder
+github.com/attention-span-ai/tego/internal/contracts.sweepKeptSlotRoots	test-api	ownKeptSlotRoot's removal of the kept slots' folders of test binaries that have ended
+github.com/attention-span-ai/tego/internal/contracts.StretchChecks	test-api	internal/control/web's tests of a person's review give the person's checks the test's time as their location budget
 github.com/attention-span-ai/tego/internal/contracts.WithLocations	control-only	internal/control/pathcheck declares the locations a dashboard operation touches with it, for the class of its location
 github.com/attention-span-ai/tego/internal/contracts.Watch.Judge	control-only	internal/control/draftcompile judges a compiler child's window with it; a helper's is judged by JudgeAt, which knows the class of the location
-github.com/attention-span-ai/tego/internal/contracts.HelperExchange	control-only	internal/control/pathcheck sends dashboard operations through the shared own-image transport
 github.com/attention-span-ai/tego/internal/contracts.CompileNotFinishedUnclear	control-only	internal/control/draftcompile words a draft compile that ran out of time with it
 github.com/attention-span-ai/tego/internal/contracts.CompileNotFinishedWorking	control-only	internal/control/draftcompile words a draft compile that was working when time ran out with it
+github.com/attention-span-ai/tego/internal/contracts.CompileNotFinishedDisk	control-only	internal/control/draftcompile words a draft compile that waited for this computer's own disk when time ran out with it
 github.com/attention-span-ai/tego/internal/contracts.CompileUnavailable	control-only	internal/control/draftcompile refuses a draft compile that could not start with it
 github.com/attention-span-ai/tego/internal/contracts.HasLocationClock	control-only	internal/control/pathcheck asks whether the parent context already runs a location clock with it
 github.com/attention-span-ai/tego/internal/contracts.IsCheckDisk	control-only	internal/control/pathcheck words a check that stopped on the disk with it
@@ -75,12 +83,13 @@ github.com/attention-span-ai/tego/internal/contracts.IsCheckTooSlow	control-only
 github.com/attention-span-ai/tego/internal/contracts.IsCheckUnclear	control-only	internal/control/pathcheck words a check that stopped for an unclear reason with it
 github.com/attention-span-ai/tego/internal/contracts.IsCheckWorking	control-only	internal/control/pathcheck words a check that was still working when time ran out with it
 github.com/attention-span-ai/tego/internal/contracts.IsHelpersStuck	control-only	internal/control/pathcheck words a helper that does not answer with it
+github.com/attention-span-ai/tego/internal/contracts.IsNotAsked	control-only	internal/control/pathcheck does not call a request no helper was asked a lost answer
+github.com/attention-span-ai/tego/internal/contracts.IsSlotsHeld	control-only	internal/control/pathcheck words a check whose every helper slot is held by old processes with it
 github.com/attention-span-ai/tego/internal/contracts.IsLocationUnavailable	control-only	internal/control/pathcheck words a location that could not be reached with it
 github.com/attention-span-ai/tego/internal/contracts.IsStartFailure	control-only	internal/control/pathcheck words a helper that did not start with it
 github.com/attention-span-ai/tego/internal/contracts.LocationAsked	test-api	internal/control/web tests ask whether an exchange spent location time with it
 github.com/attention-span-ai/tego/internal/contracts.LocationLeft	test-api	internal/control/pathcheck tests read the location time an exchange has left with it
 github.com/attention-span-ai/tego/internal/contracts.NewWatch	control-only	internal/control/draftcompile watches its compile child with it
-github.com/attention-span-ai/tego/internal/contracts.PauseLocation	control-only	internal/control/draftcompile pauses the location clock while its compile child runs
 github.com/attention-span-ai/tego/internal/contracts.SameScope	test-api	internal/contracts and internal/control/web tests hold two exchanges to one budget scope with it
 github.com/attention-span-ai/tego/internal/contracts.ScopeLeft	test-api	internal/contracts and internal/control/web tests read how long a request scope has left with it
 github.com/attention-span-ai/tego/internal/contracts.WithBudget	control-only	internal/control/pathcheck gives a dashboard check its budgets with it
@@ -89,14 +98,11 @@ github.com/attention-span-ai/tego/internal/contracts.WithHelperDeadline	control-
 github.com/attention-span-ai/tego/internal/contracts.WithRequestScope	control-only	internal/control/web bounds a dashboard page with it
 github.com/attention-span-ai/tego/internal/contracts.WithScope	control-only	internal/control/web opens the budget scope of a dashboard request with it
 github.com/attention-span-ai/tego/internal/contracts.helperDeadlineContext.Err	control-only	WithHelperDeadline, reached as it is
-github.com/attention-span-ai/tego/internal/contracts.locationClock.pause	control-only	PauseLocation, reached as it is
-github.com/attention-span-ai/tego/internal/contracts.locationClock.resume	control-only	PauseLocation, reached as it is
-github.com/attention-span-ai/tego/internal/contracts.pausedContext.Value	control-only	PauseLocation, reached as it is
 
 # internal/guide
-github.com/attention-span-ai/tego/internal/guide.ScanState.Key	control-only	internal/control/web keys the Overview's guide cache on the saved scan with it (setupguide.go)
 
 # internal/handoff, internal/ledger, internal/liveblock
+github.com/attention-span-ai/tego/internal/handoff.CopiedFrom	control-only	internal/control/cli's setup guide looks beside the file its sealed copy was made from for the tego a person types, in tego-control
 github.com/attention-span-ai/tego/internal/handoff.IsNoun	test-api	internal/cli's serve_test holds the command table to the noun list with it
 github.com/attention-span-ai/tego/internal/handoff.SelfSum	control-only	internal/control/cli's serve records the SHA-256 of its own bytes in the dashboard log with it; tego compares that with the hash it pinned (PinnedSum)
 github.com/attention-span-ai/tego/internal/handoff.sumOfProgram	control-only	SelfSum, reached as it is
@@ -114,10 +120,8 @@ github.com/attention-span-ai/tego/internal/liveblock.TakesLink	control-only	inte
 
 # Packages both binaries link, where only tego-control reaches these
 github.com/attention-span-ai/tego/internal/mcptools.SHA256Base	control-only	internal/control/mcpact binds a preview to the file with it
-github.com/attention-span-ai/tego/internal/modelroutes.SHA256Base	control-only	internal/control/routeact binds a preview to the file with it
 github.com/attention-span-ai/tego/internal/runscope.Advice	control-only	internal/control/cli rules_history.go notOutsideWords (tego rules undo) words the refusal with the table's sentences
 github.com/attention-span-ai/tego/internal/runscope.PlainFirst	control-only	internal/control/cli rules_history.go notOutsideWords (tego rules undo) picks the refusal's shape from it
-github.com/attention-span-ai/tego/pkg/policy/modelroute.CountsOf	control-only	internal/control/routeact answers the Model routes page's request counts from the read model's tallies with it
 github.com/attention-span-ai/tego/internal/registry.Directory.Identity	control-only	internal/control/rules binds the reviewed destination identity through the shared descriptor publisher
 github.com/attention-span-ai/tego/internal/rulefile.AppendLive	control-only	internal/control/rules records what "also apply now" did with it
 github.com/attention-span-ai/tego/internal/rulefile.Blob	control-only	internal/control/rules reads a journaled text with it
@@ -136,8 +140,17 @@ github.com/attention-span-ai/tego/internal/rulefile.revert	control-only	Revert, 
 github.com/attention-span-ai/tego/internal/rulefile.settle	control-only	Fold, reached as it is
 github.com/attention-span-ai/tego/internal/rulefile.Undo	test-api	internal/control/rulesview and internal/control/web tests undo a change with it
 
+# internal/nextrun
+github.com/attention-span-ai/tego/internal/nextrun.TierIsTheRuns	control-only	internal/control/draftcompile (compile.go) asks whether a table's tier is the next run's before the per-entry facts read it, in tego-control
+
 # internal/platform
 github.com/attention-span-ai/tego/internal/platform/hostaddr.New	test-api	internal/runtime/capture/forwarder's tests build a snapshot with no local table through it; the binary takes NewWithLocalTable
+github.com/attention-span-ai/tego/internal/platform/nixos.UseLoaderLink	test-api	nixos unit tests point the nix-ld check at a fixture link, so both answers are tested on a machine that is not NixOS
+github.com/attention-span-ai/tego/internal/platform/nixos.UseOSRelease	test-api	doctor, cli, cgroup and forwarder unit tests point the NixOS check at an os-release fixture, so the NixOS words are tested on a machine that is not NixOS
+github.com/attention-span-ai/tego/internal/platform/nixos.UseStoreDir	test-api	cli unit tests name a fixture folder as the Nix store, so a unit that links into it is told from one that does not on a machine that is not NixOS
+github.com/attention-span-ai/tego/internal/platform/nixos.UseSystemUnitDir	test-api	cgroup and nixos unit tests point the user-manager delegation reading at a fixture folder of unit files, so the NixOS cpu fix line is tested on a machine that is not NixOS
+github.com/attention-span-ai/tego/internal/platform/proc.OnlyLocalMounts	control-only	internal/control/draftcompile (compile.go) asks whether a wait in the kernel can only be this computer's own disk, in tego-control
+github.com/attention-span-ai/tego/internal/platform/proc.onlyLocalMounts	control-only	the reading behind OnlyLocalMounts, with the mount table as its argument
 github.com/attention-span-ai/tego/internal/platform/proc.Armed	test-api	internal/runtime/enforce/cgroup tests assert the process-start gate is released
 github.com/attention-span-ai/tego/internal/platform/startphase.Stack	tag-only	internal/bpf/loadstats_tegotesthooks.go records the phase stack with it
 github.com/attention-span-ai/tego/internal/platform/startphase.Stat	tag-only	internal/bpf/loadstats_tegotesthooks.go records a phase's time with it
@@ -172,6 +185,7 @@ github.com/attention-span-ai/tego/internal/runtime/derive/mcp.Result.add	test-ap
 github.com/attention-span-ai/tego/internal/runtime/derive/mcp.Stdio.Close	test-api	internal/runtime/derive tests read a recorded stdio session with it; the stdio transport's reader (capture-derive R41), which reads a run's stdio once provisioning (FEATURES I6d) relays it
 github.com/attention-span-ai/tego/internal/runtime/derive/mcp.Stdio.Write	test-api	internal/runtime/derive tests read a recorded stdio session with it; the stdio transport's reader (capture-derive R41), which reads a run's stdio once provisioning (FEATURES I6d) relays it
 github.com/attention-span-ai/tego/internal/runtime/derive/mcp.Stdio.readLine	test-api	Stdio.Write and Stdio.Close, reached as they are
+github.com/attention-span-ai/tego/internal/runtime/enforce/landlock.BuildFilterAttrGuard	tag-only	integration-tag bridge (filter_integration_bridge.go) for internal/runtime/supervisor's integration tests
 github.com/attention-span-ai/tego/internal/runtime/enforce/landlock.BuildFilterGate	tag-only	integration-tag bridge (filter_integration_bridge.go) for internal/runtime/supervisor's integration tests
 github.com/attention-span-ai/tego/internal/runtime/enforce/landlock.BuildFilterMemfd	tag-only	integration-tag bridge (filter_integration_bridge.go) for internal/runtime/supervisor's integration tests
 github.com/attention-span-ai/tego/internal/runtime/enforce/landlock.BuildFilterReadGate	tag-only	integration-tag bridge (filter_integration_bridge.go) for internal/runtime/supervisor's integration tests
@@ -183,7 +197,7 @@ github.com/attention-span-ai/tego/internal/runtime/supervisor.Dispatches	test-ap
 github.com/attention-span-ai/tego/internal/runtime/supervisor.ProtoOfSocket	test-api	internal/runtime/observe's continuednet_test reads a socket's protocol as the supervisor does
 
 # internal/setup
-
+github.com/attention-span-ai/tego/internal/setup.Unmakeable	control-only	internal/control/rules' planReview asks it what CreateAt would not make, in tego-control
 
 # internal/scan
 github.com/attention-span-ai/tego/internal/scan/result.PlainExclusion	control-only	PlainFooter, reached as it is
@@ -198,15 +212,22 @@ github.com/attention-span-ai/tego/internal/scan/result.plural	control-only	Plain
 # internal/watch
 github.com/attention-span-ai/tego/internal/watch/tree.Tree.PIDs	test-api	internal/watch/watcher tests count the watched processes with it (Watcher.Processes)
 
+# pkg/spec/agentdiff: cmd/tego links Compare and Fold (tego rules edit); the rest is tego-control's
+github.com/attention-span-ai/tego/pkg/spec/agentdiff.RefusalHeld	control-only	internal/control/draftcompile reads a refusal back from the compiled table (Request.Probe), in tego-control
+github.com/attention-span-ai/tego/pkg/spec/agentdiff.Rows	control-only	RefusalHeld's helper, reached as it is
+github.com/attention-span-ai/tego/pkg/spec/agentdiff.entryName	control-only	EntryFacts' helper, reached as it is
+
 # pkg/ (public API, docs/REPO-LAYOUT.md)
 github.com/attention-span-ai/tego/pkg/policy/fsplan.Contains	public-api	compares clean absolute paths at component boundaries, for consumers of pkg/policy
 github.com/attention-span-ai/tego/pkg/policy/fsplan.FirstCover	public-api	the first listed grant covering a target, for consumers of pkg/policy
 github.com/attention-span-ai/tego/pkg/policy/fsplan.Plan.Enumerate	public-api	lists a plan's targets for consumers of pkg/policy
+github.com/attention-span-ai/tego/pkg/policy/nameentry.Matches	public-api	whether a file name is one that an entry of a rule names, for consumers of pkg/policy
+github.com/attention-span-ai/tego/pkg/spec/agent.BuiltInDenyWriteNames	public-api	the built-in deny_write set as names, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/agent.BuiltInDenyReadFamily	control-only	internal/control/rules groups the new policy preview's built-in refusals by it
-github.com/attention-span-ai/tego/pkg/spec/agent.BuiltInDenyWriteNames	test-api	internal/control/ledgerview's severity test holds laterFiles to the engine's built-in deny_write set with it
 github.com/attention-span-ai/tego/pkg/spec/agent.StandardDevices	test-api	internal/runtime's integration test reads the five devices' lines from a run's ledger by the list the compiler grants
 github.com/attention-span-ai/tego/pkg/spec/agent.TestTable.Run	public-api	contract test tables (tego's examples and other consumers) run their rows with it
 github.com/attention-span-ai/tego/pkg/spec/agent.TestTable.RunBy	public-api	contract test tables run their rows with a caller's decider (pkg/policy/evaluate)
+github.com/attention-span-ai/tego/pkg/spec/agent.UseHookFacts	test-api	internal/runtime tests stand in a root-owned hook file with several links (ADR 0174 D5), which WithHarnessHook checks again and no test can make
 github.com/attention-span-ai/tego/pkg/spec/agent.WithDNSTTL	public-api	the compile option setting the TTL handed to the launcher, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/config.Load	public-api	reads the machine config layers under the trust rule, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/config.LoadMode	public-api	Load with an explicit trust mode, for consumers of pkg/spec
@@ -221,6 +242,8 @@ github.com/attention-span-ai/tego/pkg/spec/agent.CredentialNameOK	public-api	say
 github.com/attention-span-ai/tego/pkg/spec/agent.MCPToolNameOK	public-api	says whether a name is a tool name a rule can name, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/harness.Names	public-api	every value the harness key takes, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/harness.Parse	public-api	reads a harness: value, for consumers of pkg/spec
+github.com/attention-span-ai/tego/pkg/spec/reason.Text	public-api	one refusal's sentence from its reason, op, target and rule, for consumers of pkg/spec; tego renders whole entries
+github.com/attention-span-ai/tego/pkg/spec/record.ModelRouteRule	public-api	the rule a refused model request carries, for readers of records other editions wrote
 github.com/attention-span-ai/tego/pkg/spec/record.FieldCode	public-api	the code of the FieldError in an error chain, for consumers of pkg/spec
 github.com/attention-span-ai/tego/pkg/spec/record.Strings	control-only	internal/control/rulesview reads each ledger line's kind, rule and command entry as data with it
 github.com/attention-span-ai/tego/pkg/spec/record.keyIs	control-only	record.Strings matches a line's keys with it, and only internal/control/rulesview calls Strings
@@ -235,4 +258,3 @@ github.com/attention-span-ai/tego/pkg/spec/receipt.Codes	public-api	receipt spec
 github.com/attention-span-ai/tego/pkg/spec/receipt.LevelWords	control-only	internal/control/web/receipt.go words a coverage level on the Receipt tab
 github.com/attention-span-ai/tego/pkg/spec/receipt.Means	public-api	receipt specification vocabulary (one sentence per coverage code) for readers outside tego; internal/cli parity tests hold it
 github.com/attention-span-ai/tego/pkg/spec/record.LiveChangeWhys	control-only	internal/control/linewords/words.go words the live-change gap whys
-github.com/attention-span-ai/tego/pkg/spec/record.PriceGapWords	control-only	internal/control/linewords/words.go and internal/control/web/shown.go word the price gap whys

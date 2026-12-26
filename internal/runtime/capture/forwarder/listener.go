@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/runtime/derive/sse"
 	"github.com/attention-span-ai/tego/internal/runtime/source"
 	"github.com/attention-span-ai/tego/pkg/policy/httppolicy"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -112,8 +114,9 @@ type Options struct {
 	Resolver       agent.Resolver
 	DeniedResolved []netip.Prefix
 	resolveSem     chan struct{}
-	// routeDial is the connection a route's upstream leg makes once validatedDial chose the address; nil dials the
-	// network. Tests replace it to reach the plaintext leg's loopback check with a peer off this machine.
+	// routeDial is the connection an upstream leg, the entry's or a route's, makes once validatedDial chose the
+	// address; nil dials the network. Tests replace it to reach the plaintext leg's loopback check with a peer off
+	// this machine.
 	routeDial   dialContext
 	askRequests *requestAsks
 	tunnelSem   chan struct{}
@@ -217,7 +220,7 @@ type Listener struct {
 	creds keyInjector
 	// routes is the run's model routes (ADR 0127); nil when no models[] entry declares one. One per run's Manager,
 	// shared by its listeners like the budget; a listener whose own endpoint declares none never consults it.
-	routes *router
+	routes liveRoutes
 
 	// handlers counts the ServeHTTP goroutines net/http started, so Close can join them: srv.Close
 	// closes the connections but never waits for the handlers running on them (#28, I4).
@@ -227,6 +230,8 @@ type Listener struct {
 	// which is not a capture gap and so has no place in the run's gap report (see refusePeer).
 	peers   peerAdmitter
 	refused atomic.Int64
+	// parsePanics counts the connections whose handling ended in a panic that refuseOnPanic recovered.
+	parsePanics atomic.Int64
 	// forgetPeer tells the admitter a connection has closed (procAdmitter.forget); nil is nothing to tell.
 	forgetPeer func(peer, local netip.AddrPort)
 	// overCap counts the connections closed at the cap (capListener), for logging only the first.
@@ -276,6 +281,9 @@ func NewListener(model agent.ModelEndpoint, opts Options) (*Listener, error) {
 		}
 	}
 	upstream := &url.URL{Scheme: "https", Host: net.JoinHostPort(model.Host, fmt.Sprint(port))}
+	if !model.UsesTLS() {
+		upstream.Scheme = "http"
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -338,10 +346,13 @@ func NewListener(model agent.ModelEndpoint, opts Options) (*Listener, error) {
 	l.peers, l.forgetPeer = admitter.admit, admitter.forget
 	l.ln = &capListener{Listener: ln, max: int64(opts.MaxConns), maxOutsiders: DefaultMaxOutsiders,
 		resolve: l.resolveConn, refuse: l.refuseOverCap, turnAway: l.turnAwayOutsider, closed: l.connClosed}
-	l.tunnelDial = newValidatedDial(model, opts.DeniedResolved, opts.Resolver, nil, opts.resolveSem).DialContext
+	l.tunnelDial = newValidatedDial(model, opts.DeniedResolved, opts.Resolver, opts.routeDial, opts.resolveSem).DialContext
 	if l.transport == nil {
 		transport := NewTransport(model.Host)
 		transport.DialContext = l.tunnelDial
+		if !model.UsesTLS() {
+			makePlaintext(transport)
+		}
 		l.transport = transport
 	}
 	if opts.Proxy != nil {
@@ -375,7 +386,7 @@ func NewListener(model agent.ModelEndpoint, opts Options) (*Listener, error) {
 
 // NewTransport is the upstream leg of one listener: TLS to the model's own host, with SNI and
 // certificate verification pinned to it (R20), no environment proxy on the upstream side, and no
-// response ceiling of its own (R27).
+// response ceiling of its own (R27). makePlaintext turns it into the leg of an entry that says tls: false.
 //
 // A response's headers are bounded at the 1 MiB net/http already holds a request's to (the listener's
 // http.Server leaves MaxHeaderBytes at http.DefaultMaxHeaderBytes). The Transport's own default is ten
@@ -394,14 +405,22 @@ func NewTransport(host string) *http.Transport {
 		TLSHandshakeTimeout:    10 * time.Second,
 		ExpectContinueTimeout:  time.Second,
 		MaxResponseHeaderBytes: http.DefaultMaxHeaderBytes,
+		// One HTTP/2 connection carries every call. A computer that slept or changed networks leaves it dead, with no word
+		// from either end, and each call then waited until TCP gave up, up to a quarter of an hour. A live upstream answers
+		// the ping however long its reply takes, so this is no response ceiling.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
 	}
 }
 
 // hostHeader is the Host the upstream leg carries: the declared host, with the port appended when it is
-// not the default for TLS, which is what RFC 9110 §7.2 asks for and what a virtual-hosted upstream needs
+// not the scheme's default, which is what RFC 9110 §7.2 asks for and what a virtual-hosted upstream needs
 // to route the call (R20).
 func (l *Listener) hostHeader() string {
-	if l.model.Port == 0 || l.model.Port == 443 {
+	defaultPort := 443
+	if !l.model.UsesTLS() {
+		defaultPort = 80
+	}
+	if l.model.Port == 0 || l.model.Port == defaultPort {
 		// Model hosts are canonicalized without brackets. IPv6 literals
 		// still require brackets in an HTTP authority even with no port.
 		if strings.Contains(l.model.Host, ":") {
@@ -586,6 +605,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.handlers.Add(1)
 	l.mu.Unlock()
 	defer l.handlers.Done()
+	defer l.refuseOnPanic()
 	// Before anything else, R22's local answer included: a connection this listener cannot place inside
 	// the run is served nothing, because everything below it either writes the run's ledger or spends
 	// the run's capture budget on the caller's behalf (R19a).
@@ -594,13 +614,13 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.refusePeer(w, r, err)
 		return
 	}
-	if l.refuseAtLimit(w, r, pid) {
+	if l.refuseAtLimit(w, r, pid, "") {
 		return
 	}
 	if l.creds != nil && l.creds.refuseTunnel(l, w, r, pid) {
 		return
 	}
-	if l.refuseRoutedTunnel(w, r, pid) {
+	if l.routes != nil && l.routes.refuseTunnel(l, w, r, pid) {
 		return
 	}
 	if l.serveExtraProtocol(w, r, pid) {
@@ -624,6 +644,39 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.forward(w, r, pid)
 	}
 }
+
+// refuseOnPanic is deferred by ServeHTTP. A panic while one request is handled is recorded as a malformed-request
+// gap with its value and stack in the log, and ends that connection (http.ErrAbortHandler: nothing more is written,
+// no second stack is logged). The run and every other connection go on. A request that was not decided is never
+// forwarded by this: the panic stops its handling where it was. http.ErrAbortHandler itself passes through, since
+// stream and ask_hold use it to cut a connection on purpose.
+func (l *Listener) refuseOnPanic() {
+	p := recover()
+	if p == nil {
+		return
+	}
+	if p == http.ErrAbortHandler {
+		panic(p)
+	}
+	l.notePanic("request", p)
+	panic(http.ErrAbortHandler)
+}
+
+// notePanic records one recovered panic: a gap malformed on the run's record and the value and stack in the log.
+// where names the part of the connection that panicked.
+func (l *Listener) notePanic(where string, p any) {
+	l.parsePanics.Add(1)
+	stack := debug.Stack()
+	if len(stack) > panicStackBytes {
+		stack = stack[:panicStackBytes]
+	}
+	l.opts.Logger.Warn("forwarder: a panic ended one connection's handling", "run", l.runRef().ID, "host", l.model.Host,
+		"where", where, "panic", fmt.Sprint(p), "stack", string(stack))
+	l.reportGap(GapMalformed)
+}
+
+// panicStackBytes bounds the stack a recovered panic puts in the log.
+const panicStackBytes = 4 << 10
 
 // hello is R22's local answer: 200 with an empty body, no upstream contact. Any body the client sent is
 // drained and discarded — the answer depends on the method and the path alone (#30). The drain is under the
@@ -677,7 +730,7 @@ func (l *Listener) forward(w http.ResponseWriter, r *http.Request, pid int) {
 	var grant keyGrant
 	if l.creds != nil {
 		var ok bool
-		if grant, ok = l.creds.check(l, w, r, pid, via); !ok {
+		if grant, ok = l.creds.check(l, w, r, pid, via, ""); !ok {
 			return
 		}
 	}
@@ -717,13 +770,13 @@ func (l *Listener) forward(w http.ResponseWriter, r *http.Request, pid int) {
 			x.guard.retire()
 		}
 		closeHTTPUpload(w, r)
-		l.emitRouteMoved(r, pid, via)
+		l.routes.refuseMoved(l, r, pid, via, x.askID)
 		http.Error(w, "Tego: this model endpoint's route changed while the request waited for approval; send it again",
 			http.StatusServiceUnavailable)
 		return
 	}
 	if l.creds != nil {
-		if grant, ok = l.creds.check(l, w, r, pid, via); !ok {
+		if grant, ok = l.creds.check(l, w, r, pid, via, x.askID); !ok {
 			l.budget.give(x.held)
 			x.held = 0
 			if x.guard != nil {
@@ -734,7 +787,7 @@ func (l *Listener) forward(w http.ResponseWriter, r *http.Request, pid int) {
 	}
 	// Every hold has ended (the body, an approval, a route, a credential). A budget crossed while the request waited closes the
 	// door to it too: it is refused here, as one arriving now would be, and never sent (limitgate.go).
-	if l.refuseAtLimit(w, r, pid) {
+	if l.refuseAtLimit(w, r, pid, x.askID) {
 		l.budget.give(x.held)
 		x.held = 0
 		if x.guard != nil {
@@ -881,6 +934,8 @@ func (l *Listener) relay(w http.ResponseWriter, resp *http.Response) *upstreamRe
 		// having made it one, which is the gap why=size-cap setPayload counts. A copy cut short by the
 		// client leaving, the upstream failing or a broken decode is counted here as malformed instead.
 		trunc, cut bool
+		// early is the transfer ending before the body did: the client left or the upstream's read failed.
+		early bool
 		// upFailed is the upstream's read failing before its EOF (R26, stream).
 		upFailed bool
 		// wire counts the body's bytes read from the upstream (upstreamResult.wireSize).
@@ -914,8 +969,7 @@ func (l *Listener) relay(w http.ResponseWriter, resp *http.Response) *upstreamRe
 				// The rest of the response is never read, so the record's copy is a prefix of it, and is
 				// marked so: it was handed to derive and recorded as a whole body.
 				l.opts.Logger.Debug("forwarder: client went away", "run", l.runRef().ID, "err", werr)
-				l.note(GapMalformed, 1)
-				trunc = true
+				trunc, early = true, true
 				break
 			}
 			if scan != nil {
@@ -934,8 +988,7 @@ func (l *Listener) relay(w http.ResponseWriter, resp *http.Response) *upstreamRe
 				// Once streaming has started there is no late status to send: the connection is
 				// simply closed, and the shortfall is recorded (R26).
 				l.opts.Logger.Warn("forwarder: response ended early", "run", l.runRef().ID, "err", rerr)
-				l.note(GapMalformed, 1)
-				trunc, upFailed = true, true
+				trunc, early, upFailed = true, true, true
 			}
 			break
 		}
@@ -984,6 +1037,15 @@ func (l *Listener) relay(w http.ResponseWriter, resp *http.Response) *upstreamRe
 			l.opts.Logger.Warn("forwarder: response body did not decode", "run", l.runRef().ID, "encoding", encoding)
 			l.note(GapMalformed, 1)
 			trunc = true
+		}
+	}
+	if early {
+		if decoded && !cut && !capped && isEventStream(resp.Header) && sse.Ended(kept.bytes()) {
+			// The client left once it had the answer's closing frame, before the server ended the body (OpenAI's
+			// SDK does at [DONE]): the copy is the whole answer, and nothing it could state was lost.
+			trunc = false
+		} else {
+			l.note(GapMalformed, 1)
 		}
 	}
 	// A complete decoded compressed stream gets the same accounting validation as the wire stream.
@@ -1374,22 +1436,6 @@ func (l *Listener) emit(ev *record.Event) {
 		return
 	}
 	l.emitq.put(emitItem{sink: sink, ev: ev})
-}
-
-// emitOpen emits ev unless the listener is closing, and reports whether it did. It counts itself in as a handler does
-// (ServeHTTP), so a line another listener's goroutine writes through this one is queued before Close's final flush, or
-// not at all: never behind the run's drain.
-func (l *Listener) emitOpen(ev *record.Event) bool {
-	l.mu.Lock()
-	if l.closed || l.sink == nil {
-		l.mu.Unlock()
-		return false
-	}
-	l.handlers.Add(1)
-	l.mu.Unlock()
-	defer l.handlers.Done()
-	l.emit(ev)
-	return true
 }
 
 // reportUnmetered queues a report of one exchange whose spend no budget can count (source.ReportUnmetered),

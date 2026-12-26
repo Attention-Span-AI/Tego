@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -224,6 +224,10 @@ type fanotifyListener struct {
 	// and held until no mark of it can exist: while it is held the process starts nothing (ADR 0021 (3)). Nil
 	// when no mark was ever asked for, or once released. Guarded by mu.
 	disarm func()
+	// tracedBy names a process that traces a thread of this one, read again before the group's first mark
+	// (listenerTraced, markFor): a tracer that attached after Prepare's read is refused before any mark exists. Nil
+	// reads nothing, which is what a listener built without startFanotify gets.
+	tracedBy func() (tracer, tid int, err error)
 	// settle answers, on the read loop itself, an event whose path alone allows it, and reports false for
 	// any other, which goes to a worker and decide (readOnce). An event it answered leaves its descriptor to
 	// the caller, which hands it to the closer. Nil sends every event to the workers, which is what a listener
@@ -399,7 +403,9 @@ func fanotifyMarkHint(err error) string {
 //
 // The first mark arms this process first (internal/platform/proc.Arm): from before the mark exists until
 // unmarkAll or Close has removed every mark, the process starts no process (ADR 0021 (3)), so no vfork of this
-// process can wait on an open this group holds. Arm waits for a start already in flight to finish its exec.
+// process can wait on an open this group holds. Arm waits for a start already in flight to finish its exec. After it,
+// and so as close to the first mark as the arm allows, a tracer that holds this process refuses the mark and releases
+// the arm (tracedBy, §6 E40).
 func (f *fanotifyListener) markFor(mountRoot string, mask uint64) error {
 	mask &= fanPermMask
 	if mountRoot == "" || mask == 0 {
@@ -416,6 +422,12 @@ func (f *fanotifyListener) markFor(mountRoot string, mask uint64) error {
 	}
 	if f.disarm == nil {
 		f.disarm = proc.Arm()
+		if f.tracedBy != nil {
+			if err := listenerTraced(f.tracedBy, []string{mountRoot}); err != nil {
+				f.releaseArmLocked() // nothing is marked yet: the arm this call took goes with the refusal
+				return err
+			}
+		}
 	}
 	if err := f.markMount(mountRoot, have|mask); err != nil {
 		if len(f.marks) == 0 {

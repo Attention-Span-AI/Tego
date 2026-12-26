@@ -32,6 +32,12 @@
         "by": {
           "type": "string"
         },
+        "standing_run": {
+          "type": "string"
+        },
+        "covers_create": {
+          "type": "boolean"
+        },
         "delivery_note": {
           "type": "string"
         },
@@ -70,6 +76,22 @@
         },
         "approved": {
           "type": "integer"
+        },
+        "carried": {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "from_run": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "count",
+            "from_run"
+          ],
+          "type": "object"
         },
         "asked": {
           "type": "integer"
@@ -812,12 +834,19 @@
         "rule": {
           "type": "string"
         },
+        "what": {
+          "type": "string"
+        },
         "seq": {
           "minimum": 0,
           "type": "integer"
         },
         "target": {
           "type": "string"
+        },
+        "tried": {
+          "minimum": 2,
+          "type": "integer"
         },
         "ts": {
           "format": "date-time",
@@ -844,6 +873,10 @@
             "$ref": "#/$defs/RuleCount"
           },
           "type": "array"
+        },
+        "folded": {
+          "minimum": 1,
+          "type": "integer"
         },
         "list": {
           "items": {
@@ -1127,6 +1160,9 @@
     },
     "ended": {
       "type": "boolean"
+    },
+    "env_dropped": {
+      "type": "integer"
     },
     "escalated": {
       "type": "boolean"

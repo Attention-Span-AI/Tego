@@ -1,14 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
 import (
 	"encoding/binary"
 	"errors"
-	"os"
 	"reflect"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"unsafe"
@@ -206,51 +203,6 @@ func sslSample(h sample, ptr uint64, direction uint8, data []byte) []byte {
 	tail[12] = direction
 	copy(tail[SSLSize-HeaderSize:], data)
 	return h.bytes(tail)
-}
-
-// TestLayoutMatchesEventsHeader keeps the Go constants and bpf/include/events.h in step: the header
-// is the single source of truth for the wire (§9), so a change there must fail here rather than
-// silently misdecode every sample.
-func TestLayoutMatchesEventsHeader(t *testing.T) {
-	b, err := os.ReadFile("../../../bpf/include/events.h")
-	if err != nil {
-		t.Fatalf("read events.h: %v", err)
-	}
-	src := string(b)
-	for _, tc := range []struct {
-		define string
-		want   int
-	}{
-		{"TEGO_EVENTS_VERSION", Version},
-		{"TEGO_PATH_MAX", PathMax},
-		{"TEGO_ARGV_MAX", ArgvMax},
-		{"TEGO_COMM_LEN", CommLen},
-		{"TEGO_NAME_MAX", NameMax},
-	} {
-		re := regexp.MustCompile(`(?m)^#define\s+` + tc.define + `\s+(\d+)`)
-		m := re.FindStringSubmatch(src)
-		if m == nil {
-			t.Errorf("%s is not defined in bpf/include/events.h", tc.define)
-			continue
-		}
-		got, err := strconv.Atoi(m[1])
-		if err != nil || got != tc.want {
-			t.Errorf("%s = %s in events.h, %d in Go", tc.define, m[1], tc.want)
-		}
-	}
-	// Every struct's size must be a multiple of its 8-byte alignment, or the C compiler would add
-	// tail padding the Go offsets do not account for.
-	for name, size := range map[string]int{
-		"tego_hdr": HeaderSize, "tego_ev_exec": ExecSize, "tego_ev_exit": ExitSize, "tego_ev_fs": FSSize,
-		"tego_ev_fsop": FSOpSize, "tego_ev_net": NetSize, "tego_ev_cgroup": CgroupSize, "tego_ev_ssl": SSLSize,
-	} {
-		if size%8 != 0 {
-			t.Errorf("sizeof(struct %s) = %d is not 8-byte aligned", name, size)
-		}
-		if !strings.Contains(src, "struct "+name+" {") {
-			t.Errorf("struct %s is not declared in bpf/include/events.h", name)
-		}
-	}
 }
 
 func TestDecodeEveryKind(t *testing.T) {

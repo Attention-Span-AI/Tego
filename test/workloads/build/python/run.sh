@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — the overhead benchmark's pip-install-plus-pytest workload (docs/BENCHMARKS.md).
 # It is the thing timed, bare and under `tego run`: install requirements.txt into a fresh
 # directory, then run the tests against what was installed. That is the open-heavy (every installed
 # file, every test module) and exec-heavy (a subprocess per pip and pytest invocation) half of the
-# ticket's pair; test/workloads/build/npm is the other half.
+# pair; test/workloads/build/npm is the other half.
 #
 # Every path pip and pytest would otherwise touch outside the run is pinned by argument so the
 # workload's cost is installing and testing, not the network or a warm system cache: --find-links

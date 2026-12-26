@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -52,11 +52,11 @@ func TestReceiptWordsOneRecordBothSurfaces(t *testing.T) {
 	}{
 		{name: "nothing", tier: "observe", want: []string{"None recorded.", "Nothing was refused.", "None to show."}},
 		{name: "routine sockets, no place", tier: "observe", lines: []line{{"net", unspec}, {"net", netlink}},
-			want:     []string{"None, besides 2 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket)."},
+			want:     []string{"None, besides 2 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send)."},
 			notOnTab: []string{"None recorded, besides"}},
 		{name: "a place, a lookup and a reset", tier: "observe", lines: []line{{"net", place}, {"net", lookup}, {"net", unspec}},
 			want: []string{"Also 1 routine system lookup (the name and user lookups any program makes), not counted above.",
-				"Also 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket), not counted above."}},
+				"Also 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send), not counted above."}},
 		{name: "refused reads unrecorded, none refused", tier: "landlock", start: readsOff,
 			want:     []string{"No recorded action was refused; this run does not record refused reads (see Sensitive files read).", "None to show."},
 			notOnTab: []string{"Nothing was refused.", "Nothing refused", "nothing refused"}},

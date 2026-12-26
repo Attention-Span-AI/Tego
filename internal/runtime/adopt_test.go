@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -583,41 +584,45 @@ func recordsLeft(dir string) []string {
 	return out
 }
 
-// adoptRunning starts an adoption and returns once it records, with what it reported and its result channel.
-func (f *adoptFixture) adoptRunning(t *testing.T, ctx context.Context, spec AdoptSpec) (AdoptStarted, <-chan Result) {
+// adoptRunning starts an adoption and returns once it records, with what it reported and its result channel. It waits
+// on the adopter's own two ends, Started and a failure before run_start, and on no clock: what stands between an
+// adoption and its first line is a set of synced writes, whose time is the disk's, and a deadline here failed whole
+// runs of the package on a machine whose disk was busy. An adopter that never gets there is stopped by the test
+// binary's own timeout, with every goroutine's stack. Adopt's error is an event on the same channel the result
+// travels on, so a failure before or after Started ends the wait at once.
+func (f *adoptFixture) adoptRunning(t *testing.T, ctx context.Context, spec AdoptSpec) (AdoptStarted, <-chan adoptEnd) {
 	t.Helper()
 	started := make(chan AdoptStarted, 1)
 	spec.Started = func(s AdoptStarted) { started <- s }
-	done := make(chan Result, 1)
-	errc := make(chan error, 1)
+	done := make(chan adoptEnd, 1)
 	go func() {
 		res, err := Adopt(ctx, f.rt, spec, f.deps)
-		if err != nil {
-			errc <- err
-			return
-		}
-		done <- res
+		done <- adoptEnd{res, err}
 	}()
 	select {
 	case s := <-started:
 		return s, done
-	case err := <-errc:
-		t.Fatalf("Adopt: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the adoption never started recording")
+	case end := <-done:
+		t.Fatalf("Adopt returned before it recorded: %+v, %v", end.res, end.err)
 	}
 	return AdoptStarted{}, nil
 }
 
-func waitResult(t *testing.T, done <-chan Result) Result {
+// adoptEnd is what Adopt returned.
+type adoptEnd struct {
+	res Result
+	err error
+}
+
+// waitResult is the adoption's return: its end is the event, and its shutdown's synced writes take the disk's time.
+// An error from Adopt fails the test at once, naming it.
+func waitResult(t *testing.T, done <-chan adoptEnd) Result {
 	t.Helper()
-	select {
-	case res := <-done:
-		return res
-	case <-time.After(10 * time.Second):
-		t.Fatal("the adoption did not end")
+	end := <-done
+	if end.err != nil {
+		t.Fatalf("Adopt: %v", end.err)
 	}
-	return Result{}
+	return end.res
 }
 
 func TestAdoptionSharesPreparedMountSnapshot(t *testing.T) {
@@ -1108,6 +1113,35 @@ func TestAdoptNeverMovesOnEnforcementFailure(t *testing.T) {
 				t.Fatalf("enforcement failed but processes moved: %v", f.host.moves)
 			}
 		})
+	}
+}
+
+// An adoption whose contract names a program the caller may start but not read (NixOS's setuid wrappers) is refused with the
+// run path's sentence, not the bare "reading ...: permission denied", and nothing is moved.
+func TestAdoptPrepareFailureOfAnExecuteOnlyProgramIsExplained(t *testing.T) {
+	old := canRead
+	canRead = func(string) bool { return false }
+	t.Cleanup(func() { canRead = old })
+	p := filepath.Join(t.TempDir(), "sudo")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o111|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	f := newAdoptFixture(t)
+	f.backend.prepareErr = fmt.Errorf("landlock: ruleset build failed: reading %q: %w", p, &fs.PathError{Op: "open", Path: p, Err: syscall.EACCES})
+	_, err := Adopt(context.Background(), f.rt, f.spec(t), f.deps)
+	if err == nil {
+		t.Fatal("Adopt succeeded")
+	}
+	for _, want := range []string{"runtime: prepare", "a setuid program, which you may start but not read", "Remove it from exec.allow"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal lacks %q:\n%v", want, err)
+		}
+	}
+	if len(f.host.moves) != 0 {
+		t.Errorf("processes moved: %v", f.host.moves)
 	}
 }
 
@@ -1804,8 +1838,8 @@ func TestReleaseAdoptionReleasesItsRunAlone(t *testing.T) {
 		t.Errorf("the request outlived its adoption: %v", err)
 	}
 	select {
-	case res := <-done2:
-		t.Fatalf("releasing one adoption ended another of the same adopter: %+v", res)
+	case end := <-done2:
+		t.Fatalf("releasing one adoption ended another of the same adopter: %+v, %v", end.res, end.err)
 	case <-time.After(3 * releasePoll):
 	}
 	if got := f.host.in(f.host.rel(s2.Scope)); !slices.Equal(got, []int{400, 401}) {
@@ -1896,13 +1930,8 @@ func TestReleaseAdoptionOfAnOrphanTakesTheLock(t *testing.T) {
 	}
 	store.remove(s.RunID) // the reaper finishes: the record goes, then its lock
 	store.unclaim(reaper, rec.Root)
-	select {
-	case r := <-got:
-		if r.err != nil || !r.rep.Reaper || r.rep.Orphan != nil {
-			t.Fatalf("ReleaseAdoption = %+v, %v; want the reaper's", r.rep, r.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the release did not end after the reaper")
+	if r := <-got; r.err != nil || !r.rep.Reaper || r.rep.Orphan != nil {
+		t.Fatalf("ReleaseAdoption = %+v, %v; want the reaper's", r.rep, r.err)
 	}
 	if got := f.host.in(f.host.rel(rec.Scope)); !slices.Equal(got, []int{200}) {
 		t.Fatalf("a release acted beside the reaper: the scope holds %v", got)

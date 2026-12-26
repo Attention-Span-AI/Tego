@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -16,6 +16,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/pkg/policy/fsplan"
 )
 
 // This file is the one reader of /proc/self/mountinfo for every security decision: compile's (R10, ADR 0059's
@@ -58,6 +60,8 @@ type mountTable struct {
 	err error
 	// unlinked memoizes unlinkedOn by device, for compile's alias pass alone.
 	unlinked map[string]string
+	// kernelSkipped are the kernel interface mounts layerGuesses made no guess through, point to type (ADR 0174 D16).
+	kernelSkipped map[string]string
 	// probed says a mount table was asked for, where a disabled probe (WithMountInfo("")) has no mount facts by the
 	// caller's choice. A probed table that holds no mount of a path, one that could not be read among them, cannot
 	// say where the path lies in its filesystem.
@@ -172,7 +176,8 @@ func parseMountSnapshot(b []byte, name string, live bool) (*MountTable, error) {
 	for _, m := range mounts {
 		major, minor, _ := mountDevice(m.dev)
 		id, _ := strconv.Atoi(m.id)
-		mt.records = append(mt.records, MountRecord{ID: id, Point: m.point, Major: major, Minor: minor})
+		layers, _ := stackLayers(m.fstype, m.super)
+		mt.records = append(mt.records, MountRecord{ID: id, Point: m.point, Major: major, Minor: minor, FSType: m.fstype, Layers: layers})
 	}
 	mt.t = mountTable{mounts: mounts, probed: true, live: live}
 	mt.t.order()
@@ -511,14 +516,12 @@ func (t *mountTable) uncertaintyAt(p string) string {
 	if !filepath.IsAbs(p) {
 		return ""
 	}
-	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+	for p := range fsplan.Lineage(filepath.Clean(p)) {
 		if why, ok := t.uncertainPoints[p]; ok {
 			return fmt.Sprintf("mount visibility at %s is unknown (%s)", p, why)
 		}
-		if p == "/" {
-			return ""
-		}
 	}
+	return ""
 }
 
 // grantUncertainty includes descendants because a recursive grant reaches their
@@ -549,17 +552,15 @@ func (t *mountTable) visibleIndex(p string) (int, bool) {
 	if !filepath.IsAbs(p) {
 		return 0, false
 	}
-	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+	for p := range fsplan.Lineage(filepath.Clean(p)) {
 		if _, unknown := t.uncertainPoints[p]; unknown {
 			return 0, false
 		}
 		if i, ok := t.visiblePoints[p]; ok {
 			return i, true
 		}
-		if p == "/" {
-			return 0, false
-		}
 	}
+	return 0, false
 }
 
 // lookup is the only holding-mount lookup. Hidden child rows cannot supply a
@@ -674,11 +675,8 @@ func (t *mountTable) fileMount(p string) FileMount {
 func (t *mountTable) placeRows(dev, place string) []int {
 	byRoot := t.roots[dev]
 	var rows []int
-	for a := place; ; a = filepath.Dir(a) {
+	for a := range fsplan.Lineage(place) {
 		rows = append(rows, byRoot[a]...)
-		if a == "/" || a == "." {
-			break
-		}
 	}
 	roots := t.sorted[dev]
 	prefix := strings.TrimSuffix(place, "/") + "/"
@@ -704,6 +702,10 @@ type MountRecord struct {
 	ID           int
 	Point        string
 	Major, Minor uint32
+	// FSType is the row's file system type as the table spells it (virtiofs, 9p, overlay, fuse.sshfs); Layers the
+	// directories an overlay row's options name (stackLayers), nil for any other row.
+	FSType string
+	Layers []string
 }
 
 // Records returns an independent copy of the table's mounts in source order.
@@ -764,6 +766,13 @@ func (mt *MountTable) MountID(p string) (int, bool) {
 	}
 	id, err := strconv.Atoi(m.id)
 	return id, err == nil
+}
+
+// FSType is the file system type the table gives the mount p reaches (its field after " - ": ext4 for a NixOS store's
+// read-only bind of an ext4 root, where statfs's name for its magic is ext2/ext3).
+func (mt *MountTable) FSType(p string) (string, bool) {
+	m, _, ok := mt.t.lookup(p)
+	return m.fstype, ok
 }
 
 // Device is the device (major, minor) of the filesystem p reaches, in stat(2)'s encoding as unix.Mkdev builds it.
@@ -1156,6 +1165,21 @@ type aliasName struct{ alias, original string }
 // unknown type) on the device may show part of the tree under a name no row gives.
 func (t *mountTable) otherNames(p string) (names []aliasName, uncertain string) {
 	m, _, ok := t.lookup(p)
+	return t.otherNamesIn(m, ok, p)
+}
+
+// otherNamesListed is otherNames for a p this process cannot look at (another account's folder on its way): the mount
+// holding p is the one the table places it in, which this table's look at p (its live mount id) cannot confirm.
+func (t *mountTable) otherNamesListed(p string) (names []aliasName, uncertain string) {
+	i, ok := t.visibleIndex(p)
+	if !ok {
+		return t.otherNamesIn(mount{}, false, p)
+	}
+	return t.otherNamesIn(t.mounts[i], true, p)
+}
+
+// otherNamesIn is otherNames of p in m, the mount holding it (ok false: none could be placed).
+func (t *mountTable) otherNamesIn(m mount, ok bool, p string) (names []aliasName, uncertain string) {
 	if !ok || m.dev == "" || !filepath.IsAbs(m.root) {
 		return nil, fmt.Sprintf("the mount holding %q cannot be placed", p)
 	}

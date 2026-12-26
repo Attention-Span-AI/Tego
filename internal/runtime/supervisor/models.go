@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 // modelGuard keeps declared models behind the forwarder, under both open and explicit network policies.
 // Exact endpoint addresses and local aliases are always refused. Under a net: section an ordinary named
 // model also reserves its port: an unknown address there could be a divergent DNS answer, so only an
-// explicit net.allow entry may admit it. With no net: section nothing reserves the port (SEMANTICS §1),
+// explicit net.allow entry may admit it, or a net.ask entry have a person asked. With no net: section nothing reserves the port (SEMANTICS §1),
 // and such an answer is admitted unmatched, supervisor R7's Limit (a). Such entries are deliberate trust grants, not proof of remote service identity; known model
 // endpoints still refuse. The runtime's synthetic forwarder listener grant is handled before this guard.
 //
@@ -37,6 +38,7 @@ type modelGuard struct {
 	// every endpoint is a literal address. rules is what it was built from, in named-endpoint order.
 	set   *dns.Set
 	rules []agent.NetRule
+	mu    sync.Mutex // one writer of eps at a time (follow)
 }
 
 // guardEndpoint is one guarded models[] endpoint.
@@ -57,8 +59,9 @@ type guardEndpoint struct {
 const modelRefreshEvery = 5 * time.Second
 
 // maxGuardAddrs bounds what one name accumulates (refresh). A name's answers come from a finite pool, and the
-// set re-resolves it at most once per dns.DefaultMinTTL, so the bound is there for a resolver that answers
-// every lookup with new addresses: past it the oldest are dropped, the latest answer never.
+// set re-resolves it at most once per dns.DefaultMinTTL, or per dns.AgainSpacing while destinations on its port are
+// refused, so the bound is there for a resolver that answers every lookup with new addresses: past it the oldest are
+// dropped, the latest answer never.
 const maxGuardAddrs = 4096
 
 // newModelGuard builds the guard for agent.RuleTable.GuardedModels, or nil when that is empty, resolving the
@@ -110,6 +113,14 @@ func (g *modelGuard) refresh(ctx context.Context) {
 	if err := g.set.Refresh(ctx); err != nil {
 		return // only ctx's own error: the run is ending
 	}
+	g.follow()
+}
+
+// follow adds to each named endpoint what the set's lookups returned: refresh's, and those a refused destination on the
+// model's port brought forward (lookAgain).
+func (g *modelGuard) follow() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	live := g.set.Refreshed(g.rules)
 	addresses := thisHost.Fresh()
 	eps := slices.Clone(*g.eps.Load())
@@ -152,8 +163,8 @@ func union(latest, had []netip.Addr) []netip.Addr {
 	return out
 }
 
-// matchAllowed permits an unknown address on a named model's port only when an explicit net.allow entry
-// has already admitted it, including the resolved-address safety check, or the contract has no net:
+// matchAllowed permits an unknown address on a named model's port only when an explicit net.allow or net.ask entry
+// names it, including the resolved-address safety check, or the contract has no net:
 // section, which reserves no port (decideGuarded). It never exempts known endpoints, local aliases, failed
 // locality enumeration or a model name that has not resolved.
 func (g *modelGuard) matchAllowed(ap netip.AddrPort, explicit bool) (verdictOf, bool) {
@@ -208,7 +219,8 @@ func (g *modelGuard) matchAllowed(ap netip.AddrPort, explicit bool) (verdictOf, 
 		return verdictOf{rule: ruleUnresolved, host: pending.host}, true
 	}
 	if port != nil {
-		return verdictOf{rule: agent.ModelPortRule(agent.ModelEndpoint{Host: port.host, Port: int(port.port)}), host: port.host}, true
+		// No host: this address is not known to be the model's, and the line must not say it is. The rule names the port's model.
+		return verdictOf{rule: agent.ModelPortRule(agent.ModelEndpoint{Host: port.host, Port: int(port.port)})}, true
 	}
 	return verdictOf{}, false
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -411,6 +412,29 @@ func TestNoUnixDiagWarnsAtStart(t *testing.T) {
 			}
 			if got := strings.Count(buf.String(), "unix-origin-unread"); got != map[bool]int{true: 1, false: 0}[tc.want] {
 				t.Fatalf("warned %d times, want %t:\n%s", got, tc.want, buf.String())
+			}
+		})
+	}
+}
+
+// TestNoUnixDiagWarningOnNixOSNamesTheOption: on NixOS the warning says how to load unix_diag and keep it across boots;
+// elsewhere it is the words it always had.
+func TestNoUnixDiagWarningOnNixOSNamesTheOption(t *testing.T) {
+	for _, id := range []string{"nixos", "debian"} {
+		t.Run(id, func(t *testing.T) {
+			f := filepath.Join(t.TempDir(), "os-release")
+			if err := os.WriteFile(f, []byte("ID="+id+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(nixos.UseOSRelease(f))
+			var buf lockedBuffer
+			pol := contractPolicy(&agent.Contract{Net: &agent.NetSection{}}, nil, []agent.FSRule{{Path: "/work", Kind: agent.FSWrite}})
+			if _, err := New(testListener(), pol, &testSink{}, Options{kernel: noDiagKernel{newFake()}, Workers: 1,
+				Log: slog.New(slog.NewTextHandler(&buf, nil))}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(buf.String(), "boot.kernelModules") && strings.Contains(buf.String(), "modprobe unix_diag"); got != (id == "nixos") {
+				t.Fatalf("%s: warning %s", id, buf.String())
 			}
 		})
 	}

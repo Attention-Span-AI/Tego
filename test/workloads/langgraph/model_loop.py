@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A LangGraph graph that asks a real LangChain chat model, again and again, for the LangGraph example's budget check
 (examples/agents/langgraph.yaml, its `capture: forwarder` and `limits.tokens`).
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // Under ask.on_timeout: refuse_always (Options.TimeoutStands) an ask nobody answers refuses its operation, and every
@@ -17,23 +19,20 @@ import (
 // 16 s run). Each refusal is its own ask and answer pair, reason ask-timeout, never ask-denied: nobody denied it.
 func TestTimeoutStandsRefusesLaterIdenticalRequestsAtOnce(t *testing.T) {
 	rec := &recorder{}
-	const timeout = 200 * time.Millisecond
-	b, dir := testBroker(t, func(o *Options) { o.Emit = rec.emit; o.Timeout = timeout; o.TimeoutStands = true })
-	first, err := b.Request(context.Background(), testRequest())
-	if err != nil || first.Approved || first.Reason != ReasonTimeout || first.By != "timeout always" || !first.Always {
-		t.Fatalf("the timed-out ask = %+v, %v; want ask-timeout by \"timeout always\"", first, err)
+	clk := newDeadlineClock()
+	b, dir := testBroker(t, func(o *Options) { clk.use(o); o.Emit = rec.emit; o.TimeoutStands = true })
+	first := clk.timesOut(t, b, testRequest())
+	if first.Approved || first.Reason != ReasonTimeout || first.By != "timeout always" || !first.Always {
+		t.Fatalf("the timed-out ask = %+v; want ask-timeout by \"timeout always\"", first)
 	}
 	for i := 0; i < 3; i++ {
-		start := time.Now()
-		d, err := b.Request(context.Background(), testRequest())
-		if err != nil || d.Approved || d.Reason != ReasonTimeout || d.By != "standing:"+first.AskID || !d.Always {
-			t.Fatalf("retry %d = %+v, %v; want ask-timeout by standing:%s", i, d, err, first.AskID)
-		}
-		if held := time.Since(start); held >= timeout {
-			t.Fatalf("retry %d was held %v", i, held)
+		// The deadline never passes here: a retry that is held instead of refused at once is never decided.
+		d := testutil.Await(t, requestAsync(b, testRequest()), "the request's decision")
+		if d.Approved || d.Reason != ReasonTimeout || d.By != "standing:"+first.AskID || !d.Always {
+			t.Fatalf("retry %d = %+v; want ask-timeout by standing:%s", i, d, first.AskID)
 		}
 	}
-	if pendingCount(t, dir) != 0 {
+	if pendingCount(t, dir) != 0 || clk.running() != 0 {
 		t.Fatal("a standing refusal was held")
 	}
 	ev := rec.snapshot()
@@ -52,21 +51,20 @@ func TestTimeoutStandsRefusesLaterIdenticalRequestsAtOnce(t *testing.T) {
 	if held := waitAsk(t, dir); held.Target != other.Target {
 		t.Fatalf("held %+v", held)
 	}
-	decisionWithin(t, ch, 2*time.Second)
+	clk.advance(time.Hour)
+	testutil.Await(t, ch, "the request's decision")
 }
 
 // The default, ask.on_timeout: refuse, is what it always was: a retry is held again for the whole timeout.
 func TestTimeoutRefusesOnceByDefault(t *testing.T) {
-	const timeout = 100 * time.Millisecond
-	b, _ := testBroker(t, func(o *Options) { o.Timeout = timeout })
+	clk := newDeadlineClock()
+	b, _ := testBroker(t, clk.use)
 	for i := 0; i < 2; i++ {
-		start := time.Now()
-		d, err := b.Request(context.Background(), testRequest())
-		if err != nil || d.Approved || d.Reason != ReasonTimeout || d.By != "timeout" || d.Always {
-			t.Fatalf("try %d = %+v, %v", i, d, err)
-		}
-		if held := time.Since(start); held < timeout {
-			t.Fatalf("try %d was held only %v: a timeout stood without refuse_always", i, held)
+		// timesOut waits for the request to be held with its deadline running, so a try answered at once by a standing
+		// refusal fails there.
+		d := clk.timesOut(t, b, testRequest())
+		if d.Approved || d.Reason != ReasonTimeout || d.By != "timeout" || d.Always {
+			t.Fatalf("try %d = %+v", i, d)
 		}
 	}
 }
@@ -91,8 +89,9 @@ func TestTimeoutDoesNotStandForWhatCannotBeRemembered(t *testing.T) {
 				}
 			})
 			calls := 0
+			clk := newDeadlineClock()
 			b, dir := testBroker(t, func(o *Options) {
-				o.Timeout = 20 * time.Millisecond
+				clk.use(o)
 				o.TimeoutStands = true
 				o.Pending = func(Request) {
 					calls++
@@ -104,20 +103,16 @@ func TestTimeoutDoesNotStandForWhatCannotBeRemembered(t *testing.T) {
 			})
 			req := testRequest()
 			mutate(&req)
-			d, err := b.Request(context.Background(), req)
-			if err != nil || d.Reason != ReasonTimeout || d.Always || d.By != "timeout" {
-				t.Fatalf("the timeout = %+v, %v; want a plain one", d, err)
+			if d := clk.timesOut(t, b, req); d.Reason != ReasonTimeout || d.Always || d.By != "timeout" {
+				t.Fatalf("the timeout = %+v; want a plain one", d)
 			}
 			again := requestAsync(b, req)
-			select {
-			case <-published:
-			case <-time.After(2 * time.Second):
-				t.Fatal("retry was not published")
-			}
-			// Pending holds publication open until the reader has observed it, even after the timer fires.
+			testutil.Await(t, published, "the retry is published")
+			// Pending holds publication open until the reader has observed it, even after the deadline has passed.
 			waitAsk(t, dir)
+			clk.advance(time.Hour)
 			close(release)
-			if d := decisionWithin(t, again, 2*time.Second); d.Reason != ReasonTimeout || d.Always || d.By != "timeout" {
+			if d := testutil.Await(t, again, "the retried request's decision"); d.Reason != ReasonTimeout || d.Always || d.By != "timeout" {
 				t.Fatalf("the retry timeout = %+v; want a plain one", d)
 			}
 		})
@@ -128,14 +123,13 @@ func TestTimeoutDoesNotStandForWhatCannotBeRemembered(t *testing.T) {
 // and the timeout refuses its own request once (the rule ErrStandingBusy keeps between two "always" answers).
 func TestTimeoutDoesNotStandOverAnAlwaysBeingRecorded(t *testing.T) {
 	rec := &recorder{}
-	const timeout = 300 * time.Millisecond
-	b, dir := testBroker(t, func(o *Options) { o.Emit = rec.emit; o.Timeout = timeout; o.TimeoutStands = true })
+	clk := newDeadlineClock()
+	b, dir := testBroker(t, func(o *Options) { clk.use(o); o.Emit = rec.emit; o.TimeoutStands = true })
 	first := requestAsync(b, testRequest())
 	firstID := waitAsk(t, dir).AskID
 	second := requestAsync(b, testRequest())
 	var secondID string
-	deadline := time.Now().Add(2 * time.Second)
-	for secondID == "" && time.Now().Before(deadline) {
+	testutil.Eventually(t, func() bool {
 		items, err := ListFor(context.Background(), dir, os.Getpid())
 		if err != nil {
 			t.Fatal(err)
@@ -145,11 +139,8 @@ func TestTimeoutDoesNotStandOverAnAlwaysBeingRecorded(t *testing.T) {
 				secondID = it.AskID
 			}
 		}
-		time.Sleep(time.Millisecond)
-	}
-	if secondID == "" {
-		t.Fatal("the second request was not published")
-	}
+		return secondID != ""
+	}, "the second request is published")
 	// The person's "always" for the first is chosen at once, and its answer line is held until the second's timeout
 	// has been recorded.
 	secondRecorded := make(chan struct{})
@@ -165,11 +156,20 @@ func TestTimeoutDoesNotStandOverAnAlwaysBeingRecorded(t *testing.T) {
 	}
 	rec.mu.Unlock()
 	go func() { _, _ = AnswerFor(context.Background(), dir, os.Getpid(), firstID, true, true) }()
-	got := decisionWithin(t, second, 2*time.Second)
+	testutil.EventuallyErr(t, func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if p := b.pending[firstID]; p == nil || !p.won {
+			return fmt.Errorf("the first's answer is not chosen yet")
+		}
+		return nil
+	}, "the person's always is chosen")
+	clk.advance(time.Hour) // both deadlines pass: the first has its answer, the second has none
+	got := testutil.Await(t, second, "the second request's decision")
 	if got.Reason != ReasonTimeout || got.Always || got.By != "timeout" {
 		t.Fatalf("the second's timeout = %+v; want a plain timeout under the always being recorded", got)
 	}
-	if d := decisionWithin(t, first, 2*time.Second); !d.Approved || !d.Always {
+	if d := testutil.Await(t, first, "the first request's decision"); !d.Approved || !d.Always {
 		t.Fatalf("the always answer = %+v", d)
 	}
 	if d, err := b.Request(context.Background(), testRequest()); err != nil || !d.Approved || d.By != "standing:"+firstID {
@@ -182,7 +182,8 @@ func TestTimeoutDoesNotStandOverAnAlwaysBeingRecorded(t *testing.T) {
 // refusal, citing the timed-out ask.
 func TestAlwaysIsBusyWhileATimeoutThatStandsIsRecorded(t *testing.T) {
 	rec := &recorder{}
-	b, dir := testBroker(t, func(o *Options) { o.Emit = rec.emit; o.Timeout = 600 * time.Millisecond; o.TimeoutStands = true })
+	clk := newDeadlineClock()
+	b, dir := testBroker(t, func(o *Options) { clk.use(o); o.Emit = rec.emit; o.TimeoutStands = true })
 	release := make(chan struct{})
 	timedOut := make(chan string, 1)
 	rec.mu.Lock()
@@ -196,12 +197,8 @@ func TestAlwaysIsBusyWhileATimeoutThatStandsIsRecorded(t *testing.T) {
 	rec.mu.Unlock()
 	first := requestAsync(b, testRequest())
 	firstID := waitAsk(t, dir).AskID
-	var id string
-	select {
-	case id = <-timedOut:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the first request did not time out")
-	}
+	clk.advance(time.Hour)
+	id := testutil.Await(t, timedOut, "the first request times out")
 	if id != firstID {
 		t.Fatalf("timed out %s, want %s", id, firstID)
 	}
@@ -227,10 +224,10 @@ func TestAlwaysIsBusyWhileATimeoutThatStandsIsRecorded(t *testing.T) {
 		t.Fatalf("an always while the timeout's standing refusal is recorded = %v; want busy", err)
 	}
 	close(release)
-	if d := decisionWithin(t, first, 2*time.Second); d.Reason != ReasonTimeout || !d.Always {
+	if d := decisionWithin(t, first); d.Reason != ReasonTimeout || !d.Always {
 		t.Fatalf("the first = %+v", d)
 	}
-	if d := decisionWithin(t, second, 2*time.Second); d.Approved || d.Reason != ReasonTimeout || d.By != "standing:"+firstID {
+	if d := decisionWithin(t, second); d.Approved || d.Reason != ReasonTimeout || d.By != "standing:"+firstID {
 		t.Fatalf("the waiting second = %+v; want refused by standing:%s", d, firstID)
 	}
 }
@@ -264,18 +261,23 @@ func TestATimeoutSaysAlwaysOnlyWhenItStands(t *testing.T) {
 		}
 		return nil
 	}
-	const timeout = 20 * time.Millisecond
-	b, _ := testBroker(t, func(o *Options) { o.Emit = rec.emit; o.Timeout = timeout; o.TimeoutStands = true })
+	clk := newDeadlineClock()
+	b, _ := testBroker(t, func(o *Options) { clk.use(o); o.Emit = rec.emit; o.TimeoutStands = true })
 	fillStanding(b, MaxTimeoutStanding-1, true)
 	chA := requestAsync(b, reqA)
+	clk.waitRunning(t, 1)
+	clk.advance(time.Hour)
 	<-aWriting
 	// A's timeout is chosen and holds the last slot while its line is written: B's timeout cannot stand.
-	gotB := decisionWithin(t, requestAsync(b, reqB), 2*time.Second)
+	chB := requestAsync(b, reqB)
+	clk.waitRunning(t, 1)
+	clk.advance(time.Hour)
+	gotB := testutil.Await(t, chB, "the second key's decision")
 	if gotB.Reason != ReasonTimeout || gotB.Always || gotB.By != "timeout" {
 		t.Fatalf("B's timeout = %+v; want a plain timeout, the last slot being A's", gotB)
 	}
 	close(release)
-	gotA := decisionWithin(t, chA, 2*time.Second)
+	gotA := decisionWithin(t, chA)
 	if gotA.Reason != ReasonTimeout || !gotA.Always || gotA.By != "timeout always" {
 		t.Fatalf("A's timeout = %+v; want it to stand", gotA)
 	}
@@ -284,13 +286,10 @@ func TestATimeoutSaysAlwaysOnlyWhenItStands(t *testing.T) {
 			t.Fatalf("B's answer line = %+v; want by timeout", e.Decision)
 		}
 	}
-	start := time.Now()
-	d, err := b.Request(context.Background(), reqA)
-	if err != nil || d.By != "standing:"+gotA.AskID || d.Reason != ReasonTimeout {
-		t.Fatalf("a retry of A = %+v, %v; want refused by standing:%s", d, err, gotA.AskID)
-	}
-	if held := time.Since(start); held >= timeout {
-		t.Fatalf("a retry of A was held %v", held)
+	// The deadline never passes here: a retry that is held instead of refused at once is never decided.
+	d := testutil.Await(t, requestAsync(b, reqA), "the request's decision")
+	if d.By != "standing:"+gotA.AskID || d.Reason != ReasonTimeout {
+		t.Fatalf("a retry of A = %+v; want refused by standing:%s", d, gotA.AskID)
 	}
 	b.mu.Lock()
 	n := len(b.standing)
@@ -305,7 +304,8 @@ func TestATimeoutSaysAlwaysOnlyWhenItStands(t *testing.T) {
 // past it a timeout refuses once; and with every person's slot taken a timeout still stands.
 func TestTimeoutsDoNotUseUpAPersonsStandingAnswers(t *testing.T) {
 	t.Run("timeouts full", func(t *testing.T) {
-		b, dir := testBroker(t, func(o *Options) { o.Timeout = 300 * time.Millisecond; o.TimeoutStands = true })
+		clk := newDeadlineClock()
+		b, dir := testBroker(t, func(o *Options) { clk.use(o); o.TimeoutStands = true })
 		fillStanding(b, MaxTimeoutStanding, true)
 		ch := requestAsync(b, testRequest())
 		id := waitAsk(t, dir).AskID
@@ -313,18 +313,19 @@ func TestTimeoutsDoNotUseUpAPersonsStandingAnswers(t *testing.T) {
 		if err != nil || got.Approved || !got.Always {
 			t.Fatalf("a person's deny --always with every timeout slot taken = %+v, %v; want it to stand", got, err)
 		}
-		decisionWithin(t, ch, 2*time.Second)
+		testutil.Await(t, ch, "the request's decision")
 		other := testRequest()
 		other.Target = "127.0.0.3:443"
-		if d, err := b.Request(context.Background(), other); err != nil || d.Always || d.By != "timeout" {
-			t.Fatalf("a timeout past MaxTimeoutStanding = %+v, %v; want it to refuse once", d, err)
+		if d := clk.timesOut(t, b, other); d.Always || d.By != "timeout" {
+			t.Fatalf("a timeout past MaxTimeoutStanding = %+v; want it to refuse once", d)
 		}
 	})
 	t.Run("people full", func(t *testing.T) {
-		b, _ := testBroker(t, func(o *Options) { o.Timeout = 20 * time.Millisecond; o.TimeoutStands = true })
+		clk := newDeadlineClock()
+		b, _ := testBroker(t, func(o *Options) { clk.use(o); o.TimeoutStands = true })
 		fillStanding(b, MaxStanding, false)
-		if d, err := b.Request(context.Background(), testRequest()); err != nil || !d.Always || d.By != "timeout always" {
-			t.Fatalf("a timeout with every person's slot taken = %+v, %v; want it to stand", d, err)
+		if d := clk.timesOut(t, b, testRequest()); !d.Always || d.By != "timeout always" {
+			t.Fatalf("a timeout with every person's slot taken = %+v; want it to stand", d)
 		}
 	})
 }
@@ -363,17 +364,17 @@ func TestAnAlwaysLineStandsWhenItsOwnerIsCancelledAfterIt(t *testing.T) {
 				}
 				return nil
 			}
-			timeout := 30 * time.Second
-			if tc.answer == nil {
-				timeout = 50 * time.Millisecond
-			}
-			b, dir := testBroker(t, func(o *Options) { o.Emit = rec.emit; o.Timeout = timeout; o.TimeoutStands = true })
+			clk := newDeadlineClock()
+			b, dir := testBroker(t, func(o *Options) { clk.use(o); o.Emit = rec.emit; o.TimeoutStands = true })
 			done := make(chan Decision, 1)
 			go func() { d, _ := b.Request(ctx, testRequest()); done <- d }()
 			if tc.answer != nil {
 				tc.answer(t, dir)
+			} else {
+				clk.waitRunning(t, 1)
+				clk.advance(time.Hour)
 			}
-			first := decisionWithin(t, done, 2*time.Second)
+			first := testutil.Await(t, done, "the first request's decision")
 			if first.Approved || first.By != "cancelled" || !first.Always {
 				t.Fatalf("the cancelled request = %+v; want refused by cancelled, its answer standing", first)
 			}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # m0-demo.sh — the M0 demo: run a real agent unchanged under a contract,
 # show one refusal, run two agents concurrently, stop one of them, and print the ledger summary.

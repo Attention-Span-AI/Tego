@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package ledger is the only code that writes events.jsonl and the only store of the product: one run directory per
 // run, an append-only event log, a per-run content-addressed blob store, the run lock, the host-wide chain anchor, a
@@ -24,10 +24,15 @@
 //     empty from the file and the lock alone (I7). Verify re-hashes the chain and checks its head against chain.log;
 //     Bind makes `tego receipt --json` bind the receipt to the lines its numbers came from.
 //   - A run's record is events.jsonl or the segment files events.000000.jsonl and on (spec/record/v1/CHAIN.md §1a); a
-//     Stream reads either with global byte offsets. No Writer splits a run yet, and it refuses a directory of segments.
+//     Stream reads either with global byte offsets. A Writer splits a run only when asked (WithSegmentBytes): before a
+//     line, once the segment holds that many bytes, it fsyncs the blobs and the segment, creates the next segment
+//     O_EXCL and syncs the directory. Resume reads every segment; a folder that holds events.jsonl beside segments, or
+//     segments with a number missing, is refused (ErrSplitRecord).
 //   - Follower tails a live run, one buffer of at most MaxLineBytes, ending after run_end once the lock is free
 //     (ErrRunLost when there is none). LiveWatch reports runs entering and leaving the live index. Both wake on
 //     inotify with a 1 s poll backstop.
+//   - EarlyPass is a Reader's one pass started while the run still writes, for the launcher's end summary; what it read
+//     counts only once Unchanged has read the finished record raw and found the same bytes.
 //
 // Linux only: flock, O_APPEND write atomicity and CLOCK_MONOTONIC are what the design rests on.
 //

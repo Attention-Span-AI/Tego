@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -18,8 +18,14 @@ import (
 )
 
 // loopCalls is how many calls the model-agent is told to make in the budget tests: far more than any
-// ceiling here allows, so a run that ends with 124 was stopped by the budget and did not simply finish.
-const loopCalls = 200
+// ceiling here allows, so a run that ends with 124 was stopped by the budget and did not simply finish, and far more
+// than the record has trailed the agent by, so the agent is still calling when the gate closes and there is a request
+// to turn away. A budget is counted when the record reads a response, and the record trails an agent that never pauses:
+// of 200 calls, 4 at the median, 46 at the 90th centile and 125 at most reached the model before the gate closed in 400
+// runs in a 4-CPU guest (2026-12-11), and once all 200 did, which left nothing to refuse and failed the tests that ask
+// for a refusal. The count was 200 until then. A run is still ended by its kill, so a larger count costs a stopped run
+// nothing.
+const loopCalls = 2000
 
 // limitKillLag is how long after the limit line the test binary writes the kill (EnvTestLimitKillLag): the window a loaded
 // machine leaves between the two, held open on every machine, with an agent that calls without pausing for all of it.

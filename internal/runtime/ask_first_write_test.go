@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -23,14 +23,16 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
 	"github.com/attention-span-ai/tego/internal/runtime/cgroup"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // firstWriteRunner is a runner whose run cgroup is the test's own, with a live
-// broker and relay pool for hold: first_write, max_pending 1.
-func firstWriteRunner(t *testing.T, timeout time.Duration) (*runner, string) {
+// broker and relay pool for hold: first_write, max_pending 1. Each floor is the
+// root-only approval floor the run's record says it started under.
+func firstWriteRunner(t *testing.T, timeout time.Duration, floor ...*record.LocalApprovalAuthority) (*runner, string) {
 	t.Helper()
 	const id = "r-00000000-000000000000a-askfwx"
 	dir := filepath.Join(t.TempDir(), id)
@@ -38,7 +40,11 @@ func firstWriteRunner(t *testing.T, timeout time.Duration) (*runner, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock"}); err != nil {
+	start := record.RunStartPayload{RecordMinor: record.Minor, Command: []string{"true"}, Tier: "landlock"}
+	for _, f := range floor {
+		start.LocalApprovalAuthority = f
+	}
+	if err = w.WriteRunStart(start); err != nil {
 		t.Fatal(err)
 	}
 	cg, err := unifiedAskCgroup(os.Getpid())
@@ -135,14 +141,11 @@ func exitedThread(t *testing.T) int {
 		if dead == os.Getpid() {
 			continue
 		}
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			if _, err := os.Stat("/proc/" + strconv.Itoa(dead)); os.IsNotExist(err) {
-				return dead
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("locked thread did not exit")
-			}
-		}
+		testutil.Eventually(t, func() bool {
+			_, err := os.Stat("/proc/" + strconv.Itoa(dead))
+			return os.IsNotExist(err)
+		}, "the locked thread has exited")
+		return dead
 	}
 	t.Fatal("no thread other than the main one")
 	return 0
@@ -165,25 +168,29 @@ func TestFirstWriteDeliveryRecordsEveryEnd(t *testing.T) {
 	req := ask.Request{Op: "connect", Target: dst.String(), Rule: "net.ask[tcp://" + dst.String() + "]", Hold: "first_write", PID: pid, TID: pid}
 
 	t.Run("broker at capacity", func(t *testing.T) {
-		r, dir := firstWriteRunner(t, 2*time.Second)
+		// The filler stays pending until the test lets it go (its context is cancelled once the refusal is in the
+		// ledger); its own timeout is the test's time left, so no clock but the test's ends it.
+		r, dir := firstWriteRunner(t, testutil.TimeLeft(t))
 		// An open ask fills the broker's max_pending 1, so the delivery's own
 		// ask is refused before any ask line exists.
+		fillCtx, release := context.WithCancel(t.Context())
+		defer release()
 		filled := make(chan struct{})
 		go func() {
 			defer close(filled)
-			_, _ = r.askRequest(t.Context(), ask.Request{Op: record.FSOpen, Target: "/x", Rule: "fs.ask[/x]", Hold: ask.HoldOpen, PID: pid, TID: pid})
+			_, _ = r.askRequest(fillCtx, ask.Request{Op: record.FSOpen, Target: "/x", Rule: "fs.ask[/x]", Hold: ask.HoldOpen, PID: pid, TID: pid})
 		}()
-		for deadline := time.Now().Add(5 * time.Second); len(ledgerLines(t, dir)) == 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("filler ask not recorded")
-			}
-		}
+		testutil.Eventually(t, func() bool { return len(ledgerLines(t, dir)) > 0 }, "the filler ask is recorded")
 		firstWriteSend(t, r, req, dst)
+		release()
 		<-filled
 		want := []string{"ask open", "refused first_write ask-unavailable", "answer open"}
-		if got := ledgerLines(t, dir); strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Fatalf("ledger %q, want %q", got, want)
-		}
+		testutil.EventuallyErr(t, func() error {
+			if got := ledgerLines(t, dir); strings.Join(got, "|") != strings.Join(want, "|") {
+				return fmt.Errorf("ledger %q, want %q", got, want)
+			}
+			return nil
+		}, "the ledger holds the filler's ask, the refusal and the filler's answer")
 	})
 
 	t.Run("exited connecting thread", func(t *testing.T) {

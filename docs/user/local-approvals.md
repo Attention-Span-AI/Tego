@@ -1,9 +1,11 @@
 # Require a separate root approval
 
+This page is for an administrator. To let an agent ask you, and to answer it, read [ask-first.md](ask-first.md).
+
 An administrator can set `local_roles: owner_only` in the root-owned system file
 `/etc/tego/config.yaml`. This mode needs a root launcher in the initial user
 namespace and a verified non-root agent, with enforcement and recording enabled and setuid
-disabled. Root/kernel qualification for this slice is **owed in a guest**.
+disabled. It was tested with stand-ins, and not yet as root on a real machine.
 The existing system file and placement trust checks apply.
 
 The floor binds only runs launched after it is set. It is fixed per run at launch: a run already live, whatever its
@@ -24,8 +26,7 @@ Compile and run start refuse write and ask grants that reach a cgroup filesystem
 by mount identity, including another name supplied by a bind mount, a mount
 beneath a granted folder, a v1 controller and a symlink to an alias. This
 v0.1.3 release protection supplies the membership premise for the approval
-floor. Its regression over synthetic mount tables passes; kernel execution is
-**owed in a guest**.
+floor. It was tested with made-up mount tables, and not yet on a real kernel.
 
 User config and `TEGO_CONFIG` cannot set or unset this approval floor. The exact
 system values are `owner_only` and `off`; `auto`, empty values, other spellings
@@ -85,8 +86,8 @@ The table counts one authority check for the running run and one configuration
 load for the next launch.
 Each edit leaves a trusted, valid `owner_only` file and changes its bytes. An
 inode change is 1 when the save replaces the file and 0 when it writes in place.
-The file-operation fixtures cover these outcomes; real tool and root behavior is
-**owed in a guest**.
+The numbers come from tests of the file operations. Real editors, and root, have not
+been tried.
 
 | Save method | Inode change (0/1) | Byte change (0/1) | Running authority checks accepted | Next launch config loads accepted |
 | --- | ---: | ---: | ---: | ---: |
@@ -143,6 +144,6 @@ Required record validation, writes and file/directory sync must succeed before
 approval is released. Failure grants nothing. A recorded approval alone does not
 prove completion: cancellation, expiry or authority loss can still refuse it.
 
-Further local roles, shared dashboard reads, protected rule publication,
-author independence, amount caps and remote approvers are later slices. This restriction does not make personal contract files or completed
+There are no further local roles, shared dashboard reads, protected rule publication,
+author independence, amount caps or remote approvers. This restriction does not make personal contract files or completed
 user-owned records tamper resistant. Root remains trusted.

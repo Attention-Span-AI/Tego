@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -27,6 +27,9 @@ const (
 	// WarnHeldLabel: held completion requires equivalent task and completer LSM labels
 	// (ADR 0041 D2; heldLabelWarning).
 	WarnHeldLabel = "held-label"
+	// WarnHeldLabelRoutine: the same note where it asks nothing of the person (heldLabelRoutine). The CLI prints it
+	// under held-label, and leaves it out of a terminal's quiet start.
+	WarnHeldLabelRoutine = "held-label-routine"
 	// WarnDenyReadFrozen: the directories a deny_read's Landlock enumeration listed once at launch, in which a name
 	// made during the run is unreadable to it (run_start.deny_read_frozen, GAPS A12). A note, not a warning.
 	WarnDenyReadFrozen = "deny-read-frozen"

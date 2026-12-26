@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -14,6 +14,7 @@ import (
 )
 
 func TestBaselineBuilderAndStartRefuse(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../spec/record/v1/fixtures/baseline/applied.jsonl")
 	if err != nil {
 		t.Fatal(err)

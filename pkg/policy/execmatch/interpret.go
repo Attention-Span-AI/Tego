@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -53,6 +53,8 @@ type Stage struct {
 	HasID bool
 	// Links is the walked interpreter's link count, read as Facts.Links is; 0 when unknown.
 	Links uint64
+	// Deleted is read as Facts.ImageDeleted is.
+	Deleted bool
 }
 
 // hasArg reports whether binfmt_script gives the interpreter an argument element for this stage.
@@ -69,12 +71,22 @@ type Facts struct {
 	// Path is the requested pathname as passed, the script argument binfmt_script gives a #! interpreter; "" when
 	// unknown.
 	Path string
+	// Filename is the name the kernel gives the program as AT_EXECFN, bprm->filename (execpin.FilenameOf): the pathname
+	// as passed, or /dev/fd/<n> and /dev/fd/<n>/<path> for an execveat relative to a descriptor; "" when unknown, when
+	// Path stands for it.
+	Filename string
 	// ID is the image's identity when HasID.
 	ID    ID
 	HasID bool
 	// Links is the image's link count (st_nlink), read by the same fstat of the walk's own descriptor that gave ID; 0
 	// when unknown (compile --test and the gate stat no file). More than one marks a multicall image (multicall.go).
 	Links uint64
+	// ImageDeleted says the walked file's link read " (deleted)": the name Image is the one the kernel's link text had
+	// before that suffix was taken off. An image whose inode has no link left is then known by that name (uutils.go).
+	ImageDeleted bool
+	// HardlinksProtected says fs.protected_hardlinks was on: a fact of the run, read once, and false when unknown, when
+	// the uutils readings read more starts as every ruled tool, never fewer (uutils.go).
+	HardlinksProtected bool
 	// Form is how the kernel runs the image; Interp is a script's #! chain.
 	Form   Form
 	Interp []Stage
@@ -206,14 +218,16 @@ func (ix *Index) Interpretations(f *Facts) []Invocation {
 	ix.addName(&b, login, ViaArgv0, login, argv1)
 	if f.HasID {
 		if tool, ok := ix.ids[f.ID]; ok {
-			row := ix.rows.Lookup(tool)
-			toks := argv1
-			if row != nil {
-				toks = ix.dispatchArgv0(row, argv0, argv1)
+			for _, tool := range append([]string{tool}, ix.more[f.ID]...) {
+				row := ix.rows.Lookup(tool)
+				toks := argv1
+				if row != nil {
+					toks = ix.dispatchArgv0(row, argv0, argv1)
+				}
+				b.add(tool, row, ViaIdentity, toks)
+				ix.addInvokedAs(&b, row, ViaArgv0, argv0, argv1)
+				ix.addStrippedApplet(&b, row, argv0, argv1)
 			}
-			b.add(tool, row, ViaIdentity, toks)
-			ix.addInvokedAs(&b, row, ViaArgv0, argv0, argv1)
-			ix.addStrippedApplet(&b, row, argv0, argv1)
 		}
 	}
 	f.eachStage(argv1, func(st Stage, toks []string) {
@@ -226,14 +240,16 @@ func (ix *Index) Interpretations(f *Facts) []Invocation {
 		ix.addName(&b, st.Image, ViaShebang, name, toks)
 		if st.HasID {
 			if tool, ok := ix.ids[st.ID]; ok {
-				row := ix.rows.Lookup(tool)
-				stoks := toks
-				if row != nil {
-					stoks = ix.dispatchArgv0(row, name, toks)
+				for _, tool := range append([]string{tool}, ix.more[st.ID]...) {
+					row := ix.rows.Lookup(tool)
+					stoks := toks
+					if row != nil {
+						stoks = ix.dispatchArgv0(row, name, toks)
+					}
+					b.add(tool, row, ViaShebang, stoks)
+					ix.addInvokedAs(&b, row, ViaShebang, name, toks)
+					ix.addStrippedApplet(&b, row, name, toks)
 				}
-				b.add(tool, row, ViaShebang, stoks)
-				ix.addInvokedAs(&b, row, ViaShebang, name, toks)
-				ix.addStrippedApplet(&b, row, name, toks)
 			}
 		}
 	})

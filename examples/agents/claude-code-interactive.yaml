@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Claude Code, interactive (the full-screen interface), under tego, signed in with your subscription or an API key.
 # claude-code.yaml is the print-mode shape (`claude -p`, forwarder capture, one task); this is the one for a person at a

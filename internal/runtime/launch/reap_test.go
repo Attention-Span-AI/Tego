@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package launch
 
@@ -191,5 +191,42 @@ func testReapOrphans(t *testing.T, runCgroup string) {
 	}
 	if err := main.Wait(); err != nil {
 		t.Fatalf("main child's status was stolen by the reaper: %v", err)
+	}
+}
+
+// A launched run's child starts in the scope's agent leaf, and a zombie in the scope's other leaf is still the run's:
+// ReapFromScope widens the match to the scope.
+func TestReapFromScopeWidensToTheScope(t *testing.T) {
+	c := &Child{cgroup: "0::/user.slice/tego.slice/run-1.scope/agent"}
+	if inCgroupTree("0::/user.slice/tego.slice/run-1.scope/deputy", c.cgroup) {
+		t.Fatal("the deputy's leaf is inside the agent's before the widening")
+	}
+	c.ReapFromScope()
+	if c.cgroup != "0::/user.slice/tego.slice/run-1.scope" {
+		t.Fatalf("cgroup %q, want the scope's line", c.cgroup)
+	}
+	for _, line := range []string{"0::/user.slice/tego.slice/run-1.scope/deputy", "0::/user.slice/tego.slice/run-1.scope/agent/sub"} {
+		if !inCgroupTree(line, c.cgroup) {
+			t.Errorf("%s is not the run's after the widening", line)
+		}
+	}
+	if inCgroupTree("0::/user.slice/tego.slice/run-2.scope/agent", c.cgroup) {
+		t.Error("another run's leaf is the run's")
+	}
+}
+
+func TestParentLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"0::/a/b/c":       "0::/a/b",
+		"0::/a/b/":        "0::/a",
+		"0::/a":           "0::/",
+		"0::/":            "0::/",
+		"":                "",
+		"1:name=x:/a/b":   "1:name=x:/a/b",
+		"1:x:/a\n0::/a/b": "1:x:/a\n0::/a/b",
+	} {
+		if got := parentLine(in); got != want {
+			t.Errorf("parentLine(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

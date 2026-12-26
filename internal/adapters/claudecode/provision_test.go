@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -359,5 +360,57 @@ func TestProvisionSizeLimit(t *testing.T) {
 	run := provRun([]string{"/usr/bin/claude", "--settings", "/home/u/big.json"}, nil, map[string]string{"/home/u/big.json": big})
 	if _, err := (Provisioner{}).Provision(run); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("a settings file past 2 MiB: %v", err)
+	}
+}
+
+// TestProvisionPointsClaudeAtTheMCPRelayConfig: a run with
+// servers behind Tego's MCP relay has its client config in the runtime directory, and claude is given it in the one-value
+// form (--mcp-config=<file>), put with --settings before the command's own arguments so a trailing -- or a prompt does not
+// take it. A run with no such file, a wrapper (whose argv is kept) and a config that is not a regular file get no flag. The
+// stand-in test stands where a real claude run cannot: it holds the argv claude would be started with.
+func TestProvisionPointsClaudeAtTheMCPRelayConfig(t *testing.T) {
+	claude := "/usr/bin/claude"
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, mcpConfigFile)
+	settings := filepath.Join(dir, SettingsFile)
+	argvOf := func(config func(), argv ...string) []string {
+		t.Helper()
+		if config != nil {
+			config()
+		}
+		run := provRun(argv, nil, nil)
+		run.RuntimeDir = dir
+		p, err := Provisioner{}.Provision(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Argv
+	}
+	// No relay config: only --settings.
+	if got, want := argvOf(nil, claude, "-p", "--", "hi"), []string{claude, flagSettings, settings, "-p", "--", "hi"}; !slices.Equal(got, want) {
+		t.Errorf("without a relay config: %q, want %q", got, want)
+	}
+	// A directory where the file should be is no config.
+	if err := os.Mkdir(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := argvOf(nil, claude, "hi"), []string{claude, flagSettings, settings, "hi"}; !slices.Equal(got, want) {
+		t.Errorf("with a folder named like the config: %q, want %q", got, want)
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	write := func() {
+		if err := os.WriteFile(cfg, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The relay config: the one-value flag first, then --settings, then the command's arguments, a prompt after -- last.
+	if got, want := argvOf(write, claude, "-p", "--", "use --mcp-config=x"), []string{claude, "--mcp-config=" + cfg, flagSettings, settings, "-p", "--", "use --mcp-config=x"}; !slices.Equal(got, want) {
+		t.Errorf("with a relay config: %q, want %q", got, want)
+	}
+	// A wrapper's argv is kept whole, with or without the config.
+	if got := argvOf(nil, "/usr/bin/notclaude", "x"); got != nil {
+		t.Errorf("a wrapper's argv is changed: %q", got)
 	}
 }

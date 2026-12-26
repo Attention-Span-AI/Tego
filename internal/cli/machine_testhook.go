@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build tegotesthooks
 
@@ -36,11 +36,30 @@ const (
 	EnvTestParallelLoad = "TEGO_TEST_PARALLEL_LOAD"
 )
 
+// EnvTestHome names, for a binary built with -tags tegotesthooks, the home directory compile reads the built-in rows
+// of the home from (the shell, git and systemd places), in place of the invoking user's passwd home: a guest test lays
+// out a throwaway home with links and missing places and runs every tier against it without touching a real one. An
+// absolute path only; ignored under AT_SECURE, as EnvTestPlane is.
+const EnvTestHome = "TEGO_TEST_HOME"
+
 func init() {
 	machineTestHook = chainHooks(
 		machineTestHooks(os.Getenv(EnvTestPlane), os.Getenv(EnvTestLinger), config.DetectSecureExec, os.Stderr),
 		testPricesHook(os.Getenv(EnvTestOwnLogHome), config.DetectSecureExec),
-		testLoadModeHook(os.Getenv(EnvTestSerialLoad), os.Getenv(EnvTestParallelLoad), config.DetectSecureExec))
+		testLoadModeHook(os.Getenv(EnvTestSerialLoad), os.Getenv(EnvTestParallelLoad), config.DetectSecureExec),
+		testHomeHook(os.Getenv(EnvTestHome), config.DetectSecureExec))
+}
+
+// testHomeHook sets the machine's home to home; nil when home is not an absolute path, under AT_SECURE, or when
+// AT_SECURE cannot be read.
+func testHomeHook(home string, secureExec func() (bool, error)) func(*config.Machine) {
+	if !filepath.IsAbs(home) {
+		return nil
+	}
+	if secure, err := secureExec(); err != nil || secure {
+		return nil
+	}
+	return func(m *config.Machine) { m.Home = filepath.Clean(home) }
 }
 
 // testLoadModeHook sets bpf.load, recorded as an /etc layer's under the variable's name: serial when serial is "1" (it

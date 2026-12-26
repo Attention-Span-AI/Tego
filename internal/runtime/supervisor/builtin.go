@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -20,7 +20,7 @@ func (c *compiled) builtinNet(d dest, proto string) string {
 	}
 	// Every loopback, unspecified and mapped loopback spelling is local. Other
 	// interface addresses are captured in the compiled host address set below.
-	if b := c.pol.Rules.Builtins; b != nil && proto != protoUDP && d.isInet() && (d.ap.Port() == b.ServePort || d.ap.Port() == 8484) {
+	if b := c.pol.Rules.Builtins; b != nil && proto != protoUDP && d.isInet() && b.SurfacePort(int(d.ap.Port())) {
 		a := d.ap.Addr().Unmap()
 		local, known := thisHost.Fresh().Has(a)
 		if a.IsLoopback() || a.IsUnspecified() || local || !known {

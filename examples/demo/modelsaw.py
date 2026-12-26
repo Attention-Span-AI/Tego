@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Print what the model was told by Tego, from the model stub's --log-content log (demo.sh reason-hook).
 
 Every line of the log is one request the stand-in Claude Code sent to the model stub. This prints, once

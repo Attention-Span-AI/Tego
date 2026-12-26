@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The boundary the 'tego watch' demo holds agent.sh to (README.md). run.sh fills in @TIMEOUT@. Every line is a
 # decision about ANY agent, never about what this one is.

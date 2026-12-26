@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -138,6 +138,7 @@ func TestBaselineTopologyUnknownMountsAndCutInventory(t *testing.T) {
 }
 
 func TestBaselineR10ProtectsDifferentOwnerLayer(t *testing.T) {
+	t.Parallel()
 	for _, present := range []bool{false, true} {
 		t.Run(map[bool]string{false: "absent", true: "present"}[present], func(t *testing.T) {
 			f := newFixture(t)
@@ -557,7 +558,7 @@ func TestBaselineTopologyTargetKinds(t *testing.T) {
 			}
 			for _, key := range []config.BaselineKey{config.BaselineDenyRead, config.BaselineDenyWrite} {
 				e := BaselineRule{ResolvedBaselineEntry: config.ResolvedBaselineEntry{BaselineEntry: config.BaselineEntry{Key: key, Value: tc.path}, Expanded: tc.path, Target: target, State: config.LayerPresent}}
-				facts := inspectBaselineTopology(&e, mt, nil)
+				facts := inspectBaselineTopology(&e, mt, nil, scanGuard{})
 				if got := facts.problem != ""; got != tc.refused {
 					t.Fatalf("%s %s refused=%t want=%t: %s", key, tc.name, got, tc.refused, facts.problem)
 				}

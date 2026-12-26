@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -100,9 +100,11 @@ type Server struct {
 	governed func(*http.Request) error
 	// readGeneral keeps source selection hermetic in handler tests; production always uses ReadGeneral.
 	readGeneral func(context.Context, *config.Machine, int) contractsrc.General
-	tick        time.Duration // Config.EventTick, defaulted
-	live        liveCache     // the live state the streams and /status.json share
-	streams     atomic.Int32  // open /events streams
+	// bound is requestBound; a test that calls the handler with no server around it, so with no write deadline, sets its own.
+	bound   time.Duration
+	tick    time.Duration // Config.EventTick, defaulted
+	live    liveCache     // the live state the streams and /status.json share
+	streams atomic.Int32  // open /events streams
 	// cookie is this server's session cookie name: cookiePrefix and the port.
 	cookie string
 	// flashes are the one-line results actions leave for the next page (flash.go).
@@ -130,7 +132,7 @@ type Server struct {
 // New builds a Server.
 func New(cfg Config) (*Server, error) {
 	ledgerview.Open(cfg.Ledger).SetAnchor(cfg.Anchor)
-	s := &Server{cfg: cfg, token: cfg.Token, peer: procPeer().owns, governed: procGoverned().refuse, readGeneral: contractsrc.ReadGeneral}
+	s := &Server{cfg: cfg, token: cfg.Token, bound: requestBound, peer: procPeer().owns, governed: procGoverned().refuse, readGeneral: contractsrc.ReadGeneral}
 	if s.cfg.Now == nil {
 		s.cfg.Now = time.Now
 	}
@@ -288,13 +290,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/events" {
 		ctx = contracts.WithScope(ctx)
 	} else {
-		ctx = contracts.WithRequestScope(ctx, requestBound)
+		ctx = contracts.WithRequestScope(ctx, s.bound)
 	}
 	r = r.WithContext(ctx)
 	h := w.Header()
 	setSecurityHeaders(h)
 	if !s.hosts[r.Host] {
-		http.Error(w, "tego-control serve: wrong Host header; open the address tego-control serve printed", http.StatusMisdirectedRequest)
+		http.Error(w, "Wrong Host header: open the address that tego dashboard printed, with the same port (a forward to another port is refused)", http.StatusMisdirectedRequest)
 		return
 	}
 	if err := s.peerOnce(r); err != nil { // before the token and the cookie: another local uid gets neither
@@ -442,7 +444,7 @@ func (s *Server) servePost(w http.ResponseWriter, r *http.Request) {
 	// A change can move what a page shows without moving the ledger: no region render from before it (or
 	// begun while it ran) answers after it.
 	s.regionCache.bump()
-	if !s.mcpPost(w, r) && !s.routesPost(w, r) { // the MCP tools and Model routes pages' forms, after the same checks
+	if !s.mcpPost(w, r) { // the MCP tools pages' forms, after the same checks
 		s.routePost(w, r)
 	}
 	s.regionCache.bump()
@@ -536,9 +538,9 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, why signedOutWhy
 	}
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
-	line := "tego-control serve: this dashboard needs the link it printed when it started (it carries ?t=<token>); tego dashboard opens it."
+	line := "This dashboard needs the link it printed when it started (it carries ?t=<token>). In a terminal on this computer, run: tego dashboard (it prints the link). A dashboard that was restarted has a new link: the old one stops working."
 	if why == signedOutCode {
-		line = "tego-control serve: " + codeUsedWords + "."
+		line = codeUsedWords + "."
 	}
 	_, _ = fmt.Fprintln(w, line)
 }

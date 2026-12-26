@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -39,6 +39,7 @@ func (f *fixture) decisions(t *testing.T, text []byte, probes ...agent.Action) m
 // is never lost: it stays where the edit leaves it alone, or the refusal that replaces its parent covers it and the
 // preview says it goes.
 func TestEditsKeepTheAskRestrictionsNestedBeneathThem(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	at := func(kind agent.ActionKind, p string) agent.Action {
 		return agent.Action{Kind: kind, Path: filepath.Join(f.proj, p)}
@@ -87,6 +88,7 @@ func TestEditsKeepTheAskRestrictionsNestedBeneathThem(t *testing.T) {
 // What the sentence says is what the engine does: a file that matches the glob and exists at compile is refused, one
 // made afterwards is not.
 func TestAGlobSentenceIsTrueOfALaterFile(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	p := f.plan(t, "fs:\n  write: [./out/]\n", Edit{"add", "fs.deny_read", "./*.pem"})
 	cc := CheckContext{Contract: f.contract, Cwd: f.proj, Tier: "landlock"}
@@ -106,6 +108,7 @@ func TestAGlobSentenceIsTrueOfALaterFile(t *testing.T) {
 // Over random contracts and random edits through the whole service (the real compiler, the real comparison), a plan
 // that says narrows never lets the decision engine answer more permissively afterwards.
 func TestPlannedNarrowsNeverLoosensWhatTheEngineAllows(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	for _, p := range []string{"more"} {
 		if err := os.MkdirAll(filepath.Join(f.proj, p), 0o700); err != nil {

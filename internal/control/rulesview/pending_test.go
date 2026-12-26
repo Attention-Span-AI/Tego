@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -101,6 +102,9 @@ func TestPendingDiffersWhenAProfileChanged(t *testing.T) {
 	if p := v.Pending; p == nil || !p.Differs || len(p.Changes) != 0 || !p.Edited.IsZero() || p.Unchecked {
 		t.Fatalf("pending %+v, want an undated difference: Differs, no change, no edit time, compared", p)
 	}
+	if !v.Pending.Extends {
+		t.Error("the file extends a profile: the banner may name that cause")
+	}
 	if v := f.inForceWith(t, Options{Machine: f.m}); v.Pending != nil {
 		t.Errorf("pending %+v for a file that could not be compared and that nothing dates", v.Pending)
 	}
@@ -139,5 +143,33 @@ func TestPendingDiffersFromAnOlderCopy(t *testing.T) {
 	}
 	if p := f.inForce(t).Pending; p == nil || p.Edited.IsZero() || p.Differs {
 		t.Errorf("pending %+v after a later time dates the edit, want Edited and no Differs", p)
+	}
+}
+
+// TestPendingEditRightAfterASavedChange: the journal accounts for the text it wrote, by its digest, and for no other. An
+// edit by hand in the same second is an edit outside Tego; a touch of the saved text is none.
+func TestPendingEditRightAfterASavedChange(t *testing.T) {
+	f := newFixture(t, "r-aaaaaaaa-0000000000018-atonce")
+	g := rulefile.DefaultGuard(f.root)
+	cur, err := rulefile.Read(f.source, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := strings.Replace(sourceText, "  allow: [sh, git]\n", "  allow: [sh]\n", 1)
+	if _, err := rulefile.Replace(context.Background(), g, f.source, cur.SHA256, []byte(saved), rulefile.Change{Via: "dashboard", Summary: "remove git"}); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(f.source, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.inForce(t).Pending; p == nil || len(p.Changes) != 1 || !p.Edited.IsZero() {
+		t.Errorf("pending %+v after a touch of the saved text, want the change alone", p)
+	}
+	if err := os.WriteFile(f.source, []byte(strings.Replace(saved, "    - ./tmp/\n", "", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.inForce(t).Pending; p == nil || len(p.Changes) != 1 || p.Edited.IsZero() {
+		t.Errorf("pending %+v after an edit by hand at once, want the change and the edit", p)
 	}
 }

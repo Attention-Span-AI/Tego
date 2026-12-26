@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/fifo"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch/rows"
 )
 
@@ -42,39 +43,27 @@ type nodeBuildResult struct {
 // a pending entry can duplicate work under churn, never reuse another key.
 type nodeBuildCache struct {
 	mu      sync.Mutex
-	entries map[nodeBuildKey]*nodeBuildResult
-	order   []nodeBuildKey
+	entries *fifo.Map[nodeBuildKey, *nodeBuildResult]
 }
 
 func (c *nodeBuildCache) get(key nodeBuildKey, hash func() ([sha256.Size]byte, bool)) ([sha256.Size]byte, bool) {
 	c.mu.Lock()
-	if r := c.entries[key]; r != nil {
+	if r, _ := c.entries.Get(key); r != nil {
 		c.mu.Unlock()
 		<-r.ready
 		return r.sum, r.ok
 	}
 	if c.entries == nil {
-		c.entries = make(map[nodeBuildKey]*nodeBuildResult)
-	}
-	if len(c.order) == maxNodeBuilds {
-		delete(c.entries, c.order[0])
-		c.order = c.order[1:]
+		c.entries = fifo.New[nodeBuildKey, *nodeBuildResult](maxNodeBuilds)
 	}
 	r := &nodeBuildResult{ready: make(chan struct{})}
-	c.entries[key] = r
-	c.order = append(c.order, key)
+	c.entries.Put(key, r)
 	c.mu.Unlock()
 
 	r.sum, r.ok = hash()
 	c.mu.Lock()
-	if !r.ok && c.entries[key] == r {
-		delete(c.entries, key)
-		for i, k := range c.order {
-			if k == key {
-				c.order = append(c.order[:i], c.order[i+1:]...)
-				break
-			}
-		}
+	if now, _ := c.entries.Get(key); !r.ok && now == r {
+		c.entries.Delete(key)
 	}
 	close(r.ready)
 	c.mu.Unlock()

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -286,6 +286,7 @@ func TestLandlockColumnIgnoresNameEntries(t *testing.T) {
 // TestNameEntriesMonotonic: a name entry never turns a refusal into an allow, in any root tier, on any generated
 // table, for any action and probe (ADR 0043: a strengthening).
 func TestNameEntriesMonotonic(t *testing.T) {
+	t.Parallel()
 	n := genNameTables(sampledNames(func(desc string, rt, bare *agent.RuleTable) {
 		for _, tier := range []backend.Tier{backend.TierCgroup, backend.TierBPFLSM} {
 			for _, p := range nameProbes {
@@ -305,6 +306,7 @@ func TestNameEntriesMonotonic(t *testing.T) {
 // TestIndexedEvaluatorMatchesReferenceWithNames is TestIndexedEvaluatorMatchesReference over the tables with name
 // entries: the indexed Evaluator and the reference Evaluate give one answer, with the object a file or a directory.
 func TestIndexedEvaluatorMatchesReferenceWithNames(t *testing.T) {
+	t.Parallel()
 	// Tiers landlock and observe ask no name entry; TestLandlockColumnIgnoresNameEntries holds them.
 	genNameTables(sampledNames(func(desc string, rt, _ *agent.RuleTable) {
 		e := NewEvaluator(rt)

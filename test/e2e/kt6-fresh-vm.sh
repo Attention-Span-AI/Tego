@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt6-fresh-vm.sh — kill test 6 (a fresh VM, in three halves;
 # docs/FEATURES.md "R16 / kill test 6": "one static binary; `doctor` prints
@@ -133,10 +133,12 @@ r4_r5_agent() {
 # and exits 1. It reads the breadcrumb through bpf(2) itself, so it needs nothing the kill test does not
 # already need; the layout it decodes is bpf/include/events.h's struct tego_reason and its enum values.
 #
-# The breadcrumb is keyed by the run's cgroup id, the inode of the cgroup the agent was cloned into,
+# The breadcrumb is keyed by the run's cgroup id, the inode of the run's scope, which is the cgroup above the
+# agent leaf the agent was cloned into (the scope itself holds no process),
 # and it is the last decision only, so each check reads it right after the
-# connect it is about. The probe's own connects are made from that cgroup, which is what makes the run's
-# program decide them (a socket belongs to the cgroup it was created in), and outside the supervisor, since
+# connect it is about. The probe's own connects are made from the agent leaf, which is what makes the run's
+# program decide them (a socket belongs to the cgroup it was created in, and the kernel runs the scope's
+# programs for the cgroups beneath it), and outside the supervisor, since
 # this process carries no seccomp filter: a connect the supervisor refused would never reach the kernel's
 # program at all. Everything that opens a file (the maps, the cgroup files) is opened before it joins the
 # run's cgroup, where tier 2's fanotify listener would decide its opens by the agent's contract, and it moves
@@ -196,7 +198,10 @@ kernel_probe() {
 	    own = next(l.split("::", 1)[1].strip() for l in f if l.startswith("0::"))
 	with open("/proc/self/mountinfo") as f:
 	    mnt = next(l.split(" - ", 1)[0].split()[4] for l in f if l.split(" - ", 1)[1].split()[0] == "cgroup2")
-	run_cg = os.path.join(mnt, rel.lstrip("/"))
+	agent_cg = os.path.join(mnt, rel.lstrip("/"))
+	run_cg = agent_cg
+	if os.path.basename(agent_cg) in ("agent", "deputy") and os.path.dirname(agent_cg).endswith(".scope"):
+	    run_cg = os.path.dirname(agent_cg)
 	cgid = os.stat(run_cg).st_ino
 	maps = {}
 	for path in glob.glob("/sys/fs/bpf/tego/*/maps/tego_reason_map"):
@@ -209,7 +214,7 @@ kernel_probe() {
 	build, first = next(iter(rows.items()))
 	fd = maps[build]
 	t = expect("the agent's own connects", first, "127.0.0.1:%d" % port, V_ALLOW, 0, 0)
-	into = os.open(os.path.join(run_cg, "cgroup.procs"), os.O_WRONLY)
+	into = os.open(os.path.join(agent_cg, "cgroup.procs"), os.O_WRONLY)
 	back = os.open(os.path.join(mnt, own.lstrip("/"), "cgroup.procs"), os.O_WRONLY)
 	def dial(host):
 	    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

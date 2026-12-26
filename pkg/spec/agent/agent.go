@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -106,7 +106,12 @@ type Contract struct {
 	origins origins
 	loaded  bool
 	// materialized marks an effective copy; it is never a source for another Compile.
-	materialized   bool
+	materialized bool
+	// netDefault marks a Net that Load made because no file of the chain wrote net: (ADR 0179).
+	netDefault bool
+	// netLegacy marks a recorded contract with no net: key, written before ADR 0179 (LoadRecordedBytes): unrestricted,
+	// and written back by Canonical without the key.
+	netLegacy      bool
 	baselineCounts map[string]int
 	// profiles is every profile the extends walk merged, in merge order, each once (ADR 0066). It is not part of
 	// Canonical: contract_hash covers the merged contract, whose entries already hold what each profile gave.
@@ -228,15 +233,22 @@ var fsDenyReadKey = func() string {
 // (bare destinations, tcp://, udp:// and unix:) and validated
 // with ParseEndpoint at Load; Compile turns them into NetRules.
 type NetSection struct {
-	Assurance NetAssurance   `yaml:"assurance,omitempty"`
-	Allow     []string       `yaml:"allow,omitempty"`
-	Ask       []string       `yaml:"ask,omitempty"`  // approval candidates, never ordinary destination grants
-	HTTP      []HTTPRule     `yaml:"http,omitempty"` // declared forwarder request policy
-	Listen    []string       `yaml:"listen,omitempty"`
-	Ingress   []IngressRule  `yaml:"ingress,omitempty"`
-	Limits    *NetworkLimits `yaml:"limits,omitempty"`
-	DNS       *DNSPolicy     `yaml:"dns,omitempty"`
-	Proxy     *ProxyPolicy   `yaml:"proxy,omitempty"`
+	// Mode is NetModeOpen or empty. Load turns the top-level contract's `net: {mode: open}` into a nil Net, the
+	// unrestricted state, so no component past Load sees the key (ADR 0179).
+	Mode      string       `yaml:"mode,omitempty" json:",omitempty"`
+	Assurance NetAssurance `yaml:"assurance,omitempty"`
+	Allow     []string     `yaml:"allow,omitempty"`
+	Ask       []string     `yaml:"ask,omitempty"`  // approval candidates, never ordinary destination grants
+	HTTP      []HTTPRule   `yaml:"http,omitempty"` // declared forwarder request policy
+	Listen    []string     `yaml:"listen,omitempty"`
+	// OwnServers lets the agent run TCP servers of its own on this computer's loopback addresses, on any port, and
+	// connect to those servers and to nobody else's (ADR 0206). False, the default, refuses every TCP listener no
+	// net.listen entry names.
+	OwnServers bool           `yaml:"own_servers,omitempty" json:",omitempty"`
+	Ingress    []IngressRule  `yaml:"ingress,omitempty"`
+	Limits     *NetworkLimits `yaml:"limits,omitempty"`
+	DNS        *DNSPolicy     `yaml:"dns,omitempty"`
+	Proxy      *ProxyPolicy   `yaml:"proxy,omitempty"`
 }
 
 // HTTPRule is one allow-union entry for a declared model forwarder listener.
@@ -372,7 +384,10 @@ func (c *Contract) ExecAnonymous() bool {
 
 // EnvSection is the env: block.
 type EnvSection struct {
-	Pass []string          `yaml:"pass,omitempty"`
+	Pass []string `yaml:"pass,omitempty"`
+	// Keep names variables the agent gets from the launcher although they look like credentials, which a run
+	// otherwise leaves out (SEMANTICS §9); with a pass list they pass as its names do.
+	Keep []string          `yaml:"keep,omitempty"`
 	Deny []string          `yaml:"deny,omitempty"`
 	Mask []string          `yaml:"mask,omitempty"` // schema-only in P0 (R17)
 	Set  map[string]string `yaml:"set,omitempty"`
@@ -406,7 +421,7 @@ func (s EnvSection) MarshalYAML() (any, error) {
 // IsZero tells yaml.v3's omitempty that an env: section holding `pass: []` is not empty: Env is a value in
 // Contract, and omitempty took a section whose only field was an empty slice for a missing section.
 func (s EnvSection) IsZero() bool {
-	return s.Pass == nil && len(s.Deny) == 0 && len(s.Mask) == 0 && len(s.Set) == 0
+	return s.Pass == nil && len(s.Keep) == 0 && len(s.Deny) == 0 && len(s.Mask) == 0 && len(s.Set) == 0
 }
 
 // envPassKey is env.pass's YAML key.
@@ -432,6 +447,9 @@ type ModelEndpoint struct {
 	Provider string `yaml:"provider"`
 	Host     string `yaml:"host"`
 	Port     int    `yaml:"port"`
+	// TLS is false for a model server on this machine that speaks plain HTTP (Ollama, LM Studio, vLLM), allowed only on
+	// a loopback host; nil and true are TLS with the host's certificate verified.
+	TLS *bool `yaml:"tls,omitempty" json:",omitempty"`
 	// Routes are the other backends a person may send this endpoint's requests to while a run lives (R32,
 	// ADR 0127, model_routes.go); none keeps the forwarder exactly as it was.
 	Routes []ModelRoute `yaml:"routes,omitempty"`
@@ -517,7 +535,13 @@ type RuleTable struct {
 	// ExecAssurance is the effective exec.assurance (ExecutionAssurance); never empty after Compile.
 	ExecAssurance ExecAssurance
 
+	// DevShellWritable is true when Compile gave the [dev-shell-writable] warning: the contract's write or ask entries reach a
+	// file a Nix dev shell is made from, so a run's closing lines say whether it changed one (ADR 0174 D20). It is the
+	// launcher's own knowledge: the compile goldens and the table's JSON do not carry it.
+	DevShellWritable bool `json:"-"`
+
 	Listen       []ListenRule
+	OwnServers   bool `json:",omitempty"` // net.own_servers as the contract wrote it; OwnServersAt says where it holds
 	Ingress      []IngressRuleCompiled
 	NetLimits    NetworkLimits
 	DNS          DNSPolicy
@@ -542,6 +566,14 @@ type RuleTable struct {
 	Limits       ResolvedLimits    // clamped to the machine ceilings; ask Limits.Bounded, not the value
 	Record       RecordMode        // never ""
 	Tier         backend.Tier      // never ""; resolved, not a TierPin
+
+	// EnvKeep is env.keep less the names env.deny removes and the runtime's own: inherited although they look like
+	// credentials, and passed beside Env's names under a pass list.
+	EnvKeep []string
+	// EnvWhole says a run passes the launcher's variables that look like credentials too: a contract Tego generated
+	// (WithWholeEnvironment), whose user has no rules to name a variable in. False for every contract a person wrote.
+	EnvWhole bool
+
 	// Reach is every tier a run of this table can be given, lowest first (ADR 0019): the pinned tier alone
 	// when the contract or the machine config pins one, since a pin is refused rather than lowered
 	// (backend.Select); for a contract that leaves its tier to the machine, every tier at or below Tier the
@@ -558,9 +590,17 @@ type RuleTable struct {
 	Baseline            *BaselineTable `json:",omitempty"`
 	replayed            bool
 	baselineReplayFacts *baselineRecordFacts
+	// agentUID is the uid the run's agent runs as (the compile's access.agent), and adopted says the table is an
+	// adoption's (WithAdoption): AgentMayBeRoot reads both. A table compile did not make holds uid 0, root's.
+	agentUID int
+	adopted  bool
 	// Home is the directory "~" expanded to when this table was compiled, so a compile --test row
 	// written with ~ is evaluated against the same path the contract's own entries were.
 	Home string
+	// Cwd is the folder this table's relative paths were resolved against (E28), as given: the folder the run starts
+	// the agent in. A relative env.set.TMPDIR is read from it (TempDirInWrite). Empty for a table compile did not make.
+	// Where the compile ran is no rule, so the table's JSON leaves it out.
+	Cwd string `json:"-"`
 	// Harness is the contract's harness: with auto resolved from the contract's own command (harness.Name.Resolve);
 	// it stays auto for a contract with no command, and the launcher resolves it from the command it runs.
 	Harness harness.Name
@@ -581,6 +621,10 @@ type RuleTable struct {
 	// or it resolves nowhere). The contract hash does not include it, so run_start records it
 	// (run_command_grant) for drift and every later reader (R8).
 	RunCommandGrant string
+	// CoreFiles are the core tools files of one program under many names that the exec rules grant (GNU's single-binary
+	// coreutils, the Rust core tools), each with what its grants start it as (ADR 0174 D18 and D23); the command rules
+	// hold every one not granted whole to those names.
+	CoreFiles []CoreFile `json:",omitempty"`
 	// HarnessHook is the exact argv of the harness hook the runtime granted on its own authority (WithHarnessHook,
 	// ADR 0064), nil when it granted none. Compile never sets it; run_start records the grant (runtime_grants,
 	// harness.hook).
@@ -596,6 +640,11 @@ type RuleTable struct {
 	// fs.assurance: kernel (DenyWriteNeedsPlane), the run is refused before its child starts (ADR 0041 D1 (a)).
 	// Evaluate, the supervisor and the kernel plane read the same targets from here.
 	DenyWrite []FSRule
+	// GitDirs is the git directories the built-in deny_write search took up beneath a write entry, placed where the
+	// kernel's walk of each lands, sorted. In each one no symbolic link may be made, renamed or hard-linked to a name,
+	// and nothing made outside it may be renamed or hard-linked in (GitDirLinkRule), except beneath a write entry that
+	// lies inside it, which decides there (GitDirAt).
+	GitDirs []string `json:",omitempty"`
 	// DenyWriteLinked is the regular files beneath an fs.deny_write directory entry (and outside every write entry
 	// that reopens part of it) or a built-in directory target with another hard link when compile ran (ADR 0071 (6)):
 	// the plane keys each at its inode, so a write through the other name, made before the run, meets
@@ -655,6 +704,23 @@ type RuleTable struct {
 	// so Evaluate, the print and the ledger answer refused, named by the row, for the read the ruleset refuses. Compile
 	// output, not contract input: contract_hash is unaffected.
 	AbsentDenyRead []AbsentRow
+	// BuiltInRows is every row of the built-in deny_read list outside the home directory that existed when the table
+	// compiled (builtInDenySystem, builtInDenyRuntime), as the path the row names, in list order. The run_start line
+	// names them (builtin_rows), so a reader sees which of these protections were live on that machine and why a read
+	// of /run/secrets was refused. Nil when none matched, and on a contract with deny_read: []. Compile output, not
+	// contract input: contract_hash is unaffected.
+	BuiltInRows []string
+	// RootOnlyPlaces are the guessed places a layer of the file system holding tego's binaries might be shown that lie
+	// under a folder only root can search, which compile took as absent because no write or ask entry reaches that folder
+	// (ADR 0174 D16): a stated limit the run's start line lists (run_start.root_only_places).
+	RootOnlyPlaces []RootOnlyPlace `json:",omitempty"`
+	// Packages is what each exec.allow package:<name> entry granted (ADR 0174 D12): the store file the name reached,
+	// the package read, every granted file (each also an exact exec rule, Derived.Level "package") and its digest, and
+	// what was left out. The run_start line carries each entry's count and digest (run_start.packages).
+	Packages []PackageGrant `json:",omitempty"`
+	// ExecKeptOut are the files a derived or package: grant left out because an exec.deny or exec.ask entry speaks for
+	// them, each with that entry's rule (KeptOutRule): a refused start of one is recorded under it, not as unmatched.
+	ExecKeptOut []ExecKeptOut `json:",omitempty"`
 	// AskReadRelaxes is every built-in deny_read entry an fs.ask_read entry of the top-level contract relaxes, a
 	// refused read becoming one held for a person (ADR 0057 D4): the run_start line names each (ask_read_relaxes),
 	// so the record says the built-in protection was relaxed and by which entry, and compile warns. Compile output,
@@ -774,7 +840,8 @@ type FSRule struct {
 	AskRead bool
 
 	// What compile saw of the governed object, the facts ADR 0043 D6 lets the plane drop a covered file's row on
-	// (decide.CompilePlane): Regular is a regular file by its Lstat, Nlink its link count, FileMountPoint a file
+	// (decide.CompilePlane): Regular is a regular file by its Lstat, Nlink such a file's link count (0 for anything
+	// else: a folder's counts its subfolders and moves with every one made), FileMountPoint a file
 	// that is itself a mount point (a file bind-mounted over it; IsMountPoint keeps its directory-only meaning),
 	// and DirCaseExact that compile read its directory's inode flags and found no FS_CASEFOLD_FL (gathered only
 	// where the plane could compact, compactionFacts). Unknown reads as false, which keeps the row.
@@ -806,6 +873,30 @@ type FSRule struct {
 	// names. The entry keeps that entry's Raw and Pos, so it carries the same rule name; a built-in one is named by
 	// AliasOf. "" for every other entry.
 	AliasOf string `json:",omitempty"`
+	// ProjectTemp marks the write entry that is the run's own temporary folder, .tego/tmp in its working directory
+	// (ProjectTempDir), and holds that working directory, resolved at compile. The run makes the folder, and .tego above it
+	// when that is missing, as the agent and checks the folder it grants; every other entry is made only as its last
+	// folder. "" for every other entry.
+	ProjectTemp string `json:",omitempty"`
+	// Names are the names on the way to a built-in deny_write target (R20), or to an fs.deny_write entry not there at
+	// compile, that the run could replace or make, held in their folders (ADR 0177): a symlink the target's walk follows
+	// and the first name of that walk that was not there, each in a folder a write entry covers. nil for every other rule.
+	Names []HeldName `json:",omitempty"`
+	// Through is, for a deny_write row spelled other than where it lands, each symlink the walk of its spelling follows,
+	// held or not (denyWriteThrough). Compile output only, as Names, and no rule's meaning reads it: the plane keys each
+	// spelling once, and no spelling beneath one of them needs a row of its own.
+	Through []string `json:",omitempty"`
+}
+
+// HeldName is a name a deny_write rule holds in its folder (FSRule.Names, ADR 0177): the run may not remove it,
+// rename it at either end or make it, while the folder's other names stay as the write entry grants them.
+type HeldName struct {
+	// Path is the folder the walk reads the name in, placed, joined with the name.
+	Path string
+	// Missing says what lies beneath the name is held too: it was not there at compile, or it is a file where the way
+	// needs a folder, or a folder held for a name below it too long for the plane's key. A symlink's name holds itself
+	// alone: what lies beneath a link is where it leads, which a row of its own holds.
+	Missing bool `json:",omitempty"`
 }
 
 // NetRule is one compiled net.allow entry.
@@ -900,6 +991,12 @@ type ExecRule struct {
 	// re-executes, such as git's exec-path git, ADR 0048 (2)), that entry's value: the rule is named after it
 	// (RuleName), and LiveEntry.Images lists the image. "" on every other rule.
 	FenceEntry string `json:",omitempty"`
+	// Derived is, on a rule compile derived by following the store wrapper an exec.allow name resolves to (ADR 0174
+	// D3), the entry, the level and the chain; the rule is named after the entry (RuleName). nil on every other rule.
+	Derived *ExecDerived `json:",omitempty"`
+	// Script is, on a rule for a script whose #! interpreter is a core tools file the table holds to names, what its #!
+	// line runs. nil on every other rule.
+	Script *CoreScript `json:",omitempty"`
 }
 
 // Verdict is a compiled decision.

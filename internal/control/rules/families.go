@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/check/rule"
@@ -20,8 +21,8 @@ type FamilyChange struct {
 	Direction string
 }
 
-// maxNamedGrants bounds how many newly allowed names one family's words list.
-const maxNamedGrants = 4
+// maxNamedGrants bounds how many names one family's words list each way: newly allowed, and no longer allowed.
+const maxNamedGrants = 3
 
 // familyLabels say what each compared family is about, in the words the rest of the page uses.
 var familyLabels = map[string]string{
@@ -41,6 +42,9 @@ var familyLabels = map[string]string{
 	"read recording":          "Recording of the reads it is refused",
 	"process privileges":      "Special permissions of the agent's processes",
 	"business rules":          "Business rules",
+	"MCP":                     "Tools of its MCP servers",
+	"HTTP":                    "Web requests to its models' hosts",
+	"DNS":                     "Names it may look up",
 }
 
 // familyLabel is the words for a family, its own name capitalised for a family not listed above.
@@ -55,8 +59,8 @@ func familyLabel(family string) string {
 }
 
 // familyChanges is every family of rows that changed, in the comparison's order. A family the comparison cannot order
-// says so and is mixed; one it narrowed says the next run may do less, and one it widened says the next run may do
-// more and, where the comparison names them, what it may now do.
+// says so and is mixed; one it narrowed says the next run may do less, and one it widened that it may do more, each
+// with what the comparison names.
 func familyChanges(rows []agentdiff.Result) []FamilyChange {
 	var out []FamilyChange
 	for _, r := range rows {
@@ -64,19 +68,14 @@ func familyChanges(rows []agentdiff.Result) []FamilyChange {
 		switch r.Direction {
 		case agentdiff.Narrowed:
 			out = append(out, FamilyChange{Family: r.Family, Direction: string(rule.Narrows),
-				Words: label + ": the next run may do less than before"})
+				Words: label + ": the next run may do less than before" + lostWords(r)})
 		case agentdiff.Widened:
 			w := label + ": the next run may do more than before"
-			if n := len(r.NewlyAllowed); n > 0 {
-				shown := r.NewlyAllowed
-				if n > maxNamedGrants {
-					shown = shown[:maxNamedGrants]
-				}
-				w += " (" + joinWords(shown, "; ")
-				if n > maxNamedGrants {
-					w += "; and more, listed under This will newly allow"
-				}
-				w += ")"
+			if len(r.NewlyAllowed) > 0 {
+				w += " (" + namedWords(r.NewlyAllowed, ", listed under This will newly allow") + ")"
+			}
+			if r.Swapped {
+				w += ", and less" + lostWords(r)
 			}
 			out = append(out, FamilyChange{Family: r.Family, Direction: string(rule.Widens), Words: w})
 		case agentdiff.CannotClassify:
@@ -86,6 +85,26 @@ func familyChanges(rows []agentdiff.Result) []FamilyChange {
 		}
 	}
 	return out
+}
+
+// lostWords names what r takes away, in parentheses; "" where the comparison names nothing.
+func lostWords(r agentdiff.Result) string {
+	if len(r.NoLongerAllowed) == 0 {
+		return ""
+	}
+	lost := make([]string, len(r.NoLongerAllowed))
+	for i, l := range r.NoLongerAllowed {
+		lost[i] = rule.LossWords(l)
+	}
+	return " (no longer: " + namedWords(lost, "") + ")"
+}
+
+// namedWords is the first maxNamedGrants of names, then how many more there are and where.
+func namedWords(names []string, where string) string {
+	if n := len(names) - maxNamedGrants; n > 0 {
+		return joinWords(names[:maxNamedGrants], "; ") + fmt.Sprintf("; and %d more%s", n, where)
+	}
+	return joinWords(names, "; ")
 }
 
 // familySummary is the changed families in one line for a journal: "filesystem narrowed, destinations widened". No change in any compared family says so.

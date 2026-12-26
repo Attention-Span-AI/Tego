@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 export PATH=/usr/bin:/bin
 unset BASH_ENV ENV PROMPT_COMMAND CDPATH GLOBIGNORE
 if [ "${1:-}" = --tego-ci-clean ]; then
@@ -37,7 +37,11 @@ case "${#new[@]}" in
 esac
 [[ "$run" =~ ^r-[0-9a-z-]+$ ]] || die "unexpected run id '$run'"
 
-"$TEGO" events "$run" --json --kind run_start >"$ev/run_start.json" || die "tego events $run --kind run_start failed"
+# The display copy of run_start leaves out exec_path, the PATH the contract's program names were resolved on (record revision
+# 43): a runner's PATH names its tool cache and the other projects on it. The copied ledger holds the line whole, and
+# handoff.py compares the two with exec_path set aside. The stored line goes to state/, outside the bundle.
+"$TEGO" events "$run" --json --kind run_start >"$DIR/state/run_start.stored" || die "tego events $run --kind run_start failed"
+/usr/bin/jq -c 'del(.exec_path)' <"$DIR/state/run_start.stored" >"$ev/run_start.json" || die "run_start of $run is not one JSON object"
 [ "$(/usr/bin/wc -l <"$ev/run_start.json")" = 1 ] || die "expected one run_start line for $run"
 # Runtime provisioning adds grants after compile. Refuse collection if any of
 # those writes overlap the exact pre-launch refusal list, before issuing a receipt.

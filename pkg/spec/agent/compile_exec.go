@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -48,6 +48,9 @@ func (k *compiler) exec() {
 	if k.c.Exec != nil {
 		for i, e := range k.c.Exec.Allow {
 			pos := k.pos("exec.allow." + strconv.Itoa(i))
+			if _, pkg := PackageEntry(e); pkg {
+				continue // ADR 0174 D12: followPackages grants its files
+			}
 			if execmatch.IsPattern(e) {
 				b.addPattern(e, pos)
 				continue
@@ -57,6 +60,13 @@ func (k *compiler) exec() {
 	}
 	// Git's own helper images, which git re-executes from another inode than the one on PATH (ADR 0048 (2)).
 	b.helperImages()
+	// What a store wrapper an exec.allow name resolves to starts (ADR 0174 D3).
+	b.followWrappers()
+	// A toolchain's helper programs an exec.allow package:<name> entry names (ADR 0174 D12), after D3, whose derived
+	// target names rustc's unwrapped package.
+	b.followPackages()
+	// What the store wrappers of the fence's entries start, after every contract entry's walk (ADR 0125 decision 2).
+	b.followFenceWrappers()
 	// After every entry the contract declares, so a bare run command one of them names by basename runs that
 	// entry's binary, as the launcher resolves it, and adds nothing (R8: otherwise an
 	// exec.allow-pinned name would be granted again from PATH, and the launcher would run the PATH binary).
@@ -68,6 +78,10 @@ func (k *compiler) exec() {
 	// Both checks read k.rt.FS, which fs() compiled before this stage ran (Compile's order).
 	b.checkLoaders()
 	b.checkTopology()
+	if !k.c.ExecUnrestricted() {
+		k.rt.CoreFiles = b.coreFiles()
+		b.coreScripts()
+	}
 }
 
 // checkLoaders warns about every declared ELF whose PT_INTERP loader lies at or below an fs.write,
@@ -149,7 +163,8 @@ func (b *execBuilder) addRunCommand() {
 		}
 	} else {
 		for _, r := range b.rules {
-			if !r.IsDir && r.Basename == raw {
+			// A rule derived from a wrapper (ADR 0174 D3) names no file the author chose by this name.
+			if !r.IsDir && r.Basename == raw && r.Derived == nil {
 				return
 			}
 		}
@@ -170,11 +185,27 @@ func (b *execBuilder) addRunCommand() {
 }
 
 // ErrHarnessHookGrant is a harness hook the runtime cannot grant exactly (WithHarnessHook): its binary is no ELF file
-// it can resolve and read, it has a set-id bit or more than one link (a hard link's other names, which the grant admits
-// too, cannot be listed), its loader is or leads through /proc, or a grant of it would admit more than the hook's argv
+// it can resolve and read, it has a set-id bit or more than one link while the agent could change it (a hard link's
+// other names, which the grant admits too, cannot be listed; ADR 0174 D5), its loader is or leads through /proc, or a grant of it would admit more than the hook's argv
 // because a bare exec.allow entry or an implicit grant (the command, an MCP server, the run command) keeps
 // the binary's name unconstrained.
 var ErrHarnessHookGrant = errors.New("agent: the harness hook cannot be granted exactly")
+
+// hookStat and hookInitialNS are what WithHarnessHook asks of the machine about the hook's file: its stat, and whether
+// tego runs in the initial user namespace. Tests replace them to stand in a root-owned file, which they cannot make.
+var (
+	hookStat      = syscall.Stat
+	hookInitialNS = config.InitialUserNamespace
+)
+
+// UseHookFacts stands in WithHarnessHook's stat of the hook's file and its answer about the user namespace, and returns
+// the function that puts them back. For tests: the launcher's own (internal/runtime's AdmitHook) cannot make a
+// root-owned file either.
+func UseHookFacts(stat func(string, *syscall.Stat_t) error, initialNS func() bool) (restore func()) {
+	prevStat, prevNS := hookStat, hookInitialNS
+	hookStat, hookInitialNS = stat, initialNS
+	return func() { hookStat, hookInitialNS = prevStat, prevNS }
+}
 
 // WithHarnessHook is the harness hook's exec grant, the runtime's own (ADR 0064): a copy of rt
 // whose exec rules admit argv[0], the absolute path of the tego binary, with argv and no other vector. Like
@@ -196,7 +227,7 @@ func (rt *RuleTable) WithHarnessHook(argv []string) (*RuleTable, error) {
 		return nil, fmt.Errorf("%w: %s: %w", ErrHarnessHookGrant, exe, err)
 	}
 	var st syscall.Stat_t
-	if err := syscall.Stat(resolved, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+	if err := hookStat(resolved, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return nil, fmt.Errorf("%w: %s is not a regular file (%v)", ErrHarnessHookGrant, resolved, err)
 	}
 	if st.Mode&(syscall.S_ISUID|syscall.S_ISGID) != 0 {
@@ -205,8 +236,14 @@ func (rt *RuleTable) WithHarnessHook(argv []string) (*RuleTable, error) {
 	}
 	if st.Nlink != 1 {
 		// The grant admits the file's inode by every name, and a hard link's other names cannot be listed, so none can
-		// be shown to lie outside the run's write entries.
-		return nil, fmt.Errorf("%w: %s has %d links, whose other names cannot be listed", ErrHarnessHookGrant, resolved, st.Nlink)
+		// be shown to lie outside the run's write entries. That matters only if the agent could write the file by one
+		// of them: a root-owned file with no group or other write bit, while the agent cannot be root, it cannot,
+		// whatever name or grant it holds (RootOnlyWritable, ADR 0174 D5). An optimised Nix store links a packaged
+		// tego that way.
+		if why := RootOnlyWritable(st.Uid, st.Mode, hookInitialNS(), rt.AgentMayBeRoot()); why != "" {
+			return nil, fmt.Errorf("%w: %s has %d links, whose other names cannot be listed, and the agent may be able to change it: %s",
+				ErrHarnessHookGrant, resolved, st.Nlink, why)
+		}
 	}
 	interp, err := ReadInterp(resolved)
 	if err != nil {
@@ -227,7 +264,7 @@ func (rt *RuleTable) WithHarnessHook(argv []string) (*RuleTable, error) {
 	var patterns []*execmatch.Pattern
 	if old := rt.ExecCommands; old != nil {
 		*ec = *old
-		ec.Identities, ec.Unconstrained = maps.Clone(old.Identities), maps.Clone(old.Unconstrained)
+		ec.Identities, ec.IdentitiesMore, ec.Unconstrained = maps.Clone(old.Identities), maps.Clone(old.IdentitiesMore), maps.Clone(old.Unconstrained)
 		patterns = slices.Clone(old.Index.Patterns())
 	} else {
 		// A table with no command rule compiled none (execCommands): its exec.allow entries are names and paths
@@ -268,7 +305,8 @@ func (rt *RuleTable) WithHarnessHook(argv []string) (*RuleTable, error) {
 		unconstrained[t] = true
 	}
 	ec.Index = execmatch.NewIndex(rows.Builtin(), append(patterns, execmatch.ExactPattern(HarnessHookGrant, tool, argv)), execmatch.IndexOptions{
-		Candidates: ec.Candidates, Identities: ec.Identities, Loaders: ec.Loaders, Unconstrained: unconstrained,
+		Candidates: ec.Candidates, Identities: ec.Identities, IdentitiesMore: ec.IdentitiesMore, Loaders: ec.Loaders, Unconstrained: unconstrained,
+		Applets: appletsOf(rt.CoreFiles), Uutils: ec.Uutils, UutilsTools: uutilsToolsOf(rt.CoreFiles),
 	})
 	if !ec.Index.Constrained(tool) {
 		return nil, fmt.Errorf("%w: %s stays unconstrained (%s grants it any arguments), so a grant of %s would admit every argv",
@@ -313,16 +351,40 @@ type execBuilder struct {
 	rules   []ExecRule
 	byPath  map[string]int // resolved path -> index into rules
 	scripts []int          // exec.allow entries that are scripts, for the #! check
+	// started maps each granted file, every link followed, to the names its grants start it under (coreFiles).
+	started map[string][]string
+	// fencing is set while the fence entries' wrapper walks run: they compare a derived file with the copy's deny and ask
+	// lists, where the entry took its own deny out; every other walk compares it with the lists as written (contract).
+	fencing bool
+}
+
+// contract is the contract a derived file is compared with: the one as written, or, in a fence entry's own walk, the
+// copy compileLive made.
+func (b *execBuilder) contract() *Contract {
+	if b.k.written != nil && !b.fencing {
+		return b.k.written
+	}
+	return b.k.c
 }
 
 // add resolves one entry and appends its rule; implicit says whether a
 // script's interpreter is granted (command, mcp) or only checked (exec.allow).
 func (b *execBuilder) add(raw, source string, pos Pos, implicit bool) {
+	b.addAs(raw, source, pos, implicit, "")
+}
+
+// addAs is add for a file started under name, "" for the last element of the path the entry resolves to (a derived
+// file's rule names the file its #! line or wrapper reaches, which is started under the name the line spells).
+func (b *execBuilder) addAs(raw, source string, pos Pos, implicit bool, name string) {
 	k := b.k
 	p, ok := b.resolve(raw, source, pos)
 	if !ok {
 		return
 	}
+	if name == "" {
+		name = filepath.Base(p)
+	}
+	b.noteStarted(p, name)
 	byName := !strings.Contains(raw, "/") // SEMANTICS §4: only a bare command name matches by dentry name
 	if i, dup := b.byPath[p]; dup {
 		// Whole elements: a substring test dropped mcp:foo beside mcp:foo-bar.
@@ -369,6 +431,16 @@ func (b *execBuilder) add(raw, source string, pos Pos, implicit bool) {
 			err = pe.Err
 		}
 		fixText := "make " + p + " a readable regular file, not a FIFO, a device or a link to one, with no lease or lock held on it"
+		if statErr == nil && fi.Mode()&fs.ModeSetuid != 0 && errors.Is(err, fs.ErrPermission) {
+			// NixOS keeps its setuid programs (sudo, su, doas) in /run/wrappers/bin as -r-s--x--x root: the file may be
+			// started but not read, which the no-root level needs to grant it; the run says the same (explainPrepare).
+			k.ds.warnf(pos, CodeSetuidUnreadable, "%s is a setuid program, which you may start but not read: the no-root level reads each program the contract names "+
+				"to grant it and cannot read this one, so a run at that level stops at its start (exit 125)", p).
+				fix("a program that changes user (sudo, su, doas, anything in /run/wrappers) cannot work inside a contract at this level: " +
+					"remove it from exec.allow and run it outside Tego")
+			b.append(r)
+			return
+		}
 		var fr fsRefusal
 		if errors.As(err, &fr) {
 			fixText = p + " is on " + k.fsTypeOf(p, fr.magic) + ", which is not on the list of file systems Tego reads as data " +
@@ -388,7 +460,7 @@ func (k *compiler) fsTypeOf(p string, magic uint32) string {
 	if err != nil {
 		return byMagic
 	}
-	if m, _, ok := mt.lookup(resolvePath(p)); ok && m.fstype != "" {
+	if m, _, ok := mt.lookup(k.place(p)); ok && m.fstype != "" {
 		return m.fstype + " (magic 0x" + strconv.FormatUint(uint64(magic), 16) + ")"
 	}
 	return byMagic
@@ -428,7 +500,7 @@ func (b *execBuilder) checkInterpreters() {
 	entries := make([][]string, len(b.rules))
 	for j := range b.rules {
 		entries[j] = []string{b.rules[j].Path}
-		if res := resolvePath(b.rules[j].Path); res != "" && res != b.rules[j].Path {
+		if res := b.k.place(b.rules[j].Path); res != "" && res != b.rules[j].Path {
 			entries[j] = append(entries[j], res)
 		}
 	}
@@ -450,6 +522,12 @@ func (b *execBuilder) checkInterpreters() {
 				covered[w] = c
 			}
 			if !c {
+				if deny := b.denyOf(w); deny != "" {
+					// The run refuses at its start for this script; say it is the deny, not a missing entry.
+					b.k.ds.warnf(r.Pos, CodeInterpreter, "exec.allow %q is a script whose #! needs %s, which exec.deny %q refuses: the run cannot start it", r.Raw, w, deny).
+						fix("take %q out of exec.deny, or %q out of exec.allow", deny, r.Raw)
+					continue
+				}
 				b.k.ds.warnf(r.Pos, CodeInterpreter, "exec.allow %q is a script whose #! needs %s, which no exec.allow entry covers", r.Raw, w).
 					fix("add %q to exec.allow", w) // the path itself: a basename can resolve to another inode
 			}
@@ -474,7 +552,7 @@ func (b *execBuilder) covers(name string, entries [][]string) bool {
 	var spellings []string
 	if cand != "" {
 		spellings = append(spellings, cand)
-		if res := resolvePath(cand); res != "" && res != cand {
+		if res := b.k.place(cand); res != "" && res != cand {
 			spellings = append(spellings, res)
 		}
 	}

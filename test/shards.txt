@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The test packages that run as several processes side by side: tools/testshard starts every test binary of make test, make
+# integration, the gate's tegotesthooks pass and the public cut's tests, and splits the ones named here. A package belongs here when
+# the gate's "slowest packages" line shows that a step waits for it and its tests cannot run beside each other in one process
+# (they change the environment, the working directory or a package variable). Each part costs its own TestMain.
+#
+# <package folder> <parts> # <measured time in one process>
+internal/cli 8 # 813 to 1020 s (ready runs of 2026-12-23 and 24)
+internal/runtime 6 # 825 to 1313 s with the integration tests, about 230 s without

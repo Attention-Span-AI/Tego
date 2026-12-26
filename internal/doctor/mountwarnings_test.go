@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -213,4 +213,71 @@ func runDoctorMountFixture(t *testing.T, path, home string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// A second-place warning is attached to a probe that passed even when the fanotify probe did not run (an ordinary
+// user's does not: it needs root), so the brief says it for that user too; and the brief cuts a long one at a clause, not
+// in a word.
+func TestSecondPlaceWarningReachesTheOrdinaryUsersBrief(t *testing.T) {
+	long := `this host shows a detached part of built-in protected target "/home/u/.ssh" at "/persist/home/u/.ssh/keys"; tiers cgroup and bpflsm refuse to start a run with this compiled deny_read target because the decision plane cannot hold the detached part`
+	got := warningWords(long)
+	if len(got) >= len(long) || !strings.HasSuffix(got, " (tego machine check --verbose has the rest)") || strings.Contains(got, "...") {
+		t.Fatalf("not cut at a clause: %q", got)
+	}
+	cut := strings.TrimSuffix(got, " (tego machine check --verbose has the rest)")
+	if !strings.HasPrefix(long, cut) || !strings.HasPrefix(long[len(cut):], ";") {
+		t.Errorf("cut %q is not at the end of a clause of the warning", cut)
+	}
+	if got != warningWords(got[:0]+long) {
+		t.Errorf("not stable")
+	}
+	// The ordinary user's report: fanotify skipped (it needs root), landlock passed. The facts are readable without root.
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("../../pkg/spec/agent/testdata/mountcompat", "toolbox.mountinfo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "mountinfo")
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "{{ROOT}}", root)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, oldHome := doctorMountInfo, doctorPasswdHome
+	t.Cleanup(func() { doctorMountInfo, doctorPasswdHome = oldInfo, oldHome })
+	doctorMountInfo = path
+	doctorPasswdHome = func(int) (string, error) { return home, nil }
+	r := &Report{Results: []Result{
+		{ID: CheckLandlock, OK: true, Detail: "ABI 7"},
+		{ID: CheckFanotify, OK: false, Skipped: true, Detail: "requires root to test"},
+	}}
+	r.addMountWarnings(1000)
+	if w := r.Warnings(); len(w) != 1 || strings.Contains(w[0], "...") {
+		t.Fatalf("warnings = %q", w)
+	}
+}
+
+// The second-place heads-up appears on every doctor of a machine whose folders are bind mounts, by design of that
+// machine, and used to read as a problem with no action. The brief says one short line that nothing needs doing; the
+// full sentence stays in the report for --verbose.
+func TestSecondPlaceWarningIsOneShortLineInTheBrief(t *testing.T) {
+	for _, w := range []string{
+		`this host shows built-in protected target "/home/u/.ssh" at a second place "/persist/home/u/.ssh"; tier landlock applies each compiled deny entry to the second place too; for compiled deny_read entries covering this content, tier cgroup without a decision plane refuses to start`,
+		`this host shows your home "/home/u" at a second place "/persist/home/u"; tier landlock applies each compiled deny entry to the second place too`,
+	} {
+		got := warningWords(w)
+		for _, want := range []string{"also appears at", "nothing needs doing", "--verbose"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("warningWords(%q) = %q, lacks %q", w[:40], got, want)
+			}
+		}
+		if len(got) > 180 || strings.Contains(got, "landlock") {
+			t.Errorf("not short: %q", got)
+		}
+	}
+	if !strings.Contains(warningWords(`this host shows built-in protected target "/home/u/.ssh" at a second place "/persist/home/u/.ssh"`), `"/persist/home/u/.ssh"`) {
+		t.Errorf("the second place is not named")
+	}
 }

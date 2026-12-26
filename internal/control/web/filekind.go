@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,15 +6,13 @@ import (
 	"path"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
 // fileKinds name well-known files by what they hold, so a path reads as something a person recognises. Matched on
 // the path's ending; the first match wins. Never their contents: the page says what a file is, not what is in it.
 var fileKinds = []struct{ suffix, kind string }{
-	{"/.claude/.credentials.json", "Claude Code's login"},
-	{"/.claude-state/.credentials.json", "Claude Code's login"},
-	{"/.codex/auth.json", "Codex's login"},
 	{"/.netrc", "Saved logins (git, curl)"},
 	{"/.git-credentials", "Saved git logins"},
 	{"/.ssh/config", "SSH settings"},
@@ -40,6 +38,9 @@ var fileKinds = []struct{ suffix, kind string }{
 
 // fileKind says what the file at p is, "" when it is not a well-known one.
 func fileKind(p string) string {
+	if k := agentknow.LoginKind(p); k != "" {
+		return k
+	}
 	for _, k := range fileKinds {
 		if strings.HasSuffix(p, k.suffix) {
 			return k.kind

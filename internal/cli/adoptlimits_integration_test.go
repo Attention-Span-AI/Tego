@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -94,7 +94,7 @@ func adoptLimitsEnv(t *testing.T, ceilings string) (e *adoptEnv, contract, ws st
 		t.Fatal(err)
 	}
 	contract = filepath.Join(contractDir, "boundary.yaml")
-	y := fmt.Sprintf("version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: summary\nfs:\n  write: [%q, \"/dev/null\"]\n"+
+	y := fmt.Sprintf("version: 0\nname: boundary\ncommand: [\"/bin/sh\"]\nrecord: summary\nnet: {mode: open}\nfs:\n  write: [%q, \"/dev/null\"]\n"+
 		"exec:\n  allow: [\"/bin/sh\", \"/usr/bin/sleep\", %q]\n", ws, python)
 	if err := os.WriteFile(contract, []byte(y), 0o644); err != nil {
 		t.Fatal(err)

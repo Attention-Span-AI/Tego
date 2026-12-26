@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Q4 launch plan (confidential, demo data)
 
 1. Ship notes-app 2.0 on Nov 15 with shared notebooks.

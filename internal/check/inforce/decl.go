@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package inforce
 
@@ -186,13 +186,23 @@ func (r *yamlReader) readExec(ex *yaml.Node) {
 }
 
 func (r *yamlReader) readNet(nt *yaml.Node) {
-	if nt == nil || nt.Kind != yaml.MappingNode {
+	d := r.d
+	if nt == nil { // no net: section: Load gives it the default one (ADR 0179)
+		d.HasNet, d.NetDefault = true, true
 		return
 	}
-	d := r.d
+	if nt.Kind != yaml.MappingNode {
+		return
+	}
+	if m := mapGet(nt, "mode"); m != nil && m.Value == agent.NetModeOpen {
+		return // net: {mode: open}: every destination
+	}
 	d.HasNet = true
 	for _, k := range []string{"allow", "ask", "listen"} {
 		r.seq(nt, "net", k)
+	}
+	if own := mapGet(nt, "own_servers"); own != nil && own.Value == "true" {
+		d.OwnServers, d.OwnServersPos = true, r.at(own)
 	}
 	if hs := mapGet(nt, "http"); hs != nil && hs.Kind == yaml.SequenceNode {
 		for _, h := range hs.Content {

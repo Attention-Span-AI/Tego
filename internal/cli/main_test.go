@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -81,7 +81,7 @@ func TestDispatchExitCodes(t *testing.T) {
 		// failed as 125 [io] on its first write.
 		{"events rejects a negative limit", []string{"events", "r-1", "--limit", "-5"}, identity.ExitUsage, "", "--limit -5 is not a count of events"},
 		{"status takes a run id or --all", []string{"status", "--all", "r-3f9c2a1b-0dllq06ts7400-k7m2pq"}, identity.ExitUsage, "", "a run id or --all, not both"},
-		{"init a missing directory", []string{"init", "/nonexistent-tego-dir/project"}, identity.ExitUsage, "", "/nonexistent-tego-dir/project does not exist; init scaffolds an existing project directory [usage]"},
+		{"init a missing directory", []string{"init", "/nonexistent-tego-dir/project"}, identity.ExitUsage, "", "/nonexistent-tego-dir/project does not exist; name a project folder that is there [usage]"},
 		{"init a file", []string{"init", "/etc/passwd"}, identity.ExitUsage, "", "/etc/passwd is not a directory"},
 		{"gc rejects arguments", []string{"gc", "x"}, identity.ExitUsage, "", "[usage]"},
 		{"gc rejects a negative window", []string{"gc", "--keep", "-1h"}, identity.ExitUsage, "", "[usage]"},

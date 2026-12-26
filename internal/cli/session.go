@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,32 +56,90 @@ func runOrSessionArg(ref string) error {
 	return runIDArg(ref)
 }
 
-// sessionRun is the id of the one run under root that the session name ref names: its id ends with the name's last
-// four characters and its agent is the name's agent.
-func sessionRun(ref, root string) (string, bool) {
+// sessionRuns is the ids of the runs under root that the session name ref names: each id ends with the name's last
+// four characters and its agent is the name's agent. A root that is not there holds none.
+func sessionRuns(ref, root string) ([]string, error) {
 	name, end, ok := sessionShape(ref)
 	if !ok {
-		return "", false
+		return nil, nil
 	}
 	entries, err := os.ReadDir(root)
-	if err != nil {
-		return "", false
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	found := ""
+	if err != nil {
+		return nil, err
+	}
+	var found []string
 	for _, e := range entries {
 		id := e.Name()
 		if !e.IsDir() || !ledger.IsRunID(id) || !strings.HasSuffix(id, end) {
 			continue
 		}
-		if a := sessionAgent(filepath.Join(root, id), id); a != name {
-			continue
+		if a := sessionAgent(filepath.Join(root, id), id); a == name {
+			found = append(found, id)
 		}
-		if found != "" {
-			return "", false // two sessions of one name: the run ids tell them apart
-		}
-		found = id
 	}
-	return found, found != ""
+	return found, nil
+}
+
+// sessionRun is the id of the one run under root that the session name ref names. With two sessions of one name it
+// is none: the run ids tell them apart.
+func sessionRun(ref, root string) (string, bool) {
+	ids, err := sessionRuns(ref, root)
+	if err != nil || len(ids) != 1 {
+		return "", false
+	}
+	return ids[0], true
+}
+
+// sessionRefusal is err, unless ref is a session's name that no run id begins or ends with, so that err only says it
+// is not a run id: then the answer is that no session has the name, or that more than one has. A root that cannot be
+// listed keeps err.
+func sessionRefusal(ref, root string, err error) error {
+	if _, _, ok := sessionShape(ref); !ok || runAbbrevShaped(ref) || !errors.Is(err, errBadRunID) {
+		return err
+	}
+	ids, listErr := sessionRuns(ref, root)
+	switch {
+	case listErr != nil || len(ids) == 1:
+		return err
+	case len(ids) > 1:
+		return fmt.Errorf("%q %w under %s: %s; give the run's id", ref, errAmbiguousRun, root, strings.Join(ids, ", "))
+	}
+	return fmt.Errorf("%w %q; %s", errNoSession, ref, listSessionsHint)
+}
+
+// listSessionsHint is the next step of a session's name that names no session.
+const listSessionsHint = "tego session list shows the names"
+
+// saidByName is stdout for a command that was given a session's name: a line that leads with the run id leads with the
+// name, and so does the command a line says to type. A run named any other way keeps its id.
+func saidByName(stdout io.Writer, ref, root, run string) io.Writer {
+	if id, ok := sessionRun(ref, root); !ok || id != run {
+		return stdout
+	}
+	return nameWriter{w: stdout, run: run, name: ref}
+}
+
+// nameWriter is saidByName's writer. It takes each line in one Write, as fmt.Fprintf gives it.
+type nameWriter struct {
+	w         io.Writer
+	run, name string
+}
+
+func (n nameWriter) Write(p []byte) (int, error) {
+	line := string(p)
+	if rest, ok := strings.CutPrefix(line, n.run+":"); ok {
+		line = n.name + ":" + rest
+	}
+	for _, typed := range []string{"tego session resume ", "tego session stop "} {
+		line = strings.ReplaceAll(line, typed+n.run, typed+n.name)
+	}
+	if _, err := io.WriteString(n.w, line); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // sessionAgent reads the identity through a directory opened without following a run-folder link.
@@ -135,11 +195,19 @@ func sessionStarted(rt *agent.RuleTable, stderr io.Writer, quiet *runTerminal, n
 	return func(s tegoruntime.StartedRun) error {
 		// a line that cannot be written does not end the run
 		if quiet != nil {
-			where := fmt.Sprintf("http://127.0.0.1:%d/runs/%s", quiet.port, s.ID)
-			if quiet.windows {
-				// Inside Tego's Linux on a Windows PC that address reaches WSL's own forwarding, which the dashboard
-				// refuses; the Windows tego command opens the dashboard through its relay (ADR 0123).
+			where := quiet.dashboard
+			switch {
+			case quiet.windows:
+				// Inside Tego's Linux on a Windows PC the link reaches WSL's own forwarding, which the dashboard refuses;
+				// the Windows tego command opens the dashboard through its relay (ADR 0123).
 				where = "open it with: tego dashboard (from Windows)"
+			case where == "":
+				where = dashboardWords(setupHost())
+			default:
+				where += "/runs/" + string(s.ID)
+				if quiet.wsl {
+					where += " (in a browser inside this Linux)"
+				}
 			}
 			_, _ = io.WriteString(stderr, fitTerminal(stderr, fmt.Sprintf("\n  ✓ Started run %s%s\n      Watch it live: %s\n\n",
 				sessionName(name, string(s.ID)), quiet.rules, where)))
@@ -155,10 +223,12 @@ func sessionStarted(rt *agent.RuleTable, stderr io.Writer, quiet *runTerminal, n
 // (started, ended) in place of the notes and the summary a script reads.
 type runTerminal struct {
 	rules string // " · rules ~/.config/tego/agents/x.yaml", or ""
-	port  int    // the dashboard's port
+	// dashboard is where this account's dashboard answers, as http://127.0.0.1:8484, "" when none runs: a link to it would
+	// then lead nowhere, so the line gives the command that starts it.
+	dashboard string
 	// windows is a run in Tego's Linux on a Windows PC, where the dashboard's loopback link does not work from a
-	// Windows browser.
-	windows bool
+	// Windows browser. wsl is one in a WSL distribution of the person's own, where that link works from a browser in it.
+	windows, wsl bool
 }
 
 // quietRun is the runTerminal of a run, nil when it prints what it always has.
@@ -169,17 +239,13 @@ func quietRun(o runOptions, m *config.Machine, src *record.ContractSource, stder
 	if o.cmd != "" || o.verbose || !stderrIsTerminal() {
 		return nil
 	}
-	q := &runTerminal{port: 8484, windows: setupHost() == hostWindows}
-	if m.ServePort.Source.Layer != config.LayerBuiltin && m.ServePort.Value != 0 {
-		q.port = m.ServePort.Value
+	host := setupHost()
+	q := &runTerminal{windows: host == hostWindows, wsl: host == hostWSL}
+	if !q.windows {
+		q.dashboard = dashboardAddress(m.Home)
 	}
 	if src != nil && src.Path != "" {
 		q.rules = " · rules " + record.Printable(tildeHome(src.Path, m.Home))
-		if b, err := readRulesPath(src.Path); err == nil {
-			if l := chosenRulesLine.FindSubmatch(b); l != nil {
-				q.rules += " (setup name from file comment: " + strconv.Quote(record.Printable(string(l[1]))) + ")"
-			}
-		}
 	}
 	return q
 }
@@ -212,20 +278,24 @@ func (q *runTerminal) ended(stderr io.Writer, name string, sum *endSummary) bool
 	}
 	counts := []string{
 		fmt.Sprintf("Refused %d %s", sum.rc.Refusals.Total, pluralWord(sum.rc.Refusals.Total, "action", "actions")),
-		fmt.Sprintf("asked you %d %s", sum.rc.Asks.Asked, pluralWord(sum.rc.Asks.Asked, "time", "times")),
+		fmt.Sprintf("asked you %d %s", sum.rc.Asks.OfAPerson(), pluralWord(sum.rc.Asks.OfAPerson(), "time", "times")),
 	}
 	if sum.rc.Files.Recorded {
-		n := len(sum.rc.Files.Written)
-		counts = append(counts, fmt.Sprintf("wrote %d %s", n, pluralWord(n, "file", "files")))
+		counts = append(counts, "wrote "+sum.rc.WroteWords())
 	}
 	counts = append(counts, "record verified")
 	more := "Details: tego receipt " + session
 	if limit {
 		more = "Details, and what " + backend.LevelName(backend.Tier(sum.rc.Tier)) + " does not count: tego receipt " + session
 	}
+	shown := strings.Join(counts, " · ")
+	// A run whose agent was given no reason file (a root launcher's) lost nothing, and the lines say what it lacked.
+	if note := sum.rc.ReasonUnavailableNote(); note != "" {
+		shown += "\n      " + record.Printable(note)
+	}
 	// Broken at its words in a narrow terminal, as the summary is (fitTerminal), so no line is cut in the middle of one.
 	_, _ = io.WriteString(stderr, fitTerminal(stderr, fmt.Sprintf("\n  ✓ Run finished: %s exited normally (code 0)%s.\n      %s\n      %s\n",
-		who, under, strings.Join(counts, " · "), more)))
+		who, under, shown, more)))
 	return true
 }
 

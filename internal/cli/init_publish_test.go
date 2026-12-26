@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -9,12 +9,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
 func TestInitPreservesAContractCreatedAfterPlanning(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, initContract)
-	write, err := planContract(path, false)
+	write, err := planContractIn(dir, false)
 	if err != nil || !write {
 		t.Fatalf("plan absent contract: write=%v err=%v", write, err)
 	}
@@ -68,7 +70,7 @@ func TestInitPublishPreservesALinkUnlessForced(t *testing.T) {
 func TestInitPreservesADanglingLinkCreatedAfterPlanning(t *testing.T) {
 	dir := t.TempDir()
 	path, target := filepath.Join(dir, initContract), filepath.Join(dir, "not-created.yaml")
-	write, err := planContract(path, false)
+	write, err := planContractIn(dir, false)
 	if err != nil || !write {
 		t.Fatalf("plan absent contract: write=%v err=%v", write, err)
 	}
@@ -103,7 +105,7 @@ func TestInitPublishesWithoutHardLinks(t *testing.T) {
 	prev := linkContract
 	t.Cleanup(func() { linkContract = prev })
 	for _, errno := range []syscall.Errno{syscall.EPERM, syscall.EOPNOTSUPP, syscall.ENOSYS} {
-		linkContract = func(oldname, newname string) error {
+		linkContract = func(_ *sys.FD, oldname, newname string) error {
 			return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: errno}
 		}
 		dir := t.TempDir()

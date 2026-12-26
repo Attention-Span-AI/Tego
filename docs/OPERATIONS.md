@@ -1,132 +1,8 @@
 # Operations
 
-## Start-up and cold kernel checks (2026-11-17)
-
-At tiers `cgroup` and `bpflsm`, the first root-tier run when nothing of Tego is loaded in the kernel checks the kernel
-and loads Tego's programs before the command starts, and plan for ten seconds or more. Tego loads and attaches the
-actual programs its capability answer requires, exercises the decision plane, and releases the probe's objects before
-starting the run. The run then loads programs against its own configured maps. On some kernels, releasing a tracing
-link also waits for a kernel grace period. These checks already shipped in v0.1.3. The answer about the kernel's hooks is
-shared by every root process of the same binary on the same boot that holds every capability in the initial user
-namespace, whatever its cgroup: a second terminal's scope or a service no longer pays the whole check again, only the part
-that is about its own place (its cgroup programs attached in its user's subtree, the file-access check, and one small load of
-each program type). The time that part takes has not been measured on a real kernel yet. On Linux 6.17 with `bpf` in the
-security-module list this took medians of 18 to 25 seconds (single launches 14 to 34 seconds) in a two-CPU test guest on
-a busy host (2026-11-27), of which about 13 seconds was kernel CPU for checking and loading the programs, and 13.7
-seconds in an idle two-CPU guest (2026-11-17). A measurement on a quiet host is still owed, so read these as what was
-seen, not as a promise. On Fedora's 7.0 kernel it took 8 to 9 seconds. A later run in the same boot skips the kernel
-check, because its answer is kept until the next boot. While another root-tier run is alive, or within `bpf.linger` (5
-minutes by default) of the last one ending, a run also skips the program loads and starts in about 0.1 seconds; after
-that it loads the programs again, about 6 seconds of the cold start in the 6.17 guest (read from the start phases of a
-cold launch, not measured as a separate launch). Tier `landlock`, including an explicit root launch at that tier, runs no
-BPF probe and loads nothing into the kernel: the ordinary-user tier starts at once (0.03 to 0.06 seconds).
-
-Initial five-sample cold medians, measured on 2026-11-17 in idle two-vCPU, 3-GiB KVM kernel guests
-using the repository initramfs and host userland:
-
-| Kernel / root tier | Cold to command entry | Warm, answer and build retained | Host one-minute load |
-| --- | ---: | ---: | ---: |
-| Ubuntu 6.17.0-41 / cgroup | 13.746 s | 0.081 s | 0.98–1.48 |
-| Fedora 7.0.14 / cgroup | 8.207 s | 0.111 s | 1.70–2.24 |
-| Fedora 7.0.14 / bpflsm | 8.846 s | 0.098 s | 1.76–2.06 |
-
-Root landlock medians were 0.032 s and 0.030 s on those kernels; non-root landlock was 0.057 s and
-0.031 s. These are measurements for those guests, not a startup bound. In the 6.17 guest of 2026-11-27 about
-13 seconds of a cold start was the kernel verifying programs, and about 5.5 seconds was waiting for the kernel to
-remove the probe's links. A smaller stand-in or an omitted decision exercise would establish less. Sharing loaded programs needs equivalent map configuration,
-resource-failure behavior and ownership; no such handoff is established by this change.
-
-A run's probe of the decision plane stops after the mode the machine's `bpf.plane` takes: under `auto` or `lsm`, once
-LSM mode has passed every hook, fmod_ret mode is not loaded or probed, and the start-up check line says so. Selection is
-unchanged, since under those settings LSM mode is chosen first whenever it passed. A failed LSM mode, `bpf.plane:
-fmod_ret` and `tego doctor` probe both modes; a kept answer that holds LSM mode alone is not used by a run pinned to
-fmod_ret, which probes. On a kernel that closes tracing links one grace period at a time, this removes the second
-mode's removal waits from a cold start.
-
-After about one second of an enforcing start, stderr prints `[startup-wait]` if preparation is still pending.
-A fast start prints no wait note, and the timer ends before the command is released. The note says that the first
-root-tier run after a boot checks the kernel and loads programs, which can take ten seconds or more, so it can also
-appear at tier `landlock` when something else makes the start slow. The command keeps stdout.
-Caller and contract prerequisites, the status-file directory and the chain anchor are checked before the kernel
-probe; a request that those checks already refuse does not wait for a capability answer.
-
-Successful root-tier probe answers live in root-owned `/run/tego`, in two halves for a root process that holds every
-capability in the initial user namespaces. The machine half, one file per boot, is about the kernel's hooks: it applies to
-every such process whose boot, kernel, binary content, BPF objects, kernel settings that change what loads (the security-module
-list, lockdown, the JIT and ftrace settings, livepatches), capabilities and namespaces are the same, whatever its cgroup or
-user. The process half, one file per asking process, is about its own place: its invoking user, security labels and cgroup. A
-root `tego doctor` or `tego machine check` keeps the machine half after probing the kernel, so the first run of a boot can skip
-that check too. Any other root process (a reduced capability set, another namespace) keeps one entry of its own, as before.
-Answers have no time expiry. Reboot, upgrade or binary replacement, or a change of one of those kernel settings, makes the next
-start check the kernel again; a different user or a different cgroup checks its own place. Unreadable authority facts, an
-untrusted cache location or a seccomp-filtered caller prevent reuse. A launch failure discards both halves of an answer that
-it reused; capture-unavailable and unmetered-budget refusals keep it. A fresh successful probe can leave its new answer
-after a later launch refusal. Early caller/contract refusals neither probe nor update these answers. `tego doctor` always
-probes afresh, and prints one line saying whether the machine answer is kept, how old it is and which command kept it. This is
-tested by unit tests; the real-kernel tests and the cold-launch measurement from a second cgroup are still to run.
-
-The answer cache is separate from the default five-minute loaded-build linger. After that build is unloaded,
-a cached capability answer can still be followed by the run's own program loads. A cached answer never exempts
-preparation from checking its actual loads and attachments. Increasing cache scope or substituting a smaller
-stand-in program would change what the capability answer establishes.
-
-### `bpf.linger`: how long Tego's programs stay after the last root-tier run
-
-`bpf.linger` is how long the programs, maps and host-wide links that Tego loaded for a build stay in the kernel, and
-their pins under `/sys/fs/bpf/tego`, after the last root-tier run of that build ended. A run that starts while another
-root-tier run is alive, or inside this time, adopts them and pays no program load, which is what makes it start in about
-0.1 seconds instead of the load part of a cold start (about 6 seconds in the 6.17 guest above). The default is `5m`.
-Only the machine's file sets it: `/etc/tego/config.yaml`, owned by root, for example
-
-```yaml
-bpf:
-  linger: 15m
-```
-
-A user's own config that sets it is ignored with a warning. The value is a duration; `0` removes a build when the
-last launcher leaves, so every run loads the programs again and a run's exit waits for the kernel to remove them.
-The setting applies to runs that start after the file is saved. `tego doctor` lists each lingering build with how long
-it has been idle and when it will be removed, and `tego gc --builds` removes every idle build at once.
-
-The trade: a longer value saves the program loads for a run that comes later than the default allows, and it keeps
-Tego's programs attached host-wide while no run exists, so every exec and file open on the host passes through them.
-The idle overhead of that has not been measured. The default has not been changed for that reason; size the value to
-the gaps between your runs, and prefer a shorter one on a machine where nothing of Tego should sit in the kernel between
-runs. A larger value does not help the first run of a boot, which the kernel check and the loads cannot skip.
-
-### `bpf.load`: how a run that finds nothing loaded loads Tego's programs
-
-When a run finds none of its build's programs in the kernel (the first root-tier run of a boot, or one that starts after
-`bpf.linger` has run out), it loads them before the command starts, and the kernel checking each program is most of that
-wait. By default (`serial`) it loads them one after another, as every release has. With `bpf.load: parallel` it creates
-and pins the build's maps first, on one thread, and then loads the programs on up to four threads, never more than the
-CPUs the process may use, one object at a time. What is loaded, pinned and attached is meant to be the same in both modes:
-the same maps, each program over those maps, the same pins, and the links attached in the same order afterwards. If a
-program fails to load, the other loads that are already running finish, every program that did load is closed, nothing of
-it is pinned, and the error is the one of the first failing program in sorted order.
-
-Parallel loading is available as a setting and is not yet the default: its gain, its equality with the serial load and its
-memory use are still to be measured on the supported kernels, and measured figures follow. Only the machine's file sets
-it: `/etc/tego/config.yaml`, owned by root, for example
-
-```yaml
-bpf:
-  load: parallel
-```
-
-`serial` is the default; any other value than `serial` and `parallel` is an error. A user's own config that sets it is
-ignored with a warning, and the setting applies to runs that start after the file is saved. A launcher that adopts a build
-another launcher loaded loads nothing, so the setting does not change a warm start. With `parallel`, runs of one build that
-start together on a cold machine take turns: the first loads, up to four programs at a time, and the others wait (at most
-90 seconds, then they load as before) and adopt what it pinned, so the kernel never holds several launchers' checks at
-once. `tego doctor` says how each build in the kernel was loaded (`loaded in parallel on 4 threads`, or `loaded one
-program at a time`) when run as root, and a process that may use one CPU always loads one at a time.
-
-Two things about the kernel are assumed and not yet shown on every supported kernel. As far as the kernel's source is
-known, loading a program as root takes no global lock around checking it, so two loads can be checked at once; if a
-kernel serializes them, the parallel mode is no faster there. And each load in flight holds the kernel's working memory for
-checking a program of about 335 thousand instructions, which has not been measured; four of them at once hold up to four
-times what one does.
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
 
 ## Machine config
 Normative: `spec/config/v0/README.md` (layers, ceilings vs settings, trust rules; an untrusted or invalid layer stops
@@ -144,9 +20,11 @@ Normative: `spec/config/v0/README.md` (layers, ceilings vs settings, trust rules
 A path still works (`tego run ./agent.yaml`); any argument with a `/` or a `.` is a path. The project is the working
 directory only, not its parents: run from the project's root. A name both registries hold (two files) is refused, never
 answered by the project's file: an agent you run from your user registry may write the directory you run it in, and
-would otherwise choose the contract of your next run. `tego rules check <name>` prints which file and registry answered;
+would otherwise choose the contract of your next run. In the folder `tego setup` or `tego claude` linked the name to
+(`<name>.project`, beside your rules), the name is your rules, whatever lies in the folder. `tego rules check <name>` prints which file and registry answered;
 every run records the file in `run_start.contract_source`.
-A refusal names its fix: `agent-not-found` (the files to create, the names there are), `agent-ambiguous` (both
+A refusal names its fix: `agent-not-found` (the files to create, the names there are; for a program's name, as in
+`tego run claude`, the rules that start that program, or the command that makes some), `agent-ambiguous` (both
 registries hold the name, or the project holds it twice: give the path of the one you mean; or a file in the
 working directory has the name: write `./<name>`), `registry-entry` (the
 entry's `name:` differs, it is a link out of its `agents/` directory or no regular file, or it lies in `~/.tego`, the ledger
@@ -200,6 +78,7 @@ both from a release (VERSIONING.md §5), and refuses a pair whose pin does not m
   | `control-as-root` | `tego <noun>` under sudo, or `tego-control` at euid 0 or with a capability | run it as yourself; `tego-control` never runs as root |
   | `memfd-noexec` | the kernel refuses an executable memfd: `vm.memfd_noexec=2`, or a security module's policy | `cat /proc/sys/vm/memfd_noexec` shows the setting as any user (`tego machine check` reads it only as root); as root, `sysctl vm.memfd_noexec=1` (or 0) |
   | `not-built` | `tego-control <noun>` for a service this build does not have yet (help names these on its "planned, not in this build" line, never as commands) | use `tego status`, `tego events`, `tego approve` and `tego deny` |
+  | `not-built`, from `tego adopt`, `agents`, `grant`, `lift`, `restore` or `route` | the command needs Plus or Max, or is not in this edition | do what the sentence says; [TIERS.md](TIERS.md) has the whole answer |
 
 - **Process names.** A handed-off tego-control runs from a sealed memfd: `/proc/<pid>/exe` reads
   `/memfd:tego-control (deleted)`, and the process names itself `tego-control`.
@@ -232,19 +111,16 @@ For root-run Tego, this can conservatively withhold hints for an invoking user's
 A manual `systemd-run --user --scope bash` and Tego's automatic user scope inherit the caller's PATH.
 They do not add `~/.local/bin`. For a command started by `sudo -u`, that is sudo's `secure_path` unless
 explicitly set. A user service receives its user manager's environment, not a login shell's profile.
-The agent template sets `PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin` explicitly; contract
+The agent template sets `PATH=%h/.local/bin:/run/wrappers/bin:/etc/profiles/per-user/%u/bin:%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin` explicitly; contract
 `env.pass` still decides whether PATH reaches the agent. Name programs outside it by absolute path.
 
-- **Tiers 2 and 3 need a root launcher.** That is `sudo "$(command -v tego)" run` on a host whose sudo users are its administrators,
-  or (not built yet) a root unit or cron job that names the agent's account with `--run-as <user>`.
-  Users who are not administrators run tier `landlock`; tegod, which would give them the root tiers, is built only
-  on ADR 0042's trigger T1.
+- **Start agents without root.** This edition runs rules at tier `landlock` for any user, administrator or not.
 - **Granting sudo for tego is granting root**, as membership of the docker group is: the launcher runs as root over
   inputs the invoker controls (contract and profile files, the per-user config layer, the hidden helpers' argv). A
   sudoers entry limited to tego is not a boundary Tego supports, and a service account never gets one: an agent
   that escaped to that account would inherit root. The one exception (FEATURES I9) is a CI runner account that is
   already root-equivalent, on an ephemeral or dedicated runner VM.
-- **Run the agent as a dedicated account with no sudo rights** once `--run-as` lands; until then `sudo "$(command -v tego)" run`
+- **Run the agent as a dedicated account with no sudo rights**, and start it as that account. A run that is started with `sudo`
   drops the agent to the invoking user with that user's primary group alone, and with that user's `HOME`, `USER` and
   `LOGNAME` where sudo left root's.
 - **Capability or setuid copies of tego are refused.** A launcher that gained privilege without being root (a
@@ -255,6 +131,11 @@ The agent template sets `PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin` explic
 - **`/run/tego` is root 0700.** A root launcher creates it so. A host that installed the old
   `packaging/tmpfiles.d/tego.conf` line (`d /run/tego 1770 root tego -`) must
   `chmod 0700 /run/tego && chgrp root /run/tego` and remove the line; until then root runs exit 125 with that fix.
+- **Each root-tier run's launcher holds memory of its own.** About 30 MB of anonymous memory per run, on top of the program's pages,
+  which all runs of one build share (a launcher reads 57 to 73 MB resident, median 70, and about 14 MB of that is what it keeps at
+  rest). In test guests of 3 GB, 32 root-tier runs at once took about 1.4 to 1.7 GB of available memory on kernels 6.12 and 5.14,
+  so a machine that starts many root-tier runs at once needs that much available before the agents' own memory; these are
+  guest measurements, and a hosted machine has not yet shown them.
 - **Root units:** the agent runs in `tego.slice/.../run-<id>.scope`, not the unit's cgroup, so the unit's
   `MemoryMax=`, `CPUQuota=`, `TasksMax=`, `systemctl status` and `KillMode=` do not cover it; the contract's
   `limits:` do. `systemctl stop` reaches it through the launcher's SIGTERM forwarding, `stop_grace` and the reaper.
@@ -293,21 +174,24 @@ bracketed paste and focus reports off, and pop kitty keyboard flags. A tego runn
 terminal hung up, leaves it alone. A tego that is itself SIGKILLed repairs nothing: the shell then restores the modes
 it saved, not the screen; `reset` or `stty sane` fixes what is left.
 
-Ctrl-Z works as it does without tego. A full-screen agent reads Ctrl-Z as a key and stops only itself (Claude
-Code does); tego, the shell's job, then stops too: it puts back the terminal modes it saved, stops with the same
-signal, and the shell prints `Stopped` and gives you the prompt. `fg` gives the terminal back to the agent with its
-modes and resumes it; `bg` (or `kill -CONT`) resumes it in the background without touching the terminal. A tego that
-is not in the terminal's foreground, or whose agent has no terminal, does not follow the stop. A tier-2 run (`--tier
-cgroup`) never stops, because its listener answers for the whole machine: the agent stays stopped, Ctrl-C there ends
-it after `stop_grace`, and `kill -CONT` on the agent resumes it. While a run is stopped its `wall` and `stall_after`
-clocks keep counting.
+Ctrl-Z works as it does without tego. A full-screen agent reads Ctrl-Z as a key and stops itself (Claude Code does)
+or its whole process group (Codex and vim do); tego, the shell's job, then stops too: it puts back the terminal modes
+it saved, stops with the same signal, and the shell prints `Stopped` and gives you the prompt. `fg` gives the terminal
+back to the agent with its modes and resumes it; `bg` (or `kill -CONT`) resumes it in the background without touching
+the terminal. A tego that is not in the terminal's foreground, or whose agent has no terminal, does not follow the
+stop. A tier-2 run (`--tier cgroup`) cannot be paused with Ctrl-Z, because its listener answers for the whole machine:
+the agent goes on at once, and a line on the terminal says so. An agent stopped with `kill -STOP` stays stopped there
+until `kill -CONT`. While a run is stopped its `wall` and `stall_after` clocks keep counting.
 
 `nohup tego run ...` keeps the run through a hangup: tego leaves a `SIGHUP` that it started with ignored ignored,
 for itself and the agent, as nohup intends. Without nohup, a hangup starts `stop_grace` as SIGTERM does.
 
 A boundary's `fs.ask` and `net.ask` scopes hold the operation (the agent waits) until a person answers from a second
 terminal: `tego ask <run>` lists what is held, `tego approve [run] <ask_id>` and `tego deny [run] <ask_id>` answer
-it. That terminal is the person's own, as the run's user (or root, for a run launched with sudo): the run refuses an
+it. A held connection is listed with the host the rule names and the address the agent took for it, as in
+`www.example.com:443 (192.0.2.7)`. Write such a host as `tcp://www.example.com:443`: with no protocol the entry names
+UDP too, and a name lookup, which makes a UDP connect to each address of the host, then asks once for each
+(`tego rules check` warns, `ask-names-udp`). That terminal is the person's own, as the run's user (or root, for a run launched with sudo): the run refuses an
 answer from inside any run or adoption, a shell under `tego watch` included, and from another cgroup namespace (a
 container's), and the request stays held. A record-only `tego watch` agent is not confined, though: it can first move
 itself out of its scope, into a cgroup of its own under the person's user service or through `systemd --user`, and
@@ -315,14 +199,18 @@ then answer as the person's own software would. `tego watch --boundary` closes b
 to a public route and its query to `?redacted`. The run id may be left out: `tego ask` alone lists the pending asks of every running run under the ledger root,
 one line each led by its run id, and `tego approve <ask_id>`, `tego deny <ask_id>` and `tego alternate <ask_id>
 --file <path>` find the running run that holds that id (each run's broker is reached exactly as with the run id
-given, its peer check included). A running run that serves no ask socket (no ask rule in its contract, or a
+given, its peer check included). `approve`, `deny`, `alternate` and `ask forget` also take the start of an id, `q-` and
+at least 6 of its hex digits, when exactly one waiting request (for `forget`, one standing answer) begins with it: two are
+both listed and neither is answered, and a run that cannot be asked means the whole id is needed. The command turns the
+start into the whole id; a run's broker is only ever sent the whole one. `tego approve` or `tego deny` with no id lists
+what waits and answers nothing (ADR 0122, amendment). A running run that serves no ask socket (no ask rule in its contract, or a
 watched run) holds no asks: `tego ask` passes over it, `tego ask <run>` says why (`<run> is a watch run, and a
 watch run takes no approvals`, or `<run> takes no approvals: its contract has no ask rule`, exit 0), and an answer
 named to it says the same, `[not-found]`, exit 1. That sentence is said only of a run whose start record says it served no approvals; a run whose start record says its broker was available and whose socket is gone (the broker closes as the run ends, a moment before the launcher releases the run's lock) is said to take approvals with no socket now, and an answer that meets that moment, or a connection the broker closed under it, is reported from the ledger: the request's answer line if there is one (`ask: request is no longer pending` when it is another's, or `your answer was recorded on line #N` when it is this command's and only its reply was lost), the run's end if its lock is free by then, and otherwise a failure that says the answer may not have been delivered, never an approval reported as given. An answer to a run that has ended says `<run> has ended; nothing
 waits for an answer` `[not-running]`, exit 1. `tego ask <run> <ask_id>` for a request that no longer waits (answered,
 timed out, or its run ended) prints what the ledger recorded, `<ask_id>: no longer waits: denied by uid:1000 pid:… after
 77 ms, line #18` (`--json`: the record), exit 0. A lone argument that is neither kind says `is neither a run id (r-…)
-nor an ask id (q-…)` `[usage]`, exit 2. Add `--always` and the answer also stands for the rest of the run, for the same operation, contract rule and exact
+nor an ask id (q-…)` `[usage]`, exit 2. Add `--always` and the answer also stands for the rest of the run (and for the agent's later runs when its contract sets `ask.remember`, below), for the same operation, contract rule and exact
 target and no other; every later request it answers is its own `ask` and `answer` pair in the ledger, `by:
 standing:<ask_id>`, so nothing is granted or refused unrecorded. A file's key is its path, not how it is opened: an
 approved append also covers a later truncate or create of that path. A scored gate request and a `first_write` or
@@ -336,7 +224,26 @@ for the rest of the run (`by: standing:<ask_id>` of the timed-out ask, reason `a
 is held once, not once per try (the default, `refuse`, holds every retry for the whole timeout). It is a refusal no
 person can lift during the run, and `tego rules check` prints it on the `ask` line. A run keeps at most 256 such refusals,
 apart from the 256 standing answers people give, so an agent asking about many paths nobody answers never uses up your
-`--always`; past 256 a timeout refuses once again.
+`--always`; past 256 a timeout refuses once again. A timeout's refusal, like an alternate file given `--always`, stands for its run only: it is never kept for the agent's later runs.
+
+**Answers that outlast a restart (`ask.remember`, 2026-12-18).** `ask: {remember: 7d}` (1 minute to 30 days, never longer than the machine's `retention`) also keeps the answers a person gives `--always` for the agent's later runs, so a unit that restarts the agent after `record.max_run_bytes`, a crash of the agent or the planned restart does not ask again for what you already answered. (A launcher lost with its run, by a power cut or `kill -9`, is another matter: the next start ends that run as one that kept no answers, so that restart asks again, once.) The next run reads one line of the agent's last earlier run in `chain.log`, proved by its anchored `run_end`, and takes it only when that line also proves the order: each run says in its closing line which run of the agent was last in `chain.log` when it started, and the run read must be the agent's line just before the next one. A line that came late (`tego gc` anchoring an old run after newer ones), a run of the agent that kept no answers and ended beside it, or a line that came twice for a run of the agent (or for a run whose directory is gone) at or after the line of the run the newest followed, carries nothing; a repeat lying before that line is ignored. After such a stop the next start follows the run before it, so a repeat placed after that line stops that start too, and the third start carries again. It keeps each answer until the moment its request was first held plus `remember`; an answer that has run out is asked again, also in the middle of a run. Everything must be the same as when the answer was given: the agent (its registry name or contract file), what the contract says (any change to it, a `revision:` key included, drops every answer; a comment or spacing does not count), the tego build, the tier, your user, the host, the command given after `--` and the folder. A start that finds any of them changed, a record it cannot read or prove, a later run directory with no readable first line (a power loss can leave one), or a run of the agent that never ended or left no line in `chain.log` (the next `tego run`, `tego stop` or `tego gc` sweep ends and anchors it, as a run that kept no answers) starts with none and says why in a `gap` line, so you are asked again; nothing is ever carried on a doubt, and a run of the agent after the one an answer came from always ends the search. With more than 10000 later runs of other agents in the ledger root a start carries nothing. Answers are also left out of what a run passes on while any block a person placed is in force, waiting or over (`tego block`; a block is dropped at a restart, so an allow given before one must not outlive it), and an allow of a built-in credential path is never passed on. A start is refused, exit 125 `[ask-remember]`, with the cause and the fix, when the run is record-only (`--observe`), when its contract names no agent across restarts (not started from a registry name or a contract file), when the machine's `retention` is shorter than `remember`, or when another run of the agent is live. A run whose folder, host name or other fact the record cannot hold (a control character, an empty name) keeps no answers and says which fact. A run that cannot keep answers (root-only approvals; and, as a second line, an agent that runs as root or whose contract sets `setuid: true`, which the compiler and the launcher already refuse beside `ask`) starts with none and says so, and is not refused. The start line says how many were kept and from which run, `tego ask standing [run]` lists them with where each was given and until when, and `tego ask forget [run] <ask_id>` or `tego ask forget <run> --all` takes back the answers a person gave `--always` (the record says so first and is made durable first, a request that already took the answer has its decision taken and its answer line written before the forget line (its delivery to the kernel may come just after it), and a forget that cannot wait for one says so and writes nothing; a command that gives up waiting says the answer may still be taken back, and `tego ask standing` shows what stands, a forget before the run's record has begun is refused, and a refusal a timeout left or a standing alternate file is not touched). Where only root may answer, a forget follows the same rule as an answer. The dashboard's Approvals page lists them for a live run, with Forget and Forget all. There is no offline forget: `tego ask standing --agent NAME` prints how to start with none, which is to change what the contract says. An answer is for a path, an address or a name, not for an object: an allowed path allows whatever file is at it later, and an allowed address whoever answers there, for as long as `remember` (30 days at most). A run that ends without its closing line, a deleted run record, a run directory that cannot be read (another account's live root-tier run in the same ledger root included), or the same agent on two machines that share a home, carry nothing. Carried answers are as safe as the contract file and Tego's own records are: a program outside Tego's hold that can write them can change what a later run carries, as it can change the contract. `tego watch` and `tego adopt` keep none. Each answer's exact target is repeated in the closing line of every run it is carried through, after the run it came from has been removed.
+
+*A tool that replaces a file in an `fs.ask` folder (ADR 0047, 2026-12-25).* git, `install`, `cp --remove-destination` and
+`mv` from another folder delete the old file and then create the new one; some editors move the old file aside first. That
+is one question, about the first step, and it says "A yes also lets this program write the file anew: git and other tools
+replace a file by deleting it first." After a yes, the next write of that exact name by the same process goes through,
+once, and nobody is asked again, so a file is not left deleted because no one was there for a second question. The
+ledger's lines of both steps carry that question's id. A no leaves the old file as it was. Some tools still ask twice:
+
+- a program that writes a temporary file and renames it over the old one (`sed -i`, most editors, the write tools of most
+  agents): the rename is a question of its own, since it takes a name away. If nobody answers it, the old file is still there;
+- a program that moves the old file aside and renames a new one to its place (`sed -i.bak`, `patch -b`, `mv -b`): if nobody
+  answers the second question, the old content is at the backup name;
+- two programs, as in `rm f; echo x > f` in a shell, and a file that a gate rule scores, where each step has its own score;
+- a tool that deletes more than 64 held files before it writes the first of them again (a large `git apply`): the earliest are
+  asked about again.
+
+A folder that an agent should write freely belongs in `fs.write`, where nothing is asked.
 
 *Knowing that an ask waits (ADR 0122, 2026-10-26).* A run whose contract can ask prints one line before the agent
 starts: `tego run: <run> can hold an operation for your approval; answer from another terminal: tego ask <run>, then
@@ -348,7 +255,9 @@ nothing into the terminal while the agent runs: a full-screen agent owns it, and
 corrupt its screen. Over SSH, at the root tiers, or with no notifier, use the answer line, `tego ask`, or the
 dashboard's Approvals page. The machine config's `ask.notify` sets both: `[cli, desktop]` by default, `[cli]` for the
 line only, `[]` for neither. `tego ask <run> --json` marks a rule it cut at 64 bytes with `rule_truncated: true`
-(a target cut at 128 bytes has `target_truncated`); `tego ask <run> <ask_id> --json` returns both whole.
+(a target cut at 128 bytes has `target_truncated`); a cut keeps the start and the end around `…`, so a path keeps its
+file name, and `tego ask <run> <ask_id> --json` returns both whole. `covers_create: true` marks a request whose yes also
+covers writing the file anew: a program that shows the request to a person says so.
 
 `limits.stall_after` counts what the run sees. At tier `landlock` under `record: summary` or `off` that is not a read;
 what the supervisor answers (an exec, a connect, a send, every write-open and path change), a process's exit and a
@@ -376,23 +285,23 @@ every connection is refused; `net.dns.mode: off` closes it, and the forwarder's 
 (at tier landlock from 2026-10-16 for a lookup sent from an unconnected socket too, which was recorded refused and
 still sent). (3) It
 reads the passwd-database home's `~/.claude/skills` whatever `HOME` says: `fs.deny_read` the real home's agent config
-(106 refused reads in one session, none allowed). (4) Its `Write` tool writes a temporary file and renames it, and the
-approval of an `fs.ask` write covers the open only: the rename is refused (`rename-outside-contract`; SEMANTICS §3,
-"other modifications inside an `fs.ask` directory are refused, not asked") and the temporary file stays. A standing
-`approve --always` is keyed on the exact path, and that temporary name is new every time, so `--always` can never match
-it. Writes made in place (a shell redirect) are held, answered and remembered as documented. Whether an `fs.ask`
-directory should let an approved file be renamed inside it is a scope decision; nothing was changed here.
+(106 refused reads in one session, none allowed). (4) Its `Write` tool writes a temporary file and renames it over the
+target, and the approval of an `fs.ask` write covers the open only. The rename was refused then; since 2026-10-27 it is a
+question of its own (ADR 0047), so each write costs two. A standing `approve --always` is keyed on the exact path, and that
+temporary name is new every time, so `--always` can never match it. Writes made in place (a shell redirect) are held,
+answered and remembered as documented. A folder that it should write freely belongs in `fs.write`.
 
 *A harness's home login is not readable under tego (2026-10-25, [ADR 0067](adr/0067-agent-token-stores-and-credential-rows.md)).*
 The built-in `deny_read` list holds the agents' own token stores (`~/.claude/.credentials.json`, `~/.claude.json`,
-`~/.codex/auth.json`, the Gemini CLI's and the Copilot CLI's login files) and the stores of the tools agents run beside
+`~/.codex/auth.json`, Pi's `~/.pi/agent/auth.json` and `mcp-auth.json`, the Gemini CLI's and the Copilot CLI's login files) and the stores of the tools agents run beside
 (docs/spec/builtin-deny-read.md lists every row and the vendor document that names it). The run's own harness is not
 excepted, so give it a credential through its environment and its state in the project: for Claude Code, pass
 `ANTHROPIC_API_KEY`, or with a Pro, Max, Team or Enterprise subscription run `claude setup-token` once and pass the
 token it prints as `CLAUDE_CODE_OAUTH_TOKEN`, and set `CLAUDE_CONFIG_DIR` to a project directory
 (`examples/agents/claude-code.yaml`); a plain `claude` under tego otherwise starts as not logged in. For `codex exec`,
-pass `CODEX_API_KEY`. `tego rules check` warns `secret-env` when a contract with no `env.pass` hands the agent variables
-whose names look like credentials; add `env.pass` to choose what passes. A contract that wrote the harness's home
+pass `CODEX_API_KEY`. A contract with no `env.pass` leaves out every variable that looks like a credential (ADR 0067
+D5), so name the key in `env.keep` there (`env: {keep: [ANTHROPIC_API_KEY]}`); `tego rules check` warns `secret-env`
+with the names a run will leave out (docs/user/environment.md). A contract that wrote the harness's home
 state directly no longer works as it did: `fs.write: ["~/.claude.json"]` is now the error `contradiction`, and
 `fs.write: ["~/.claude/"]` leaves the login file to the held reads at tier landlock (ADR 0069), with a warning, and a
 copy the agent moves elsewhere is readable. Move the state into the
@@ -475,8 +384,8 @@ source=forwarder`, and no address but the forwarder's loopback listener allowed.
    `sandbox_mode = "danger-full-access"` and `approval_policy = "never"` in `config.toml`, or
    `--dangerously-bypass-approvals-and-sandbox`, or `-s danger-full-access -a never` (`codex exec` takes `-s` but
    refuses `-a`). Codex then asks nobody; the contract's `ask` is the approval. Its `apply_patch` tool writes in
-   place, so an approved `fs.ask` open is all it needs (Claude Code's `Write` renames a temporary file, which `fs.ask`
-   refuses).
+   place, so an approved `fs.ask` open is all it needs (Claude Code's `Write` renames a temporary file, which is a
+   second question).
 2. **Run `codex --no-daemon`.** The interface starts a shared background server (`codex app-server --managed-daemon`,
    a control socket under `CODEX_HOME/app-server-control/`) and is its client, so the commands it runs are the
    server's. Under a contract its first step (`sh`) is refused and Codex exits 1 saying "rerun the same command with
@@ -508,7 +417,8 @@ source=forwarder`, and no address but the forwarder's loopback listener allowed.
    launcher refuses the run, exit 125, naming the
    fix (log in through a session that sets it, export it as an absolute directory only you can write, or drop the
    `openai` model entry). A root launcher makes no `CODEX_HOME`, runs Codex unrouted and records `gap what=capture
-   why=codex-unrouted`; the `models` guard refuses Codex's own calls to the model.
+   why=codex-unrouted`; the `models` guard refuses Codex's own calls to the model. A Pi run whose extension was not made
+   records `why=pi-unrouted` in the same way.
    **That directory is closed to other users and to the writes of every enforcing run, not to other runs' reads.** No
    enforcing run can write it but its own, and no contract may grant it (above), but while the run lasts (and after
    a killed launcher, until the next launch removes it) an agent of any other governed run of the same user can read
@@ -540,9 +450,12 @@ source=forwarder`, and no address but the forwarder's loopback listener allowed.
    model through the forwarder needs no lookup from the agent.
 7. **A login shell adds one refused line to every command**: `/etc/profile: line 21: /usr/bin/run-parts: Permission
    denied`. Harmless.
-8. **A ChatGPT login is not covered by these contracts**: "Sign in with ChatGPT" starts a login server on a local port
+8. **A ChatGPT login cannot be made inside a run**: "Sign in with ChatGPT" starts a login server on a local port
    (refused: `failed to start login server: Permission denied`) and "Sign in with Device Code" asks auth.openai.com
-   (refused). A real API key through the forwarder, or `CODEX_API_KEY` for `codex exec`, is the way;
+   (refused under these contracts). `tego setup` runs `codex login` before the run instead, in a folder no run can reach,
+   puts the login into `~/.local/share/tego/codex-chatgpt`, and writes rules that use that folder
+   ([user/setup.md](user/setup.md#codex-a-chatgpt-plan-or-an-api-key));
+   examples/agents/codex-chatgpt.yaml is the same by hand. For recorded model calls a real API key through the forwarder, or `CODEX_API_KEY` for `codex exec`, is the way;
    examples/agents/codex.yaml is the contract for one through the forwarder (compiled and its rule table tested in
    the repository, never run against the real service; its `fs.write` names `./work/`, not `./`, because a write
    grant that covers `held/` decides before the `fs.ask` for it does), and test/poc/interactive-codex/codex-real-forwarder.yaml and
@@ -579,7 +492,7 @@ tego deny [run] <ask_id>                         # the read is refused (ask-deni
 tego alternate [run] <ask_id> --file fake.txt    # the agent reads fake.txt in its place
 ```
 
-Add `--always` to any of the three and the answer also stands for the rest of the run, for a read of the same file
+Add `--always` to any of the three and the answer also stands for the rest of the run (an approval or a refusal also in the agent's later runs when its contract sets `ask.remember`; an alternate never), for a read of the same file
 under the same entry, and for nothing else: every later one is answered at once and recorded as its own ask and
 answer, `by: standing:<ask_id>`. An alternate given `--always` is the same file each time (tego keeps it open for
 the run), checked anew each time.
@@ -592,7 +505,7 @@ agent a fake credentials file, or to collect a write you want to review before i
 What an alternate may be: an existing regular file, named by an absolute path or a path relative to where you run the
 command, with no symbolic link anywhere in the path (name the file by its real path: `tego alternate` refuses a link
 and says where it leads), with one link, not on `/proc`, `/sys` or another kernel filesystem, not named `.env` or
-`.env.<anything>` but the example files, and outside tego's own state (`~/.tego`, the ledger root, `/run/tego`,
+`.env.<anything>` but the example and template files, and outside tego's own state (`~/.tego`, the ledger root, `/run/tego`,
 `$XDG_RUNTIME_DIR/tego`, the price table and profiles; for a write also the user registry's `agents/` and
 `skills/`, which a run may read), the contract file's directory (a file beneath a write entry
 there, such as `./out/fake.txt`, is fine) and every path the contract protects (`deny_read` and `fs.ask_read`, a file a
@@ -601,7 +514,7 @@ write the built-in `deny_write` targets), and never a file the contract's `gate`
 threshold for the agent's own open of that file, a read gate for a held read, a write gate for a held write, and both for an `O_RDWR` one: a gate
 refusal protects a path as `deny_read` does, and no answer lifts it). A file for a held write must also lie beneath a write entry or an `fs.ask`
 scope, and is never a git hook or git config, harness or editor settings (`.claude`, `.mcp.json`, `.cursor`,
-`.codex`, `.gemini`, `.vscode`), a shell startup file (`.bashrc`, `.zshrc`, ...) or `.gitconfig`, wherever it lies: a
+`.codex`, `.gemini`, `.pi`, `.agents`, `AGENTS.override.md`, `.vscode`), a shell startup file (`.bashrc`, `.zshrc`, ...), `.gitconfig`, or a user systemd unit folder, manager setting or `environment.d` file (`.config/systemd/user`, `.config/environment.d`, ...), wherever it lies: a
 stand-in for a write is one the contract already lets the agent write, or be asked to write. The file
 given is the one `tego alternate` opened when you ran it: it passes the open file to the run, so renaming or
 replacing the path afterwards changes nothing about what the agent gets. It is reopened with the agent's own
@@ -695,8 +608,7 @@ that starts with `-` is exit 2, since `tego run` would read it as a flag. It ref
 `[governed]`): an agent held by Tego does not save the contract it will be held to; and as root for another user
 under sudo (125 `[privilege]`): the file would be root's, in that user's registry, where their own `tego run` cannot
 read it. `--reads on` adds `reason: {reads: on}`: at tier 1 a read the contract refuses then has a ledger line
-under every record level, at the cost ADR 0077 measured (each read open about 17 µs more). *Amended 2026-11-10 (the
-project lead's decision):* `--save` writes `reason: {reads: on}` by default, so a newcomer sees, on every run, the read
+under every record level, at the cost ADR 0077 measured (each read open about 17 µs more). *Amended 2026-11-10:* `--save` writes `reason: {reads: on}` by default, so a newcomer sees, on every run, the read
 the contract refused; one stderr line after the save says what it costs (each read open about 17 µs more, the offline
 Claude Code workload 19 % slower), and `--reads off` leaves it out. The printed proposal and `--out` keep the
 contract's default unless `--reads on` is given, and a contract already saved does not change. The `next:` line of
@@ -721,7 +633,7 @@ the leak rule withheld a destination, that line names no `--allow-host` (learn r
 withheld address), and one more warning says which destination was withheld and why, that a run under the contract is
 refused it, and the two ways that work, both your own explicit act: write the host's name under `net.allow` in the
 saved file, or, after a run under it is refused that connection, `tego rule <run> <line> --allow`, with the line
-`tego events <run> --verdict refused` shows (*2026-11-11*, acceptance 2B: the warning used to name `--allow-host`,
+`tego events <run> --verdict refused` shows (*2026-11-11*: the warning used to name `--allow-host`,
 which learn then refused). Nothing re-admits a withheld destination by itself.
 Learn never picks a name itself and never asks DNS for the name of an address. Every name given is written where it
 covers an address, two names for one address included. The naming comes before the leak rule's withhold, so a name
@@ -739,8 +651,8 @@ even when the answer holds it. With `--allow-host`, a machine config that does n
 error (2).
 When the proposal still allows addresses and learn's leak rule found no destination the run's secrets may have gone
 to (`learn.Proposal.SuggestHosts`), the `next:` line after `tego watch` and after `tego rules learn <run>`, and `tego
-setup`'s learn step, add `--allow-host <host>`: the host is in angle brackets because only you know it. For a run
-whose secrets may have gone somewhere they name the plain form: a name whose answer holds an address learn withheld
+setup`'s learn step, say that `--allow-host NAME` allows a host by its name; the command itself runs as printed. For a run
+whose secrets may have gone somewhere they do not say it: a name whose answer holds an address learn withheld
 is refused, and a suggestion never asks you to name it (*2026-11-11*, a guest walk of ADR 0142's amendment). When learn refuses a name
 (exit 1, nothing written), its `next:` line is the same command without the names it refused. Learn leaves the machine's resolver
 out of `net.allow` (port 53 of an address whose every line in the record the engine named `net.resolver`, such as
@@ -748,10 +660,10 @@ NetworkManager's 10.0.2.3 on AlmaLinux 9.8; a comment under `net:` names it) whe
 tego allows the run's resolver itself, before any entry (SEMANTICS §5), so a run on the machine it was learned on
 still looks names up. An entry kept there would admit that address
 on any network the contract is copied to. With no other TCP or UDP entry (a run that only looked names up), the
-resolver stays the address it is, with a note that says why: Landlock grants port 53 only beside a TCP or UDP
-entry, so without one, from Linux 7.2 (Landlock ABI 10), it may refuse a lookup the run sends over UDP to an address.
-A TCP lookup passes: tego makes the allowed connect itself, outside the run's Landlock domain (read from the code;
-measured at ABI 4 and 6). The dashboard
+resolver stays the address it is, with a note that says why: the Landlock layer of a Tego from before 2026-12-24
+grants port 53 only beside a TCP or UDP entry, so without one, from Linux 7.2 (Landlock ABI 10), it may refuse a lookup
+the run sends over UDP to an address. This Tego grants port 53 wherever the run has its resolver (ADR 0179), so it needs
+no such entry, and you can remove it where every machine that runs the contract has this version. The dashboard
 puts it back the same way when it withholds the last such entry. Where it is left out, a run is refused that address
 only where its resolver is another one (another network, a changed `/etc/resolv.conf` or machine config `resolver:`
 list) or its contract sets `net.dns.mode: off` or `broker`. Port 53 of an address with any other line is proposed
@@ -765,7 +677,7 @@ printed with `--json`, `--no-summary`, inside a governed run or after a usage or
 run's summary is a fact, printed whatever `TEGO_HINTS` says: it is decided from the run's `run_start.reads_notified`
 alone and says when a read the contract refused left no line (`reason-off`, `no-supervisor`) or when the record does
 not say (a record older than the field). `tego session show --json` carries that field as `reads_notified`. `tego setup`
-(2026-11-11, ADR 0142, `docs/user/setup.md`) lists the six steps from install to an enforced run, each with the fact that
+(2026-11-11, ADR 0142, `docs/user/setup-details.md`) lists the six steps from install to an enforced run, each with the fact that
 decided it, and names the next one; it stores its machine check in `~/.tego/state/check.json`, which `tego machine check`
 never writes.
 
@@ -790,10 +702,12 @@ What it proposes, and what it never does:
   agent's own sandbox probes it at start-up. *Amended 2026-10-16.*
 - `net.allow` is the TCP and UDP endpoints connected to. The ledger holds the address a program connected to, never the
   host name it asked for, so the entries are addresses, a service's addresses change, and the file says how to allow
-  it by name instead (`tcp://api.example.com:443`, which tego resolves when the run starts). DNS to the machine's
-  resolver needs no entry. A UDP connect to port 65535 is a route probe (musl's `getaddrinfo` connects a UDP socket to
-  port 65535 of each address a lookup returns, to choose among them, and sends nothing): all of them are one
-  `observed, not allowed` line. The record does not show sends on a connected socket, so a UDP connect to an address
+  it by name instead (`tcp://api.example.com:443`, which tego resolves when the run starts and again every minute;
+  "Allow a service by its name" below says which of the name's addresses a run may then reach). DNS to the machine's
+  resolver needs no entry. A UDP connect to port 0, 9 or 65535 is a route probe (a name lookup connects a UDP socket to
+  each address it got, to choose among them, and sends nothing; the ports are glibc's when the program names no service,
+  Go's and musl's): all of them are one `observed, not allowed` line, unless the record has a datagram sent there. The
+  record does not show sends on a connected socket, so a UDP connect to an address
   and port the run also reached over TCP is kept, with a note that it may be glibc's own probe (made on the service's
   port) rather than QUIC: remove it unless the agent speaks UDP there. *Amended 2026-10-16.* A proposal that allows an
   address now says so first, in its header and on stderr (and the dashboard's plan from a run says it as a note): one
@@ -808,11 +722,16 @@ What it proposes, and what it never does:
   tmux, screen and Tego's own sockets), whether or not the run created it.
 - `limits` are suggested in comments (memory about twice the run's peak, pids four times, wall three times how long it
   lasted), never written as limits. `fs.deny_read` is never touched: the built-in list applies, so a read the run made
-  of a path on it will now be refused. Reads are not listed. `env`, `models`, `capture` and `tier` are not learned.
-- **A proposal leaves env and reads open, and says so** in its header and on stderr: with no `env` section every
-  variable of the launcher's environment reaches the agent, secrets included, and the agent can read any file the
+  of a path on it will now be refused. Reads are not listed. `env`, `models`, `capture` and `tier` are not learned:
+  the record does not say which variables a program read.
+- **A proposal leaves env and reads open, and says so** in its header and on stderr: with no `env.pass` list every
+  variable of the launcher's environment reaches the agent but those that look like credentials (a run leaves them out
+  unless `env.keep` names them), and the agent can read any file the
   built-in list does not name. A secret it can read can leave through any address the proposal allows. Add `env.pass`
-  and `fs.deny_read` yourself.
+  and `fs.deny_read` yourself. The one `env.keep` a proposal writes is for a run whose command was Claude Code or
+  Codex: the sign-in variables Tego knows that agent reads (`CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`, or
+  `OPENAI_API_KEY` and `CODEX_API_KEY`), so the first run under the proposal still hands the agent its own key; the
+  header names them. A command that starts the agent through another program (a shell, `npx`) gets none.
 - **A place first reached next to a secret read is not proposed** (the leak rule, the same "secret read, then send"
   rule as the dashboard's verdict). An address off the contract whose first contact lies within 5 s and 16
   ledger lines of a secret touch, when the run opened a secret for reading next to such a place, is listed as
@@ -854,7 +773,8 @@ run. That is a warning to review, not proof of a leak. Only a default-deny
 connect refusal qualifies; a missing network operation means connect. Bind, listen, sendmsg and accept get no
 such sentence. If you recognize the destination as the agent's own service,
 review the printed `tego rule <run> <seq> --allow` command; `--dry-run`
-shows its change first, and allowing it affects the next run only.
+shows its change first, it asks before it writes (`--yes` without a terminal),
+and allowing it affects the next run only.
 
 Learn's optional `learn` block is editable history (GAPS C66). A hand edit must
 keep the list sorted in byte order, with one distinct canonical TCP/UDP IP
@@ -904,6 +824,68 @@ price it has ("The price table" below; `examples/prices.example.yaml` is one to 
 `gap what=record why=budget-unmetered` and drawing an `[unenforced]` compile warning: in a launch script, treat any
 `[unenforced]` or `[budget-unmetered]` line as a failure.
 
+**Allow a service by its name; a name follows its addresses for five minutes (2026-12-19, ADR 0176).** A `net.allow`
+entry such as `tcp://api.example.com:443` is looked up when the run starts and again every 60 seconds (checked every 5
+seconds, each lookup given 3 seconds). The entry admits the addresses of the latest answer, and each address of an
+earlier answer for five minutes after tego's last lookup that returned it. So a program that looked the name up a
+little earlier, or that dials an address it kept in a cache or a connection pool, is not refused when the name's answer
+changes under it; before, each lookup replaced the addresses, and a long run was refused an allowed host now and then.
+You do not need the provider's address range beside the name for that.
+
+What it costs, and its bounds: an address stays reachable on the entry's port for up to five minutes after the name
+stopped answering it (it was about a minute), so if the address passes to someone else in those minutes the run can
+reach them there. One entry keeps at most 32 such addresses, and one run 256 over its `net.allow` entries and its MCP
+servers' `url` entries (its `net.ask` entries have their own 256), the ones answered longest ago going first; the latest
+answer is always kept whole. `net.dns: {max_stale: <time>}` shortens the five minutes to 60 seconds plus
+that time when that is less (`max_stale: 0s`: 60 seconds after the last lookup that returned the address, a few seconds
+after the lookup that dropped it); nothing lengthens it. A lookup that fails renews nothing: the latest answer stays, as
+before, and earlier addresses still run out. The classes a host name never admits (loopback, the metadata endpoint,
+this machine's own addresses, a private address after a public first answer) are refused for an earlier address as
+for a latest one, a live block on the name refuses both, and a `net.ask` name follows the same rule: a person is asked
+about an earlier address for those minutes. The record's line names the entry and the address, as before; it does not
+say whether the address came from the latest answer or an earlier one. At tiers `cgroup` and `bpflsm` (Plus and Max)
+the kernel's own rows hold the same addresses and lose an earlier one at tego's next 5-second check after its time,
+later while that check's lookups wait on a resolver that does not answer, or while the rows cannot be rewritten (tego's
+own log warns); every connect tego decides itself, at every tier, is held to the five minutes exactly. The clock does
+not run while the machine is asleep: after a resume an address has the rest of its five minutes.
+
+**An address tego does not know yet is looked up before it is refused (2026-12-25).** Tego does not see the answers
+your programs get, so the name can give a program an address that no lookup of tego's returned. When a connect or a send
+names such an address on a port the contract allows for a name, tego looks the names of that port up at once, waits for
+the answers, and decides again; if the address is among them, the connect goes through. With a resolver on the machine or
+its network that takes a few milliseconds. A resolver that does not answer costs one connect 2 seconds, and the connects
+after it are not made to wait until the name is answered again. A program that runs everything in one thread (Node,
+Python's `asyncio`) stands still for that time, also with a non-blocking socket. The bounds: a name is looked up this
+way once in 2 seconds at most, a run starts at most 30 such rounds a minute, connects to at most eight addresses wait at
+a time, and an address the names did not answer is refused without another lookup for a minute. The rounds are the run's,
+over all ports together: a program that tries many addresses on one port uses them up for the others too. A batch of
+datagrams (`sendmmsg`) does not wait: it is refused, and finds the address when it is sent again. This is the same for
+`net.ask` names, where a person is then asked, and at every tier; at tiers `cgroup` and `bpflsm`, which need root, the
+kernel's rows hold the address before the connect goes on.
+
+**Tego asks before your program does (2026-12-25).** A resolver can give the first one who asks after a cached answer ran
+out an address that nobody is given again; a lookup afterwards does not find it. So when a program turns to the machine's
+resolver, tego looks the contract's host names up first, and the program's question waits for that, 250 milliseconds at
+most. Tego does not read the question, so it looks up every host name of the contract whose last answer is older than 5
+seconds (2 seconds for a name whose address has changed in this run), in at most 30 rounds a minute. With ten names that
+is ten lookups for a program that asks once. While a program asks all the time it is about 140 a minute when two of the
+names change their address, and 300 when all do. However many names there are, it is not more than about 1,200 a minute,
+and as many again for addresses that were refused. A resolver
+that keeps answers, as `systemd-resolved` does, sends few of them on; with one that keeps nothing they are queries on
+your network. A contract without host names, a model's included, and `net.dns: {mode: off}` or `broker`, have none of this.
+
+What is still refused: an address that tego's lookup does not get either. A service that answers every lookup from a large
+pool without a resolver's cache between (an object store, some CDNs) can hand your program one address and tego another;
+such a service still needs its published range in the contract (GAPS C90). A program that keeps one socket to the resolver
+open, or asks a DNS server of its own, is not seen asking.
+*Added 2026-12-25:* the refusal says so. On a port the contract allows for a name, the reason the agent reads and the
+receipt add that the address is "an address Tego's own lookups of api.example.com did not return" (two names at most are
+written out, then how many more). Tego cannot know which name the program meant, so the same words stand beside a
+refused address that has nothing to do with the names. The names are those of `net.allow` and `net.ask` on that port, and
+the words also stand beside a refusal on a model's port (rule `models.port[...]`). When the lookup had not ended in its 2
+seconds, or the run had used its 30 rounds, the words say that instead ("an address Tego did not know for
+api.example.com yet: Tego's own lookup had not ended"); the same connect a little later can pass.
+
 **Limits: set each one above the worst healthy night.** The watcher checks a monotonic clock once a second and the
 model traffic as it arrives, and ends the run with a `limit` event naming the ceiling and the value, `run_end
 reason=limit`, exit 124. From the moment the budget is crossed to the end of the run the forwarder admits no new model request: it answers
@@ -922,13 +904,21 @@ needs a delegated cgroup; a missing controller refuses the run, naming it).
 |---|---|---|
 | `wall` | the whole run is killed, 124. A hard cap on elapsed time: the agent working or you typing does not move it; for an interactive session set `stall_after` and leave `wall` off or large | `wall: 12s` ended the run at 12.000 s |
 | `stall_after` | no event for that long: killed, 124. A held ask, a streaming model response, a request Tego itself is holding on its way to the model (its own approval, route, credential, connect and TLS work: Tego's time, not the agent's silence; the clock restarts when the connection is ready, and a model that then goes silent still stalls the run) and, when the agent's stdin is your terminal, your typing count as activity (seen up to 8 s late: the kernel stamps a terminal's read time once per 8 s, so keep `stall_after` at a minute or more; tego reads no key) | a hung agent was ended 5.49 s after its last event with `stall_after: 5s` |
-| `repeats` | the same tool call from the model that many times in a row: killed, 124; new model requests are refused from the moment the limit is crossed, so none is admitted once the limit line is recorded | `repeats: 6` ended a runaway loop at its sixth call; a healthy loop's longest streak was 1 |
+| `repeats` | the same tool call from the model that many times in a row (the tool and its arguments text, byte for byte; Anthropic's Messages API and, since 2026-12-17, OpenAI's Chat Completions and Responses APIs): killed, 124; new model requests are refused from the moment the limit is crossed, so none is admitted once the limit line is recorded | `repeats: 6` ended a runaway loop at its sixth call; a healthy loop's longest streak was 1 |
 | `tokens` | input plus output tokens of the calls so far, cache tokens excluded: killed, 124. Counted only for the model API styles Tego reads usage from (below); an answer of another style ends the run, 125, saying why | `tokens: 300` ended at 317, the call that crossed it; the value equals the sum of the ledger's own usage |
 | `cost_usd` | the same, priced: killed, 124 (the same styles) | `cost_usd: 0.002` ended at $0.002127, equal to the ledger's tokens priced by the table |
 | `window` | not a limit of its own: with it, `tokens` and `cost_usd` are totals over the last `window` across every run of the agent, restarts included, and the run that crosses them is killed, 124 (below) | a restart after a run that spent 600 of 1000 tokens was ended at the 1000th of the two, `limit tokens 1100 over 1000` (unit proof on real ledgers; no kernel run) |
 | `memory` | the kernel kills inside the cgroup, `run_end reason=oom`, 137 | a hog under `memory: 40MiB` reached the limit 38 times and was killed; peak exactly 40 MiB |
 | `pids` | a refused fork ends the run, `reason=pids`, 137 (it does not wait for the agent to cope) | `pids: 16`: the 16th task's fork was refused and the run ended; peak 16 |
 | `cpu` | throttled, never killed | `cpu: 0.25` over 6 s of a busy loop: 1.56 s of cpu, throttled 62 times |
+
+**Which limit ended a run.** `tego events <run> --kind limit` shows the limits Tego itself trips: `wall`,
+`stall_after`, `repeats`, `tokens`, `cost_usd`, and the machine's `record.max_run_bytes`. `memory` and `pids` are the
+kernel's, on the run's cgroup, and write no `limit` line: the run's last line says them, `run_end` with `reason` `oom` or
+`pids` (`tego events <run> --kind run_end`, or `end_reason` of `tego session show <run> --json`). A script that asks
+whether a limit ended a run reads that reason, which is `limit`, `oom` or `pids` when one did. `oom` says the kernel
+killed a process of the run for memory: on a machine that ran out of memory as a whole, that can happen to a run with no
+`memory` limit.
 
 Two things the limits do not do. `stall_after` reads events, and under `record: summary` a read of an allowed file is
 not an event: an agent that is busy but only reads (a long search, a compile that writes nothing yet) is ended as
@@ -944,13 +934,14 @@ recorded `ask-timeout`. Nothing remembers a timeout: the next try at the same fi
 (measured: 5 tries, 5 holds of 3.00 s, 15.2 s of a 16 s run), so an agent that retries spends the night held. Either
 do not list the directory (the write is refused at once, like any write outside `fs.write`), or keep `ask.timeout`
 short, and answer the first request of each kind with `--always`: `tego approve [run] <ask_id> --always` or `deny
---always` stands for the rest of that run, for that operation, rule and exact target and no other (measured: 2 human
+--always` stands for the rest of that run (and for the agent's later runs when its contract sets `ask.remember`), for that operation, rule and exact target and no other (measured: 2 human
 answers, 31 repeats answered at once as `standing:<ask id>`, the slowest in under 1 ms), and every automatic answer is
 its own `ask` and `answer` pair in the ledger. A held ask is not a stall. Approvals are for file writes and TCP
 connects; running a program is refused, not held.
 
-**What the ledger costs.** One file per run, `<ledger_root>/<run>/events.jsonl`, appended, never rotated, and capped
-only when the machine config sets `record.max_run_bytes` (below); `tego events --verify` reads it start to end. Measured over 2.0 hours for this agent: `record: full` (every open, reads included) 53 events a second, 754
+**What the ledger costs.** One file per run, `<ledger_root>/<run>/events.jsonl`, appended and not rotated (unless the
+machine config sets `record.segment_bytes`, which makes the record a row of segment files: "Splitting a run's record
+into segment files", below), and capped only when the machine config sets `record.max_run_bytes` (below); `tego events --verify` reads it start to end. Measured over 2.0 hours for this agent: `record: full` (every open, reads included) 53 events a second, 754
 bytes an event, 145 MB an hour, so 2.9 GB for 20 hours; `record: summary` (execs, writes, connections, refusals, model
 calls) 12 events a second, 29 MB an hour, 0.57 GB for 20 hours. Tego's own process held 18 to 25 MB of resident
 memory for either, with no growth over the two hours, a constant descriptor count and 1.8% (full) or 1.3% (summary) of
@@ -962,11 +953,13 @@ per event. Size the disk under `ledger_root` for the estimate and twice again, a
 for what stays. When the ledger cannot take a line (a full disk, a quota; simulated with a file size limit) tego
 stops the run rather than let it go unrecorded: the agent is killed, `tego run: the run's record is incomplete ...
 [ledger]`, exit 125, and `tego status` reads `lost` because the `run_end` could not be written; what was written
-still verifies. Reading the record back costs time in proportion to its size, since `status`, `measure` and `drift`
-each read the whole file: on the fast arm's ledger (1950 MB, 2.64 million events) `status` took 24.7 s, `measure` 25.4
-s, `drift` 25.5 s and `events --verify` 34.6 s, so a 20-hour ledger of the slow agent (3.8 million events) takes about
-36 s for `status`. `events --last` reads from the end and stops at its answer (about 60 us on a 137,200-event run),
-so its time is the distance from the end to the answer, not the ledger's length.
+still verifies. Reading the record back scans its bytes in proportion to its size. `status`, `measure` and `drift` fully
+decode only the payloads their fold reads; a line the skim declines is decoded as before. The figures below are
+historical full-decode measurements from the fast arm's ledger (1950 MB, 2.64 million events): `status` took
+24.7 s, `measure` 25.4 s, `drift` 25.5 s and `events --verify` 34.6 s; the 36 s estimate for a 20-hour slow-arm ledger
+(3.8 million events) is historical too. Current read times were not measured again on a quiet box. `events --last`
+reads from the end and stops at its answer (about 60 us on a 137,200-event run), so its time is the distance from the
+end to the answer, not the ledger's length.
 
 **What else can go wrong at night, and what tego does** (each measured):
 - the model endpoint goes away: each call it cannot answer is a `gap what=capture why=malformed`, the agent's retries
@@ -1000,14 +993,16 @@ retried. Checked by hand on the user manager with these keys: a stop by name lef
 `Result=success`, with no restart; `systemctl --user stop` the same; an agent exiting 7 with two sleeps left behind was
 restarted every `stop_grace` + `RestartSec`. The template now uses `tego run --service`: an intentional `tego session stop` exits 143 even when
 `stop_grace` expires and the agent is killed. Its ledger still records exit 137 and escalation; a memory or pids kill
-still exits 137 and restarts. Without `--service`, the normal exit codes remain. A `systemctl stop` is an explicit
+still exits 137 and restarts. A run that was asked to stop exits 143 also when a memory kill or a limit ended it first,
+and its ledger says what did (*amended 2026-12-25:* it exited 137 or 124, so an agent stopped at its memory limit was
+started again). Without `--service`, the normal exit codes remain. A `systemctl stop` is an explicit
 stop job and systemd does not restart it. A failed record or chain anchor still exits 125. The user manager runs only while you are logged in unless linger is on (`loginctl
 enable-linger $USER`).
 
 **A planned restart, once a day (2026-11-02).** `examples/systemd/tego-agent-restart@.timer` starts
 `tego-agent-restart@.service` at midnight, which runs `systemctl --user try-restart tego-agent@<name>`: the agent's unit
 is stopped as `systemctl --user stop` stops it (SIGTERM to tego, which forwards it and keeps `stop_grace`) and started
-again, so the agent goes on as a new run with a new ledger, and its budgets and standing answers start over. So do its
+again, so the agent goes on as a new run with a new ledger, and its budgets and standing answers start over, unless its contract sets `limits.window` or `ask.remember`. So do its
 live controls: the new run starts from its contract alone, so a `tego session pause` is undone and every live block (`tego
 block`, the dashboard's Block now) is dropped, and what was refused live is allowed again wherever the contract allows
 it. A block that must outlast the restart belongs in the contract; with a person steering the run live, leave the timer
@@ -1053,13 +1048,14 @@ its mode; that only makes later starts refuse and never lowers the count.
 
 #### Ledger space for an agent that never stops
 
-A run's ledger is one file and one hash chain,
-so tego does not rotate it while the run lives; instead the run ends at a size and the unit starts a new one. Set both
+A run's record is one file and one hash chain
+unless you turn on `record.segment_bytes` (next section), so by default tego does not rotate it while the run lives;
+instead the run ends at a size and the unit starts a new one. Set both
 in the machine config the agents run under (the template's `TEGO_CONFIG` line, or `~/.tego/config.yaml`):
 
 ```yaml
 record:
-  max_run_bytes: 1GiB   # a run whose events.jsonl and blobs reach it ends: exit 124, limit which=ledger_bytes
+  max_run_bytes: 1GiB   # a run whose record and blobs reach it ends: exit 124, limit which=ledger_bytes
 gc_interval: 24h        # at most once a day, a tego run start removes ended runs older than retention
 retention: 14d
 ```
@@ -1068,8 +1064,8 @@ retention: 14d
 in flight: a fork loop under `record: full` at a 64 KiB ceiling ended at 65,714 bytes. Blobs, the bodies split out of
 large lines and the bodies uprobe capture stores, count, each stored once however often it repeats. The run ends as any limit does, `run_end reason limit` and exit 124, which
 `Restart=on-failure` restarts as a new run with its own ledger, 10 s later; at the measured 145 MB an hour of `record:
-full` (lines alone: a run's blobs bring the restart closer), 1 GiB is a restart about every 7 hours, and `tego status` and `tego events --verify` on a 1 GiB ledger take about
-14 and 19 s. `tego status <run>` ends with `ledger: <size> of <ceiling> (record.max_run_bytes)`, so a live run shows
+full` (lines alone: a run's blobs bring the restart closer), 1 GiB is a restart about every 7 hours, and `tego events --verify` on a 1 GiB ledger takes about
+19 s, `tego status` about 4 s (the old inference from a 82 MB ledger, measured on a shared machine at load 5 to 9, before and after status skipped the lines whose payload it does not use; its full-decode estimate was about 14 s). These per-GiB estimates are historical; they were not measured again on a quiet box after measure and drift gained their prefilters. `tego status <run>` ends with `ledger: <size> of <ceiling> (record.max_run_bytes)`, so a live run shows
 how far it is from the restart (`--json`: `ledger_bytes`, `ledger_ceiling_bytes`). With `gc_interval` set, the first
 `tego run` start after each interval runs `tego gc`'s pass (a unit's restart is such a start): it ends a lost run as
 `orphaned`, and removes every ended or empty run older than `retention`, never one whose launcher still holds it,
@@ -1097,7 +1093,12 @@ failures. With no flags it is the same pass and counts as one. A removed run's l
 `~/.tego/chain.log` (a line per run, never rewritten), so every run left still verifies, and `tego events <removed
 run> --verify` says its anchored ledger is missing rather than that it never ran. Without `gc_interval` nothing is
 removed unless you run `tego gc`, and with it nothing is removed while no run starts: an agent that runs for weeks
-without a restart makes no pass in that time.
+without a restart makes no pass in that time. So once the runs take 5 GiB or more, `tego status` (not `--json`) and the
+dashboard's Runs page say the size in one line, with `tego gc`, the command that removes the old ones: those past
+`retention`, 30 days unless you set it. When none is that old, `tego gc --keep 7d` keeps the last 7 days; the line names
+both. The size is the records and their blobs. It is counted at most once an hour, and again when the oldest run was
+removed or there are fewer, for about 2 s: with more runs than that suffices for, the size is reckoned from those counted
+and the line says "about". `tego status` keeps the number in `<ledger_root>/.runs-size`, the dashboard in memory.
 With `gc_interval` set, `tego setup` and `tego dashboard` also make that timer for you when they start the dashboard (a transient user timer, `tego-gc`, `systemd-run --user`, running `tego gc` with the dashboard's `TEGO_CONFIG`); one that is already active, such as your own copy of the example, is left alone, and a machine with no systemd user manager has none. `examples/systemd/tego-gc.timer` runs the pass once a day whatever starts (its `tego-gc.service` is `tego gc` with no
 flags, so it counts as the start's pass), and makes up a day missed while the user manager was not running
 (`Persistent=true`): give the service the agents' `TEGO_CONFIG` line, then `systemctl --user enable --now
@@ -1111,13 +1112,16 @@ since that layer may set the retention or ledger root. It gives missing owner mo
 goes, and exits 0 at `run_end`; a launcher killed mid-run is exit 125 `[run-lost]` rather than a wait that never
 ends.
 
+**The Rule column.** It names the entry of the contract that decided a line. A refusal that no entry named reads
+`no rule allows it`; the record, `--json` and `--rule unmatched` call it `unmatched`.
+
 **In the morning.** `tego session show <run>` (what it did on one screen: files written, refusals by rule, asks, tokens and
 cost, and what the ledger could not cover, which `--json` names by a code a script can match, such as `capture-off`,
 `missed-actions`, `messages-dropped` (an MCP message the relay dropped for its size; no action went unrecorded), `model-routes-kept` (the model routes could not be read and the routes read last stayed in force; no action went unrecorded), `ask-repeated` (an ask line repeated an ask id already asked: only the first counts) or `answer-unpaired` (an answer has no open ask: it came before its ask, names an id never asked, or is a second answer, and it is not counted as an answer) or `rules-uncertain`, which says a program the run's rules rely on was skipped or its skip counter
 could not be read (ADR 0148); each gap also carries a `level`, `partial` (the ledger supports part of the field, so a
 count is a floor or an estimate) or `none` (the ledger is silent on the field, so what is shown for it is not evidence), and a
 field with no gap is complete; the receipt, `tego status` and the dashboard say a gap that may have lost actions, a
-capture gap and a missing price in the same words (`spec/receipt/receipt-v1.schema.json` publishes the receipt);
+capture gap and a missing price in the same words, and a run whose agent was given no reason file (every run a root launcher starts: no runtime folder to put one in) in a note, with no entry in the coverage, since no action went unrecorded (`spec/receipt/receipt-v1.schema.json` publishes the receipt);
 `--verify` checks the chain too), `tego status <run>` (state, how it ended,
 events, `gaps:` and `live changes:` as the record spells them, `in words:` for what they mean, the same reading as the
 receipt: whether actions may be missing, what is short if not, and what a person changed, and on a lost run that its
@@ -1132,7 +1136,9 @@ the rest), `<run>` can be four or more characters from the end of the run id tha
 has (`tego session show 28t5cy`), or its start up to four or more characters past `r-<host8>-`, which every run of this
 machine begins with (`tego session show r-1a2b3c4d-0dmk`). Like a whole id, they are never read as a directory of that
 name in the current directory; `./28t5cy` names that directory, and when there is one, a command that also takes a
-run directory prints a note on stderr naming both. A refused `git push` is one refusal per directory of `PATH` that
+run directory prints a note on stderr naming both. The name `tego session list` prints (`tego-sample-7f3a`: the agent,
+a dash and the last four characters of the run id) is held to the same rule, so it also works in a directory you cannot
+read. A refused `git push` is one refusal per directory of `PATH` that
 the agent's own search tried (133 for 7 pushes here), and an exec by name is one event per directory tried: count
 actions from the agent's own log and the `decision` events, not from refusals.
 
@@ -1141,10 +1147,17 @@ another socket family. Two kinds of connect are counted apart and never named as
 `tego watch`'s `seen:` line and on the dashboard alike. Routine system lookups (nscd, systemd's userdb and resolved,
 the D-Bus buses, a DNS lookup) are JSON `system_lookups`. Routine socket calls that name no place (JSON
 `routine_sockets`) are a `connect` with `AF_UNSPEC`, which only resets a socket (glibc's getaddrinfo makes them
-while it sorts addresses), and the kernel's netlink socket (`family(16)`), where the C library reads the machine's
-addresses. The dashboard's Receipt tab shows both counts. A refused one of either kind is listed under Refused
-actions, and a refused socket call is not counted in `routine_sockets` at all: the supervisor refuses a send to an
-`AF_UNSPEC` address, whose interpretation depends on the socket's domain, and a netlink send that is no route query.
+while it sorts addresses), the kernel's netlink socket (`family(16)`), where the C library reads the machine's
+addresses, and address lookups that cannot send (rule `net.lookup-probe`: a name lookup asks the kernel for a route to
+each address it got, on a socket Tego shut for sending first). The dashboard's Receipt tab shows both counts. A refused
+one of either kind is listed under Refused actions, and a refused socket call is not counted in `routine_sockets` at
+all: the supervisor refuses a send to an `AF_UNSPEC` address, whose interpretation depends on the socket's domain, and a
+netlink send that is no route query.
+In a record from before 2026-12-25 address lookups are refused. They are UDP connects and sent nothing, so the receipt's
+first line and `tego run`'s closing line say them apart from what the agent tried: `refused 1 (no rule allows it 1) and 12 address lookups that sent nothing`. The dashboard's
+verdict counts them with the routine lookups. They stay in the list, in the count by rule and in the totals of `--json`.
+A UDP connect counts so only when the record is certain: port 0, 9 or 65535 (9 and 65535 from record revision 42 on,
+which tells a datagram from a connect).
 An observe run continues that `AF_UNSPEC` send instead: an attempted send whose destination and result were not
 established. Its line carries rule `net.unspec-send`; the receipt and dashboard list it as a connection to
 "unread address, AF_UNSPEC send", observed, and never count it as a routine socket call.
@@ -1153,7 +1166,7 @@ whatever the contract says (ADR 0018 (7)); Python's HTTPS on Ubuntu 24.04 tries 
 refused once, and falls back to OpenSSL's own TLS. The record names that refusal's rule `unmatched`, and it counts in every total and in `--json`'s `by_rule` as the
 record says, but the receipt's words say it is built in ("built in, no rule allows it: kernel TLS ..."), and
 `tego run`'s summary and the dashboard's Receipt tab name it `built in: kernel TLS` (`built in: TCP upper-layer
-protocol` for another name), not "not allowed by any rule": no rule can allow it. A run that does not
+protocol` for another name), not "no rule allows it" alone: no rule can allow it. A run that does not
 record refused reads (tier landlock with `reason.reads` off, the `reads:` line after the run) never says "Nothing was
 refused.", in the terminal or on the dashboard's Receipt tab: it says "No recorded action was refused; this run does
 not record refused reads", and with refusals it adds that a read it refused is not counted.
@@ -1199,21 +1212,26 @@ directory. `--status-file` with `--observe` is a usage error (2), because that m
 the agent. With `--service`, every restart using the same path is refused because the destination already exists;
 arrange a fresh path for each run. A failed final write returns 125. Then use `tego session show --check receipt.json <run folder> --require-ended --status-file
 /absolute/protected/run-status.json --json`. Without an explicit `--status-file`, the checker looks in the run folder
-and then its parent. The stricter mode requires `run_end`, complete receipt coverage and a matching status with
-`removed:true,deferred:false`. It checks the run and kernel cgroup ID against the record. An unreadable record
+and then its parent. The stricter mode requires `run_end`, a whole record and a matching status with
+`removed:true,deferred:false`. A whole record is not the same as `coverage.complete`: a protection level's stated limit,
+a list cut at its cap and, for a contract with no `models:`, the token count do not fail it, so a build or test job
+passes; every other coverage gap fails it and is named in the `coverage` check ([which gaps
+count](../spec/receipt/README.md#which-gaps---require-ended-counts)). It checks the run and kernel cgroup ID against the record. An unreadable record
 or an unverified chain/head leaves ended and teardown not checked; unavailable required files give
 `cannot-check`, exit 125 unless a separate check failed. Missing or malformed status also gives `cannot-check`,
-exit 125; an unended record, deferred cleanup or an explicit removal refusal gives `mismatch`, exit 1. If comparison otherwise passes but coverage is false, the result is `incomplete`, exit 1.
-When the receipt was read successfully and its coverage is false, the text starts with **Incomplete** and JSON
-says `coverage_complete:false`. An unreadable receipt makes no coverage or binding-version statement. JSON
-`complete:true` is available only after these ended-only checks pass. A generic match keeps `complete:false`.
+exit 125; an unended record, deferred cleanup or an explicit removal refusal gives `mismatch`, exit 1. If comparison otherwise passes but a gap that counts is there, the result is `incomplete`, exit 1.
+When the receipt was read successfully, its coverage is false and no passing `coverage` check says why that takes nothing
+from the record, the text starts with **Incomplete**; JSON says `coverage_complete:false` whenever the receipt's coverage is
+false. An unreadable receipt makes no coverage or binding-version statement. JSON `complete:true` is available only after
+these ended-only checks pass with coverage true. A generic match keeps `complete:false`. The signed CI bundle still
+requires complete coverage.
 
 The status file is an assertion by the launcher about the scope it owned. The copied file cannot let a later reader
 inspect that earlier machine. A collector on the run's machine still has to confirm that exact scope is absent.
 Pre-scope refusal writes no status. A lost launcher may leave initial `removed:false,deferred:false` status or no
 file; a later end marker alone cannot establish teardown. `removed:true` covers only that scope. It says nothing
 about a process that left the scope or work through an allowed daemon (GAPS A8). An uncertain tier never claims
-confirmed removal. The ten lifecycle checks and expected results are [owed in a guest](../spec/run-status/v1/README.md#guest-lifecycle-checks-owed).
+confirmed removal. The ten lifecycle checks have not been run in a virtual machine ([the list and the expected results](../spec/run-status/v1/README.md#lifecycle-checks-to-run-in-a-virtual-machine)).
 
 Totals require Linux and the exact release version/commit named by `binding.receipt_by`. A different release,
 missing version/commit or an inexact build (`+dirty`, commit `none`) gives exit 125 for totals comparison. The
@@ -1243,240 +1261,105 @@ not checked (125 unless a separate mismatch was found). Before a full `match`, t
 alone cannot return a full match. Independent expectation/checksum inputs refuse every symlink path component,
 including a symlinked `/home`, with exit 125; use their real, unlinked paths.
 
-## Finding agents that were not started under Tego (2026-10-06)
+#### Splitting a run's record into segment files
 
-`sudo "$(command -v tego)" agents` lists the agent processes running on this machine: any process a signature names (shipped: `claude`,
-`codex`, `opencode`, `gemini`, each by its program name and by its node entry point), with its pid, parent, program, arguments
-and whether it runs **inside a tego run** (its cgroup is a run's `run-<id>.scope`) or **outside** every one, as an agent
-started in a plain terminal does. `sudo "$(command -v tego)" agents --follow` goes on listening to the kernel's process events and prints a
-line when an agent starts and when it exits, until you interrupt it (exit 0); `--children` adds each process an agent starts,
-`--json` writes one JSON object per line. `--signature <rule>` adds a signature, replaces every shipped one of the same name
-or, as `name=`, removes it; the rule is a program name (`mytool`), an absolute path, `name=<argv pattern>`
-(`web=node .../web/cli.js`) or `name=file:<dev>:<inode>`. `--no-default-signatures` starts from an empty list.
+By default a run's record is one `events.jsonl`. With `record.segment_bytes` set, the run's record is a row of files
+instead, `events.000000.jsonl`, `events.000001.jsonl` and on, and the run folder has no `events.jsonl`:
 
-After a scan, in a terminal, its `next:` line names the step that comes next for a person: `tego watch -- <the command
-you start it with>` (or `tego status <run>` for an agent inside a run), typed without `sudo`. When the shell you typed
-`sudo` in is outside your user manager's cgroup (an SSH or console login), it says that step in a line of its own and
-the `next:` line opens the scope (`systemd-run --user --scope bash`). Tego reads that shell's cgroup from the process
-tree, the nearest parent outside root's own sessions: on Fedora 44 sudo opened a session of root's own from a
-`systemd-run --user` scope, which made it send a person inside the scope to open the scope again (*2026-11-11*,
-acceptance 2B; the parents' cgroups in the unit test are reconstructed, only the command's own was logged).
+```yaml
+record:
+  segment_bytes: 128MiB   # at least 64KiB; unset (the default) is one events.jsonl
+```
 
-It **only observes**. It signals, moves, blocks, traces and changes no process, writes no cgroup and no ledger, and it does not
-confine what it reports: an agent started outside Tego is not protected by being listed, and a tier-1 filter, Landlock or the
-environment of a running process cannot be added afterwards. Governing such an agent is adoption (next section), which
-moves it into a new cgroup, since the agent shares its cgroup with your terminal. The command needs root of the initial user namespace
-(`CAP_NET_ADMIN` for the kernel's process connector, and root's right to read other users' `/proc` entries); without it
-the command says so and exits 125 `[privilege]`. Where the kernel's event buffer overflows (a build starting thousands of
-programs a second) it reads `/proc` again and prints a `resync` line; an agent that began and ended wholly inside the gap is
-missed, and one found gone only by the rescan is reported without an exit status. An agent whose main thread has exited while
-its other threads run (it reads as a zombie at `/proc/<pid>`, with no program or arguments there) is read through one of
-those threads, and reported, and adopted by the guard, by its process id. A process ends when its last thread exits, not
-its main thread: an agent whose main thread exits while it is followed stays followed, and its end is reported then
-(2026-10-17), told by the kernel's process events alone however late they are read (2026-10-19: a thread's exec, or
-one that failed, no longer ends it early; 2026-10-20: an exit filled before the agent was followed, by its fork, its
-exec or a listing of its tasks, says nothing). The exit status is printed only where the main thread's exit was read
-and every other thread's exit read after the agent was followed carries the same code, whichever was read first, a
-signal like any other code (a thread can be killed alone; a thread's exit before a later fork of the agent is left
-out, as the agent ran on); so an agent whose worker threads exited on their own with another code shortly before the
-end is printed with its status unknown (ADR 0055 (e), the amendment of 2026-10-20); a main thread that exited first
-with 0 and a thread that ended the process with 3 could mean either (`exit_group(3)` gives 3, the thread's own `exit(3)`
-gives 0), and the line says the status is unknown. `argv` is printed as the process has it, up to
-4 KiB: a key given on a command line would show.
+Before it writes a line, the recorder checks whether the file it is writing holds that many bytes. If it does, it makes
+the blobs and that file durable, creates the next file (never over one that exists), makes the folder entry durable,
+and writes the line there. So a file ends with the line that took it past the size, and the next one starts with the
+line after it. It is the same hash chain: the first line of a file carries on from the last line of the one before (`seq`
+plus one, `prev` the last id), there is no marker line and no new kind of line, and the files joined, in order, are the
+bytes one `events.jsonl` would have held, which `tego events --verify`, `tego receipt`, `tego status`, `tego events
+--follow`, the dashboard and the CI receipt step all read as one record (`tego events --raw` writes that joined
+record). `chain.log` is untouched: one `<run> <head>` line, as before.
 
-## Adopting an agent that is already running (2026-10-06; ADR 0055)
+Things to know before you turn it on:
 
-`sudo "$(command -v tego)" adopt --pid <pid>` governs an agent that was started outside Tego, in any terminal or IDE. A running
-process cannot be given a seccomp filter, Landlock or another environment, so this is root's and the kernel's: the
-agent's own process tree, and nothing else, moves into a fresh cgroup,
-`tego.slice/tego-<agent>.slice/adopt-<run id>.scope`, where tier 2's programs record from the kernel every program
-it starts, every file it opens and every connection it makes, into a normal run: `tego status|events|drift <run>`
-read it. The command prints whose process it is (real, effective and saved uid) and the run id, and holds the run until
-the agent's tree ends (run_end `exit`). Ctrl-C, SIGTERM, `tego session stop <run>` or `tego adopt --release --pid <pid>`
-**release** it: the tree goes back to the cgroup it came from and runs on, unrecorded (run_end `stopped`, naming who
-asked). `tego session stop` and `--release` signal nothing: they leave a release request (`/run/tego/adopted/<run>.release`)
-that this adoption alone answers, so a guard's other adoptions, and the guard, run on. If root moves the tree out by
-hand, the run ends `stopped` and says so. An agent that was the only process of a transient scope (`systemd-run --scope
-agent`, an app launched from a desktop) leaves that scope empty when it moves, and systemd removes it; every cgroup above a
-scope has controllers on for its children and refuses a process of its own, so the release makes a new empty cgroup
-`tego-released-<run id>` under the nearest cgroup above the origin that lets one be made (for a user's scope, the user's own
-`app.slice`) and puts the tree there: no longer in a Tego scope. Under a user manager (the origin was below
-`user@<uid>.service`, as for a desktop launcher or `systemd-run --user --scope`) the leaf is in the user's own part of the
-hierarchy: a logout ends it as it would have, and it stays until that user manager stops (it is the user's `rmdir` to
-make). Where the origin was directly under `user-<uid>.slice` (a session's own scope) or `system.slice` (`sudo
-systemd-run --scope`), the leaf is root's in a root's slice: the user cannot remove it, stopping a user manager does not
-remove it, and a session logout does not reach a process in it (remove it with `rmdir` as root once it is empty). The
-properties of the origin unit (`MemoryMax`, device rules and the like, set with `systemd-run -p`) do not follow the tree
-into the leaf, as they did not follow it into the adoption's scope. A process the release finds no cgroup to put back in, and no place to make one (the one it came from and every one
-above it gone or refusing it, and none lets a cgroup be made) stays in the scope, released and unrecorded, counted by `gap
-adoption-left-in-scope`; the scope and the adoption's record stay with it (the record marked released), `tego agents`
-reports it governed by the ended run and the guard refuses it under `governed`, and `sudo "$(command -v tego)" adopt --release --pid
-<pid>` moves it out once a cgroup takes it, then removes both. `--release --pid` acts only on a process in an adoption's
-scope at its own place (`/sys/fs/cgroup/tego.slice/tego-<agent>.slice/adopt-<run>.scope`) that the run's record
-names: a cgroup a user made with an adoption's name in their own subtree is refused, `[adopt-refused]`. A release request answered so is not a failure of the
-adopter's: `tego session stop` and `--release` say at once that the run ended and how many processes stay in the scope, and
-exit 1, rather than waiting 30 s for a record that stays. The same holds when an adoption fails after the move and
-before it records (its tier's Prepare, or a boundary on a box with no plane mode): what moved goes back, and what no
-cgroup takes stays in the scope with the record, which the error (`tego adopt`'s, the guard's `adoption_failed`
-note) names; no run exists for it, so the later release writes no run_end. An adoption **never kills** the agent. It needs root of the initial user namespace and the BPF objects (`make build`); without
-root it exits 125 `[privilege]`. The design, its evidence and its scope guard: ADR 0055.
+- Whether a run is split is decided when it starts and does not change. A run already holding an `events.jsonl` stays
+  one file whatever the setting is; a run started with the setting is split to its end, even if you take the setting out.
+- `record.max_run_bytes` counts the whole run (every file and the blobs), not the file it is writing, so a ceiling still
+  ends a run, and a run that ends there is still restarted as a new run by its unit. Splitting a record does not bound
+  the disk by itself: old files are not removed while the run lives, only with the run (`retention`, `tego gc`).
+- A run has at most 1,000,000 files (numbered 000000 to 999999). A run that reaches the last one goes on writing in it and says so once in tego's own
+  log. At the smallest size, 64KiB, that is about 64 GB of record; at 128MiB it is more than a run will write.
+- A rotation that cannot be made (a full disk, an fsync that fails, a name that is already taken in the run folder) never
+  costs a line: the line is written into the file the run has, the cause is in tego's own log (`tego.log`, "the next
+  segment was not started"), and the recorder tries again after the file has grown by an eighth of the size, at least
+  512 bytes. The record stays valid; the file is longer than the size you set. A failed fsync is not forgotten when
+  the retry succeeds: as in a one-file run, the run's end reports it and an approval's sync (`AppendSync`) refuses.
+- A recorder that died in the middle of a rotation leaves a record a later recorder (the next `tego run` start's sweep,
+  `tego gc`, a reaper) takes up: an empty last file is reused, a half-written first line in it is cut and recorded as a
+  gap `torn-tail`, as in a one-file run. A file that is not the last and does not end in a newline is not something a
+  crash leaves: the run is not resumed or ended, and `tego gc` says why and leaves the run folder as it is until
+  retention removes it. So does a run folder that holds `events.jsonl` beside segments, or segments with a number
+  missing.
+- An older Tego refuses a machine config that holds the key: it does not know `record.segment_bytes`, and an unknown
+  key is a config error (`unknown key record.segment_bytes [config-invalid]`), which stops `tego run`. Any layer may set the key,
+  so set it only where every Tego that reads that layer is this version or newer. A parser from before the key, run on a config holding it, gives exactly that
+  error. The published builds were not run with the key in their config.
+- An older Tego that does read the folders (it was given the run folders, not the setting), tried on run folders this
+  recorder split (one ended, one live, and the same one once its launcher was gone): v0.2.0-rc.7 reads them as one
+  record (`events`, `events --verify`, `status` and `receipt` answer as they do for a one-file run). v0.1.3 does not
+  know the layout: `events` and `receipt` say there is no run record (exit 125), `events --verify` of an ended run
+  says its `events.jsonl` does not exist, and `status` shows the run as "never started" (ended) or "running" with no
+  events (live), which is wrong. Neither build writes into the folder or adds a line to `chain.log`, and `tego gc` of
+  either leaves the runs alone, the one whose launcher is gone included (it keeps its own `.gc-stamp` file at the
+  ledger root, as on any ledger root). Keep the setting off for a machine whose runs a v0.1.x Tego reads, and turn it
+  on for the agents that need it.
+- What is not built: a cache that makes `tego status`, `measure` and `drift` skip the files that are done (they read the
+  whole record), and a faster resume of a run's record after a crash. Retiring the oldest files of a live run needs a new
+  record revision and is not part of this.
 
-What moves, and what is refused. The agent and its descendants that are still in the agent's cgroup move, the agent
-first: never its parent shell, a sibling in the same session scope, or a descendant placed in another cgroup (a
-`systemd-run --scope`, a container), which is counted in the record instead. A process the agent started that was
-reparented away before the adoption (its parent exited, as a daemon's does) is no longer its descendant: it is not
-moved and not counted. Refused outright, with the rule named
-(exit 125 `[adopt-refused]`): pid 1, a kernel thread, a thread id, tego itself, any ancestor of the command (its shell,
-sudo, sshd, a multiplexer, the user manager), a systemd manager (`init.scope`), a container's process (another cgroup or
-pid namespace), a process already in a tego run or adoption, and a process in the root cgroup (a release never moves
-a process into the root cgroup, so it could not be given back). Only the invoking user's own process is adopted
-(the user sudo ran tego for; root's when root runs it directly): another user's needs its owner named, `--uid
-<uid>` (repeatable), or it is refused under `uid` with the `--uid` that would admit it; a process whose real,
-effective and saved uids differ is never adopted. A process is named by its pid and its start time: right before the
-move, under a host-wide lock every adopter holds while it moves (`/run/tego/adopted/moves.lock`), it is read again and
-every rule above is applied again, and before each process's own move its start time is read again, so a process that
-exec'd, changed its user or was adopted by someone else meanwhile, or a pid that names another process by then, moves
-nothing.
-While adopted, the agent is outside its session scope: a logout's `KillUserProcesses` and the session's accounting do
-not cover it until it is released.
+## A contract with no `net:` section (ADR 0179, 2026-12-21)
+A contract with no `net:` section gets the section `net: {}` with an entry for each `models:` endpoint the agent
+connects to itself (every capture but a pinned `capture: forwarder`): the run reaches its name lookups as
+`net.dns.mode` says, Tego's own endpoints (the forwarder's listener, the DNS broker) and those hosts, and every other
+connect, datagram and listen is refused as under `net: {}`. `tego compile` and the run's start say so in one warning,
+`net-default`, with the fix; a record-only run (`tego run --observe`) refuses nothing and is not given it. To open a
+host, name it under `net.allow` (`tego rules learn` proposes the hosts a run used). A service on this machine is a
+destination too: a connect to `127.0.0.1:5432` needs that entry, and a port the agent listens on needs a
+`net.listen` entry (`tcp://127.0.0.1:8080`). At tier landlock `net.own_servers: true` covers both for the servers the agent
+starts itself (ADR 0206; next section). To keep the behaviour of earlier releases, write `net: {mode: open}`, which allows every destination and is
+what the next section, written before 2026-12-21, calls a contract with no `net:` section. `host_sockets: true`
+takes effect only beside `net: {mode: open}`. A `net:` section you write replaces the default one whole, the
+models' entries with it: where the agent connects to its model itself (capture `uprobe` or `off`), name the model's
+host in it. Where a section leaves it out, `tego compile` and the run's start warn `model-unreached` with the line to
+add, a profile's section included; not where the forwarder carries the call (tier landlock, `capture: forwarder`, or a
+provider whose base URL the forwarder sets beside the probes), nor where an address or range entry on the port may
+cover the host. `tego rule` and the dashboard's change form refuse the first entry of an absent `net:` section for that
+reason and say so; write the section in the file. `tego adopt --boundary` refuses a contract with no `net:` section,
+since an adoption cannot hold network rules on sockets made before it: its contract says `net: {mode: open}`.
 
-What the record holds, and what it cannot. From the attach on: execs, opens (reads too, at the default `--record full`),
-file creations, removals and renames, connects. Never: what the agent did before the attach (`gap adoption-pre-attach`
-names the agent and counts its processes; each one's `exec` line, `by: adoption`, carries its start time in its
-`exec_id`), reads, writes and sends through descriptors it already held, and loads and stores through files it had
-mapped (`gap adoption-open-sockets` counts the sockets it held; a socket keeps the cgroup it was made in), its model traffic (the forwarder needs the agent's environment),
-and a process of its tree that did not move (`gap adoption-not-moved`). The window between finding the agent and the
-attach is 50-75 ms when another run, or the build's linger (5 min), keeps tier 2's build loaded, and 3.5-6 s on a cold
-build (measured in a 2-GiB guest); everything in it is the pre-attach gap, never silence. A busy agent loses no event
-silently afterwards: a full ring is a `ringbuf-full` gap with its count. The exit status of an agent tego did not
-start is read from the kernel's process events when it can be (the agent's own exit, never a later process's under a
-reused pid; the end of its last thread, and only a status every compared exit code agrees on, from the listing made
-of it when it was adopted on), else run_end says it is unknown. Where a fatal signal or another thread's `exit_group`
-arrives while a task is between its own `exit(2)` call and the start of do_exit, the kernel's events carry the task's
-own code and `wait(2)` the group's: that window, a few hundred nanoseconds, is the one case the events cannot tell
-(ADR 0055 (e), "racing exit").
+## The agent's own servers (ADR 0206, 2026-12-25)
+`net.own_servers: true` lets a run at tier landlock open TCP servers on this computer's loopback addresses, on any port, and
+connect to them and to no other program's. What you see:
 
-A boundary. `tego adopt --pid <pid> --boundary agent.yaml` holds the agent to the contract's file rules and exec allow-list
-through the kernel decision plane (fs.write and the refusal of every other write, deny_read with the built-in list,
-exec.allow's programs), from the attach on. One exec escapes the exec.allow check: a process that is in the middle of an exec at the instant it is moved into the run is not held to exec.allow for that one exec, because the kernel checks a program before it loads it and that check ran before the move (Tego does not stop a process while it moves it, and the run records it: a `gap` line `adoption-exec-in-flight` carries the program the process runs after the move, and the process's `exec` line names that program too); the next exec, and every file rule, hold from the move. The contract compiles against the agent's owner's home from the passwd
-database, so `~` and the built-in lists (`~/.ssh`, `~/.aws`, shell startup files) are that user's, whoever runs tego:
-the guard compiles one table per `--uid` when it starts, and a boundary for a uid with no home there is refused. What
-only tier 1's seccomp filter refuses is not held on an adopted process, whatever the contract says: System V IPC (even
-without `ipc: true`), socket families outside the network rules (AF_VSOCK, AF_PACKET, SCTP and the rest), io_uring,
-openat2, open_by_handle_at, clone3 and the terminal-input ioctls; the ledger has
-`gap what=enforce adoption-no-syscall-filter`. The plane holds the mount topology by refusing `CAP_SYS_ADMIN`
-in every user namespace: mount APIs and mount-namespace creation or installation are refused, as are other uses
-of that capability. Creating a user namespace alone may still succeed but does not permit mounts. This starts
-at the arm; earlier changes and changes by processes outside the run remain outside the guarantee. Each plane
-refusal is a ledger line with `mechanism: plane` (rule `mount-topology` for this capability). It needs a plane mode on this
-machine (`sudo "$(command -v tego)" doctor`: `decision plane: fmod_ret` or `lsm`); the fanotify fallback cannot refuse a write, so
-there the adoption is refused. Every rule that cannot be added to a running process is refused before anything moves,
-each one named: a `net:` section (a socket made before the adoption would not be governed, and the record could not
-tell which), `fs.ask` and `ask`, `env`, `models` and `capture`, the limits an adoption cannot hold (`limits.memory`,
-`memory_high`, `wall`, `stall_after` and the contract's budgets), `gate`, `mcp`, `docker`, a tier other than cgroup, a
-`memory`, `memory_high`, `wall` or `stall_after` ceiling of the machine config (every `tego run` gets it, so each is
-named at its file and line: a moved process's memory stays charged to the cgroup it came from, so a cap would count
-only what it allocates after the move and would end it when reached, and a time limit ends it, which an adoption
-never does), and every exec command rule: `exec.deny`, `exec.ask` and an `exec.allow` entry with argument words
-are decided on argv by the supervisor, which an adopted process does not have (the plane decides which program runs,
-never its arguments). A budget ceiling (`limits.tokens`, `cost_usd` or `repeats`) does not refuse an adoption, as it
-does not refuse a `tego run` where nothing meters it: an adoption captures no model
-traffic, so it warns `[unenforced]` at the ceiling's file and line, and its run records
-`gap what=record why=budget-unmetered`. A record-only adoption is refused for no ceiling and warns of each one.
-A `cpu`, `cpu_weight` or `pids` limit (the contract's, clamped to its machine ceiling, or the ceiling alone) is applied
-to a boundary adoption (ADR 0055, limits amendment): `cpu.max`, `cpu.weight` and `pids.max` are written into the
-adoption's cgroup before tier 2 is armed and before anything moves, and the notice says them (`limits: cpu 2, pids 512,
-written to its cgroup before the move`). From its move on the agent is throttled, and a fork or a new thread past
-`pids.max` fails with `EAGAIN`. The kernel ends no process for them, but a program that cannot start a thread may end
-itself (Go and Node abort then). The adoption is refused (exit 125, `[adopt-refused]`), with nothing moved or left, when
-the cgroup root does not enable the controller (`cpu` on a stock RHEL 9: the refusal names the setup, GAPS B15), and
-when the agent's tree holds as many tasks (processes and threads) as `pids.max` or more, since its next fork would fail
-at once: the refusal gives the count and the ceiling; raise `limits.pids` above that count or adopt with no
-`--boundary`. A tree that grows to it while it moves is released where it came from and refused. A release that leaves
-processes in the adoption's cgroup sets its limits back to the kernel's default, and run_end's detail says a lift
-that failed. The record does not say which of the
-three were applied (run_start's `limits` holds budgets only); `run_end.resources` counts `pids_peak` and
-`cpu_nr_throttled` (GAPS C56).
-`tego adopt` prints these warnings; a record-only guard prints each once when it starts, not once per agent; a
-boundary guard prints the budget warnings at its start once for each `--uid` (GAPS C56).
-A file the agent opened across a rule before the adoption stays open, and a file it mapped stays mapped
-(`gap what=enforce adoption-open-descriptors` counts both, by the plane's own rows: a file held, or mapped at all,
-where the plane refuses a read (any deny_read entry, the built-in list and its `.env` names included), and a file held
-for writing, or mapped shared and writable or may-write, where it refuses a write: outside every write entry, or a
-deny_write target beneath one, such as the repository's `.git/hooks` and `.git/config` or `~/.bashrc`. Under `/dev`
-only the terminal and the byte sinks such as `/dev/null` are left out; `/dev/shm` counts; a file on one of the
-superblocks the kernel mounts for itself, such as a memfd, a System V segment, the AIO ring or hugetlb memory, is no
-file a rule names and never counts, told by its device, which tego learns by making one of each; any other file
-counts by its path, one held from a chroot included, by every other path that reaches it through another mount
-of the same filesystem, such as a bind mount of a directory above it, by the path of a rule's file it is a hard
-link of, since the plane decides a file's inode under every name it has, and by its path beneath a rule's directory
-its name passes through under another name (renamed since the plane was filled): of the files `/proc` lists, the
-count can be high, never low; the descriptors are every thread's, a thread that unshared its own descriptor table
-included). A process whose descriptors or mappings could not all be read (more than 4096, or a listing that
-failed, a thread's table included), one holding a descriptor `/proc` cannot name (a file open at a path longer than
-`PATH_MAX`, which `readlink` refuses) or whose open flags it cannot read, one holding an io_uring instance with registered files (they are read and written through the ring with no
-descriptor `/proc` lists), and, for a boundary, a process in a mount namespace other than tego's, one mapping an
-io_uring instance it holds no descriptor of (on a kernel that puts every ring on one shared inode, any ring it maps),
-or one holding a file whose name is no path of it in tego's
-namespace (held through a detached clone or a lazily unmounted mount, which `/proc` names from that mount's root, so
-`~/.ssh/id_ed25519` through a clone of the home reads `/.ssh/id_ed25519`; or a pseudo file such as a dma-buf, on a
-superblock tego does not probe), is counted in `gap adoption-descriptors-unread`. What `/proc` lists of no process
-is not counted at all: a descriptor in flight in a unix socket's queue (sent with `SCM_RIGHTS`, not yet received), an
-io_uring instance registered with itself and neither held nor mapped, a file another kernel object holds. The agent owner's own `~/.tego` is read-denied
-under a boundary as under the owner's own launched run, while the ledger and the chain anchor are the adopter's. A
-boundary adoption makes that directory first when the owner has never run tego (mode 0700, owned by the owner), so
-the records of the owner's first run are denied too, and refuses the boundary when `~/.tego` is not itself a
-directory (a file, or a link, even one to a directory: the link would be under no row, so an agent allowed to write
-the home could swap it for a fresh directory) or cannot be made, or when another directory was renamed in at that name while tego made
-it (root gives the owner only the empty directory it made); an adoption keeps its table while it runs. Before it
-arms, it checks that the plane's row for `~/.tego` is at the directory the table was compiled against (the
-contract's own `deny_read` of it included), and once armed, that `~/.tego` is still that directory itself, no link
-to it; it fails,
-giving the agent back, when either is not so (the agent removed or replaced it in the moment before the arm; adopt
-again). From the arm on the agent can no longer rename, remove or replace it. An owner whose
-passwd home does not exist (a service user's `/nonexistent`) gets no home made and no such deny, as no records can be
-there; nor does an owner whose home it may not write by its mode (a service account's `/` or `/var/www`, owned by
-root): root makes no directory there, which the owner could not have made itself (a home only an ACL lets the owner
-write counts as one it may not). The guard compiles a uid's table again before its next adoption when that uid's
-`~/.tego` is no longer the directory the table denies, its missing home exists now, or a `~/.tego` appeared in a
-home it may not write. A
-boundary write entry at or inside the owner's `~/.tego` is refused (`contradiction`). Other built-in
-deny_read paths made after the guard started (a new `~/.aws`) are covered from its next start: restart the guard
-after setting up a user's credentials.
+- `tego rules check` prints a `servers` line; `--json` has `net_own_servers: true`. At tiers cgroup and bpflsm, which need
+  root, the key does nothing and a warning says so (`unenforced`).
+- `tego events <run>` shows the binds, listens and connects under the rule `own_servers`. A server that asked for
+  `0.0.0.0:3000` got `127.0.0.1:3000`: the bind's line has both (`dst`, `bound`). A client that asks before the server is up gets
+  `connection refused`, and its line is allowed with that error.
+- A refused connect to `127.0.0.1:5432` with `what: a port that a program outside this run listens on` is not the agent's
+  server. Name the address in `net.allow` if the agent may use that program.
+- `what: a port that did not lead to a server of this run, so the connection was cut`: the agent's server listened there,
+  and the connection still ended elsewhere. A packet filter rule that sends the port away was added while the server ran,
+  or another program took the port at that moment. Start the server on another port.
+- `address already in use` for a port nobody seems to use (`[the port was in use]` in `tego events`): another program of
+  this computer listens on it, perhaps at the other local address (`::1` beside `127.0.0.1`; `ss -ltn` shows both); this
+  computer sends the port elsewhere (a node port of Kubernetes, a container's published port); or two servers of the agent
+  wanted one port together (`SO_REUSEPORT`), which the key does not allow.
+- `address already in use` for every port, or every connect to this computer refused although the server is up: the kernel
+  has no TCP socket diagnostics. `modprobe tcp_diag` (as root) loads them. Below Linux 5.14 the key opens nothing.
 
-The guard. `sudo "$(command -v tego)" agents --follow --adopt --uid <uid>...` adopts each agent the detector reports outside every
-governed run whose real, effective and saved uid are one listed uid, as it starts (or, when the guard starts, as it
-is found running). Any local user can name a program `claude`, so `--uid` is required, and root's agents are adopted
-only with `--uid 0`; any other agent is reported (`adoption_refused`, with the rule) and left alone. `--boundary` and
-`--record` apply to every adoption. Its lines: `adopted` (pid, uid, run, how many processes moved, `window_ms`),
-`adoption_refused`, `adoption_failed` (what moved went back, unless its note says which processes stay in the scope)
-and `adoption_ended` (the run's reason). Each agent is
-considered once and never retried; one process is never adopted twice; at most 32 adoptions at once, past which an
-agent is refused and said so. Stopping the guard (Ctrl-C, SIGTERM, `systemctl stop`) releases every agent it adopted
-before it exits. It is a foreground command (ADR 0042: no daemon); run it under
-systemd to keep it running.
-
-If the adopter dies. Its reaper, `tego __adopt-reap` in tego's `helpers.scope`, releases the agent, writes run_end
-`orphaned` and removes the scope and the run's kernel state: killing the adopter leaves nothing attached and does not
-kill the agent. If the reaper is gone too, nothing records the agent any more: it stays in the scope, and a boundary's
-plane rows go on refusing what the contract forbids, with no ledger line for those refusals, until it is released.
-`sudo "$(command -v tego)" adopt --release --pid <pid>` releases it from the adoption's record and writes run_end `orphaned` saying
-who did; so does a root sweep (`sudo "$(command -v tego)" gc`), whose run_end `orphaned` has no detail and is written only after the
-tree is out. Until then the ledger shows the run as lost (`tego status`), never ended: an unprivileged `tego gc`
-leaves it lost and says only root can release it, and a process no cgroup takes back keeps it lost, record and scope
-kept, for the next try. No sweep ever kills an adoption's scope.
-
-Removing it as root, by hand. While a run is adopted the host holds: the scope (`/sys/fs/cgroup/tego.slice/*/adopt-
-<run>.scope`), the record and a lock (`/run/tego/adopted/<run>.json`, `/run/tego/adopted/target-<pid>-<start>`, root
-0600 in a root 0700 directory; a pending release request beside them; `moves.lock`, permanent and empty) and, in the build's pins, a run-set row (`/sys/fs/bpf/tego/<hash>/maps/tego_run_set`;
-a boundary's plane rows too). Nothing is hidden. `tego adopt --release --pid <pid>` undoes it all; by hand: write each
-id the scope's `cgroup.threads` lists into the `cgroup.procs` of the cgroup the record's `from` names (a thread's id
-written there moves its whole process; the scope's own `cgroup.procs` leaves out a process whose main thread exited
-outside it), `rmdir` the scope once `cgroup.threads` is empty (its run-set row goes with it), delete the two files, and
-`sudo "$(command -v tego)" gc --builds` to remove an idle build.
-
-## Host daemon sockets with no `net:` section (ADR 0070, 2026-10-25)
-A contract with no `net:` section keeps every IP destination but reaches only the unix sockets the run itself bound
+## Host daemon sockets under `net: {mode: open}` (ADR 0070, 2026-10-25)
+A contract with `net: {mode: open}` (before ADR 0179: no `net:` section) keeps every IP destination but reaches only the unix sockets the run itself bound
 and Tego's own endpoints (the DNS broker's socket). Every other unix connect or addressed datagram, pathname or
 abstract, is refused, `rule: host-sockets`, and the line names the socket and, for a well-known one, what it gives
 (`what: the Docker daemon, root-equivalent`). What an agent may have used that is now refused:
@@ -1538,7 +1421,12 @@ unprivileged run, tier `landlock`, and every `auto` contract under `record: off`
 that pins `capture: uprobe`, or, for `cost_usd`, no price table at the
 machine config's `prices:` path (or a table there that lists no model, or prices none: every entry lacks an input or
 an output price). `tego rules check` reports the same contract
-with a `[budget-unmetered]` warning that says the run is refused. Until 2026-10-16 such a run went ahead with only an `[unenforced]` compile warning and a
+with a `[budget-unmetered]` warning that says the run is refused. Where the run captures nothing (`capture: off`, or a
+machine ceiling of `off`) that is one warning for each of the limits, at its own line, and two more keys get a
+`[forwarder-only]` warning, because only Tego's forwarder acts on them: `limits.window`, and `models:` beside a written
+`net:` section. Such a run is not refused. A run's start prints both kinds in full, in a terminal too. The other keys
+that need the forwarder (`net.http`, `net.proxy`, `credentials:`, `models[].routes`, `models[].tls: false` and
+`ask.hold: request`) are errors without it. Until 2026-10-16 such a run went ahead with only an `[unenforced]` compile warning and a
 `budget-unmetered` gap, so an unattended night ran with a limit that did nothing. A budget a machine `limits:` ceiling
 alone imposes is not refused: the run records `gap what=record why=budget-unmetered binary=<budget>`.
 For an unattended run, declare the model endpoint under `models:` and install a
@@ -1548,20 +1436,67 @@ price table before relying on `cost_usd` (next section).
 which shape an endpoint speaks is what its `models:` entry's `provider` says, never a guess from the answer: Anthropic's
 Messages API (`provider: anthropic`; also its OpenAI-shaped chat completions endpoint on that host), and OpenAI's Chat
 Completions (`POST /v1/chat/completions`) and Responses (`POST /v1/responses`) APIs (`provider: openai`, on the host the
-entry declares: OpenAI's, a gateway's or a local server's that speaks those paths). For an OpenAI-style answer the tokens
+entry declares: OpenAI's, a gateway's or a local server's that speaks those paths). An endpoint of these two, and of Gemini's
+below, is known by how its path ends, since hosts serve the same API under a prefix of their own
+(`/openai/v1/chat/completions`, `/api/v1/messages`). Since 2026-12-21 six more styles are read, each by its
+own `provider` value: `azure` (Azure OpenAI: `/openai/deployments/{deployment}/chat/completions`, `/openai/v1/chat/completions`,
+`/openai/v1/responses`; read as OpenAI's), `mistral` (`POST /v1/chat/completions`, read as OpenAI's), `gemini` (also `google`,
+`google-gemini`: `:generateContent` and `:streamGenerateContent` on the Gemini API and Vertex AI; the prompt minus its cached part
+plus the tool-use prompt is the input, thinking tokens are output, and a stream is counted by its last chunk when no counter fell
+from one chunk to the next), `bedrock` (`POST /model/{modelId}/converse` and `/converse-stream`; `inputTokens` is the uncached
+input, the cache counters are the cache reads and writes, the model is the one the path names, and the stream is AWS's binary
+event stream, checked by its CRCs), `ollama` (`POST /api/chat` and `/api/generate`; `prompt_eval_count` and `eval_count` of the
+object that says `done`) and `cohere` (`POST /v2/chat`; of the billed units and the model's own token counts, the larger, for
+input and for output apart, since Cohere bills fewer units than the model used; an answer that states billed units only is
+counted at those units, which may be fewer than the model used). An answer billed under a service tier or a per-unit
+fee the price table has no row for (Gemini's flex and priority tiers, a Bedrock service tier other than the standard one, Cohere's
+search units) is charged at the table's dearest rates, twice those, and recorded unpriced. For an OpenAI-style answer the tokens
 counted are the prompt tokens minus the cached ones, plus the completion (or output) tokens, reasoning tokens included in
 them; the cached tokens are the cache reads, priced at the table's `cache_read_per_mtok` and not in `tokens`. Tego never
 changes a request, so a streamed chat completion is counted only when the client asked the API to state usage in the stream
-(`stream_options: {"include_usage": true}`); a streamed one without it, a Responses stream without a completed event, an
-answer past the capture cap (8 MiB), an answer cut short (the client or the agent closed the connection: a cancelled or interrupted stream), a Responses answer stopped by `max_output_tokens` (`response.incomplete`), another path of the API (embeddings, a stored response's retrieval) and an API of
-any other provider spend tokens no budget can count, and a budget that cannot be counted is never silently ignored, so the
+(`stream_options: {"include_usage": true}`). A Responses answer that closes with `response.incomplete` (cut by
+`max_output_tokens`, for one) or `response.failed` is counted by the usage that event states.
+
+**An OpenAI-style stream with no usage to read** (the client cancelled it, the connection broke, or it closed incomplete or
+failed with a null usage) is charged a bound where its request gives one: as input the length of the request body in bytes,
+which is no less than its count of text tokens, and as output the maximum the request states (`max_output_tokens`;
+`max_completion_tokens` or `max_tokens`, times `n`), or the bytes of generated text, reasoning and tool arguments that
+arrived where that is more: a server may apply `max_tokens` when the request states `max_completion_tokens`, or the other
+way round, or no maximum at all. The charge does not cover what such a server generated and never sent, hidden reasoning
+for one; if yours does not apply the maximum, a cancelled call can cost more than it is charged. The record marks both
+counts (`usage.input_bound`, `usage.output_bound`), the run goes on, and the bound is what the budget counts. It is far more than such a call
+usually spends: a request of 400 KB is charged 400,000 input tokens. A request gives no bound, and the answer is one no
+budget can count, when it states no maximum, when it names content the server holds or computes
+(`previous_response_id`, `conversation`, `prompt`, an item by reference, an image, audio or a file, a tool the server
+runs, a reasoning item), when it holds a member or an item Tego does not know, or when the cut stream holds a tool call
+that may not be whole. What a server adds to a request on its own (a system prompt of its own, a model that searches by
+itself) is in no request, so a cancelled call of such a model is charged less than it spent.
+
+A stream without usage that ended as it should, a Responses stream with no closing event at all, an answer past the
+capture cap (8 MiB), a cut answer with no bound, another path of the API (embeddings, a stored response's retrieval) and an
+API of a style no provider value above names spend tokens no budget can count, and a budget that cannot be counted is never silently ignored, so the
 run ends at that answer: reason `error`, exit 125, run_end's detail "capture: 1 model exchanges spent tokens no budget could count (POST /v1/chat/completions:
 usage unreadable); a token or cost budget cannot be enforced". `tego run`'s closing lines say it in words (the request, that its
 usage could not be read, and that the fix is to remove `limits.tokens` and `limits.cost_usd` or to use a model API whose usage
 Tego reads; for a stream with no usage it names the client option above), and `tego rules check` warns `[budget-uncounted]`
 for a contract that sets one of the two beside a `models:` entry whose provider is not a counted one. The warning is not a
-refusal, and it names the entry's line. `limits.repeats` does not count the tool calls of an OpenAI-style answer (not derived
-yet). OpenAI-style counting is tested against a stand-in written from the provider's reference; the guest run with a real client is still owed.
+refusal, and it names the entry's line. `limits.repeats` counts the tool calls of an OpenAI-style answer as it counts an Anthropic one, for the Chat Completions
+API and the Responses API (Codex's), whole or streamed: a Chat function call, a Responses function call or a Responses custom tool call is one call (a Chat custom tool call leaves the answer unread), and the same
+tool with the same arguments text, byte for byte, that many times in a row ends the run. A Chat answer is read from its first choice only. Until 2026-12-17 it counted none of them, so a contract with `limits.repeats`
+and an OpenAI-style agent never stopped a looping agent for it; the same contract now does. It also ties each action to the call that caused it (the line's
+`attribution.tool_use_id`), which was by time alone: an action is tied to a call when exactly one call is open and none is of unknown state, and the record marks the tie `likely`; with more than one call open, or a window of unknown state, it stays tied by time. A request reports the results after its last message of the user, the system or the developer (each id once, the last 256 at most), and those calls close. An answer whose calls cannot be read (a call with no id or no name, more
+than 256 calls, a Chat custom tool call or a call in a choice other than the first, a kind of call the agent runs that Tego does not read, such as `local_shell_call` or `computer_call`, or the
+deprecated `function_call` of a chat message) keeps its tokens and records one `unparsed` decision that breaks no streak and
+counts no call. The answer's other calls are not counted either, so an agent whose every answer carries such a call (`local_shell_call`, as older Codex models write it) is never stopped by `repeats`, and its actions are tied by time. The Responses API over a WebSocket is not read for calls (a run with a token, cost or repeats budget cannot
+open that tunnel at all). OpenAI-style counting is tested against a stand-in written from the provider's reference; a run with a real client has not been made yet.
+
+It counts the tool calls of Amazon Bedrock, Cohere, Gemini and Ollama answers too, whole or streamed. A Gemini or Ollama
+call is counted by its name and its arguments as the answer writes them: an id on those wires is optional or absent, and
+no request of theirs is read for results, so their actions are tied to calls by time. Until 2026-12-24 `repeats` counted no
+Gemini or Ollama call and no streamed Cohere call, so a contract with `limits.repeats` and such an agent never stopped it
+for a loop; the same contract now does. An answer with a call that cannot be told (a Gemini call streamed in argument
+pieces or in a candidate past the first, a call with no name, more than 256 calls) records one `unparsed` decision and
+counts none. These shapes are read from the providers' references; a run with a real client of each has not been made yet.
 
 Under `record: off` the uprobes place no probe, so an `auto` contract captures with the forwarder at every tier, and
 its run refuses a direct connection to a `models:` host (`rule: models[<host>:<port>]`), as a tier `landlock` run
@@ -1577,7 +1512,7 @@ array to avoid a shared private stack on exposed kernels. The loader reads back 
 requires that call. If it cannot read them or the call is missing, the refusal and `tego doctor` say why. Auto
 keeps the forwarder available, with the budget checks above. This does not remove the other documented capture
 losses. All eight x86-64 kernel rows passed loading, read-back and availability with a disclosed dump-only test
-overlay; the corrected stock check's RHEL 9 and Fedora 7.2 reruns and arm64 acceptance remain owed in a guest.
+overlay. The corrected check has not been run again on RHEL 9 and Fedora 7.2, nor on arm64.
 The Fedora 7.0 BPF-runtime comparison places the extra call's cost within noise, not zero (ADR 0150).
 
 Host hardening can hide the instructions even after a successful load. Measured on Fedora 7.0.14, read-back worked
@@ -1607,9 +1542,17 @@ lockdown/LSM denial also make the check unavailable; no separate blanket lockdow
 a layer names another, and a run whose contract declares `cost_usd` is refused without one (above). No table is
 installed for you. `examples/prices.example.yaml` is one to start from: the Claude API's list prices for every model
 Anthropic serves to all accounts, dated by its `updated:` line. Check them against the provider's pricing page and install
-it where tego reads it, readable and writable by you alone. The table holds only Claude models: an OpenAI-style answer is
-counted in tokens (above), and is priced when you add its model, named exactly as the answer's `model` field reports it, in
-the format below; a model the table does not name is charged at the table's dearest rates and recorded unpriced, never $0:
+it where tego reads it, readable and writable by you alone. That table holds only Claude models.
+`examples/prices.providers.example.yaml` is the same for OpenAI's models and the Gemini models whose pages give one price each, read from the
+providers' price pages on 2026-12-21 (the file's header names them and what it leaves out: OpenAI's long-context rate, the
+Gemini models priced by prompt size or modality, and every Amazon Bedrock, Mistral and Cohere model, whose pages give no model id
+beside a price). Tego reads one price file per machine (the `prices:` path), so a person who runs Claude and an OpenAI or Gemini agent
+merges the two tables by hand. Install one of the two files, or merge the rows you use: a model a table does not name is charged at that
+table's dearest rates, so a merged table charges an unknown Claude model at the dearest rate of the merged table, and one table of
+every provider's models charges an unknown model at the dearest of them. A model of another provider is priced
+when you add its entry, named exactly as the answer's `model` field reports it (for Amazon Bedrock the `modelId` of the request path,
+an inference profile id or ARN as written; for Cohere the request's `model`), in the format below; a model the table does not name is
+charged at the table's dearest rates and recorded unpriced, never $0:
 
 ```sh
 mkdir -p -m 700 ~/.tego
@@ -1653,7 +1596,7 @@ you or root, not group- or other-writable, in a directory that is not either, an
   with the listener closed, every notified syscall fails with `ENOSYS` while Landlock and cgroup limits persist. This is
   fail-closed by design; the sweep collects the tree.
 - Programs, maps and links are pinned under `/sys/fs/bpf/tego/<bpf_hash>/` (tier 2) and, for the decision plane, under
-  `/sys/fs/bpf/tego/<bpf_hash>-<mode>/` (`lsm` or `fmod_ret`; see "Tier 3 and the decision plane"); the build lock is
+  `/sys/fs/bpf/tego/<bpf_hash>-<mode>/` (`lsm` or `fmod_ret`); the build lock is
   `/run/tego/bpf-<bpf_hash>.lock` (root 0700 only; there is no non-root `tegod`, ADR 0042), held `LOCK_SH` by every launcher
   of that build; the last one out takes `LOCK_EX|LOCK_NB`. It does not detach (ADR 0022): it stamps the lock's mtime
   and starts the build's timer (`tego __bpf-linger`, one per build), which removes the build once it has been idle
@@ -1674,7 +1617,12 @@ you or root, not group- or other-writable, in a directory that is not either, an
 - The ledger is append-only and torn-line tolerant; nothing to repair.
 - **Modes an agent took** (2026-11-02). An agent runs as the user who owns `~/.tego` (the config layer, `chain.log`,
   `tego.log` and the default ledger root in it), the ledger root, `$XDG_RUNTIME_DIR/tego` and its own run directory,
-  and no Landlock ABI has a chmod right, so it can `chmod 000` them. `tego run` gives the owner back their rights on
+  and no Landlock ABI has a chmod right, so it can `chmod 000` them. (From 2026-12-22 a run's supervisor refuses a
+  mode, owner or extended-attribute change at or beneath `~/.tego` and `$XDG_RUNTIME_DIR/tego`, the run's own runtime
+  directory apart, at tier landlock and on tier cgroup's listener too: best effort, on the name the agent passed. The
+  same refusal covers the other places of the built-in refusals, under rule `builtin.host_ipc`: the rest of the user's
+  runtime folder `/run/user/<uid>` and the tmux, screen, emacs, nvim, X11 and WSL session folders. A
+  ledger root elsewhere is not covered, and what follows still repairs what got through.) `tego run` gives the owner back their rights on
   `~/.tego`, `config.yaml` and `tego.log` before it reads the config, and on `chain.log`, the ledger root, `.live` and
   `$XDG_RUNTIME_DIR/tego` before it compiles, warning `[own-state-mode]` for each; every run gives all of these back
   at its end too, and its own run and runtime directories. `tego gc` gives back `~/.tego`, `config.yaml` and
@@ -1703,91 +1651,45 @@ you or root, not group- or other-writable, in a directory that is not either, an
   observation/stop commands: they report a degraded load with baseline UNKNOWN and the cause.
   Compile, check, launch and rule-decision commands refuse the bad layer. Doctor reports its mode
   problem and repair advice but restores nothing. The decision planes can hold chmod under their
-  applicable deny-write rows; Landlock and fanotify cannot. See ADR 0144's per-mechanism limits.
+  applicable deny-write rows; Landlock and fanotify cannot, and below a plane the supervisor refuses it on the copied
+  name, best effort. See ADR 0144's per-mechanism limits.
 - **Another manager's cgroup programs.** A program attached to a cgroup at or above the runs' without
   `BPF_F_ALLOW_MULTI` (`bpftool cgroup attach`'s default) refuses every run's program of that attach type: a root run
   stops before the agent starts (exit 125, `ErrCgroupAttachConflict`), and `sudo "$(command -v tego)" doctor` fails the same program's
   row first. Both name the cause and `bpftool cgroup tree`, which shows the holder; detach it, or attach it again with
   `BPF_F_ALLOW_MULTI`. systemd attaches its own programs that way, so they do not conflict.
 
-## Tier 3 and the decision plane
-Tier 3 (`bpflsm`) is the kernel decision plane in LSM mode, on top of tier 2 (ADR 0024).
-The same programs also load as `fmod_ret` hooks, which is how tier 2 decides opens, execs and file mutations in the
-kernel where `bpf` is not an active LSM. `sudo "$(command -v tego)" doctor` says which it is:
-`decision plane: fmod_ret (tier 2 decides opens in the kernel; tier 3 needs bpf in lsm=); build 1a2b3c4d, ...`. The
-build is the first 8 characters of the binary's object hash, the name of its pin directory. Where `bpf` is already
-in `lsm=`, fmod_ret is the pin's doing (`bpf.plane pins fmod_ret`) or LSM mode's failed probe (`tier 3 needs LSM mode
-to pass, see the lsm mode line`, whose detail and fix say why); editing `lsm=` fixes neither.
+## Tracing a run with strace, gdb or ltrace (2026-12-21)
 
-- **LSM mode by distribution.** `bpf` is already in the boot `lsm=` list on Debian 13, Fedora, RHEL 9 and 10 and
-  Amazon Linux 2023: with the other root-tier preconditions, tier 3 needs no LSM change there. Ubuntu
-  (24.04, 25.10, 26.04) lacks it. WSL must first satisfy the initial process-id namespace requirement; the measured
-  WSL 3.0.5 guest does not. Changing its LSM list cannot make root tiers available.
-  Doctor's `lsm` line then fails for tier 3 only (tiers 1 and 2 are not affected) and prints one fix built from the live
-  list, so no LSM the machine runs is dropped: `update-grub` after editing `GRUB_CMDLINE_LINUX_DEFAULT` in
-  `/etc/default/grub` on Debian and Ubuntu, `grubby --update-kernel=ALL --args="lsm=..."` on the RHEL family, Fedora and
-  Amazon Linux 2023; then reboot. An Ubuntu cloud image sets that variable again in
-  `/etc/default/grub.d/50-cloudimg-settings.cfg`, so there the line goes in a later file in that folder. `tego run --tier bpflsm` without LSM mode is refused with that line, never run at
-  another tier.
-- **`kernel.ftrace_enabled`.** The root tiers' programs on `security_*` functions (the file-record hooks of tier cgroup,
-  the decision plane's LSM and `fmod_ret` modes) are attached through the kernel's tracing trampolines, which need
-  `kernel.ftrace_enabled=1`, the usual default. With it at 0, set by an administrator, Tego's kernel check does not
-  attempt those attaches: `tego doctor` says `kernel.ftrace_enabled is 0 on this machine: the kernel cannot attach these
-  programs; an administrator set it; Tego does not change it`, names the fix (set it to 1 if that is acceptable, or use
-  tier landlock, which needs none of this), the plane's two modes are unavailable, and tier cgroup is not offered. A run
-  then falls back or is refused as it is for any unavailable tier. Raw-tracepoint, syscall-tracepoint and cgroup
-  programs do not need it.
-- **`fmod_ret` and its residual.** Without `bpf` in `lsm=`, tier 2 runs the plane as `fmod_ret` hooks on the `security_*`
-  functions. A refusal there skips the other LSMs' hooks for that access, so AppArmor's own check and its audit record
-  of that access do not happen. A kernel built with Clang LTO, which can inline a `security_` function at a call site,
-  has no `fmod_ret` mode. Nor has a kernel not proven never to preempt kernel code (ADR 0024 (16)): under full, lazy
-  or RT preemption the kernel skips an `fmod_ret` program on a CPU where a preempted task is still inside it, and the
-  hook goes on undecided, so doctor rules the mode out and its line names the model it read (`preemption lazy, from
-  /sys/kernel/debug/sched/preempt`) or what it could not read. That is every x86_64 and arm64 kernel from 7.0, which
-  offer only full and lazy preemption; a 6.x kernel whose preemption is none or voluntary (Ubuntu's 6.17 by default,
-  measured) keeps the mode where doctor can read its live mode in debugfs (a dynamic build; lockdown can refuse that
-  file, and then the mode is refused too), and a `preempt=full` or `preempt=lazy` boot line takes it away. Such a machine needs `bpf` in `lsm=` for a plane mode (LSM programs are never skipped this way), else tier 2
-  decides on the fanotify fallback.
-- **`bpf.plane`** (`auto`, `lsm`, `fmod_ret`) is honoured from `/etc/tego/config.yaml` only, like `bpf.linger`: a
-  user's layer that sets it gets a warning and changes nothing. `auto` takes the best mode that passed doctor's probe,
-  `lsm` before `fmod_ret`, else the fanotify fallback. A pin to a mode that did not pass falls back to fanotify at tier
-  2, said so on doctor's line; tier 3 never falls back.
-- **Pin layout and gc.** A plane mode's programs, maps, links and fill filler live in
-  `/sys/fs/bpf/tego/<bpf_hash>-<mode>/`, next to the build's own `<bpf_hash>/`, where `<bpf_hash>` is 16 hex characters.
-  They are removed with the build: idle for `bpf.linger`, or now with `sudo "$(command -v tego)" gc --builds`. A build is never removed
-  while a live run's row names it.
-- **Row caps.** A run's contract becomes rows the kernel walks: at most 4096 file rows (one per keyed inode) and 1024
-  exec-map entries (the exec entries, the bare names and one policy row) a run. A contract over either cap is never
-  truncated, since a row left out is a rule the kernel does not apply: `tego rules check` reports `[unenforced]` naming
-  `bpflsm`, as an error when the contract compiled to tier 3 and as a warning when an `auto` run may land there, and
-  the run is refused at Prepare. The fix is narrower `fs`, `deny_read` and `exec.allow` entries (one entry per directory
-  rather than per file), or `tier: cgroup`. The built-in `.env` scan can name up to 50,000 files. Since 2026-10-27
-  (ADR 0043) a table past 1,024 keyed paths drops the per-file rows of covered files beneath a write entry, which its
-  name entries refuse by name (`tego rules check` prints the compaction line), so a project with 4,500 such `.env` files
-  stays at tier bpflsm; files that are not beneath a write entry, or have a second link, keep their rows. Name entries
-  have their own caps a run: 64 entries and 64 name rows, 8 scope directories, 4 prefix lengths and 8 leads (a name's
-  first eight bytes); an entry past one keeps its compile-time expansion only, which `tego rules check` reports
-  `[unenforced]`, and the run's `fs.deny_read.created_later` is then false.
-- **Lockdown.** Under `lockdown=confidentiality` the kernel refuses the probe-read build, so only the build that reads
-  through `bpf_rdonly_cast` loads: Ubuntu 24.04 and later, Debian, Fedora and RHEL 9.8 have it and load;
-  Amazon Linux 2023's 6.1 has no `bpf_rdonly_cast`, so under confidentiality it has no plane mode and tier 2 decides by
-  fanotify, and `--tier bpflsm` is refused. A kernel without `bpf_loop` (below 5.17 without a backport) also has none.
-  Doctor's line names which condition rules the modes out.
-- **Cost per open.** The plane's lookup costs about 0.2 µs an open, and LSM mode 25 to 72 ns more than `fmod_ret`. The
-  budget kill test 4 holds tier 3 to, 2 µs an open, is for `record: summary`, the default. `record: full` adds the
-  recorder's own cost on top, 65 to 110 µs an open in a 2026-09-30 review, which is the recorder's and not the plane's.
-  While a build is attached, every open, exec, mmap and path operation on the host pays the lookup, and a host process
-  is never decided. Every plane run carries the built-in `.env` name entries, so the figures above are with the name
-  check on (2026-10-20, 6.17: kill test 4's excess 916 to 986 ns, Prepare's fill with 64 name rows 0.14 ms more); what
-  the name check alone adds to an open (ADR 0043's 30 ns target, 1 µs for a refusal) is below what the guest perf
-  suite resolves so far (enforce-plane §10.1 condition 7).
-- **Cold attach.** The first run of a build attaches its programs, which holds the kernel's ftrace locks for about 1.7 to
-  3.7 s depending on the kernel; removal costs the same. Linger (`bpf.linger`, default 5 m) keeps the build attached
-  after the last run, so a run soon after another pays 136 to 204 ms, not the attach.
-- **What tier 3 does not decide.** Bytes read through a descriptor the run received from outside it (no
-  `file_permission` hook), anonymous executable memory, code mapped from a readable file outside every write entry that
-  was never modified, and an interpreter's own logic. It does not touch a process outside the run, and root can list and
-  remove the programs.
+Trace the agent, inside the run: `tego run agent.yaml -- strace -f -o trace.txt <command>`, or `gdb --args <command>`
+as the run's command. That works at every level, as any program the contract lets the agent run does; at tiers
+`cgroup` with a decision plane and `bpflsm`, the exec pin decides a traced exec of a program a command rule guards
+(`exec.pin`, ADR 0048 P2).
+
+Tracing tego itself (`sudo strace -f "$(command -v tego)" run ...`, `gdb -p <tego>`) depends on where the run's file
+checks are made:
+
+- **Tier `landlock`, and tier `cgroup` or `bpflsm` with a decision plane** (`tego doctor`: `decision plane: lsm` or
+  `fmod_ret`). The kernel decides the run's opens and execs, and no other process waits on tego: a tracer slows or
+  stops this run alone. The first root-tier run of a boot checks the kernel, and under a tracer that check's own
+  ptrace probes fail, so no plane mode passes and the run takes the fanotify fallback below, where it is refused. Do
+  the check untraced first: `sudo "$(command -v tego)" machine warm`, or one run without the tracer.
+- **Tier `cgroup` on the fanotify fallback** (`decision plane: fanotify`). Here tego answers the kernel for every open
+  and exec on each mount its rules are on, `/` among them, for every process of the machine. A tracer that stops
+  tego stops all of those until it lets tego go, and its own opens wait with them, so it never does: `strace -f`
+  stopped the machine when it asked the kernel for a socket module, which the kernel loads with `modprobe`, and
+  `gdb -p` at its first open of a file. A run started under a tracer is therefore refused before it starts anything:
+  `tego does not run traced at this level: process <pid> traces its thread <tid>, ...` (exit 125). To trace tego
+  itself, run it at tier landlock: `tier: landlock` in the contract, or `--tier landlock` when neither the contract nor
+  the machine config pins a tier (a pin and `--tier` that disagree are refused). A tracer that attaches to a
+  tego already running (`strace -p`, `gdb -p`) cannot be refused: do not attach one at this level. If one was, end the
+  tracer from a shell that is already open, with that shell's own `kill -9 <tracer pid>` (a builtin, which starts no
+  program); tego then answers again, and the opens that waited go on. A new login waits like everything else until
+  then. The refusal reads tego's threads in `/proc` (`TracerPid`), which names a tracer only inside tego's own process-id
+  namespace.
+
+`ltrace` finds no dynamic symbols in tego, which is a static binary (`Couldn't find .dynsym or .dynstr`), and lets it
+run untraced, so the run is not refused; it shows nothing of tego either.
 
 ## Sizing the ring budget
 Each tier-2 run gets its own ring buffers (ADR 0026): a record ring, and a capture ring when it captures with
@@ -1805,42 +1707,57 @@ Raise `bpf.ring_budget` for more concurrent runs; raise `record.ringbuf` only if
 `/etc/tego/config.yaml` only: a user's layer that sets them gets a warning and changes nothing. A launcher killed
 before its teardown leaves its rings charged until its build's next run reclaims them.
 
-## Multi-call programs in `exec.allow` (2026-11-11)
-On Ubuntu 25.10 and later, `ls`, `cat`, `sleep`, `env` and about 110 more commands are one program file, uutils
-coreutils, hard-linked under each name (115 links on 25.10 and 116 on 26.04.1, measured). On a busybox host each
-command is usually a symlink to one file. Such a program picks what it does from the name it runs under, so an
-`exec.allow` entry for one name can admit more than that name:
+## Multi-call programs in `exec.allow` (2026-11-11, amended 2026-12-22)
+On some systems many commands are one program file, which picks what it does from the name it runs under. How far an
+`exec.allow` entry for one name reaches depends on which program it is:
 
-| The host's layout | Tier landlock | Tiers cgroup and bpflsm (root) |
+| The program | An entry for one name admits | Where |
 |---|---|---|
-| Names that are hard links of one file (uutils coreutils) | the listed names; an agent that wins the exec race can run the file by any of its names, `/usr/bin/coreutils rm` among them | the listed names only |
-| Names that are symlinks to one file (busybox) | every applet | every applet |
-| A build that runs the program `argv[0]` names (busybox; upstream uutils through `/proc/self/fd`) | any applet through a listed name | the same |
+| The Rust core tools (uutils: Ubuntu 25.10 and later, NixOS's `uutils-coreutils`; `ls`, `cat`, `env` and about 110 more) | that tool only (ADR 0174 D23) | every tier; best effort where the start line lists `exec.rules/argv` |
+| GNU's single-binary coreutils (NixOS, `coreutils-single` images) | that tool only (ADR 0174 D18) | every tier; best effort where the start line lists `exec.rules/argv` |
+| busybox, toybox | every program the file holds | every tier |
+| Another file of several names (hard links) | the names listed; a build that reads `argv[0]` can still run any program it holds through one of them | tiers cgroup and bpflsm; at tier landlock best effort against a raced exec |
 
-Ubuntu's own coreutils build refuses a name that does not match the file it runs as, and with only `/bin/sh` and
-`/bin/ls` allowed none of the 11 name forms of the `ls` link tried made it act as `rm` on Ubuntu 26.04.1. Upstream
-uutils has no such check. `docs/GAPS.md` C63 says what was measured and what is not known, and SEMANTICS §4 states
-the rule. Since the same day an `exec.deny` or `exec.ask` entry also meets the names upstream uutils picks a utility
-by on such a file (`xrm`, `myutils rm`), even for an exec an `exec.allow` entry admits (ADR 0048's amendment of
-2026-11-11); an `exec.allow` entry does not read them.
+For the first two rows each start of the file is read by the names it could run under, and it is refused unless they
+pick one tool that a grant names: `exec.args[mkdir]` for a tool the contract does not list, `exec.args[coreutils]`
+when the names pick no one tool (`exec -a` of another name, a link of your own called `x`, `coreutils` itself). Every
+grant counts by its own name: an `exec.allow` entry, the contract's command, an MCP server's, a script's `#!`
+interpreter, and the command given to `tego run` after `--`. An entry for `coreutils`, or a folder entry that holds the
+file, admits every tool it holds. Where the run's start line lists `exec.rules/argv` in `best_effort`, a program of
+the run that can trace another, rewrite its own arguments as it starts one, or change a link or file a start reads
+can still start any core tool from the file; `exec.assurance: kernel` refuses to start such a run.
 
-`tego rules check` notes each such file once, at the first entry that leads to it, with the entries that share it and
-its link count:
+**Scripts on Ubuntu 25.10 and later.** The Rust core tools can take the tool to run from a `#!` script's own name, so
+where `/usr/bin/env` is that file, a script that begins `#!/usr/bin/env` is refused when its own name, without its
+extension, ends with a core tool's name other than `env`, even in the middle of a word, or with `utils` or `box`:
+`install.sh`, `run_test.sh`, `update.sh` (`date`), `models.py` (`ls`), `vitest` (`test`). `build.py` and `deploy.sh`
+start. Listing the tool (`test`) does not help, since the start would then have two. What does: start the script
+through its interpreter (`bash install.sh`, `python3 models.py`), give it a `#!` line that names the interpreter
+(`#!/bin/bash`), rename it, or list `coreutils` and so admit every core tool. The contract also lists `env` where it
+grants such a script through a folder entry: before, a list that named `ls` let the script's `env` start too, since
+they are one file. NixOS's `/usr/bin/env` is GNU's and is not concerned; a script there whose `#!` line names the
+`env` of `uutils-coreutils` is refused whatever its name. The run's closing lines name each script refused this way
+and what starts it.
+
+`tego rules check` notes each such file once, at the first entry that leads to it, with the entries that share it. For
+the Rust core tools the note begins:
 
 ```
-warning: agent.yaml:8:7: the exec entries "ls" and "cat" lead to one program file, /usr/lib/cargo/bin/coreutils/ls, with 116 names (hard links). Tiers cgroup and bpflsm admit only the names listed; tier landlock admits the file by any of its names to an agent that wins the exec race, and a multi-call build that reads argv[0] (busybox, uutils without Ubuntu's patch) runs any program it holds through a listed name [exec-multicall]
-  fix: list such a file only where every program it holds may run; docs/GAPS.md says what each tier and each coreutils build admits
+warning: agent.yaml:9:26: the exec entries "ls", "cat" and "env" lead to /usr/lib/cargo/bin/coreutils/ls, the Rust core tools as one program file under 115 names: only cat, env and ls start from it, each by a name that picks it alone; [...] [exec-multicall]
+  fix: to let another core tool start, add its name to exec.allow; exec.assurance: kernel refuses the levels where this is best effort
 ```
 
-Where one of those entries names the file's dispatcher (`/usr/bin/coreutils`, `busybox`), in any order, the note
-names that file instead and says it runs the program `argv[0]` or `argv[1]` names at every tier.
+Where an entry names the file's dispatcher (`/usr/bin/coreutils`, `busybox`), in any order, the note names that file
+instead and says that a listed name admits every program it holds. An entry whose name is no tool of the Rust file (a
+link of your own called `x`, the package's `/usr/lib/cargo/bin/coreutils/relpath`) admits nothing and gets a warning.
 
-It is a note: it changes no rule and no exit code, and `tego run` prints it only with `-v`, since on such a host nearly
-every coreutils entry has one. The dashboard's contract check shows it as `tego rules check` does. `tego machine check` prints a
-`multicall` line when the file behind `ls` has more than one link or is busybox, toybox or coreutils; it reads the
-file's link count and name and runs nothing. List a multi-call file only where every program it holds may run. Where
-the name must bound the program, run at tier cgroup or bpflsm, which needs root. `exec.deny` command rules read
-`coreutils rm` and `busybox rm` (ADR 0048), but not every name form upstream uutils accepts.
+It is a note: it changes no exit code, and `tego run` prints it only with `-v`, since on such a host nearly every
+contract has one. The dashboard's contract check shows it as `tego rules check` does. `tego machine check --verbose` prints
+a `multicall` line when the file behind `ls` has more than one link or is busybox, toybox or coreutils, and says which
+of the rows above it is; it reads the file and runs nothing. List busybox or toybox only where every program they hold
+may run. `exec.deny` command rules read `coreutils rm` and `busybox rm` too (ADR 0048), and an `exec.deny` or
+`exec.ask` entry wins over an `exec.allow` entry. `docs/GAPS.md` C63 says what was measured and what is not known, and
+SEMANTICS §4 states the rule.
 
 `tego machine check` also prints a `note routing:` line (and `--json` a `routing` key) when a routing table holds `local`,
 `broadcast` or `anycast` routes that Tego does not read as this host's: a table that no policy rule the run's own traffic
@@ -1878,7 +1795,9 @@ with no `allow` key is a deny-list: images stay unrestricted. `exec.ask` is rese
 Running the dynamic loader directly, `ld-linux-x86-64.so.2 /usr/bin/rm -rf tree`, is decided on the program it loads
 (`command_via: loader`); an operand the supervisor cannot read as the loader will, such as a bare name the loader
 would search library paths for, is refused `loader-unresolved`, and in a run whose images are restricted the program
-must be granted like any image (`loader-program-unmatched`). In a deny-list run, a linked file in the run's own
+must be granted like any image (`loader-program-unmatched`). A start whose arguments differ, in an element or in
+their number, between two of the supervisor's reads of them is refused `args-raced` (EACCES): a thread of the agent
+changed them while the start waited. In a deny-list run, a linked file in the run's own
 generated `CODEX_HOME`, run by its path or through a descriptor, directly or through the loader, is refused
 `codex-home-exec`: the run grants that directory for writing, and a copy of a denied program written there would
 otherwise run under another name. The run's `hook-state` directory, which a harness provision adds,
@@ -1895,7 +1814,9 @@ its refusal of grants affected by ambiguous visibility, unreadable identity or a
 message names the mount point or path. Same-point stacking uses parent relationships and supported live checks,
 never printed row order. A malformed, unreadable or over-bound mount table refuses every write and ask grant.
 A tego binary with a second hard link refuses every write entry on its filesystem, unless only root may write the
-file and the agent is not root; install a fresh copy with one name outside every write entry and run that one.
+file and the agent cannot gain root's ids; install a fresh copy with one name outside every write entry and run that
+one. An adopted agent can (it may run a setuid program, since tego cannot set no_new_privs on a process it did not
+start), as can one with `setuid: true` or one a root launcher with no sudo user starts, and the error says which.
 Identified kernel interface filesystems (cgroup, bpf, proc, sysfs, mqueue, resctrl and the others ADR 0059 lists;
 devpts allowed only at `/dev/pts`) refuse grants that reach them. Unreadable running, PATH or standard-install binary
 candidates also refuse, with their cause. Closure bounds refuse grants.
@@ -1923,8 +1844,7 @@ encrypted or mirrored files out of every write grant: Tego cannot tell whether s
 The warning explains the missing relative base or names the filesystem whose backing folder is unknown. With no
 storage mount meeting a grant there is no backing warning; a separate mount advisory may still print.
 Runtime tables now replay 2026-11-12 Docker 29.1.3, containerd 2.2.1 and rootless Podman 4.9.3 captures
-(kernel 6.8.0-147-generic); current-head container execution checks are
-owed in a guest. See "Why compile now refuses my grant" in
+(kernel 6.8.0-147-generic). The containers have not been run again with this version. See "Why compile now refuses my grant" in
 `docs/user/built-in-refusals.md`. A tego installed anywhere else is held only when it is the
 one running (`tego run` checks again with its own file). Keep the binary outside them by its other names too (no
 bind mount of its directory into one), and give it one link, or the run drops the provision (`harness-hook-writable`)
@@ -1934,7 +1854,7 @@ from are checked, and unplaced backing drops the provision (ADR 0064 D2, amended
 This warns and the ordinary run continues; the hook scan does not share contract compile's backing-warning guarantee.
 The real `Run` test reaches that scan through the product provisioner for Claude Code and auto on captured
 relative-overlay and FUSE-root tables. Other product harness kinds have no hook provision and skip that scan.
-Kernel execution is owed in a guest.
+It has not been run on a real kernel.
 A layer reached only by another spelling than the overlay's options give (container storage bind-mounted in elsewhere), a second mount of one
 network export, and a host share's other names are not seen, so do not place the binary there. A multicall binary that re-dispatches to itself past
 the matcher's depth bound (`busybox busybox busybox busybox busybox rm -r`) is refused `command-unresolved` rather
@@ -2107,7 +2027,7 @@ fs:
 
 `tego rules check` says which reads are held and why, and warns `[held-reads]` at each nested target; `run_start.fs_reads`
 records `held` or `direct` and why, and the capability rows `fs.deny_read.nested` and `fs.deny_read.created_later`
-are true only in a run that held them. A `.env`, `.env.<x>` (not the example files) or a name a `deny_read` glob covers
+are true only in a run that held them. A `.env`, `.env.<x>` (not the example and template files) or a name a `deny_read` glob covers
 that is made during a held run, by the agent or by anyone else, is refused by the name rule.
 
 What it costs and what it leaves:
@@ -2126,8 +2046,9 @@ What it costs and what it leaves:
   missing/unreadable targets, remote/FUSE/overlay/unknown watch filesystems (for the target, its folder and its denied tree; a
   folder above them may also be overlayfs, so a container's overlay `/` with the project on a local volume works, while
   a project in the image layer is refused; docs/user/container.md), or more than 8,192 visited names/watches refuse launch. This is the scope of
-  `fs.deny_read.moved`; it does not cover a future glob/name match outside the watched launch targets that is moved
-  away before any held read. Each held read also synchronizes with every watched directory before delivery. Existing performance figures
+  `fs.deny_read.moved`. A rename or hard link that would give a file your rules hide a name they do not hide is
+  refused as well, best effort, so the next run cannot read it there; a folder's move is refused only when such a file
+  was in it as the run started and would lose its rule. Each held read also synchronizes with every watched directory before delivery. Existing performance figures
   above predate these checks; current overhead has not been measured.
 - **Refused that a direct run reads:** device files other than `/dev/null`, `/dev/zero`, `/dev/full`,
   `/dev/random`, `/dev/urandom` and terminals (`held-unsupported`): an agent that reads a GPU or another device needs
@@ -2136,7 +2057,9 @@ What it costs and what it leaves:
   run with the target readable; its processes cannot make Landlock domains of their own (`landlock_*` answer
   `ENOSYS`). The same fail-closed host-label check described under held opens applies to every held read:
   a different or unverifiable profile/domain refuses it, even when the contract allows it. The `[held-label]`
-  note describes that policy. AppArmor is verified in the Ubuntu KVM guest; SELinux and Smack comparison paths
+  note describes that policy. Where it asks nothing of you (the modules are known, their labels can be compared and
+  AppArmor's namespace depth is zero), a run started in a terminal leaves it out and `-v` prints it; where held
+  opens will be refused it is always printed. AppArmor is verified in the Ubuntu KVM guest; SELinux and Smack comparison paths
   have unit coverage, with real-policy guest acceptance still open.
 - `record: summary` keeps no line for an allowed held read; every refusal has its line and reaches the reason file.
 
@@ -2150,7 +2073,8 @@ contract directory and launch cwd. It stops below `.git`, `node_modules`, `vendo
 For example, ordinary `pip install --target ./target` with staging in `./tmp`, a broad `fs.write: ["./"]`,
 and the contract outside that write hits this limit at the root tiers. Pip may fall back to copying and exit 0;
 its recorded rename refusals still mean it did not run without interference. This also occurred in v0.1.0.
-Tier `landlock` allows those pip moves; it has no corresponding name-mutation floor (A11 below).
+Tier `landlock` allows those pip moves: it refuses a folder's move only when a file the rules hide was in the folder as
+the run started (A11 below).
 
 One working arrangement retains protection at both ends using the existing contract-directory and cwd roots.
 From a project containing a read-only `agent.yaml` and writable `tmp/` and `target/`, pre-create both:
@@ -2182,12 +2106,260 @@ pip and pytest by KT4. `tego rules learn <run>` explains it after the built-in-n
 actions out of proposed allows. An alternative is to install under a name such as `site-packages`, within the
 existing protection at both ends.
 
+The refusal has three ways, and each has its own cure. A folder renamed to a dependency folder's name (`target`, `node_modules`,
+`vendor`, `.git`, `.venv`, `venv`) is the way cargo meets it: cargo makes `target` by renaming a new `target<random>` folder to it,
+so the first build at Plus and Max stops with "failed to create directory .../target: Permission denied" (measured on NixOS 26.11,
+cargo 1.99.0). `mkdir -p target` in the folder cargo builds from (the workspace root, not the member's folder) is the cure, and it
+is needed again whenever `target/` is missing: a fresh clone, after `cargo clean`. A folder moved beneath a dependency folder
+(`mv app vendor/app`, pip's staging above) is not helped by making the folder first; the arrangement above is its cure. A folder
+moved out of the folders the rule covers (the folder the run starts in, the contract's) is refused so that a protected file does
+not leave by moving its folder. At tier `landlock` the rename is allowed unless a protected file was in the folder as the run
+started, where held reads serve the run (A11); one made in the folder since then moves with it. `CARGO_TARGET_DIR` set to a
+folder inside the project works but is not advised: a build tree can pass the 50,000 entries the compile reads for `.env` files, and
+past that nothing refuses reading a `.env` file it did not reach (the compile says so in a warning; "A scan that runs out of
+time" below has the scans' counts, and what their clock does).
+
 The limit remains for a broad parent alone, declarations alone, a further dependency boundary below either
 root, and moves outside all scopes. Separate deny rows and REFER still apply. Root planes protect their inode
 scopes; supervisor pathname checks have their existing race limits. At tier `landlock`, held reads protect
-launch-pinned identities, but a future name-only match outside watched launch targets can be renamed, exchanged
-or hard-linked into an uncovered place before a held read pins it (GAPS A11). Keep secrets outside writable
+launch-pinned identities, and the supervisor refuses, best effort, to give a hidden file a name the rules do not
+hide; a hidden file made in a folder since the run started still leaves with the folder (GAPS A11). Keep secrets outside writable
 folders; this remedy for ordinary pip work does not close that separate residual.
+
+## A scan that runs out of time (2026-12-18)
+
+A compile (`tego compile`, `tego rules check`, `tego run`, the dashboard's Preview and Save) reads four kinds of
+places that an agent may have filled, to find what the contract's rules cover there:
+
+| scan | what a count bound cuts | said as |
+|---|---|---|
+| the expansion of `fs.watch` and `fs.deny_read` patterns | 50,000 directory entries and 4,096 matches, all patterns together | `deny_read`: an error; `watch`: a warning |
+| the built-in scan for `.env` files under the project and the folder the run starts in, kernel file systems such as `/proc` and `/sys` left out | 50,000 directory entries, 6 levels | a warning: a `.env` file past them is not refused |
+| the built-in `deny_write` search beneath each write entry (git hooks and configs) | per entry 4,096 directories, 65,536 entries, 16 MiB of git files, 16,384 paths, 4 levels; four entries' worth for all | a warning at the entry; an error under `fs.assurance: kernel`. The levels are not said for an entry inside a repository, nor beneath `node_modules` (not searched), `.tego/cache` or a Python environment (`.venv`, `venv`): these trees go deeper in every project |
+| the search for files with another hard link beneath `deny_write` folders (not at tier landlock) | 32,768 entries, 16 levels, 256 files | a warning; an error under `fs.assurance: kernel` and for a baseline entry |
+
+The counts decide what a scan covers: the same tree, listed in the same order, gives the same rules whether the
+machine is idle or busy. A directory that holds more entries than a count has left is cut in the order the file
+system lists it, before any sorting, so which of its entries are covered is that order's: the same on one machine
+for an unchanged directory, and not promised to be the same on another file system. A count cut is always said.
+
+Two scans also have a **work budget** (2026-12-19), for the one cost the counts leave to the agent: a walk through a
+symlink, which costs what the chain of links behind it makes it (the kernel follows up to 40 links of up to 4 KiB on
+one walk). Past a work budget the compile is refused, before the work is done, the same on every machine:
+
+| scan | work budget | what does not count |
+|---|---|---|
+| the built-in scan for `.env` files | 256 `.env` files that are symlinks | regular `.env` files, however many |
+| the built-in `deny_write` search, all write entries together | 256 walks that pass through a symlink (a probe, a read or a listing); placing where a link that leads nowhere would lead counts one more for every 64 names it reads | walks of real folders; the links of a write entry's own spelling and of the home directory's (each probe is counted on the path those links lead to) |
+
+```
+error: agent.yaml:1: the built-in deny_read scan for .env files under /home/me/app found 257 .env files that are symlinks, more than the 256 it resolves, so the contract is not compiled: a walk through a link costs what the links behind it make it, which an agent that writes there can choose, so the scan counts such walks instead of timing them, and the same tree is refused on every machine [unenforced]
+  fix: remove the .env links under /home/me/app that were planted there (an agent that may write there can make thousands, each through a long chain of links), or, if the links are yours, replace them with the files. The refusal comes back at every compile until they are gone, a run of this contract cannot remove them because it is refused before it starts, and naming the files in fs.deny_read does not end it: the scan counts them all the same
+error: agent.yaml:5:11: fs.write "work/": the built-in deny_write search beneath it (all write entries share the budget) found more than 256 walks through a symlink, the first of them "/home/me/app/work/p0/c/hooks", "/home/me/app/work/p1/c/hooks", "/home/me/app/work/p10/c/hooks" and "/home/me/app/work/p100/c/hooks", so the contract is not compiled: a walk through a link costs what the links behind it make it, which an agent that writes there can choose, so the scan counts such walks instead of timing them, and the same tree is refused on every machine [unenforced]
+  fix: if the links are yours (a dotfiles manager's .git/hooks, a shared .mcp.json, .claude or .vscode linked into many repositories), write the folders the agent edits rather than one above many repositories, or put the files or folders themselves where the links are; otherwise check the paths named above, the entry's root, its .git and its repositories' .git files and configs for links the agent planted there (a core.hooksPath or gitdir that leads through a chain of links), remove them, and compile again. The refusal comes back at every compile until they are gone
+```
+
+The search knows whether a walk passes through a link before it makes it: the kernel answers that from the path's own
+names (`openat2` with `RESOLVE_NO_SYMLINKS`). An answer that says nothing of links (a full descriptor table, no
+memory) counts as a link. Where `openat2` is refused (a kernel before 5.6, or a seccomp filter that answers `ENOSYS`,
+`EPERM` or `EACCES`) the search counts nothing and the clock below alone bounds such walks. An honest tree is far from
+both budgets: no checkout on the development machine (seven of them, a git worktree among them, and the whole home
+directory as one write entry) had a `.env` link or made the search walk through a link. What a person's own links
+cost the search, beneath the write entries: nothing for a walk whose only link is its last name when the link's own
+text leads through no other link (a repository's linked `.git/hooks`, a linked `.claude`, `.mcp.json`, `.cursor`,
+`.codex`, `.gemini`, `.pi`, `.agents`, `AGENTS.override.md` or `.vscode`, a linked `config` in a `.git` directory, a
+`.git` symlink, a `.git` symlink to a `.git` file, a git directory's `objects` or `refs` symlink); one walk for each such link whose text leads through
+another link, and one for each `core.hooksPath` value of a repository's config that names a path through a link before
+its last name. A `.git` symlink whose text leads through another link costs one walk more for each of the four names
+the search probes through it (hooks, config, config.worktree, commondir). A checkout of the repo tool's (its `.git`
+links to a git directory whose `hooks` and `objects` link into a shared store, each text through no other link) costs
+nothing: 1,000 of them beneath one write entry compile (measured; until this change two walks a checkout refused more
+than 128). A `core.hooksPath` in the global config that names one path for every repository (absolute, or beneath the
+home directory) is probed once a compile and costs nothing a repository.
+
+Each scan also runs under a clock of 30 seconds. The clock never shortens a result: a scan that is still running when
+it ends **refuses the compile**. The error is `[unenforced]`, names the scan, its place and the limit, and says what
+to do:
+
+```
+error: agent.yaml:6:11: fs.write "work/": the built-in deny_write search beneath it (all write entries share the limit) was still running after its time limit, 30s, so the contract is not compiled: a result cut short by the clock would hold fewer rules on a busy machine than on a quiet one [unenforced]
+  fix: compile again; if it is refused again, declare fewer write entries or write the directories the agent edits rather than one above them, and check the entry's root, its .git and its repository's config for links the agent planted there
+```
+
+Compile again first: a tree read from a cold disk is read from memory the second time. If it is refused again, do
+what the error's `fix:` line says. The refusal comes back at every compile until what slows the scan is gone, and it
+ends for one reason only: the scan has less to read, or reads it faster.
+
+| scan refused | what ends the refusal |
+|---|---|
+| a pattern's expansion | name the directory that holds the files, not a pattern over it |
+| the `.env` scan | remove what slows it under the project and the folder the run starts in: planted `.env` files or links to them, or folders with very many entries. Naming the files in `fs.deny_read` does not end it: the scan lists and resolves every `.env` file there whatever the contract names. Past its work budget, the same: remove the planted `.env` links, or replace links of your own with the files |
+| the `deny_write` search | fewer or narrower write entries (write the folders the agent edits, not one above them), and no planted links in the entry's root, its `.git` and its repository's config. Past its work budget, the error names the first four paths that spent it: where those links are yours, write the folders the agent edits rather than one above many repositories, or put the files themselves where the links are; otherwise look there, in the entry's root, its `.git` and its repositories' `.git` files and configs for links planted there (a `core.hooksPath` or a `gitdir` that leads through a chain of links) and remove them |
+| the linked-files search | a smaller tree beneath the `deny_write` folder, or the files to protect named in `fs.deny_write` in place of the folder |
+| the baseline's link inventory | a smaller tree beneath the baseline folder; its error says which bound ended it (levels, entries or the 30 seconds) |
+
+An agent that may write where a scan reads can cause the refusal: 257 `.env` links in the project are enough, and so
+are 257 walks through links it planted beneath a write entry (seventeen worktrees whose sixteen `core.hooksPath`
+values each pass through a link). **Every later compile of a contract over that tree is then refused until a person
+removes them, and the refused run cannot remove them itself, since it is refused before it starts.** That is the
+trade this makes: the same plant used to leave built-in refusals out of the run with a warning.
+
+How long a refusal can take: each scan has its own 30 seconds, and the baseline's link inventory has 30 for each
+baseline folder; the compile goes on to the next scan after a refusal, so that it names every scan that is too slow.
+A tree that slows all four scans holds one compile for up to two minutes, plus half a minute for each baseline
+folder that is slow too. A `tego run` whose tier is `auto` does not compile a second time after a refusal of the `.env`
+scan, of a pattern's expansion or of the `deny_write` search, which every tier makes (until 2026-12-25 it did, where a
+root tier was possible). After the linked-files search or the baseline's inventory it may compile again for the tier it
+gets, and so wait twice before the refusal is printed. A dashboard check never waits that long (below).
+
+**Behaviour change.** Until 2026-12-18 each scan stopped after 2 seconds (4 for the `deny_write` search of all
+entries) and the compile went on with the rows it had and a warning. A busy machine, or a slow disk, then compiled
+fewer built-in refusals than a quiet one for the same contract, and a Save could be refused because its compile was
+cut where the Preview's was not. A slow disk can now refuse a compile that used to go on with fewer built-in rows.
+
+What the 30 seconds are measured against, on the development machine (NVMe, warm cache, while a test gate kept its
+load average at 10 to 12), a whole compile over a tree of plain files and folders that exhausts one count bound:
+
+| tree | whole compile |
+|---|---|
+| 50 folders of 1,000 plain names: the `.env` scan lists its 50,000 entries | 0.05 s |
+| 49,000 files named `.env.<n>`, each a refusal row | 1.1 to 1.3 s |
+| a pattern over 49,000 listed entries with 4,000 matches | 0.17 s |
+| `deny_write` search, 17 folders of 4,000 names (entries) | 0.11 s |
+| `deny_write` search, 70 repositories with a 256 KiB config (bytes) | 0.04 s |
+| `deny_write` search, 2,000 repositories under 8 global hooks paths (paths) | 0.21 s |
+| `deny_write` search, four entries of 4,100 folders (all entries' budget) | 0.44 s |
+| linked files, 32 folders of 1,000 files beneath a `deny_write` folder | 0.16 s |
+
+The longest is 1.3 seconds, so the clock is 23 times the longest honest compile measured. The counts bound how many
+operations a scan makes, not what one costs, and an agent that writes the tree sets that: 16 `core.hooksPath` values
+1,500 folders deep probed from 400 planted worktrees took 2.7 to 3.2 s, and 1,000 `.env` links into a folder 1,500
+levels deep took 26 s. Such a tree was refused at 30 seconds on a slow machine and compiled on a fast one. Since
+2026-12-19 both are past a work budget (above) and refused at once on every machine. The shapes below, within the
+budgets, cost less than a tenth of the clock, measured on the same machine at load 5 to 22 (warm); not every tree
+within them does: the link budget counts walks through links, and `core.hooksPath` values that name real folders
+1,500 to 1,990 levels deep, with no link, from as many worktrees as the paths budget lets one write entry probe (16,384
+probes) took 4.5 to 7 s, and four write entries of them 25 to 60 s at load 8 to 12, so for such a tree the clock
+decides: a refusal past it, never a shorter set.
+
+| tree | whole compile |
+|---|---|
+| 256 `.env` links, each into a chain of 39 links of 3.9 KiB (the `.env` budget) | 0.8 to 1.5 s; 1.1 to 2.0 s in a compile that predicts the root tiers' names (it walks each link twice) |
+| 256 `.env` links into a folder 1,500 levels deep (1,000 of them took 26 s) | 0.2 s |
+| 16 worktrees of `core.hooksPath` values through that chain, 256 walks through a link (the search's budget) | 0.6 to 0.7 s; 0.6 to 0.9 s predicting names |
+| 15 values whose links lead nowhere 1,000 folders deep, each placed name by name (17 walks each, 255) | 0.4 s; 0.5 to 0.6 s predicting names |
+| 1,000 worktrees of values through the chain, or 16 worktrees of 16 values leading nowhere: refused at the budget | 1.0 s; 0.5 to 0.65 s |
+| linked files: 32,000 files in 8 folders beneath a `deny_write` folder 1,400 levels deep (was 3.3 to 5.4 s) | 0.1 to 0.3 s |
+
+The walk from a path to the root used to clean the whole path at every step, and a file beneath a folder was looked
+at by its full path, so a deep folder cost the square of its depth; neither does now, and the rows are the same.
+
+Not measured: a cold cache (dropping it needs root) and a network disk. The scans list directories and stat or
+resolve only what they find, so their cost on such a disk is about one round trip per directory listed and per file
+found: where a round trip costs a millisecond, the linked-file search of 32,768 entries takes about half a minute
+and is refused the first time.
+
+Limits that stay: the clock is asked between operations, so one file-system call that blocks is not bounded by it;
+the work budgets count what the tree holds when the scan reads it, so a folder an agent swaps for a link while the
+compile runs is walked through that link uncounted, and where `/proc` is not mounted a `.env` link is resolved
+without the kernel's walk (seconds through a long chain): in those cases the clock decides, as before; and the advice scan for native code under write entries at tiers cgroup and bpflsm (`exec-map`) keeps its own 2
+seconds and its warning, since it names folders to add to `exec.allow` and decides no rule. A dashboard check ends
+sooner than a scan's clock: it has 3 seconds, up to 20 while its compiler is starved or working, and then says the
+check did not finish.
+
+## When the kernel does not answer for a path (2026-12-20)
+
+A compile asks the kernel where each path it compares leads: a write, `deny_read` or `exec` entry, a `.env` file the
+scan found, a git hook or config the built-in `deny_write` search looks at, a pattern's folder, and whether a
+built-in entry, one of Tego's own folders or a place an absent row is held at is there. A failure that is the path's
+own answer (nothing there, a folder on the way that is a file, links that loop or pass 40, a name too long, a folder of
+another account's, or one a security module keeps this user from searching) keeps its meaning. Any other failure, an
+lstat, an open or the read of `/proc/self/fd` that fails because the machine is short of memory or of open files,
+because a disk or a network file system returns an error, because a FUSE mount's daemon has ended (`ENOTCONN`: unmount
+it) or a security module answers `EPERM`, **refuses the compile**, naming the first four such paths, each with its
+error:
+
+```
+error: agent.yaml:1: the kernel did not answer where the walk of "/home/me/app/.env.local" leads (open: cannot allocate memory), so the contract is not compiled: an answer made of the failure would put a rule where this machine's state put it, not where the walk leads [unenforced]
+  fix: compile again; if it is refused again, find what keeps the kernel from answering for that path: a FUSE mount whose daemon has ended answers ENOTCONN (unmount it), a security module EPERM, and memory, open files, a disk's or a network file system's errors the rest
+```
+
+Compile again first. An interrupted call is retried before it counts as a failure, and so is one ELOOP: the kernel
+answers ELOOP now and then for a walk within its 40 links (measured on the development machine, at load 7 to 15: 7
+of 460,800 opens of a link at the head of a chain of 40), and a real loop answers it again; where it answers ELOOP
+twice, compile counts the links itself, and a walk within 40 is refused the same way. An answer that leaves out what
+lies at a path, a folder on the way that is a file, links that loop or a name too long, counts as the path's own only
+where a second look at the path, made by another call, gives it too, and so does the listing of a folder the
+`deny_write` search, the `.env` scan or a `deny_read` pattern found that answers that it is no folder (or, for the
+two scans, a link); where the second look finds the folder or the file there, the tree changed between the two looks
+and the compile is refused with the advice to compile again. Three refusals come back at every compile until the tree
+changes. A link whose walk ends at a place spelled with 4096 bytes or more is opened by
+the kernel, but `/proc/self/fd` cannot name that place, so no rule can be held there:
+
+```
+error: agent.yaml:1: the walk of "/home/me/app/.env.local" reaches a place spelled with 4096 bytes or more, which /proc/self/fd does not name, so the contract is not compiled: a rule is held at the place the kernel names, and this one has none [unenforced]
+  fix: remove the link that leads there, or move what it leads to nearer to /; the refusal comes back at every compile until then
+```
+
+A folder of your own whose mode takes your own search or read away (`chmod 000`, `chmod u-x`, `chmod u-r`) hides what
+lies beneath it from compile, and so does a file of your own the `deny_write` search reads (a git config, a `.git`
+file, a `commondir`) whose mode takes your read away. Only you can give it back, so a walk, a listing or a read that
+meets one is refused, naming it:
+
+```
+error: agent.yaml:1: the walk of "/home/me/.docker/config.json" passes "/home/me/.docker", a folder of this user's that its owner may not search or list, so the contract is not compiled: compile cannot see what lies beneath that folder, so it cannot say which rules hold there [unenforced]
+  fix: give its owner back read and search on it: chmod u+rx /home/me/.docker (it changes only the owner's own bits); the refusal comes back at every compile until then
+```
+
+A file says `chmod u+r`. A lease or a lock a process holds on such a file (one a run left behind can hold it after the
+run) refuses the compile until it is let go: compile again then. One look decides each refusal: compile walks the
+path again name by name, finds the folder or file that refused, and reads its owner and mode. A folder or file of
+another account's keeps its meaning; one of another account's that you may search but not list is named in the
+entry's warning, since a name inside it still opens by its name. One of your own whose mode gives you the right keeps
+its meaning too (a security module refused, which you cannot change either). Either keeps it only when it, and every
+link the second look follows to it, changed before the compile began; one that changed while the compile ran, or a
+refusal the second look cannot place on any folder or mode, is refused with the advice to compile again. Another
+account's folder that its owner is working in changes while a compile runs, so a walk refused there gives "compile
+again" too: compile again once that folder has been quiet for two seconds. Any other refusal that comes back at every
+compile then is a security module that refuses a look at the path's last name, a folder the path leaves by `..` that
+refuses its search (the refusal names it), or a link on its way whose text spells more than 1024 names.
+
+At tiers cgroup and bpflsm compile runs as root, which reads every local file. A home exported with `root_squash`
+judges root as another account, and a FUSE mount without `allow_root` refuses root, so a folder of yours there with the
+usual mode 0700 refuses root's walk whatever its owner's bits say; compile is refused, naming it, and so is a folder
+whose owner root cannot read either (the root of such a FUSE mount, whether compile looks at the root itself or
+beneath it): export the home without `root_squash`, mount it with `allow_root`, or let other accounts in (`chmod o+rx`,
+a file `chmod o+r`). A folder or file of another account's whose bits for others let in what root was refused, or
+whose group bits do and whose group is one of the agent's (its passwd group, or one the group database lists it in;
+every group counts when those cannot be read), refuses the compile too, since the agent may pass where root may not:
+a folder at 0750 whose group is the agent's does, and another account's 0750 home whose group the agent is not in keeps
+its answer. That folder belongs to another account: ask its owner, or leave it out of the write entries and of the
+folder the run starts in.
+
+On a FUSE or network file system the owner compile reads is the one the mount shows, which need not be the account
+its server checks. A folder or file there whose owner the mount shows as one it gives an owner it cannot map refuses
+the compile, naming it: the overflow uid (`/proc/sys/fs/overflowuid`), 65534, 4294967294 or the uid of `nobody` (NFSv4
+shows one of them for every file when the client's and the server's idmap domains differ). Fix the mount's uid mapping
+so it shows each file's owner. On these layouts the deny lists are not held beneath a folder whose search or read is
+taken away, at the root tiers and at tier landlock: a FUSE or network mount that shows your files under a fixed or
+foreign uid (a `uid=` mount option, sshfs without `-o idmap=user`); an export with `all_squash`, or an `anonuid`, whose
+anonymous account is none of those uids; and a server with native ACLs (NFSv4, SMB) whose access entries take an
+owner's search or read away.
+Fix the mount's uid mapping there, export the home without those options, or keep the protected files on a local file
+system.
+
+And a git value (a `core.hooksPath`, a `.git` file's `gitdir:`, a `commondir`, a `.git` link's text) whose walk passes
+a link that leads where the process walking it stands (`/proc/self/cwd`, `/dev/fd/N`) names one place for compile and
+another for git, so compile refuses it, naming the file and the value, whatever compile's own walk answers past that
+link; replace the value with the path it should name.
+
+A file the `deny_write` search reads that cannot be read for another reason (another account's, a FIFO or a link to a
+kernel file in its place, a size past the bound), and a folder the search or the `.env` scan lists that the machine
+fails (short of memory or of open files, a disk's error), is a note in the entry's warning. A `deny_read` pattern whose
+folder cannot be listed at all is refused, naming the folder and why, as one a count cut short is: the files it names
+would stay readable. That holds for a folder of any owner in your own compile (tier landlock) and for one of your own at
+every tier; a listing the machine failed says to compile again; and `tego compile --test --tier cgroup` (or `bpflsm`)
+run by you over another account's folder answers "cannot tell without root", exit 125, since root lists it.
 
 ## Names made after a run started beside a `deny_read` (2026-10-26)
 At tier landlock an enforced `deny_read` is built from one listing, at launch, of each directory above the target:
@@ -2258,7 +2430,7 @@ What it does not change:
 `tego block <run> exec|net|path|read|write <value>` refuses a program, a destination or a path in a run that is running, within
 about a second, without touching its contract; `tego unblock <run> <kind> <value>` takes the block away again (refused, exit 1 `[governed]`, when
 it runs inside a tego run: an agent cannot lift what governs it, ADR 0123; it also refuses inside a container with
-its own cgroup namespace, where it cannot tell, as does a `tego rule` write that widens; run them from the host) and
+its own cgroup namespace, where it cannot tell, as does every `tego rule` write; run them from the host) and
 `tego block --list <run> [--json]` shows the run's blocks (also for a run that has ended, where they are no longer
 enforced). It is the terminal side of the dashboard's Block now: both write the same file in the run's directory
 under the ledger root, which the agent cannot write, and the launcher records each change as a `gap` line
@@ -2293,7 +2465,7 @@ before: `/opt/My Tools/run`). While one stands, tego's supervisor decides every 
 kernel plane's own handover of execs is off), on the copy of argv it reads; like `exec.allow` words that is best effort: a
 thread of the agent that rewrites its arguments after the check can still run the command, unless the run's kernel pins
 execs (`plane.exec_pin`). Facts the matcher cannot read are refused as an `exec.deny` entry refuses them (`args-unreadable`,
-`image-unreadable`). A run whose launcher made no `live-words` mark in its folder (an older tego, or a run still starting) is
+`image-unreadable`), and arguments that differ between two reads are refused `args-raced`. A run whose launcher made no `live-words` mark in its folder (an older tego, or a run still starting) is
 refused in words (exit 1, `[launcher-too-old]`) and nothing is written, since the whole-program block would refuse more than
 the command; a launcher older than this reads the version 6 overlay as an invalid file ("overlay version 6, want 1 to 5") and
 keeps its last blocks. The dashboard's Rules page offers the command's block when you remove an `exec.allow` entry with words
@@ -2308,11 +2480,14 @@ everything beneath it (a relative one is read against the working directory and 
 every file action; a value written through a link (`~/link/secret`, where `~/link` leads to `/data`) is resolved
 once, when the block is written, and the block refuses the real path too (`/data/secret`; `tego block` and the
 dashboard say so, and the overlay entry keeps it as `real`, overlay version 4). The block is in force with its value
-alone first; the real path is worked out after it, by one walk with a budget (512 lookups, 250 ms), since a governed
+alone first; the real path is worked out after it, by one walk with a budget (512 lookups), since a governed
 agent can plant the links the walk follows, and added in a second write. When the budget runs out the block refuses
 the value as written only, and `tego block` says so. A run whose launcher predates the real path (it makes no
 `live-real` file in the run directory) gets the value alone: `tego block` names the path left uncovered and the
-command that blocks it. A `read` value is the same, for reads only: an open that reads (`O_RDONLY`, `O_RDWR`, `O_PATH`), and
+command that blocks it. An `exec` value that is a folder (`/opt/link/`, ending in `/`) is resolved the same way
+and refuses the programs of the folder it leads to too (overlay version 8, the `live-exec-real` file). An `exec`
+value that is the path of one program is matched by that file, under every name it has; a bare name (`git`) is matched
+by name. A `read` value is the same, for reads only: an open that reads (`O_RDONLY`, `O_RDWR`, `O_PATH`), and
 a rename or hard link with either end at or under it, which would give the file a name outside the block; it is
 refused (exit 1, `[reads-unseen]`) on a run whose reads tego does not see, where it would refuse nothing. A `write`
 value is the same, for changes only: an open for writing, a create, an unlink, a rename or link at either end, a
@@ -2320,7 +2495,7 @@ mkdir, a mknod, a symlink's own name, a truncate and an attribute change; plain 
 rename of a folder above the block is refused too, so a move cannot carry the blocked files out of its reach. Every
 path, `read` and `write` block also covers the other names the mount table gives its file when the run's launcher
 first sees the block (a bind of the folder or of a folder above it, WSLg's `/mnt/wslg/distro`; ADR 0011, amended
-2026-11-19, round 5), under the block's own rule. **Mounts made after that are not seen**: a bind made after the block
+2026-11-19), under the block's own rule. **Mounts made after that are not seen**: a bind made after the block
 was added (or, for the contract's own rules, after the run started) shows the file under a name the block does not
 cover, and a block whose other names the mount table could not all list covers those it could, and says so: `tego block` prints a sentence naming the file and the reason, and the run's record gets a `live-block-partial` gap (GAPS C68). A `path`
 or `read` block also refuses a watch of what it covers (inotify, fanotify or dnotify, which would report which of its
@@ -2393,9 +2568,10 @@ when the launcher first reads the block, again at each later change to the run's
 minute on its own, and each answer is added to the ones before; a lookup that fails or answers nothing drops none and
 is tried again a minute later. A host is held with at most 64 addresses from those lookups (past that, the one
 answered longest ago is dropped), besides what the lookup at the last change answered, which is never dropped. Under a
-contract with no `net:` section nothing admits a connect by name, so those addresses are all a block matches: an
-address the name's DNS gives the agent before tego's lookups have answered it, such as a CDN's next rotation, is not
-refused until one does. A removed block takes its addresses with it, and the same block added later starts from a new
+contract with `net: {mode: open}` (before 2026-12-21, ADR 0179: one with no `net:` section) nothing admits a connect by
+name, so those addresses are all a block matches: an address the name's DNS gives the agent before tego's lookups have
+answered it, such as a CDN's next rotation, is not refused until one does. A contract with no `net:` section has the
+default section now, which refuses such an address like any other it does not list. A removed block takes its addresses with it, and the same block added later starts from a new
 lookup. A host an Adjustable run's fence also names (ADR 0125) is held for the whole run, and looked up every five
 minutes while no block names it.
 
@@ -2405,10 +2581,11 @@ socket is performed by the supervisor on that copy, whatever the contract says, 
 reaches nothing. Two things stay as they were, and a thread racing the check can pass a block through either
 (GAPS C47). An addressed datagram is sent by the kernel from its own read of the address: one whose copy the block names
 is refused, and one a sibling rewrites after the check is sent there under a line that says `best_effort: true`. And
-under a contract with no `net:` section and `host_sockets: true`, a connect on a socket that is not IP stays the agent's
-own, with its own credentials and Landlock scope: a sibling can rewrite a unix path to one a block names, or swap an IP
-socket onto the descriptor and rewrite the address. Under a `net:` section, and with no `net:` section and no
-`host_sockets: true`, the supervisor performs those connects too.
+under a contract with `net: {mode: open}` and `host_sockets: true` (before 2026-12-21, ADR 0179: no `net:` section and
+`host_sockets: true`), a connect on a socket that is not IP stays the agent's own, with its own credentials and
+Landlock scope: a sibling can rewrite a unix path to one a block names, or swap an IP socket onto the descriptor and
+rewrite the address. Under a `net:` section, the default one of a contract with no `net:` section included, and under
+`net: {mode: open}` without `host_sockets: true`, the supervisor performs those connects too.
 
 What a block does to the run is said in one word, here and on the dashboard (`tego block --list` prints it beside
 each block, `--json` as `state`): **in force** once the launcher has written the gap line confirming it (about half a
@@ -2419,7 +2596,8 @@ its blocks read **in force**),
 **waiting** until then, **refuses changes only** for a path on a run whose reads tego does not
 see (held reads, `fs.reads: held`, or `record: full` let it refuse reads too), and **recorded, not enforced** on a
 `tego watch` run: a watched run refuses nothing, so a block there is written and marked on each matching line while
-the agent goes on, and `tego block` says so (`recorded, not enforced: run <id> is a tego watch run`, exit 0). A
+the agent goes on, and `tego block` says so: its first line reads `marked` where an enforcing run reads `blocked`
+(`<run>: marked live.block[exec:curl]`, then `recorded, not enforced: run <id> is a tego watch run`, exit 0). A
 `tego unblock` from inside a run's cgroup is refused (`[governed]`): a governed agent may tighten a run, never loosen
 it. A `tego block` from inside a run is refused too unless it names that same run (`a process inside a tego run cannot
 change another run's governance`, `[governed]`, exit 1): an agent may narrow its own run, never another's, which it
@@ -2512,8 +2690,9 @@ and docs/user/live-modes.md.
 - The request goes into the run's overlay with a MAC under the run's `live-key`; the run's launcher checks it and
   records what took effect (`live-rule-lifted`, `live-rule-restored`, `live-lift-refused`, and `live-lift-expired` at
   its limit). The command waits up to 3 s for that line and prints it (`<run>: lifted live.fence[read:/srv/billing]`),
-  or `Asked; the launcher applies it within a second` when none came. It reads only the lines appended after its
-  request, so a long run's ledger is not read again from the start.
+  or, when none came, says that it asked and that the outcome is not known yet, with the command that shows it
+  (`tego events <run> --last --kind gap`): the launcher of a loaded machine may still act. It reads only the lines
+  appended after its request, so a long run's ledger is not read again from the start.
 - Refused, exit 1, nothing loosened: `[governed]` from inside any run (an agent can never loosen its own rules);
   `[locked]` on a Locked run; `[outside-fence]` for an entry the run's fence does not list (change the rules; it
   applies from the next run); `[not-running]`; `[no-key]` when the run's key cannot be read; `[launcher-too-old]`
@@ -2543,8 +2722,9 @@ and docs/user/live-modes.md.
 `tego session pause <run>` freezes a running run where it stands; `tego session resume <run>` lets it carry on. The dashboard's run
 page has the same Pause and Resume beside Stop run. Both write the pause into the run's live-block file (the same
 file, lock and serials as `tego block`), and the run's launcher, which owns the run's cgroup, applies it within
-about half a second: it writes `cgroup.freeze` of the run's own `run-<id>.scope` (cgroup v2, kernel 5.2 or later;
-nothing above the run is touched), waits for `cgroup.events` to say `frozen 1`, and records a `gap` line
+about half a second: it writes `cgroup.freeze` of the run's `agent/` leaf, under its own `run-<id>.scope` (cgroup v2, kernel 5.2 or later;
+nothing above the run and not the open deputy's `deputy/` leaf beside it is touched (the agent's signals to that helper are refused too: by the supervisor below Landlock ABI 6, by the kernel from ABI 6, which leaves no record line); a run adopted with `tego watch` has no
+leaves and its whole scope is frozen), waits for `cgroup.events` to say `frozen 1`, and records a `gap` line
 `enforce: run-paused` naming who asked (`tego events <run> --kind gap`). Resume writes `run-resumed` the same way. A
 freeze took about 9 ms on a looping agent, which made no progress while frozen, and works the same on a `tego watch`
 run (a freeze needs no contract decision).
@@ -2557,11 +2737,22 @@ stop_grace kill); a SIGKILL still ends a frozen process. A run that ends while p
 A run cannot be frozen while one of its requests waits for a person: the agent's thread waits inside the kernel for
 the answer, where the freezer cannot reach it. So answer the request first, then pause. The dashboard offers no Pause
 while a request waits, and says why. `tego session pause` asked then gets `pause-failed` (the run keeps running), and the
-launcher freezes the run as soon as the request is answered, unless a resume withdraws the pause first. A freeze
-that lands while a held read is in flight (the open deputy answering for the agent) is thawed and tried again at
-once, up to about nine times within a second. If the launcher still cannot freeze the run (a root-owned scope, a
-kernel without `cgroup.freeze`), it writes `pause-failed` once, leaves the run running and tries again after 2 s,
-then 4 s, and so on up to every 30 s, until a resume withdraws the pause. A resume of a pause that never took writes
+launcher freezes the run as soon as the request is answered, unless a resume withdraws the pause first. Before it freezes,
+the launcher's supervisor stops receiving the agent's checked calls and waits, up to 0.7 s, until every call it has
+already received is answered (a held read is answered by the open deputy, a process of the run in a leaf of its own that the freeze does not
+reach); the agent's calls that arrive meanwhile wait in the kernel and run, or restart without the agent noticing, after
+the thaw. Then it writes one freeze and waits for it until a second after the pause began (never less than 0.3 s after the write). Nothing is frozen while a call is in flight. If the
+supervisor cannot drain in time, or the launcher cannot freeze the run (a root-owned scope, a kernel without
+`cgroup.freeze`), it writes `pause-failed` once, leaves the run running and tries again after 2 s,
+then 4 s, and so on up to every 30 s, until a resume withdraws the pause.
+
+What this does not promise: an agent can keep a pause from taking for as long as it holds one call, such as an open of a
+FIFO nobody writes to, a connect to an allowed host that drops packets (about two minutes) or a request waiting for a
+person. The record says `pause-failed`, the pause takes when that call ends, and `tego session stop` still ends the
+run. Any task of the agent in an uninterruptible disk wait also holds a freeze (the open deputy, in its own leaf, does not), and a call that waits for the deputy's answer while its create the deputy has not finished on a busy disk holds the drain: the pause then says which call it waited for, at what stage and for how long (in the launcher's log line `the run's pause could not be changed`), and is tried again. While a pause that cannot drain is
+tried, each of the agent's checked calls can wait up to the 0.7 s drain bound per try. A call the freeze interrupts runs
+again after the thaw as if nothing happened; if a signal handler without `SA_RESTART` is pending at the thaw, the call
+returns `EINTR` instead (it did not run). A freeze made outside Tego does not drain, and the claim is for x86_64. A freeze that the kernel does not confirm in that time is thawed and reads `pause-failed`, and is tried again after two seconds; that was seen on a machine under heavy load, not on an idle one. A request that starts waiting for a person during the 0.7 s wait is noticed at its end, and the agent's other checked calls wait until then. If the launcher cannot even write the thaw of a freeze it did not confirm, the supervisor receives again with the freeze still written; the next attempt writes the thaw first, and `tego resume` or `tego session stop` thaws too. A resume of a pause that never took writes
 `run-resumed` at once. A thaw that fails writes `resume-failed` and is tried again every half second.
 
 `tego status` shows a paused run as `paused` in its STATE column (`pausing` or `resuming` while the launcher has not
@@ -2621,7 +2812,7 @@ rejection) and never replace it.
 |---|---|---|
 | Full (merges) | `make precommit` | Every step on every package, as CI's build-test job. |
 | Scoped (in-between) | `make precommit-affected BASE=<rev>` (or `TEGO_PRECOMMIT_SINCE=<rev> scripts/precommit.sh`) | What `tools/affected` selects for the change since the merge base of HEAD and `<rev>` (default `main`). |
-| Docs (in-between) | the same command, when only Markdown changed | `rulecheck`, `check-spdx` and the tests that read Markdown. |
+| Docs (in-between) | the same command, when only Markdown or a page's entry files (`changes/`, a `.frag` file under `docs/`) changed | `rulecheck`, `check-spdx` and the tests that read Markdown. |
 
 Markdown under a global directory (`scripts/README.md`, `tools/README.md`, `test/vm/*.md`, `.github/*.md`) takes the
 full gate like any other file there: the gate's scripts may read it, and the selection does not try to tell. Only the
@@ -2629,12 +2820,12 @@ full gate prints `precommit: every step passed`; the scoped and docs modes end w
 passed (<mode> mode since <rev>; not a merge gate)`. `make precommit` and `.githooks/pre-commit` clear an inherited
 `TEGO_PRECOMMIT_SINCE`, so a variable left in a shell never turns the merge gate into the scoped check.
 
-**Parallel full gate.** The steps run in three phases: the static checks (gofmt, the four vets, both golangci-lint
+**Parallel full gate.** The static checks run first, concurrently (gofmt, the four vets, both golangci-lint
 runs, check-spdx, check-licenses, shellcheck, check-skiplists, check-exits, check-fd, rulecheck, isocheck,
-bpf-objects, the script self-tests, actionlint, deadcode-report's ratchet) concurrently, the lint job (the longest)
-started first; then the unit tests, followed in the same job by the tegotesthooks tests; then the integration tests,
-with the browser tests (`-tags chrome`) in a job of their own beside them, and, where `tools/oss/cut_test.py` is, the unrestricted public cut-tree
-target (`scripts/oss-cut-test.sh --discard-tree --jobs N --timeout S`, N the gate's job budget and S `TEGO_PRECOMMIT_OSSCUT_TIMEOUT`, default 2700 seconds; its evidence line in `<scratch>/osscut/evidence.jsonl`) in a third. `TEGO_PRECOMMIT_JOBS` caps the jobs running at once; the default is
+actionlint, deadcode-report's ratchet), the lint job (the longest) started first. When they have ended,
+every job that runs tests goes side by side, the longest first: the integration tests; the browser tests (`-tags chrome`); the
+unit tests; the tegotesthooks tests; and
+the script self-tests. `TEGO_PRECOMMIT_JOBS` caps the jobs running at once; the default is
 min(nproc/2, GB/2, idle cores/2), where GB is the lower of MemAvailable and the least that any of the process's cgroups has left
 (`memory.max` less `memory.current` without its `inactive_file` page cache), idle cores are the CPUs less the one-minute
 load average, and the result is never below 1. The gate prints a line before the first step that says what each limit
@@ -2646,15 +2837,41 @@ exits 3 and its last line names what did not run and does not say every step pas
 pass gets `go test -p <jobs>` and `-count=1`: go test's result cache rechecks only the files the test process itself
 opened, so a test whose verdict comes from a `go build` or `go list` it runs, or from a binary it built (the link
 gate in internal/control, askclient's and capture's import checks, examples/supply-chain-demo,
-internal/control/web/e2e and the other binary-closure suites), would replay a stale pass. The two golangci-lint runs
-and the script self-tests share one job: golangci-lint refuses a second instance while one holds its lock ("parallel
-golangci-lint is running", which the gate wrapper retries on), and check-fd_test.sh and check-edgelint_test.sh run
-it. Each step's output goes to its own file and is printed in the fixed order, with its duration, whatever finished
-first; a step that fails prints its output; a step that is killed (a signal, or its job's shell killed before it
+internal/control/web/e2e and the other binary-closure suites), would replay a stale pass. The integration step runs the
+packages whose tests the `integration` tag changes, in themselves or in a package they import (`scripts/tag-twins.py` names
+them). Every other package has the same test binary in the unit step, which runs all of them: both steps build cgo-free, as
+the shipped binary is. `make test` and CI's unit step build as go does by default, and `make
+integration` and CI's integration step run every package under the tag. The two golangci-lint runs
+share one job: one golangci-lint holds a lock in TMPDIR, and a second waits for it (`run.allow-serial-runners`; without
+that it fails after 5 s with "parallel golangci-lint is running"). Two of the script self-tests run it too (check-fd_test.sh and
+check-edgelint_test.sh); their job starts when the static checks have ended. Each step's output goes to its own file and is printed in the fixed order, with its duration, whatever finished
+first; a passing step that ran tests names its five slowest packages under its line; a step that fails prints its output; a step that is killed (a signal, or its job's shell killed before it
 wrote its status), or never reported (its phase never ran), is a FAIL, never ok; a step of an unknown phase is
 refused and fails the run; an interrupt stops the running steps and everything they started. `TEGO_PRECOMMIT_JOBS=1` runs the steps one after another in the order they were added
 (the order above); its output differs from the old serial gate's only by the durations and the "N job(s) at once"
 line. scripts/precommit_test.sh holds the runner to this.
+
+**No process stays behind.** Every step that runs tests runs its command under `tools/leftover`. When the command has ended, what it
+started gets ten seconds to end too. A process that is still there then fails the step: the step's output names it with
+its number, state, age and command line, and it is ended. Only the step's own descendants are looked at and ended, so a
+person's processes and another gate's are never touched. What a test asked the user's systemd manager to start is not a descendant and is not
+seen. A test that stops or freezes a process ends it in its own cleanup, which must not wait for the product to do so. To find the
+package: `go build -o bin/leftover ./tools/leftover`, then `go test -count=1 -exec "$PWD/bin/leftover" <packages>`.
+
+**A long package runs in parts.** `go test` runs one package's tests one after another, so the longest package decides how long a
+step takes. `test/shards.txt` names the long ones with a number of parts, and `tools/testshard` runs that many processes of the test
+binary, each with its share of the tests: in `make test`, `make integration` and the gate's
+tegotesthooks pass. One part runs at any time; the others share a fourth of the processors as places over every step of this user,
+so two gates do not take the machine twice. The step prints each part's time (`testshard: 8 parts: 58s, 61s, ...`). A run that chooses its tests (`-run`,
+`-skip`) or writes a profile is not split. Prefer `t.Parallel()` in a package whose tests share nothing (CONTRIBUTING.md); a
+row in the table is for the package whose tests change the environment, the working directory or a package variable.
+
+**The tests' files may live in memory.** Many tests write a record or a rules file and wait until the disk has it, and on a busy disk each
+such wait holds up every other program on it. `TEGO_TEST_TMPDIR=/tmp make precommit` makes the tests' temporary folder there, in memory
+where `/tmp` is a tmpfs (`findmnt /tmp` says so), while go's build work, several GB, stays under `TMPDIR`: the tests of internal/ledger
+took 185 s with their files on a busy laptop disk and 47 s in memory. The folder needs a few hundred MB for each step that runs tests;
+it is removed when the step ends. Name no folder under `/dev`, `/dev/shm` included: tests that count what Tego does with devices, and
+the ones that read a container's own mounts, find their files among them there. Nothing sets the variable by itself.
 
 **Scoped selection.** `go run ./tools/affected -base <rev>` prints the selection and why (`-plan` adds the
 directives precommit.sh reads). It lists the changed files (committed, staged, unstaged, untracked, deleted) and
@@ -2704,6 +2921,44 @@ when it is not installed), and the selected tests through the same `gated-test.s
 full gate; a build's test and `-run` lines share one job, and the tegotesthooks lines the unit job. What it
 cannot see (a test reading the tree by a path built at run time from parts the scan does not recognise, a script a
 Go test runs by a computed name) is why merges keep the full gate.
+
+## `make ready`: the checks a branch owes before a merge
+
+`make ready` (`scripts/ready.sh`) runs, as one command with one table, the checks a branch used to be sent through by
+hand: gofmt, check-spdx, check-paths, check-skiplists, check-exits, check-fd (its totals held to the merge base),
+check-licenses, rulecheck, isocheck, `go build`, `go vet` over the **whole tree** for the default, `integration`,
+`tegobpf`, both, `tegotesthooks` and `chrome` builds (a helper another package's tagged files call is not found by
+vetting only the packages a change touched), the vets for Windows and macOS, both golangci-lint forms, shellcheck and `regen.sh --check`. Then the tests
+that read the whole tree (`./tools/...`, `./scripts/`, `internal/selfbin`, `pkg/spec/record`, `internal/ledger`), the packages the
+change reaches, the tegotesthooks packages with no `TEGO_TEST_*` variable set, and the integration tests of the packages
+the change reaches with `test/conformance`. Each test run goes through `scripts/gated-test.sh`, so a skip that no list
+allows is reported as `UNLISTED`. It is not the gate: it does not run the browser
+tests, the dead-code ratchet, actionlint, the root suites or anything that needs a guest.
+
+The checks run in a scratch home with `TEGO_CONFIG` and the `TEGO_TEST_*` variables pointed into it; the integration
+step runs as the gate does, with the real home and none of those variables. The quick checks come
+first; every check runs even when one failed, prints its line when it ends, and the table at the end names each
+check's result (`pass`, `FAIL`, `skip` with the reason, `NOT-RUN` when its tool is missing), seconds and log
+(`bin/ready/<time>/`). The status is 0 when all passed, 1 when one failed, 3 when a check could not run, 2 for a bad setting.
+
+**Scope.** The tree-wide checks above always run, and so does `scripts/precommit_test.sh`, which holds the gate's lists
+to the tree (a package with test files only `-tags tegotesthooks` compiles is in both hook lists, the precommit gate's
+and CI's). The package-scoped ones (golangci-lint, the unit, tegotesthooks and integration tests, the other script
+self-tests) follow `tools/affected`'s plan for the change since `BASE`; when the plan says
+"full" (a global input changed: `go.mod`, `scripts/`, `tools/`, `internal/testutil/`, the skip lists ...) or there is no
+plan, every package runs, as with `FULL=1`. `BASE` is a revision (default `git config ready.base`, else the remote's
+default branch `origin/HEAD`, else the local default branch); the change is the tree against its merge base with it,
+uncommitted and untracked files included.
+`scripts/ready_test.sh` holds these claims over stand-ins.
+
+| Variable | Meaning |
+|---|---|
+| `BASE` | the revision the change is counted from |
+| `FULL=1` | every package and check |
+| `HEAVY` | a command that runs each check under a load limit; empty runs them directly |
+| `READY_JOBS`, `READY_P` | checks at once within a phase (2), `go test -p` (2) |
+| `READY_PHASES` | `static`, `tests`, `integration`, space-separated (all three) |
+| `READY_OUT` | the folder for logs and the plan |
 
 ## Upgrades
 See `docs/VERSIONING.md`. Installs replace by rename; a live run keeps its inode and the child stage execs
@@ -2763,8 +3018,14 @@ Past loopback sockets of its own (the self-test, the relays' listeners, the dash
 no others: DNS lookups of the hosts named in a contract or in `tego block <run> net`, and the queries a cooperating
 client sends through the DNS broker; an approved `first_write` hold's connection to the address it held; the MCP
 relay's requests to a `url` server; the forwarder's upstream connections to hosts in `net.allow`, on the agent's
-behalf, in a run with a `models:` list unless capture is `off` or a pinned `uprobe`.
-`ask.notify: webhook:<url>` sends nothing: desktop/webhook notification adapters are not built. The machine config accepts this setting with a `config-ignored` warning; supported approval requests use the CLI broker. This setting does not configure the broker's request-timeout semantics. No update check, no
+behalf, in a run with a `models:` list unless capture is `off` or a pinned `uprobe`;
+a lookup of the host given to `tego allow`; in a terminal, at the end of a run that was refused a connection, one lookup
+of the hosts of each package registry the project's files call for, from Tego's own list, for at most 2 s each (the
+line that names `tego allow`);
+in a terminal, at the end of a run of Codex, Claude Code or Pi that was refused a connection to port 443 no rule names,
+one lookup of `auth.openai.com` for Codex, of `platform.claude.com` for the other two, for at most 2 s (the line that says
+to sign in before the run).
+`ask.notify: webhook:<url>` sends nothing: no webhook is built, and the machine config accepts the setting with a `config-ignored` warning. The desktop notice (`ask.notify: desktop`, above) is a program on this machine and sends nothing over the network. This setting does not configure the broker's request-timeout semantics. No update check, no
 crash report, no usage metrics, no feature flags, and therefore no opt-out to set. Kill test 8 includes: with
 `capture: off`, no `first_write` hold and no relayed `url` server, a packet capture over a full run shows no connections
 from Tego's pids other than the configured resolver on port 53.
@@ -2773,7 +3034,8 @@ from Tego's pids other than the configured resolver on port 53.
 Where: `<ledger_root>/<run>/`, a `0700` directory with `0600` files, on local disk only. Tego sends nothing anywhere.
 What is stored: with `record: full`, every event plus the bodies of model requests and responses as content-addressed
 blobs: prompts, tool outputs, and whatever the agent put in them (code, personal data, customer data). With
-`record: summary` (the default), the same events without bodies; file paths, argv, hostnames and ports are still
+`record: summary` (the default), no bodies, and fewer events: a read of an allowed file is not an event of its own
+([full or summary](user/contracts.md#full-or-summary-record)); file paths, argv, hostnames and ports are still
 stored. With `record: off`, `run_start`, `run_end` and every refusal (its path, host:port or argv included); advisory allow and observed events are dropped.
 Never stored: `x-api-key`, `authorization`, `cookie` and other credential headers (header allow-list). `env.mask`
 is not built (P2): `compile` refuses a non-empty one, so nothing is masked, and a secret passed to the agent in its
@@ -2861,12 +3123,16 @@ is very busy); try again`, and nothing was asked of the location; a checker that
 Tego's checker could not start: <reason>`, which also asked nothing; a caller that gave up says `cannot tell: the check was
 cancelled before it finished`; and while every helper slot of this process is held by a check stuck on a location the
 next check refuses at once, in the first words, naming how many earlier checks are stuck, instead of waiting for a slot
-that cannot come free; so does a pool held by other commands' checkers when every one is older than any check can live, 115 seconds: it says
-`N earlier checks are still stuck on a location that does not answer`, and a pool with any younger or unreadable holder keeps the wait). A dashboard page's checks together are bounded by the server's own write deadline less a five second margin (25 seconds of its 30), so a page whose checks wait for a helper slot, a start or a mount is answered with the same words, and its unavailable entries, instead of having its connection closed with no response; the live stream and the commands are not bounded that way. A draft compile is not the location: the helper stops the five seconds while it compiles, the
-compile has its own 30 seconds to start and then its own three (the same counters extend them for a starved compiler child, to
-20 seconds in all), and one that does not finish says `cannot tell whether the new contract compiles: the check did not finish in time (the
+that cannot come free; so does a pool held by other processes when every holder is older than any check can live, 115 seconds: it says
+`cannot tell: Tego's checker could not start: ... N filesystem helper slots are held by processes older than any check can live`, since
+such a holder may be a stuck checker or any other program that holds the slot, and a pool with any younger or unreadable holder keeps the wait). A dashboard page's checks together are bounded by the server's own write deadline less a five second margin (25 seconds of its 30), so a page whose checks wait for a helper slot, a start or a mount is answered with the same words, and its unavailable entries, instead of having its connection closed with no response; the live stream and the commands are not bounded that way. A draft compile is not the location: the helper stops the five seconds while it compiles, the
+compile has its own 30 seconds to start and then its own three (the same counters extend them, to
+20 seconds in all, for a compiler child that was starved, was working, or waited for this computer's own disk), and one that does not finish says `cannot tell whether the new contract compiles: the check did not finish in time (the
 machine is very busy); nothing was written; try again` when its child was starved to the cap, `... did not finish in time;
-nothing was written; try again` when it was not (claiming no cause), `... the compiler is busy with other checks ...` for a
+nothing was written; try again` when it was not (claiming no cause), `... did not finish in time (this computer's disk is
+very busy or nearly full) ...` when it still waited for the disk then (said only where nothing but this computer's own storage
+is mounted: with a network drive, a user-space filesystem or an automount point in the mount table such a child gets three seconds and
+no cause), `... the compiler is busy with other checks ...` for a
 full compiler slot and `... Tego's compiler could not run ...` for a compiler that could not start, died or returned no
 result, never "does not compile"; and disable changes and trust-dependent actions even when metadata answers but source or profile reads fail.
 The Rules page receives a recorded projection before checking the source: two exchanges share one worker and
@@ -2879,11 +3145,11 @@ fresh compilation or enforcement claim. Timed-out pipe exchanges leave no handle
 A change already submitted can have an uncertain outcome after a timeout; reload after recovery before retrying.
 Late replies are discarded; a worker in a dead mount can remain until recovery. Initial selected config and
 ledger I/O, plus caller identity/current-directory capture, remain synchronous and require responsive locations. Actual dead-mount CLI/dashboard process return,
-helper disappearance after abort, and root/sudo/other-uid checks are a **MERGE BLOCKER**, **owed in a guest**:
-[complete recipe](testing/contracts-stuck-mount.md). A recorded hash is shown
+helper disappearance after abort, and root/sudo/other-uid checks have not been tried
+([the checks to run](testing/contracts-stuck-mount.md)). A recorded hash is shown
 only if it has the SHA-256 format; unknown tiers are labelled `unknown`. The table's `SAME TEXT AS LAST RUN` compares merged text, not effective rules.
 
-Fix round 5 obtains a known run view before location metadata and catalogue source reads. A catalogue read that blocks
+The page takes the known view of a run before it reads location metadata and catalogue sources. A catalogue read that blocks
 uses the same overall request budget and cannot discard the recorded view or start a replacement worker
 after that budget expires. A canonical alias that cannot be resolved may still leave the selection unidentified.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -139,7 +139,16 @@ func resolveAction(a Action, land Landers) (Action, ResolvedPaths) {
 		return a, rp
 	case ActionExec:
 		// The #! interpreter is opened as the exec's own image is (open_exec, LOOKUP_FOLLOW): the row's path's lookup.
-		a.Script, rp.Script, _ = landed(a.Script, pathHow, land.Path)
+		spelled, script := a.Path, a.Script
+		a.Script, rp.Script, _ = landed(script, pathHow, land.Path)
+		a.Path, rp.Path, _ = landed(spelled, pathHow, land.Path)
+		if rp.Script != "" {
+			a.ScriptSpelled = script
+		}
+		if rp.Path != "" {
+			a.Spelled = spelled
+		}
+		return a, rp
 	case ActionFSRename, ActionFSLink:
 		a.DestPath, rp.Dest, _ = landed(a.DestPath, destHow, land.Path)
 	}

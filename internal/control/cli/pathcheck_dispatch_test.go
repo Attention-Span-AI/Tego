@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,11 +10,20 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/contracts"
+	"github.com/attention-span-ai/tego/internal/control/draftcompile"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // Tests re-execute their own image just as the control binary does. This test
 // dispatch has no product startup, ledger, config or owner's log side effects.
 func init() {
+	// A race-built process sleeps one second as it exits (the race runtime's atexit_sleep_ms), and a caller waits for
+	// the exit of a helper's launcher and of a compiler child: the rules service's helpers and compiles, a dozen to a
+	// table of cases here, took 8 minutes of that sleep under -race (TestRulesUndoExitTable). A helper starts with an
+	// empty environment, and clears its own before it runs a request, so the helpers and the compiler children are
+	// given the setting here, in every process of this binary, the helpers included.
+	contracts.SetHelperEnvForTest([]string{"GORACE=atexit_sleep_ms=0"})
+	draftcompile.SetChildEnvForTest([]string{"GORACE=atexit_sleep_ms=0"})
 	if len(os.Args) > 1 && os.Args[1] == contracts.HelperCommand {
 		if executable, err := os.Executable(); err == nil && len(os.Args) > 2 {
 			if fi, err := os.Stat(executable + ".count"); err == nil && fi.IsDir() {
@@ -29,8 +38,12 @@ func init() {
 				}
 			}
 		}
+		// A helper compiles drafts too, and TestMain does not run in it: its compiles get the time TestMain gives the tests'.
+		draftcompile.StretchBudget(testutil.BinaryBudget())
 		os.Exit(contracts.HelperMain(os.Args[2:]))
 	}
+	// The tests' own helpers leave the user's pool, which the person's dashboard and every other test binary share.
+	contracts.OwnHelperPool()
 }
 
 // procStart is this process's start time in clock ticks since boot, "?" where /proc does not say.

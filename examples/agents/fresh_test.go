@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agents
 
@@ -127,6 +127,18 @@ var (
 			}
 		}
 	}}
+	// crewaiFolders are the folders crewai.yaml's header has a reader make: its temporary folder and the two CrewAI
+	// keeps in the home folder.
+	crewaiFolders = setupStep{says: "mkdir -p out/tmp ~/.local/share/crewai ~/.config/crewai", do: func(t *testing.T, m standIn) {
+		t.Helper()
+		mkdirs(t, filepath.Join(m.work, "out", "tmp"), filepath.Join(m.home, ".local", "share", "crewai"), filepath.Join(m.home, ".config", "crewai"))
+	}}
+	// piInstall is the folder Pi's own installer puts Pi in, which pi.yaml's exec.allow names and its CHANGE line has
+	// a reader with another install drop.
+	piInstall = setupStep{says: "CHANGE: where Pi itself is installed", do: func(t *testing.T, m standIn) {
+		t.Helper()
+		mkdirs(t, filepath.Join(m.home, ".pi", "agent", "install"))
+	}}
 	// codexChatGPTHome is the Codex home codex-chatgpt.yaml grants, which its header has a reader make (a write
 	// entry's parent must exist).
 	codexChatGPTHome = setupStep{says: "mkdir -p ~/.local/share/tego/codex-chatgpt", do: func(t *testing.T, m standIn) {
@@ -155,10 +167,58 @@ var freshSetup = map[string][]setupStep{
 	"claude-code.yaml":             {installPrices},
 	"codex-chatgpt.yaml":           {codexChatGPTHome, codexFiles},
 	"codex.yaml":                   {codexFiles},
+	"crewai.yaml":                  {makeVenv, crewaiFolders},
 	"custom-agent.yaml":            {installPrices},
 	"langgraph.yaml":               {makeVenv, installProfiles, mcpServerFile, tegoBinary},
+	"pi.yaml":                      {piInstall}, // the run makes the TMPDIR folder, and Pi its own folder beside it (TestPiExample)
 	"retriever.yaml":               {installProfiles, installPrices, makeConfigDir},
-	"sre-agent.yaml":               {claudePrivateRuntime},
+	"sre-agent.yaml":               {}, // the run makes ./.claude-state/ and the TMPDIR folder in it (TestSREExampleSaysWhatItsReaderMustKnow)
+}
+
+// TestSREExampleSaysWhatItsReaderMustKnow: the SRE example hands Claude a kubeconfig, and its header is what a reader
+// copies. It says that the file must hold one cluster, with a command for kind and one for any other cluster that
+// keep only that one, that a lab's login is an admin's, that the rules decide which kubectl commands start and not
+// what the login may do, and that a real cluster's login should be read-only; the README's row says the same. It no
+// longer tells the reader to make the state folders: on a fresh machine the example compiles with nothing made, and
+// the table says the run makes the temporary folder.
+func TestSREExampleSaysWhatItsReaderMustKnow(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(pkgDir, "sre-agent.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, _ := bytes.Cut(src, []byte("\nversion: 0\n"))
+	// As one line, without the comment marks, so a sentence that wraps is still found.
+	header = []byte(strings.Join(strings.Fields(strings.ReplaceAll(string(header), "\n#", " ")), " "))
+	readme, err := os.ReadFile(filepath.Join(pkgDir, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	for l := range strings.SplitSeq(string(readme), "\n") {
+		if strings.HasPrefix(l, "| `sre-agent.yaml` |") {
+			row = l
+		}
+	}
+	for _, want := range []string{"ONE cluster", "kind get kubeconfig --name <cluster>", "kubectl config view --minify --flatten --context <context>",
+		"admin login", "which kubectl commands start", "what the login may do", "role is read-only", "unless something is already at that name"} {
+		if !bytes.Contains(header, []byte(want)) {
+			t.Errorf("the example's header does not say %q:\n%s", want, header)
+		}
+		if !strings.Contains(row, want) {
+			t.Errorf("the README's row for the example does not say %q:\n%s", want, row)
+		}
+	}
+	if bytes.Contains(header, []byte("install -d")) {
+		t.Errorf("the header still has its reader make folders the run makes:\n%s", header)
+	}
+	m := bareMachine(t)
+	var out, errb bytes.Buffer
+	if code := cli.Main([]string{"tego", "compile", placeOn(t, m, "sre-agent.yaml"), "--offline"}, &out, &errb); code != identity.ExitOK {
+		t.Fatalf("exit %d:\n%s", code, errb.String())
+	}
+	if want := "tmpdir    env.set.TMPDIR is inside write entry " + filepath.Join(m.work, ".claude-state") + ": created by run when missing"; !strings.Contains(out.String(), want) {
+		t.Errorf("the table does not say the run makes the example's TMPDIR folder (%q):\n%s", want, out.String())
+	}
 }
 
 // TestEveryExampleCompilesOnAFreshMachine is the README's promise to a stranger: on a machine that has the agent's own

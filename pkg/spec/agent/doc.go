@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package agent holds the agent contract: the Go types for agent.yaml v0,
 // Load (YAML → Contract with a line and column on every diagnostic, the

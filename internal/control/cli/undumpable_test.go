@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -41,12 +41,10 @@ func TestSecretHoldingControlCommandsAreExactlyThese(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("commands that hold secrets: %v, want %v", got, want)
 	}
-	const notBuilt = "a noun this build does not have yet: it prints that and exits"
 	holdsNothing := map[string]string{
 		"version":  "prints the build stamp and the hash of its image",
 		"licenses": "prints the licence texts",
 		"rules":    "reads one run's ledger and prints its rules; no key, no token",
-		"access":   notBuilt, "control": notBuilt, "inbox": notBuilt, "people": notBuilt, "role": notBuilt, "whoami": notBuilt,
 	}
 	for n, why := range holdsNothingLayers {
 		holdsNothing[n] = why

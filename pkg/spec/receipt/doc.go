@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package receipt is the run receipt's specification layer: the types of the receipt's JSON (receipt_v 1), the codes of
 // its coverage and the words' shapes a program can match, and the block that binds a receipt to the record it was

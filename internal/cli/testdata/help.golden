@@ -3,6 +3,9 @@ usage: tego [-h | --help] <command> [<args>]
 These are common Tego commands used in various situations:
 
 get started
+   claude           Start Claude Code in this folder, under its rules
+   codex            Start Codex in this folder, under its rules
+   pi               Start Pi in this folder, under its rules
    setup            Set up Tego and connect your first agent
    dashboard        Print its link (Mac: open in browser)
 
@@ -13,6 +16,7 @@ supervise an agent
    session stop     Stop a running session
 
 write the rules (see also: tego help rules)
+   allow            Let this folder's agent reach one more host
    rules create     Create a rules file in a project
    rules edit       Edit a rules file, then check it
    rules check      Check a rules file and show what it enforces

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,8 @@ type Server struct {
 	Name    string
 	Command []string
 	URL     string
+	// Program is the file compile found for Command[0] (agent.RuleTable.MCPServerProgram), which New pins.
+	Program string
 	Rules   mcptool.Rules
 	// BusinessRules forbids falling back to this legacy service.
 	BusinessRules bool
@@ -55,6 +58,9 @@ type AskFunc func(context.Context, ask.Request) (ask.Decision, error)
 type Options struct {
 	// Servers are the relayed servers; New refuses none.
 	Servers []Server
+	// CheckProgram makes compile's checks of a stdio server's command again, with the file New found for it
+	// (agent.RuleTable.RelayProgramCheck); nil checks nothing beyond the file being an executable one.
+	CheckProgram func(server, resolved string) error
 	// Adjustable says the run is Adjustable (ADR 0125): its live MCP switches may loosen the contract's decision. The zero
 	// value is a Locked run, which holds every tool to its contract's decision or tighter whatever the overlay holds
 	// (ADR 0126), so a caller that does not say is Locked, never Adjustable.
@@ -81,8 +87,11 @@ type Options struct {
 type Service struct {
 	opts    Options
 	servers map[string]Server
-	ctl     net.Listener
-	https   []*httpRelay
+	// programs are the stdio servers' programs, pinned by New: each held open until Stop, so its inode stays the
+	// file the stage checks it runs.
+	programs map[string]pinnedProgram
+	ctl      net.Listener
+	https    []*httpRelay
 
 	mu      sync.Mutex
 	run     source.RunRef
@@ -97,6 +106,8 @@ type Service struct {
 	seen    mcptools.Seen
 	conns   map[*stdioConn]struct{}
 	cfgPath string
+	env     []byte // the servers' environment (UseServerStart), EncodeEnv's form
+	dir     string // the servers' working folder, the run's start folder (UseServerStart)
 	stopped bool
 	// oversizeLines counts the oversize gap lines written per (why, server), and oversizeLost the messages past
 	// record.OversizeLines of one pair, which Gaps reports as one counted line per why.
@@ -116,6 +127,7 @@ type pendingStart struct {
 	child  *sys.FD // pinned before the shim releases its child to exec
 	bound  bool    // the shim acknowledged this PID after its waiting stage exec
 	stage  *StageRequest
+	conn   *stdioConn // the shim's connection, told when the gate takes the start (gated)
 }
 
 // New binds the control listener (and one HTTP relay listener per relayed url server) on loopback, so the ports
@@ -157,16 +169,21 @@ func New(opts Options) (*Service, error) {
 		}
 		opts.Exe = exe
 	}
-	s := &Service{opts: opts, servers: map[string]Server{}, pending: map[int]pendingStart{}, seen: mcptools.Seen{},
-		conns: map[*stdioConn]struct{}{}}
+	s := &Service{opts: opts, servers: map[string]Server{}, programs: map[string]pinnedProgram{}, pending: map[int]pendingStart{},
+		seen: mcptools.Seen{}, conns: map[*stdioConn]struct{}{}}
 	for _, sv := range opts.Servers {
 		if _, dup := s.servers[sv.Name]; dup || !mcptools.ValidName(sv.Name) || (len(sv.Command) == 0) == (sv.URL == "") {
 			return nil, fmt.Errorf("mcprelay: server %q is not one stdio command or one url", sv.Name)
 		}
 		s.servers[sv.Name] = sv
 	}
+	if err := s.pinPrograms(); err != nil {
+		s.closePrograms()
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		s.closePrograms()
 		return nil, fmt.Errorf("mcprelay: control listener: %w", err)
 	}
 	s.ctl = ln
@@ -177,11 +194,64 @@ func New(opts Options) (*Service, error) {
 		h, err := newHTTPRelay(s, sv)
 		if err != nil {
 			s.closeListeners()
+			s.closePrograms()
 			return nil, err
 		}
 		s.https = append(s.https, h)
 	}
 	return s, nil
+}
+
+// pinnedProgram is a stdio server's program as New pinned it, and the descriptor that holds it.
+type pinnedProgram struct {
+	prog Program
+	fd   *sys.FD
+}
+
+// pinPrograms pins every stdio server's program when the run starts, before any process of the run exists: a server
+// whose compile found no program, or whose file is no longer one compile's check passes, refuses the run.
+func (s *Service) pinPrograms() error {
+	for _, sv := range s.opts.Servers {
+		if len(sv.Command) == 0 {
+			continue
+		}
+		if sv.Program == "" {
+			return fmt.Errorf("mcprelay: server %q: compile found no program for its command", sv.Name)
+		}
+		var check func(string) error
+		if s.opts.CheckProgram != nil {
+			check = func(resolved string) error { return s.opts.CheckProgram(sv.Name, resolved) }
+		}
+		prog, fd, err := PinProgram(sv.Program, check)
+		if err != nil {
+			return fmt.Errorf("mcprelay: server %q: %w", sv.Name, err)
+		}
+		prog.Name = serverName(sv)
+		s.programs[sv.Name] = pinnedProgram{prog: prog, fd: fd}
+	}
+	return nil
+}
+
+// serverName is the argv[0] a stdio server starts with: its command's first word when that is a path, and for a bare
+// word the path compile found it at on the start PATH, links not followed. An interpreter finds its modules from its
+// argv[0], and python searches PATH for a bare one: given the path, it takes the name compile found, not the one a
+// folder of PATH holds by then (ADR 0126, amendment 2026-12-22 (8)).
+func serverName(sv Server) string {
+	if strings.Contains(sv.Command[0], "/") {
+		return sv.Command[0]
+	}
+	return sv.Program
+}
+
+// serverArgv is the argv server starts with: its declared command, under the name serverName gives it.
+func (s *Service) serverArgv(server string) []string {
+	return append([]string{s.programs[server].prog.Name}, s.servers[server].Command[1:]...)
+}
+
+func (s *Service) closePrograms() {
+	for _, p := range s.programs {
+		_ = p.fd.Close()
+	}
 }
 
 func (s *Service) closeListeners() {
@@ -241,6 +311,19 @@ func (s *Service) UseClientDir(dir string, fd *sys.FD, uid, gid int) error {
 	return nil
 }
 
+// UseServerStart gives the service the run's start environment, the agent's as the run execs it (env.pass, env.deny
+// and env.set applied, the run's own variables set), and the run's start folder, where the agent starts. Every stdio
+// server starts with exactly this environment, in that folder, both sent to its shim in the ok to the hello; until
+// they are given, a shim is refused. A variable the agent sets later, in itself or in the shim it runs, reaches no
+// server (ADR 0126, amendment 2026-12-21 (4)), and a relative word of the server's command names what compile
+// checked, not a file beside wherever the agent ran the shim (item 6).
+func (s *Service) UseServerStart(env []string, dir string) {
+	b := EncodeEnv(env)
+	s.mu.Lock()
+	s.env, s.dir = b, dir
+	s.mu.Unlock()
+}
+
 // Vars are the variables the run gives the agent: the control listener and the client config file.
 func (s *Service) Vars() map[string]string {
 	out := map[string]string{EnvRelay: s.ctl.Addr().String()}
@@ -294,6 +377,7 @@ func (s *Service) Stop() error {
 		c.close()
 	}
 	s.wg.Wait()
+	s.closePrograms()
 	return nil
 }
 
@@ -317,6 +401,16 @@ func (s *Service) Gaps() []source.Gap {
 // limit it was held to. It also logs the drop. Past record.OversizeLines lines of a why for one server the message is
 // only counted (Gaps), so a server that answers with nothing but oversize lines cannot fill the record.
 func (s *Service) emitOversize(why, server string, size, limit int64) {
+	s.emitDropped(why, server, size, limit, "")
+}
+
+// emitUnanswered is emitOversize for a stdio server's line whose waiting call, if it had one, could not be named: no
+// one was answered, and the line says so.
+func (s *Service) emitUnanswered(why, server string, size, limit int64) {
+	s.emitDropped(why, server, size, limit, record.OversizeUnanswered)
+}
+
+func (s *Service) emitDropped(why, server string, size, limit int64, suffix string) {
 	s.opts.Logger.Warn("mcp relay: dropped a message over the size bound", "server", server, "why", why, "size", size, "limit", limit)
 	s.mu.Lock()
 	run, sink := s.run, s.sink
@@ -334,7 +428,7 @@ func (s *Service) emitOversize(why, server string, size, limit int64) {
 	if over || sink == nil {
 		return
 	}
-	ev := oversizeEvent(why, server, size, limit)
+	ev := oversizeEvent(why, record.OversizeNote(server, size, limit)+suffix)
 	if ev == nil {
 		return
 	}
@@ -345,6 +439,10 @@ func (s *Service) emitOversize(why, server string, size, limit int64) {
 // Relayed is the supervisor's gate (ADR 0126 §4): only the child pinned before its exec can consume the admitted
 // shim's one start. A live pidfd keeps p.pid bound to that process, even if the shim's parent relationship changes.
 // A sibling forked before the shim's exec cannot consume it. The admitted shim must still pass procStillShim.
+//
+// The run asks only of an exec whose image is the server's declared file (the runner's gate, on the supervisor's
+// word), so a yes here is also what tells the shim's connection that its child started that program and not another
+// (gateTook).
 func (s *Service) Relayed(server string, callerPID int) bool {
 	s.mu.Lock()
 	var p pendingStart
@@ -363,8 +461,23 @@ func (s *Service) Relayed(server string, callerPID int) bool {
 	if !s.opts.stillShim(p.shim) {
 		return false
 	}
-	exited, err := sys.PollPidfdFD(p.child, 0)
-	return err == nil && !exited
+	if exited, err := sys.PollPidfdFD(p.child, 0); err != nil || exited {
+		return false
+	}
+	start, _ := startOf(p.pid) // the exec is held, so the process is there; 0 owns nothing (Owns)
+	s.mu.Lock()
+	p.conn.gated, p.conn.gatedStart = p.pid, start
+	s.mu.Unlock()
+	return true
+}
+
+// gateTook reports whether pid is the child whose exec the supervisor's gate took as c's one start. The gate
+// answers while that exec is held, and the shim says started only after the exec closed the stage's control socket,
+// so the mark is there before the frame is read.
+func (s *Service) gateTook(c *stdioConn, pid int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return c.gated != 0 && c.gated == pid
 }
 
 // bindChild runs while the shim's child is waiting to exec. The trusted shim reports the PID proc.Start returned,
@@ -580,8 +693,9 @@ func (s *Service) noteSeen(server string, names []string) {
 	}
 }
 
-// askPerson holds one call on the broker. It returns whether a person approved it and, when not, the reason.
-func (s *Service) askPerson(ctx context.Context, server, tool, rule string, pid int) (bool, string) {
+// askPerson holds one call on the broker. It returns whether a person approved it, when not the reason, and the ask's id
+// (empty when no question was put), which the call's line names (ask_id, record revision 43).
+func (s *Service) askPerson(ctx context.Context, server, tool, rule string, pid int) (ok bool, reason, askID string) {
 	s.mu.Lock()
 	fn := s.ask
 	// The cards a person is asked to answer are bounded for the whole relay at what one batch may raise: a client that sends
@@ -589,7 +703,7 @@ func (s *Service) askPerson(ctx context.Context, server, tool, rule string, pid 
 	// broker is, and recorded.
 	if fn == nil || s.asksOut >= MaxBatch {
 		s.mu.Unlock()
-		return false, ask.ReasonUnavailable
+		return false, ask.ReasonUnavailable, ""
 	}
 	s.asksOut++
 	s.mu.Unlock()
@@ -600,12 +714,12 @@ func (s *Service) askPerson(ctx context.Context, server, tool, rule string, pid 
 	}()
 	d, err := fn(ctx, ask.Request{Op: OpMCPTool, Target: server + " " + tool, Rule: rule, Hold: "request", PID: pid, TID: pid})
 	if err == nil && d.Approved {
-		return true, ""
+		return true, "", d.AskID
 	}
 	if d.Reason == "" {
 		d.Reason = ask.ReasonUnavailable
 	}
-	return false, d.Reason
+	return false, d.Reason, d.AskID
 }
 
 // OpMCPTool is the ask op of a held tools/call.
@@ -613,6 +727,11 @@ const OpMCPTool = "mcp_tool"
 
 // emitCall writes one tools/call decision: an mcp line, source proxy.
 func (s *Service) emitCall(pid int, server, transport, tool, rule string, verdict record.Verdict, authority record.Authority, reason string) {
+	s.emitAsked("", pid, server, transport, tool, rule, verdict, authority, reason)
+}
+
+// emitAsked is emitCall for a call a person was asked about: its line names the ask (askID, when one was put).
+func (s *Service) emitAsked(askID string, pid int, server, transport, tool, rule string, verdict record.Verdict, authority record.Authority, reason string) {
 	s.mu.Lock()
 	run, sink := s.run, s.sink
 	s.mu.Unlock()
@@ -625,6 +744,10 @@ func (s *Service) emitCall(pid int, server, transport, tool, rule string, verdic
 		Attr: &record.Attribution{Confidence: record.ConfidenceUnattributed, Method: record.MethodNone}}
 	if err := ev.SetPayload(record.MCPPayload{Name: server, Transport: transport, Tool: tool}); err != nil {
 		return
+	}
+	if askID != "" {
+		// A line that cannot name its ask is still the decision: written without it, never dropped.
+		_ = ev.SetAskID(askID)
 	}
 	sink.Emit(ev)
 }

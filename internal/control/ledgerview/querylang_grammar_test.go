@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -42,7 +42,7 @@ func TestQueryGrammarErrors(t *testing.T) {
 		{q: "pid:abc", want: "pid:abc: not a process number"},
 		{q: "pid:0", want: "pid:0: not a process number"},
 		{q: "verdict:maybe", want: "verdict:maybe: not a verdict; use refused, allow, ask, observed or none"},
-		{q: "-pid:3", want: "-pid: cannot be left out; only kind, verdict, prog, rule, host, run, agent, target and words can"},
+		{q: "-pid:3", want: "-pid: cannot be left out; only kind, verdict, prog, rule, path, host, run, agent, target and words can"},
 		{q: "since:yesterday", want: "since:yesterday: not a time; use 15m, 2h, 7d, 2026-10-27, 2026-10-27T01:00 or 01:00"},
 		{q: "kind:", want: "kind: needs a value, as in kind:exec"},
 		{q: `"open phrase`, want: `a quote is not closed: end the phrase with "`},

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -175,6 +176,7 @@ func denySet(rt *RuleTable) map[string]bool {
 // ones: two contracts whose Canonical bytes are equal compile to equal deny sets, and Canonical
 // reloads to a contract that compiles to the deny set the run had.
 func TestCanonicalCarriesTheDenyReadSwitch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	src := writeProfile(t, f, "aws", "fs:\n  deny_read: [\"~/.aws\"]\n")
 	type shape struct {
@@ -239,4 +241,27 @@ func sameSet(a, b map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// TestDenyReadEmptyNamesTheSecretManagerRows: round ten, A4. `deny_read: []` also switches off the places a secret
+// manager decrypts to, which the warning's list left out; it names them now.
+func TestDenyReadEmptyNamesTheSecretManagerRows(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.project, "agent.yaml")
+	f.file(path, "version: 0\nname: a\ncommand: [python]\nfs:\n  deny_read: []\n", 0o644)
+	_, ds, err := Load(path, f.profiles())
+	if err != nil {
+		t.Fatalf("load: %v\n%s", err, render(ds))
+	}
+	var msg string
+	for _, d := range ds {
+		if d.Code == CodeDenyReadDisabled {
+			msg = d.Message
+		}
+	}
+	for _, want := range []string{"/run/secrets", "/run/agenix", "/run/keys", "/var/lib/sops-nix"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the deny-read-disabled warning does not name %s: %q", want, msg)
+		}
+	}
 }

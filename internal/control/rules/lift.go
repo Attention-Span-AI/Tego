@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -31,7 +32,8 @@ import (
 // newest word on that key is that very add; the removal repeats the check under the overlay's lock (runact.UnblockOwned),
 // so a person's change between the offer and the lift is a refusal and not a lift. A block the change found held
 // is recorded as Held and never offered. A block placed before the journal kept serials cannot be shown to be the
-// change's own: it stays (Kept), and the answer says it stays until the run ends or the person removes it. Whatever
+// change's own: it stays (Kept), and the answer says it stays until the run ends or the person removes it. So does a
+// block whose placing was begun and never answered, when the run holds it (rulefile.Live.PlacingBegun). Whatever
 // cannot be shown to be the change's is left, never lifted.
 //
 // A lift is written to the journal first as begun (Pending) and again as done or failed; an Undo whose own journal
@@ -68,7 +70,7 @@ func (s *Service) liftable(e rulefile.Entry, hist []rulefile.Entry) []LiftOption
 	var out []LiftOption
 	var runs map[string]start
 	for _, l := range e.Live {
-		if !l.Placed() || slices.ContainsFunc(out, func(o LiftOption) bool { return o.Run == l.Run && o.Block == l.Block }) {
+		if !l.Placed() && !l.PlacingBegun() || slices.ContainsFunc(out, func(o LiftOption) bool { return o.Run == l.Run && o.Block == l.Block }) {
 			continue
 		}
 		if runs == nil {
@@ -217,7 +219,10 @@ func (s *Service) lift(ctx context.Context, opts []LiftOption) []LiveResult {
 			b, err = runact.UnblockOwned(ctx, s.Ledger, o.Run, o.Kind, o.Value, o.Own)
 			r.Serial = b.Serial
 		}
-		if err != nil {
+		switch {
+		case errors.Is(err, runact.ErrNoAnswer):
+			r.OK, r.Pending, r.Err = false, true, fmt.Sprintf("it is not known whether it was lifted: %v", err)
+		case err != nil:
 			r.OK, r.Err = false, fmt.Sprintf("not lifted: %v", err)
 		}
 		out = append(out, r)
@@ -277,6 +282,8 @@ func (s *Service) restore(ctx context.Context, opts []LiftOption) []LiveResult {
 		r := LiveResult{Run: o.Run, Block: o.Block, OK: true, Observe: o.Observe, By: rulefile.LiveByRedo}
 		b, err := s.placeBlock(ctx, o.Run, o.Kind, o.Value)
 		switch {
+		case errors.Is(err, runact.ErrNoAnswer):
+			r.OK, r.Pending, r.Err = false, true, "it is not known whether it was put back: "+err.Error()
 		case err != nil:
 			r.OK, r.Err = false, "not put back: "+err.Error()
 		case !b.Fresh:
@@ -315,7 +322,11 @@ func (s *Service) journaled(ctx context.Context, id string, opts []LiftOption, l
 		return out, fmt.Errorf("the live blocks were not %s: the journal could not record them first: %w", what, err)
 	}
 	res := do(ctx, opts)
-	if err := s.writer().AppendLive(ctx, id, journalLive(res)); err != nil {
+	done := ended(res)
+	if len(done) == 0 {
+		return res, nil
+	}
+	if err := s.writer().AppendLive(ctx, id, journalLive(done)); err != nil {
 		return res, fmt.Errorf("the live blocks were %s but their outcome was not journaled (the journal shows them as begun): %w", what, err)
 	}
 	return res, nil

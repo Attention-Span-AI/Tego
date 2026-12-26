@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -66,6 +66,9 @@ func cmdGC() Command {
 			}
 			if !given {
 				keep = -1 // runGC: the machine's retention
+			}
+			if refuseInsideRun("gc", "cannot remove run records", stderr) {
+				return identity.ExitError
 			}
 			return runGC(ctx, keep, dryRun, builds, asJSON, stdout, stderr)
 		},

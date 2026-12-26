@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command signaller is a workload for the signal scope below Landlock ABI 6: it starts its
 // first argument with "30", kills it through os.Process.Kill (pidfd_send_signal when the runtime's pidfd

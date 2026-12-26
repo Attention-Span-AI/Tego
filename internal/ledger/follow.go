@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -19,7 +19,8 @@ import (
 // The Follower is the one tail of a live run in the lowest
 // layer: `tego events --follow` reads it, and any other reader of a run's ledger is to use it rather than keep a follower
 // of its own. A Reader rescans from byte 0 on every pass; the Follower reads each byte once, from where it
-// stopped, and checks the chain as it goes.
+// stopped, and checks the chain as it goes. The launcher's own end summary is the exception: it needs a Reader's pass,
+// torn tail and binding included, ended by its word and not by the lock, and starts one early (EarlyPass).
 
 // Cursor names a line a Follower delivered: the byte offset where it starts in the record (a split run's segments
 // joined, so the offset is the same wherever the segments end), its seq and its id.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,6 +9,7 @@ import (
 )
 
 func TestRound3CompileOptionSpellingWarnings(t *testing.T) {
+	t.Parallel()
 	f := commandFixture(t)
 	for _, entry := range []string{"git push ---force", "git push -force"} {
 		for _, list := range []string{"allow", "deny", "ask"} {
@@ -49,6 +50,7 @@ func TestRound3NegatedAbbreviationCompiles(t *testing.T) {
 }
 
 func TestRound4CompileOrdinaryOptionSpellings(t *testing.T) {
+	t.Parallel()
 	for _, entry := range []string{
 		"go build -race", "go test -run Test", "go test -run=Test",
 		"npm install -workspace app", "npx -package tool tool",
@@ -73,5 +75,39 @@ func TestRound4CompileOrdinaryOptionSpellings(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestCompileWarnsOnAnOptionWithNoName: a deny or ask entry whose option word has no name (--=x) is read as written and
+// names no option of the tool; compile says so, naming the entry, as it says an allow entry cannot name an option its row
+// does not read (GAPS C72). An allow entry with one is refused.
+func TestCompileWarnsOnAnOptionWithNoName(t *testing.T) {
+	f := commandFixture(t)
+	const entry = "git push --=x"
+	for _, list := range []string{"deny", "ask", "allow"} {
+		t.Run(list, func(t *testing.T) {
+			path := filepath.Join(f.project, "agent.yaml")
+			f.file(path, "version: 0\nname: p\ncommand: [static-tool]\nexec:\n  "+list+": ["+entry+"]\n", 0o644)
+			c, ds, err := Load(path, f.profiles())
+			if err == nil {
+				_, compiled := f.compile(c)
+				ds = append(ds, compiled...)
+			}
+			warned := false
+			for _, d := range ds {
+				if d.Severity == SeverityWarning && d.Code == CodeExecRule && strings.Contains(d.Message, "has no name") && strings.Contains(d.Message, "--=x") {
+					warned = true
+				}
+			}
+			if list == "allow" {
+				if warned || (err == nil && !hasFinding(ds, CodeExecRule, SeverityError)) {
+					t.Errorf("an allow entry with an option of no name: warned=%v err=%v\n%s", warned, err, render(ds))
+				}
+				return
+			}
+			if !warned {
+				t.Errorf("%s %s: no warning that the option has no name:\n%s", list, entry, render(ds))
+			}
+		})
 	}
 }

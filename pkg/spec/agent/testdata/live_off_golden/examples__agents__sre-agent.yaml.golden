@@ -1,13 +1,17 @@
 load:
 compile:
-warning: $REPO/examples/agents/sre-agent.yaml:17:3: command rules read every image's #! line: at tier landlock, run unprivileged, the supervisor reads as the agent's user, so every exec of an image that user cannot read (an execute-only file, such as RHEL's sudo, mode 4111) is refused image-unreadable with EACCES, even an image no rule names (ADR 0048 R13); a supervisor running as root (sudo tego run, tiers cgroup and bpflsm) reads every image on a local file system, but an NFS export with root_squash serves it as the anonymous user and a FUSE mount without allow_other or allow_root refuses it [exec-rule-coverage]
+warning: $REPO/examples/agents/sre-agent.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
+  fix: add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config
+warning: $REPO/examples/agents/sre-agent.yaml:23:3: command rules read every image's #! line: at tier landlock, run unprivileged, the supervisor reads as the agent's user, so every exec of an image that user cannot read (an execute-only file, such as RHEL's sudo, mode 4111) is refused image-unreadable with EACCES, even an image no rule names (ADR 0048 R13); a supervisor running as root (sudo tego run, tiers cgroup and bpflsm) reads every image on a local file system, but an NFS export with root_squash serves it as the anonymous user and a FUSE mount without allow_other or allow_root refuses it [exec-rule-coverage]
   fix: make such images readable by the agent's user, or run at a root tier
-warning: $REPO/examples/agents/sre-agent.yaml:17:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+warning: $REPO/examples/agents/sre-agent.yaml:23:3: best effort (exec.rules/argv): argv is copied unless the decision plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); on the fanotify fallback an allow is a copied fact; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
   fix: bound effects with fs and net rules: command rules are launch rules
-warning: $REPO/examples/agents/sre-agent.yaml:17:3: best effort (exec.rules/argv): argv is copied unless the plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+warning: $REPO/examples/agents/sre-agent.yaml:23:3: best effort (exec.rules/argv): argv is copied unless the plane pins the run's execs (where doctor's exec pin cell, plane.exec_pin, passed in the plane's mode); a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
   fix: bound effects with fs and net rules: command rules are launch rules
-warning: $REPO/examples/agents/sre-agent.yaml:17:3: best effort (exec.rules/argv): argv is copied: the supervisor decides on its copy, and the kernel copies argv again after an allow; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
+warning: $REPO/examples/agents/sre-agent.yaml:23:3: best effort (exec.rules/argv): argv is copied: the supervisor decides on its copy, and the kernel copies argv again after an allow; a refusal is exact, an allow is recorded in run_start best_effort and never counted as enforced (ADR 0048 (6)) [unenforced]
   fix: bound effects with fs and net rules: command rules are launch rules
+note: $REPO/examples/agents/sre-agent.yaml:54:7: net[unix:/var/run/nscd/socket] lets the run ask the name-service daemon, which runs outside it, about any user, group or host name; the daemon asks the sources of /etc/nsswitch.conf as of this compile: passwd: files systemd; group: files systemd; hosts: mymachines files myhostname dns; services: files. Whatever those sources reach (a directory server, multicast queries on the local network, systemd's machines and users) is reached for the run, and the record shows the connect and not the names asked [name-service]
+  fix: keep the entry only if an account or a host the run needs comes from one of those sources; without it the run looks names up itself, which works for the accounts in /etc/passwd and for DNS names
 table:
 {
  "ExecCommands": [
@@ -36,7 +40,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 33
+    "Line": 39
    }
   },
   {
@@ -64,7 +68,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 34
+    "Line": 40
    }
   },
   {
@@ -92,7 +96,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 35
+    "Line": 41
    }
   },
   {
@@ -120,7 +124,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 36
+    "Line": 42
    }
   },
   {
@@ -149,7 +153,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 37
+    "Line": 43
    }
   },
   {
@@ -178,7 +182,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 38
+    "Line": 44
    }
   },
   {
@@ -207,7 +211,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 39
+    "Line": 45
    }
   },
   {
@@ -236,7 +240,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 40
+    "Line": 46
    }
   },
   {
@@ -265,7 +269,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 41
+    "Line": 47
    }
   },
   {
@@ -295,7 +299,7 @@ table:
    "Pos": {
     "Col": 7,
     "File": "$REPO/examples/agents/sre-agent.yaml",
-    "Line": 42
+    "Line": 48
    }
   }
  ],
@@ -365,6 +369,16 @@ table:
     "At": "$HOME/.gemini",
     "Path": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Resolved": "$HOME/.gemini/mcp-oauth-tokens.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/auth.json",
+    "Resolved": "$HOME/.pi/agent/auth.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/mcp-auth.json",
+    "Resolved": "$HOME/.pi/agent/mcp-auth.json"
    },
    {
     "At": "$HOME/.copilot",
@@ -518,8 +532,28 @@ table:
    },
    {
     "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops/age",
+    "Resolved": "$HOME/.config/sops/age"
+   },
+   {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops-nix/secrets",
+    "Resolved": "$HOME/.config/sops-nix/secrets"
+   },
+   {
+    "At": "$HOME/.config",
     "Path": "$HOME/.config/tego/agent.env",
     "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-chatgpt",
+    "Resolved": "$HOME/.local/share/tego/codex-chatgpt"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-api-key",
+    "Resolved": "$HOME/.local/share/tego/codex-api-key"
    },
    {
     "At": "$HOME/.mozilla",
@@ -620,6 +654,7 @@ table:
   "AskConfig": null,
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -822,6 +857,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -1034,6 +1070,14 @@ table:
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
    },
    {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+   },
+   {
     "Pattern": "$HOME/.copilot/config.json",
     "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
    },
@@ -1158,8 +1202,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1753,6 +1813,8 @@ table:
    "CLAUDE_CODE_OAUTH_TOKEN",
    "ANTHROPIC_API_KEY"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "claude",
@@ -1763,7 +1825,7 @@ table:
     "Pos": {
      "Col": 11,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 8
+     "Line": 14
     },
     "Raw": "claude",
     "Resolved": "$BIN/claude",
@@ -1780,7 +1842,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 18
+     "Line": 24
     },
     "Raw": "bash",
     "Resolved": "$BIN/bash",
@@ -1797,7 +1859,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 19
+     "Line": 25
     },
     "Raw": "sh",
     "Resolved": "$BIN/sh",
@@ -1814,7 +1876,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 20
+     "Line": 26
     },
     "Raw": "env",
     "Resolved": "$BIN/env",
@@ -1831,7 +1893,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 21
+     "Line": 27
     },
     "Raw": "git",
     "Resolved": "$BIN/git",
@@ -1848,7 +1910,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 22
+     "Line": 28
     },
     "Raw": "ls",
     "Resolved": "$BIN/ls",
@@ -1865,7 +1927,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 23
+     "Line": 29
     },
     "Raw": "cat",
     "Resolved": "$BIN/cat",
@@ -1882,7 +1944,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 24
+     "Line": 30
     },
     "Raw": "grep",
     "Resolved": "$BIN/grep",
@@ -1899,7 +1961,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 25
+     "Line": 31
     },
     "Raw": "sed",
     "Resolved": "$BIN/sed",
@@ -1916,7 +1978,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 26
+     "Line": 32
     },
     "Raw": "awk",
     "Resolved": "$BIN/awk",
@@ -1933,7 +1995,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 27
+     "Line": 33
     },
     "Raw": "head",
     "Resolved": "$BIN/head",
@@ -1950,7 +2012,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 28
+     "Line": 34
     },
     "Raw": "tail",
     "Resolved": "$BIN/tail",
@@ -1967,7 +2029,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 29
+     "Line": 35
     },
     "Raw": "sleep",
     "Resolved": "$BIN/sleep",
@@ -1984,7 +2046,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 30
+     "Line": 36
     },
     "Raw": "seq",
     "Resolved": "$BIN/seq",
@@ -2001,7 +2063,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 31
+     "Line": 37
     },
     "Raw": "locale",
     "Resolved": "$BIN/locale",
@@ -2018,7 +2080,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 32
+     "Line": 38
     },
     "Raw": "locale-check",
     "Resolved": "$BIN/locale-check",
@@ -2035,7 +2097,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 33
+     "Line": 39
     },
     "Raw": "kubectl",
     "Resolved": "$BIN/kubectl",
@@ -2137,7 +2199,7 @@ table:
     "Pos": {
      "Col": 11,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 14
+     "Line": 20
     },
     "Raw": "./.claude-state/",
     "Regular": false,
@@ -2157,7 +2219,7 @@ table:
     "Pos": {
      "Col": 31,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 14
+     "Line": 20
     },
     "Raw": "/dev/null",
     "Regular": false,
@@ -2177,7 +2239,7 @@ table:
     "Pos": {
      "Col": 44,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 14
+     "Line": 20
     },
     "Raw": "/dev/tty",
     "Regular": false,
@@ -2491,7 +2553,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 46
+     "Line": 52
     },
     "Proto": "tcp",
     "PublicAnswer": true,
@@ -2518,7 +2580,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 47
+     "Line": 53
     },
     "Proto": "udp",
     "PublicAnswer": true,
@@ -2543,7 +2605,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 48
+     "Line": 54
     },
     "Proto": "unix",
     "PublicAnswer": false,
@@ -2570,7 +2632,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/sre-agent.yaml",
-     "Line": 49
+     "Line": 55
     },
     "Proto": "tcp",
     "PublicAnswer": false,
@@ -2731,6 +2793,14 @@ table:
      "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
     },
     {
+     "Pattern": "$HOME/.pi/agent/auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+    },
+    {
+     "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+    },
+    {
      "Pattern": "$HOME/.copilot/config.json",
      "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
     },
@@ -2855,8 +2925,24 @@ table:
      "Rule": "fs.deny_read[$HOME/.oci]"
     },
     {
+     "Pattern": "$HOME/.config/sops/age",
+     "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+    },
+    {
+     "Pattern": "$HOME/.config/sops-nix/secrets",
+     "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+    },
+    {
      "Pattern": "$HOME/.config/tego/agent.env",
      "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-api-key",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

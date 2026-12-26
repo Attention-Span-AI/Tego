@@ -16,12 +16,13 @@ Programs
 
 Network
   Where the agent can connect.
-  Can connect to any address. Other programs' local sockets stay closed (see Always on). (hits: 0)
+  Cannot send datagrams anywhere it may not connect [Best effort: tego checks each datagram's address, but sends one it allows by the agent's own call, which a program built to race tego could redirect] (hits: 0; built in)
+  Cannot connect anywhere. The rules have no net: section; net: {mode: open} would allow every destination. (hits: 0)
 
 Settings it gets
   Environment variables the agent starts with, by name. Values are never shown here.
   Gets APP_KEY, set in its rules (hits: 0; contract $PROJECT/proj/agent.yaml:7)
-  Gets every variable in your shell, secrets included. (hits: 0)
+  Gets every variable in your shell except those that look like credentials (keys, tokens, passwords), which are removed before it starts. (hits: 0)
 
 Limits
   When the run is stopped or slowed down.
@@ -35,7 +36,6 @@ Always on
   Cannot open other terminals; its own terminal and ptys it creates stay available [Enforced by the operating system and tego] (hits: 0; built in)
   Can never read or change tego's records of its runs [Enforced by the operating system] (hits: 0; built in)
   Cannot change its own rules file [Enforced by the operating system] (hits: 0; built in)
-  Cannot reach other programs on this computer through their local sockets (Docker, ssh-agent, the desktop bus) [Best effort: tego refuses it, but a program built to race tego could get past] (hits: 0; built in)
   Can read this computer's network setup: interface names and addresses, routes, and the nearby machines it has talked to (hits: 0; built in)
   Cannot gain root through sudo or other setuid programs [Enforced by the operating system] (hits: 0; built in)
   Writes every refusal and question to a record that cannot be changed unnoticed, and a summary of the rest (hits: 0; built in)

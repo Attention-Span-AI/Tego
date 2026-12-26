@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # mounts-bindsub: ADR 0017 space 5, a filesystem mounted inside a whole-tree bind alias. The plane holds this layout
 # by walking through the alias to the denied entry. Where the listener would decide, Prepare refuses the other name
 # before the actor starts. This cell preserves the mount topology; ordinary-entry submount recording has its own

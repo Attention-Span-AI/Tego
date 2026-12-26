@@ -13,3 +13,5 @@
 - [ ] New source files have an SPDX header
 - [ ] The spec (`spec/`) is updated if behaviour or a field changed
 - [ ] Commits are signed off (`git commit -s`)
+- [ ] I have read the whole change and can explain it, also where an AI agent wrote it
+- [ ] This does not fix a security problem that is not public yet (those go through [SECURITY.md](https://github.com/Attention-Span-AI/Tego/blob/main/SECURITY.md) first)

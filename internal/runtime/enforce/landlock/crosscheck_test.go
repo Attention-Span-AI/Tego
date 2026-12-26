@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -126,7 +126,7 @@ func TestCompileCrossCheckNested(t *testing.T) {
 	if len(h.unenforced) != 0 || !h.Capabilities().Has(backend.CapReadDeny) {
 		t.Fatalf("Unenforced = %v, CapReadDeny = %v", h.unenforced, h.Capabilities().Has(backend.CapReadDeny))
 	}
-	for _, e := range h.fds.open {
+	for _, e := range h.entries() {
 		if (e.Path == secrets || strings.HasPrefix(e.Path, secrets+"/")) && e.Access != 0 {
 			t.Errorf("%s holds %#x (%s) inside the denied subtree", e.Path, e.Access, kindName(e.Kind))
 		}

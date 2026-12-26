@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Direct per-ancestor geometry; a sibling scroller cannot excuse another cut.
 JSON.stringify((()=>{
  const masked=e=>{if(e.closest('.sr,.skip,#ask-banner-h'))return true;for(let a=e;a;a=a.parentElement){const r=a.getBoundingClientRect(),s=getComputedStyle(a);if(a.tagName==='THEAD'&&r.width<=2&&r.height<=2&&s.clipPath!=='none')return true;}return false;};

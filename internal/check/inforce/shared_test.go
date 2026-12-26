@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package inforce
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"testing"
 
@@ -11,6 +12,11 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
+
+// The tests describe a source tree with every tier, whichever edition they run in.
+func init() {
+	backend.RebuildAdvice = cmp.Or(backend.RebuildAdvice, "use a tego built with the BPF objects")
+}
 
 // The overlay verification runs this against the original implementation too,
 // checking every serialized field rather than only the command's sentence subset.

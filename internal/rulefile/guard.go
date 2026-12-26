@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -16,10 +16,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // ErrGuard is a contract file this package will not read for a change or write: a symlink, a hard link, a file or
@@ -42,10 +44,15 @@ type Guard struct {
 	// name it (DefaultGuard).
 	Refuse []string
 	// NoSymlinks refuses linked directory components at the final descriptor open. Dashboard
-	// references already name real paths; resolving them again could redirect a later save.
+	// references already name real paths; resolving them again could redirect a later save. Create always
+	// sets it: a new contract goes in the folder its caller checked, by that path.
 	NoSymlinks bool
 	// ExpectedDirectory binds writes to the directory reviewed by the caller.
 	ExpectedDirectory *registry.DirectoryIdentity
+	// Held, when set, is the contract's folder as the caller holds it (opened with beneath.Root and checked against
+	// its review, or opened before an editor): pin reopens "." beneath it, read-only, and never resolves or opens the
+	// folder by the path, which still names it in the journal and in words. It stays the caller's.
+	Held *sys.FD
 	// BeforePublish repeats the owning service review check after the temporary file is synced.
 	BeforePublish func() error
 }
@@ -137,7 +144,7 @@ func pin(path string, g Guard) (*pinned, error) {
 	}
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)
-	if !g.NoSymlinks {
+	if !g.NoSymlinks && g.Held == nil { // a held folder is never looked up by its path: the path is for words
 		var err error
 		dir, err = filepath.EvalSymlinks(dir)
 		if err != nil {
@@ -153,7 +160,7 @@ func pin(path string, g Guard) (*pinned, error) {
 		if r == "" {
 			continue
 		}
-		if under(full, resolved(r)) {
+		if subpath.Within(full, resolved(r)) {
 			return nil, fmt.Errorf("%w: %s is under %s, which is tego's own (the ledger root or tego's home): a "+
 				"contract there is not changed from here; move it out and run it from there", ErrGuard, full, r)
 		}
@@ -161,13 +168,21 @@ func pin(path string, g Guard) (*pinned, error) {
 	if err := step("resolved"); err != nil {
 		return nil, err
 	}
-	d, err := openDir(dir)
+	var d *sys.FD
+	var err error
+	if g.Held != nil {
+		d, err = g.Held.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	} else {
+		d, err = openDir(dir)
+	}
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) {
+			// err is beneath's, naming the component: "<path> is a symbolic link where a folder was expected".
 			if g.NoSymlinks {
-				return nil, fmt.Errorf("%w: the contract's folder contains a symbolic link or a non-directory; use its real path", ErrGuard)
+				return nil, fmt.Errorf("%w: %v: the contract's folder is used by the path that was checked, never resolved "+
+					"again; use its real path", ErrGuard, err)
 			}
-			return nil, fmt.Errorf("%w: a directory of %s became a symlink or a non-directory after it was resolved", ErrGuard, full)
+			return nil, fmt.Errorf("%w: %v, after the folder of %s was resolved", ErrGuard, err, full)
 		}
 		return nil, fmt.Errorf("open %s: %w", dir, err)
 	}
@@ -198,14 +213,15 @@ func pin(path string, g Guard) (*pinned, error) {
 
 func (p *pinned) close() { _ = p.dir.Close() } // read-only and relative opens only: nothing to flush
 
-// openDir opens dir for reading (so it can be fsync'ed) with no symlink followed on the way.
+// openDir opens dir for reading (so it can be fsync'ed) with no symbolic link anywhere on its path: beneath.Root, the
+// one helper tego creates through, then "." beneath that descriptor, the same folder, read-only.
 func openDir(dir string) (*sys.FD, error) {
-	d, err := registry.OpenDirectory(dir, false)
+	root, err := beneath.Root(dir)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = d.Close() }() // The returned duplicate keeps the same directory pinned.
-	return d.Dup()
+	defer func() { _ = root.Close() }() // an O_PATH descriptor: nothing to flush
+	return root.Openat(".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 }
 
 // read opens the file in the pinned directory with O_NOFOLLOW and checks what fstat says of the descriptor it read:
@@ -337,10 +353,4 @@ func resolved(p string) string {
 		return r
 	}
 	return filepath.Clean(p)
-}
-
-// under is whether p is dir or inside it.
-func under(p, dir string) bool {
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }

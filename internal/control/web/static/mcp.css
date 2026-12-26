@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* The MCP tools page and its preview (mcp-tools.tmpl, mcp-preview.tmpl). Colours from tokens.css, which carries
    the light and dark values, so this file needs no theme of its own. */
 .mcp-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-4); }
@@ -69,8 +69,8 @@
  .mcp-tool-details > summary::-webkit-details-marker { display: none; }
  .layer-who { grid-column: 1 / -1; font-weight: var(--weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
  .mcp-tool-details[open] > summary { background: var(--c-raised); }
- .mcp-tool-details > summary .layer-who::after { content: "+"; margin-left: 8px; }
- .mcp-tool-details[open] > summary .layer-who::after { content: "−"; }
+ .mcp-tool-details > summary .layer-who::after { content: "+"; content: "+" / ""; margin-left: 8px; }
+ .mcp-tool-details[open] > summary .layer-who::after { content: "−"; content: "−" / ""; }
 }
 .mcp-tool-details > summary::before { content: none; }
 

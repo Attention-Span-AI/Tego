@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package guidetest builds the fixture trees both callers of internal/guide test against: `tego setup`
 // (internal/cli) and the dashboard's Overview guide (internal/control/web). Each tree is a home, a ledger root of real,

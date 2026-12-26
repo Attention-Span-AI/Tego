@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -15,6 +15,7 @@ import (
 // TestCurrent: the form's view of a contract is its text, base and the entries of each list, read through the guards;
 // a ref outside the set is ErrNoContract, and a contract that sets environment values says so.
 func TestCurrent(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ref := f.ref(t, f.contract)
 	cur, err := f.s.Current(ref.Ref)
@@ -70,6 +71,7 @@ func TestCurrent(t *testing.T) {
 // TestRawRestoresEnv: a free edit opened on the hidden text keeps every env.set value, and one that changes a value
 // is refused before it compiles.
 func TestRawRestoresEnv(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	withEnv := strings.Replace(baseText, "exec:\n", "env:\n  set:\n    TOKEN: sekrit-canary\nexec:\n", 1)
 	writeFile(t, f.contract, withEnv)
@@ -100,6 +102,7 @@ func TestRawRestoresEnv(t *testing.T) {
 // value spans lines (the editor shows it on one line, and putting it back would rewrite its formatting), and Save
 // writes nothing.
 func TestRawUnchangedWithMultilineEnv(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for name, env := range map[string]string{
 		"literal": "env:\n  set:\n    CERT: |\n      line-one-canary\n      line-two-canary\n    PLAIN: kept\n",
@@ -128,6 +131,7 @@ func TestRawUnchangedWithMultilineEnv(t *testing.T) {
 
 // TestDiffHidesEnvValues: a change next to env.set never puts a value in the plan's diff, structured or free.
 func TestDiffHidesEnvValues(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	writeFile(t, f.contract, strings.Replace(baseText, "exec:\n", "env:\n  set:\n    TOKEN: sekrit-canary\nexec:\n", 1))
 	ref := f.ref(t, f.contract)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -176,13 +176,23 @@ func journalOwner(root string) (sys.TaskCreds, bool, error) {
 		return sys.TaskCreds{}, false, fmt.Errorf("%w: uid %d's, which did not invoke this tego; it is left to its owner",
 			rulefile.ErrOtherOwner, st.Uid)
 	}
-	gid, ok := invokingGID(uid)
+	as, ok := credsOf(uid)
 	if !ok {
 		return sys.TaskCreds{}, false, fmt.Errorf("%w: uid %d's, and neither SUDO_GID nor the passwd database names "+
 			"its group; it is left to its owner", errGroupUnknown, uid)
 	}
-	g := uint32(gid)
-	return sys.TaskCreds{EUID: st.Uid, EGID: g, FSUID: st.Uid, FSGID: g, Groups: []uint32{g}}, true, nil
+	return as, true, nil
+}
+
+// credsOf is what a root tego takes to act as the user uid: the uid, the user's group alone (invokingGID) and no
+// capability. ok is false where the group is not known.
+func credsOf(uid int) (as sys.TaskCreds, ok bool) {
+	gid, ok := invokingGID(uid)
+	if !ok {
+		return sys.TaskCreds{}, false
+	}
+	u, g := uint32(uid), uint32(gid)
+	return sys.TaskCreds{EUID: u, EGID: g, FSUID: u, FSGID: g, Groups: []uint32{g}}, true
 }
 
 // skippedLayer identifies a degraded config observation. A failed layer can name retention,

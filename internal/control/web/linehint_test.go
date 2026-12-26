@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -26,6 +26,7 @@ func (h *hintRecorder) ActOn(ctx context.Context, r rules.ActReq) (*rules.ActPla
 // TestEventPageHandsTheLineOffsetOn: the event page asks the rule service about the line with the read model's
 // offset of it, so the service reads that one line instead of every line before it, and the panel is the same.
 func TestEventPageHandsTheLineOffsetOn(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	rec := &hintRecorder{Service: s.cfg.Rules.(*rules.Service)}
 	s.cfg.Rules = rec

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -61,7 +61,7 @@ func TestRefusedClauseNamesTheKernelTLSRefusalBuiltIn(t *testing.T) {
 	if rc.Refusals.Total != 6 {
 		t.Errorf("total %d, want 6: the built-in refusals still count", rc.Refusals.Total)
 	}
-	if got, want := refusedClause(rc), "refused 6 (built in: kernel TLS 3, not allowed by any rule 2, built in: TCP upper-layer protocol 1)"; got != want {
+	if got, want := refusedClause(rc), "refused 6 (built in: kernel TLS 3, no rule allows it 2, built in: TCP upper-layer protocol 1)"; got != want {
 		t.Errorf("refusedClause = %q, want %q", got, want)
 	}
 }

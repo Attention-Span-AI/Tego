@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -214,6 +214,9 @@ func TestTargetOfAskRefusals(t *testing.T) {
 		{"gate.net[score]", record.ReasonAskDenied, "first_write", KindNet, ""},
 		{"gate.fs[score]", record.ReasonAskTimeout, "open", "", "an ask-timeout refusal"},
 		{"net.ask[api.example.com:443]", record.ReasonAskDenied, "http_request", "", "net.http"},
+		// No exec: entry lets a server behind the relay start around it, so no rule is offered.
+		{"mcp[files].relay", record.ReasonExecNotAllowed, "exec", "", "tool server files"},
+		{"exec.allow", record.ReasonExecNotAllowed, "exec", KindExec, ""},
 	}
 	for _, c := range cases {
 		target := "/p/proj/held/x.md"
@@ -235,6 +238,23 @@ func TestTargetOfAskRefusals(t *testing.T) {
 	gap := &record.Event{Seq: 1, Run: "r-1", Kind: record.KindAsk}
 	if _, err := TargetOf(gap); err == nil || !strings.Contains(err.Error(), "an ask line") {
 		t.Errorf("ask line: %v", err)
+	}
+}
+
+// TestTargetOfTheRunsOwnBoundary: no rule opens what the run's boundary refused, so none is offered. For the open of a
+// private file of a process outside the run the dashboard offered "Allow", which would have changed nothing.
+func TestTargetOfTheRunsOwnBoundary(t *testing.T) {
+	open := record.FSPayload{Op: record.FSOpen, Path: "/proc/50/environ"}
+	e := ev(t, record.KindFS, record.VerdictRefused, "process-scope", record.ReasonLandlockTopology, open)
+	if _, err := TargetOf(e); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "no rule opens that") {
+		t.Errorf("a file: %v, want ErrUnsupported and why", err)
+	}
+	mount := record.RefusedPayload{Op: "mount", Target: "/mnt", Reason: record.ReasonLandlockTopology}
+	if _, err := TargetOf(ev(t, record.KindRefused, "", "unmatched", record.ReasonLandlockTopology, mount)); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("a mount: %v, want ErrUnsupported", err)
+	}
+	if got, err := TargetOf(ev(t, record.KindFS, record.VerdictAllow, "unmatched", "", open)); err != nil || got.Kind != KindRead {
+		t.Errorf("an open that went through: %+v, %v; want a read", got, err)
 	}
 }
 
@@ -329,7 +349,7 @@ func TestNeverMoveNarrows(t *testing.T) {
 	}
 	// The line's rule says its change in the words the Change rules form says it (the event page leads with them).
 	if want := (Sentence{Before: "Asks you before it reads ~/.config/telemetry/", After: "Can never read ~/.config/telemetry/",
-		Direction: Narrows, Key: "fs.ask_read"}); len(res.Sentences) != 1 || res.Sentences[0] != want {
+		Key: "fs.ask_read", Entry: "~/.config/telemetry/"}); len(res.Sentences) != 1 || res.Sentences[0] != want {
 		t.Errorf("sentences %+v, want [%+v]", res.Sentences, want)
 	}
 	rt, err = compile(res.Text)
@@ -350,9 +370,66 @@ func TestNeverMoveNarrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if er.Direction != Narrows || len(er.Changes) != 2 || len(er.Sentences) != 1 ||
+	if len(er.Changes) != 2 || len(er.Sentences) != 1 ||
 		er.Sentences[0].Before != "Asks you before it reads ~/.config/telemetry/" ||
 		er.Sentences[0].After != "Can never read ~/.config/telemetry/" {
 		t.Errorf("edit result: %+v", er)
+	}
+}
+
+// TestBlockNextTimeOnAnAllowedWriteFolderCompiles: "Block next time" at the folder of a write an fs.write entry
+// allowed is proposed as the removal of that entry, not as an fs.deny_write at the same place, which the compiler
+// refuses as a contradiction. A narrower scope still adds a deny_write, which compiles.
+func TestBlockNextTimeOnAnAllowedWriteFolderCompiles(t *testing.T) {
+	_, proj, cpath, compile := compileHome(t)
+	check := func(b []byte) error { _, err := compile(b); return err }
+	const contract = "version: 0\nname: demo\ncommand: [sh, agent.sh]\nfs:\n  write:\n    - ./out/\n    - ./docs/\nexec:\n  allow: [sh]\ntier: landlock\n"
+	if _, err := compile([]byte(contract)); err != nil {
+		t.Skipf("the fixture does not compile here: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "out", "report.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowed := ev(t, record.KindFS, record.VerdictAllow, "fs.write[./out/]", "",
+		record.FSPayload{Op: "open", Path: filepath.Join(proj, "out", "report.txt"), Flags: 577})
+	for _, c := range []struct {
+		name  string
+		level int
+		gone  string // an entry the text must no longer hold, "" for none
+		kept  string // an entry it must still hold
+	}{
+		{"the folder the entry names", 1, "    - ./out/", "    - ./docs/"},
+		{"the file alone", 0, "", "    - ./out/"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := Apply(Request{Contract: []byte(contract), ContractPath: cpath, Cwd: proj, Home: t.TempDir(), Event: allowed,
+				Action: Block, Level: c.level, Date: "2026-10-27", Check: check})
+			if err != nil {
+				t.Fatalf("the proposal does not compile: %v", err)
+			}
+			text := string(res.Text)
+			if (c.gone != "" && strings.Contains(text, c.gone+"\n")) || !strings.Contains(text, c.kept) || res.Direction != Narrows {
+				t.Errorf("direction %s, text:\n%s", res.Direction, text)
+			}
+			if _, err := compile(res.Text); err != nil {
+				t.Errorf("the text does not compile: %v\n%s", err, text)
+			}
+		})
+	}
+}
+
+// TestAskEntryNamesOneProtocol: a destination with no protocol becomes an entry for the connection's own; one that has its
+// own, a unix socket, and one whose protocol the event does not state keep their spelling.
+func TestAskEntryNamesOneProtocol(t *testing.T) {
+	for _, c := range [][3]string{
+		{"pypi.org:443", "tcp", "tcp://pypi.org:443"},
+		{"192.0.2.7:53", "udp", "udp://192.0.2.7:53"},
+		{"pypi.org:443", "", "pypi.org:443"},
+		{"udp://pypi.org:443", "tcp", "udp://pypi.org:443"},
+		{"unix:/run/app.sock", "tcp", "unix:/run/app.sock"},
+	} {
+		if got := AskEntry(c[0], c[1]); got != c[2] {
+			t.Errorf("AskEntry(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
 	}
 }

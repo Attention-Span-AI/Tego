@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -49,6 +49,7 @@ func (s *unavailableSaveService) CreateNew(context.Context, rules.NewReq, string
 }
 
 func TestSaveUnavailableExplainsRecovery(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []struct {
 		name  string
 		err   error

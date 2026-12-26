@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -63,7 +63,7 @@ func TestRunStartRecordsBaselineAndEffectiveCopy(t *testing.T) {
 	if err := e.DecodePayload(&p); err != nil {
 		t.Fatal(err)
 	}
-	if p.RecordMinor != record.MinorAttemptMarks || p.Baseline == nil || p.Baseline.Mode != "not-applied" {
+	if p.RecordMinor != record.MinorAskResolverPath || p.Baseline == nil || p.Baseline.Mode != "not-applied" {
 		t.Fatalf("missing baseline record: %+v", p)
 	}
 	effective, err := os.ReadFile(filepath.Join(dir, "effective.yaml"))

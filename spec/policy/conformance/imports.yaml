@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # imports: the descriptor-import guard under net.assurance: kernel (ADR 0128, amendments 2026-11-20 and 2026-11-21;
 # SEMANTICS §Network assurance). The plane's socket_recvmsg hook refuses with EACCES every recvmsg on an AF_UNIX socket
 # whose msghdr carries a control buffer, so no SCM_RIGHTS or SCM_PIDFD descriptor can be installed, and writes one

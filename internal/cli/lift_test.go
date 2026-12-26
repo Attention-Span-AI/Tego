@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -254,7 +255,6 @@ func TestAUserLiftingARootRunIsToldToUseRoot(t *testing.T) {
 		{"block", id, "net", "example.invalid:443"},
 		{"block", "--list", id},
 		{"mcp", "allow", id, "srv", "tool", "--yes"},
-		{"route", "set", id, "ep", "r1", "--yes"},
 	} {
 		code, out, errs := run(t, args...)
 		if code != identity.ExitFinding || !strings.Contains(errs, "["+codeRootRun+"]") || !strings.Contains(errs, "launched as root") ||
@@ -299,7 +299,8 @@ func TestLiftAskedThenAnswered(t *testing.T) {
 	code, out, errs := run(t, "lift", id, "read", "/srv/billing", "--for", "3d", "--yes")
 	if code != identity.ExitOK || !strings.Contains(out, "The run will be able to read /srv/billing and everything beneath it, until ") ||
 		!strings.Contains(out, "Enforced by Tego's live layer, not the kernel. A time limit stops new access; what was already read or copied, open files and live connections stay.") ||
-		!strings.Contains(out, id+": lift asked live.fence[read:/srv/billing]") || !strings.Contains(out, "the launcher applies it within a second") {
+		!strings.Contains(out, id+": lift asked live.fence[read:/srv/billing]") || !strings.Contains(out, "not known yet") ||
+		!strings.Contains(out, "tego events "+id+" --last") {
 		t.Fatalf("lift: exit %d stdout %q stderr %q", code, out, errs)
 	}
 	o := mustRead(t, dir, id)
@@ -313,8 +314,9 @@ func TestLiftAskedThenAnswered(t *testing.T) {
 	}
 
 	// The launcher answers the next lift: lifted. The line is appended once the overlay holds the change.
+	waitCtx := testutil.Context(t) // the answer is written when the request is there, or never: the test's deadline ends the wait
 	go func() {
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for ; waitCtx.Err() == nil; time.Sleep(10 * time.Millisecond) {
 			if o, err := liveblock.Read(dir, id); err == nil && o.Serial > c.Serial {
 				appendFenceLine(t, dir, id, 2, record.GapLiveRuleLifted, record.LiveOpLift, "net", "api.stripe.com:443", o.Serial, "")
 				return
@@ -327,8 +329,9 @@ func TestLiftAskedThenAnswered(t *testing.T) {
 		t.Fatalf("grant answered: exit %d stdout %q stderr %q", code, out, errs)
 	}
 
+	waitCtx = testutil.Context(t)
 	go func() {
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for ; waitCtx.Err() == nil; time.Sleep(10 * time.Millisecond) {
 			if o, err := liveblock.Read(dir, id); err == nil && o.Serial > c.Serial+1 {
 				appendFenceLine(t, dir, id, 3, record.GapLiveLiftRefused, record.LiveOpLift, "exec", "/usr/bin/psql", o.Serial, record.LiveRefusedMAC)
 				return
@@ -357,5 +360,103 @@ func TestLiftUsageNamesModes(t *testing.T) {
 		if code != identity.ExitOK || !strings.Contains(errs, "Adjustable") || !strings.Contains(errs, "Locked") {
 			t.Errorf("%s -h: exit %d stderr %q", name, code, errs)
 		}
+	}
+}
+
+func TestGrantHelpNamesTheGrant(t *testing.T) {
+	code, _, help := run(t, "grant", "-h")
+	if code != identity.ExitOK || !strings.Contains(help, "shown beside the grant") || strings.Contains(help, "tego lift") {
+		t.Fatalf("grant help should use grant's words: exit %d, %q", code, help)
+	}
+	code, all, errs := run(t, "help", "-a")
+	if code != identity.ExitOK || errs != "" {
+		t.Fatalf("help -a: exit %d stderr %q", code, errs)
+	}
+	for _, line := range strings.Split(all, "\n") {
+		if strings.HasPrefix(line, "   grant ") && strings.Contains(strings.ToLower(line), "grant access") && !strings.Contains(strings.ToLower(line), "lift") {
+			return
+		}
+	}
+	t.Fatalf("help -a does not describe the grant command as granting access:\n%s", all)
+}
+
+// TestRestoreOfAnEntryThatIsNotLiftedDoesNotWait: the launcher writes no line for a restore of an entry it refuses
+// already, so the command used to wait out the whole of liftWait for an answer that never came. It now reads the
+// ledger and the overlay: an entry never lifted, or lifted and since restored, answers at once; one lifted, or with a
+// lift asked and not yet answered, still waits for the launcher's line.
+func TestRestoreOfAnEntryThatIsNotLiftedDoesNotWait(t *testing.T) {
+	noTerminal(t, false, "")
+	dir, id := adjustableRun(t)
+	liftWait = 20 * time.Millisecond
+	// The wait is shown by counting: a command that does not wait never calls the launcher-line wait.
+	waits := 0
+	prev := fenceAwait
+	t.Cleanup(func() { fenceAwait = prev })
+	fenceAwait = func(ctx context.Context, d string, serial uint64, off int64, wait time.Duration) (string, record.LiveBlockChange, bool, error) {
+		waits++
+		return prev(ctx, d, serial, off, wait)
+	}
+	restore := func(kind, value string) (int, string) {
+		t.Helper()
+		before := waits
+		code, out, _ := run(t, "restore", id, kind, value)
+		return code, fmt.Sprintf("%s|waited=%d", out, waits-before)
+	}
+
+	code, out := restore("read", "/srv/billing")
+	if code != identity.ExitOK || !strings.Contains(out, "it was not lifted, so it is refused already") || !strings.HasSuffix(out, "|waited=0") {
+		t.Fatalf("restore of an entry never lifted: exit %d, %q: want an answer at once", code, out)
+	}
+
+	// Lifted and answered: the restore waits for the launcher's line.
+	appendFenceLine(t, dir, id, 1, record.GapLiveRuleLifted, record.LiveOpLift, "net", "api.stripe.com:443", 1, "")
+	code, out = restore("net", "api.stripe.com:443")
+	if code != identity.ExitOK || strings.Contains(out, "refused already") || !strings.HasSuffix(out, "|waited=1") {
+		t.Errorf("restore of a lifted entry: exit %d, %q: want the wait", code, out)
+	}
+
+	// Restored since: refused already again.
+	appendFenceLine(t, dir, id, 2, record.GapLiveRuleRestored, record.LiveOpRestore, "net", "api.stripe.com:443", 2, "")
+	code, out = restore("net", "api.stripe.com:443")
+	if code != identity.ExitOK || !strings.Contains(out, "refused already") || !strings.HasSuffix(out, "|waited=0") {
+		t.Errorf("restore after a restore: exit %d, %q: want an answer at once", code, out)
+	}
+
+	// A lift asked and not yet answered: it may be in force by the time the restore is read.
+	if code, _, errs := run(t, "lift", id, "exec", "/usr/bin/psql", "--yes"); code != identity.ExitOK {
+		t.Fatalf("lift: %d %q", code, errs)
+	}
+	waits = 0
+	code, out = restore("exec", "/usr/bin/psql")
+	if code != identity.ExitOK || strings.Contains(out, "refused already") || !strings.HasSuffix(out, "|waited=1") {
+		t.Errorf("restore beside an unanswered lift: exit %d, %q: want the wait", code, out)
+	}
+}
+
+// TestRestoreReadsTheLedgerOutsideTheOverlayLock: the read of the run's whole ledger used to run inside the overlay
+// update, so a long ledger kept every other writer waiting past its three seconds. Another writer must get the lock
+// while the scan runs, and the restore is written whatever the scan finds.
+func TestRestoreReadsTheLedgerOutsideTheOverlayLock(t *testing.T) {
+	noTerminal(t, false, "")
+	dir, id := adjustableRun(t)
+	appendFenceLine(t, dir, id, 1, record.GapLiveRuleLifted, record.LiveOpLift, "net", "api.stripe.com:443", 1, "")
+	prev := restoreScan
+	t.Cleanup(func() { restoreScan = prev })
+	var other error
+	restoreScan = func(d string, o *liveblock.Overlay, c liveblock.Change, now time.Time) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if _, err := liveblock.Update(ctx, d, id, func(*liveblock.Overlay) (bool, error) { return false, nil }); err != nil && other == nil {
+			other = err
+		}
+		return prev(d, o, c, now)
+	}
+	liftWait = 100 * time.Millisecond
+	code, _, errs := run(t, "restore", id, "net", "api.stripe.com:443")
+	if other != nil || code != identity.ExitOK {
+		t.Fatalf("another writer during the scan: %v; restore exit %d %q", other, code, errs)
+	}
+	if c := mustRead(t, dir, id).Changes; len(c) == 0 || c[len(c)-1].Op != liveblock.OpRestore {
+		t.Errorf("the restore was not written: %+v", c)
 	}
 }

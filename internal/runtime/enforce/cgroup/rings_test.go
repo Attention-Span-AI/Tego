@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
@@ -122,6 +123,28 @@ func TestPrepareRefusesPastTheRingBudget(t *testing.T) {
 	defer h.Close()
 	if h.Slot() != 0 {
 		t.Errorf("slot %d after a refusal, want 0: the refused run kept its slot", h.Slot())
+	}
+}
+
+// TestRingBudgetRefusalNamesTheNixOSOption is not parallel: it sets the distribution the words are chosen by. On NixOS
+// the refusal also names the option of the module that owns /etc/tego/config.yaml.
+func TestRingBudgetRefusalNamesTheNixOSOption(t *testing.T) {
+	for _, id := range []string{"nixos", "debian"} {
+		f := filepath.Join(t.TempDir(), "os-release")
+		if err := os.WriteFile(f, []byte("ID="+id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		restore := nixos.UseOSRelease(f)
+		fx := newFixture(t, budgetOf(1<<20, 3<<20))
+		fx.kernel.otherRings = 2 << 20
+		_, err := fx.backend.Prepare(context.Background(), fx.table, fx.run)
+		restore()
+		if err == nil || !strings.Contains(err.Error(), "bpf.ring_budget in /etc/tego/config.yaml") {
+			t.Fatalf("%s: Prepare = %v", id, err)
+		}
+		if has := strings.Contains(err.Error(), "programs.tego.settings.bpf.ring_budget"); has != (id == "nixos") {
+			t.Errorf("%s: %v", id, err)
+		}
 	}
 }
 

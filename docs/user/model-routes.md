@@ -1,5 +1,9 @@
 # Send an agent's model calls somewhere else while it runs: model routes
 
+> **Changing the model server of a running session is not in this edition.** A rules file with `routes:` is refused before the
+> agent starts. Name the server you want as the `models:` entry's host and port, and start the session again to change it. The
+> rest of this page describes releases up to v0.2.0-rc.7 and builds made after it.
+
 A model route lets you move a running agent's model API calls to
 another backend you approved in its contract (your company's LLM gateway, a model server on this machine, another
 provider's compatible endpoint) and back, without stopping the agent. The agent keeps calling the same address; Tego's
@@ -26,6 +30,14 @@ backend listed twice, or `tls: false` to another machine. The agent cannot call 
 refuses its connections there as it refuses them to the endpoint, so every model call goes through the forwarder and
 is recorded. Under a `net:` section that guard covers the whole port: a route to `llm-proxy.corp.example:8443` or
 `localhost:11434` also refuses the agent any other destination on that port that `net.allow` does not list.
+
+The endpoint itself may be a model server on this machine that speaks plain HTTP (Ollama, LM Studio, vLLM). Say
+`tls: false` on the entry, by the same rule as a route's: a loopback host only, beside `capture: forwarder`.
+
+```yaml
+models:
+  - {provider: openai, host: 127.0.0.1, port: 11434, tls: false}
+```
 
 ## Switch while the agent runs
 
@@ -75,16 +87,64 @@ the forwarder first read the file, gets its line too. `tego events <run>` and th
 
 A route moves requests; it does not change what a budget can count. `limits.tokens` and `limits.cost_usd` count a
 model's answers only in the API styles Tego reads usage from, and which style an endpoint speaks is what its `models:`
-entry's `provider` says: Anthropic's Messages API (`provider: anthropic`), and OpenAI's Chat Completions and Responses
-APIs (`provider: openai`; `POST /v1/chat/completions` and `POST /v1/responses`, whole or streamed, on the host the entry
-declares). Tego never changes a request, so a streamed chat completion is counted only when the client asked the API to put
-usage in the stream (`stream_options: {"include_usage": true}`). An answer that states no usage Tego reads (such a stream
-without it, another path, an API of another provider) spends tokens no budget can count, and a budget that cannot be
+entry's `provider` says: Anthropic's Messages API (`provider: anthropic`), OpenAI's Chat Completions and Responses
+APIs (`provider: openai`; a `POST` to a path that ends in `/chat/completions` or `/responses`, whole or streamed, on the
+host the entry declares), and, since 2026-12-21, Azure OpenAI (`provider: azure`; the `/openai/deployments/{deployment}/chat/completions`
+and `/openai/v1/...` paths), Mistral's chat completions (`provider: mistral`), Google Gemini's `generateContent` and
+`streamGenerateContent` (`provider: gemini`, also written `google` or `google-gemini`), Amazon Bedrock's Converse and
+ConverseStream (`provider: bedrock`), Ollama's `/api/chat` and `/api/generate` (`provider: ollama`) and Cohere's v2 chat
+(`provider: cohere`; the larger of its billed units and its own token counts, for input and for output apart, and the
+billed units where the answer states only those). A host may serve OpenAI's, Anthropic's or Gemini's API under a prefix of
+its own (`https://api.groq.com/openai/v1/chat/completions`, `https://openrouter.ai/api/v1/messages`): the path's end says
+which it is, so such an endpoint is counted too. For the
+providers of Azure OpenAI, Mistral, Amazon Bedrock, Ollama and Cohere, Tego sets no endpoint variable for the agent
+(it sets one only for Anthropic, OpenAI and Gemini), so the agent needs its own endpoint setting to reach the capture; Pi
+needs none ([pi.md](pi.md)). Tego never changes a request, so a streamed chat completion is counted only when the client asked the
+API to put usage in the stream (`stream_options: {"include_usage": true}`). An answer that states no usage Tego reads (such a
+stream without it, another path, an API of another provider) spends tokens no budget can count, and a budget that cannot be
 counted is never silently ignored: the run ends at that answer, exit 125, and the closing lines of `tego run` say which
 request it was, that its usage could not be read, and what to do (a stream's client option, or remove the budget, or use a
 model API whose usage Tego reads). `tego rules check` warns `[budget-uncounted]` for a contract that sets `limits.tokens`
-or `limits.cost_usd` beside a `models:` entry whose provider is not one of those. OpenAI-style counting is tested against a stand-in written from the provider's reference; the guest run with a real client is still owed. A route to a backend that speaks
+or `limits.cost_usd` beside a `models:` entry whose provider is not one of those. Counting is tested against fixtures written from each provider's reference; no run with a real client of each was made. A route to a backend that speaks
 another API than its endpoint declares is read as the endpoint's style, so route only to a backend of the same style.
+
+## Clients that need a setting
+
+Under a contract with a `models:` entry, Tego gives the agent the address of its forwarder in the provider's base-URL
+variable, and the client sends its calls there.
+
+### Streamed OpenAI Chat Completions: ask for usage
+
+OpenAI's Chat Completions API puts token counts in a streamed answer only when the client asks. These clients do not
+ask by themselves under Tego:
+
+| Client | The setting that asks |
+|---|---|
+| `openai` SDK | `stream_options={"include_usage": True}` on the call |
+| AutoGen, `OpenAIChatCompletionClient` | `stream_options={"include_usage": True}` on the client |
+| LangChain and LangGraph, `ChatOpenAI` | `stream_usage=True` |
+| OpenAI Agents SDK in chat mode | `ModelSettings(include_usage=True)` |
+| LlamaIndex, `OpenAI` (its agent always streams) | `additional_kwargs={"stream_options": {"include_usage": True}}` |
+
+Without the setting, a run with `limits.tokens` or `limits.cost_usd` ends at its first streamed answer (exit status
+125), and the closing lines say why. A run without those limits goes on, and those answers carry no token counts. An
+answer that is not streamed states its usage without any setting. Tego never adds the option itself, because it does not
+change what the agent sends. Tested in December 2026 against a stand-in model server, with `langchain-openai` 1.8.11,
+AutoGen 0.7.5, `openai-agents` 0.30.0 and `llama-index` 0.14.26.
+
+### Vercel AI SDK, Anthropic provider: add `/v1`
+
+Tego sets `ANTHROPIC_BASE_URL` with no `/v1`, as Anthropic's own SDKs expect it. The Vercel AI SDK's Anthropic provider
+expects the address to end in `/v1` and posts to `/messages` under it. Set the address yourself:
+
+```js
+const anthropic = createAnthropic({ baseURL: process.env.ANTHROPIC_BASE_URL + '/v1' });
+```
+
+With that setting its calls go to `/v1/messages` and their tokens are counted (tested in December 2026 with `ai` 7.1.20
+and `@ai-sdk/anthropic` 4.0.128 against a stand-in model server). Without it, a `models:` entry whose host is your own
+(a gateway, a server on this machine) counts a `POST /messages` as a Messages call and still sends the path as the
+client wrote it. Anthropic's own API is under `/v1`, so set it for `api.anthropic.com`.
 
 ## What it does not do
 

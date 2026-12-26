@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package derive turns captured bytes into decisions, steps and attribution: it dispatches an exchange
 // by its declared provider or upstream host to a provider parser, turns tool_use blocks and unreadable

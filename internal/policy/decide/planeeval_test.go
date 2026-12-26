@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -17,6 +17,7 @@ import (
 // above every write entry and above a deny_write target, where the plane names the row's nearest entry
 // (checkPlaneRename).
 func TestPlaneEvaluatorMatchesEvaluate(t *testing.T) {
+	t.Parallel()
 	bad := 0
 	fail := func(format string, args ...any) {
 		bad++

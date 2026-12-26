@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -241,8 +241,7 @@ func probePlaneMode(m bpfobj.PlaneMode, spec *btf.Spec, env PlaneEnv, lsm LSMSta
 			}
 		}
 		return PlaneModeResult{Mode: m, Detail: "prototype check failed: " + strings.Join(bad, "; "),
-			Fix: "boot a kernel whose " + string(m) + " hooks match the 6.1 prototypes, or pin bpf.plane to the other " +
-				"mode in /etc/tego/config.yaml"}, rows
+			Fix: "boot a kernel whose " + string(m) + " hooks match the 6.1 prototypes, or " + planePinHow()}, rows
 	}
 	run, err := runPlaneProbe(m, spec, build, uid, rows, known, image)
 	if err != nil {
@@ -269,7 +268,7 @@ func planeProbeFailed(m bpfobj.PlaneMode, err error, rows []HookResult) PlaneMod
 			rows[i].Detail = err.Error()
 		}
 	}
-	fix := "report this line as a tego bug, or pin bpf.plane to the other mode in /etc/tego/config.yaml"
+	fix := "report this line as a tego bug, or " + planePinHow()
 	if errors.Is(err, errAttachTransient) {
 		fix = "re-run once the kernel has memory and trampoline slots to spare; nothing is cached, so the next " +
 			"run probes again"
@@ -1228,6 +1227,11 @@ type planeChild struct {
 // planeStdoutPipe is how startPlaneChildAs makes the child's stdout pipe; a test fails it to count what leaks.
 var planeStdoutPipe = os.Pipe
 
+// planeChildEnv is the environment of every process the probe starts: none, and so none for what those start. No probe
+// child reads a variable, and the process that probes may hold a saved sign-in in its own environment (a run's
+// launcher). A test that needs its child to know something adds it here.
+var planeChildEnv = []string{}
+
 // startPlaneChild starts this binary's PlaneProbeCommand child directly in the scratch cgroup
 // (clone3(CLONE_INTO_CGROUP)) and waits until it has exec'd and said ready: the probe row is armed only after
 // that, as a run's is armed after the stage's exec (R15).
@@ -1240,6 +1244,7 @@ func startPlaneChild(cg *planeCgroup, dir string, image int) (*planeChild, error
 func startPlaneChildAs(cg *planeCgroup, role, dir string, image int) (*planeChild, error) {
 	exe := "/proc/self/exe"
 	cmd := proc.Command(exe, PlaneProbeCommand, role, dir)
+	cmd.Env = planeChildEnv
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if cg != nil {
 		cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, cg.fd

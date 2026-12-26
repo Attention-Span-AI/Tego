@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 name: ci
 on:
   push:
     # branches is what makes a push run this at all: with a tags filter alone GitHub starts a push run for
-    # tags only, so main would get no run, root-suites none anywhere, and release.yml's gate no run to find.
+    # tags only, so main would get no run, and release.yml's gate no run to find.
     # Only the default branch, which is what a release is cut from: a pull request's own run (the trigger below)
     # runs every job on the branch's head, so a push to a branch with a pull request open ran all of them a second
     # time, and the wait for hosted runners (at most 20 jobs at once) was most of a round's time. A branch with no
@@ -34,8 +34,8 @@ env:
   # The exact toolchain, never a floating '1.27': a patch release can change the compiler's output, so a
   # floating version makes two builds of one commit differ (job reproducible, docs/VERSIONING.md §5), and
   # it can change behaviour under a green check nobody re-ran. Dependabot does not update this line; a Go
-  # patch release is taken by editing it here, in fuzz.yml, vm-matrix.yml and release.yml together.
-  GO_VERSION: '1.27.4'
+  # patch release is taken by editing it here, in fuzz.yml and release.yml together.
+  GO_VERSION: '1.27.5'
   # The goreleaser the reproducible job builds with: release.yml's GORELEASER_VERSION, which precommit_test.sh holds equal.
   GORELEASER_VERSION: v2.18.2
 
@@ -49,14 +49,14 @@ jobs:
   # build-test is three jobs and the check that waits for them. The one job ran its checks, the unit steps and the
   # integration step one after another, 27 minutes on a quiet hosted runner (about 10, 8 and 9.5 of them, and three
   # minutes the steps spent starting); three runners take the longest of them plus their own setup, about 11. The
-  # check the main ruleset requires is `build-test`, the last of the four, as `race` and `root-suites` are the
-  # check of their shards.
+  # check the main ruleset requires is `build-test`, the last of the four, as `race` is the
+  # check of its shards.
   build-test-checks:
     # Everything that needs no run cgroup: the formatting, the vets, the two lint runs, the repository's own checks
-    # and the shell and Python self-tests: 10 minutes on a quiet hosted runner and about 12 on a slower one; 25 is
-    # twice that.
+    # and the shell and Python self-tests: 10 minutes on a quiet hosted runner and about 12 on a slower one. With no
+    # cache of lint results (a new Go version, new modules) two processors were at it for more than 25 minutes: 45.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +64,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -81,10 +81,13 @@ jobs:
           fi
       - name: vet
         run: go vet ./...
-      # The files behind the build tags are code too: the tegobpf files ship in the tier-2 binary and the
-      # integration files hold the privileged suites, and a plain `go vet ./...` compiles neither.
-      - name: vet (integration and tegobpf files)
-        run: go vet -tags 'integration tegobpf' ./...
+      # The files behind the integration tag are code too, and a plain `go vet ./...` does not compile them.
+      - name: vet (integration files)
+        run: go vet -tags integration ./...
+      # The release builds cmd/tego-windows for Windows, and the Mac install runs the Linux binary: the portable packages
+      # must still compile for both (scripts/vet-platforms.sh says which, and why the rest do not).
+      - name: vet (Windows and macOS)
+        run: ./scripts/vet-platforms.sh
       # --config names the file tools/fdcheck checks: a .golangci.json, .toml or .yaml would otherwise be read
       # first (fdcheck also refuses one at the root; ADR 0023).
       - name: lint
@@ -99,7 +102,7 @@ jobs:
       - name: untagged lint config
         shell: bash
         run: |
-          sed 's/^  build-tags: \[integration, tegobpf, tegotesthooks\]$/  build-tags: []/' .golangci.yml >.golangci-untagged.yml
+          sed 's/^  build-tags: \[integration, tegotesthooks\]$/  build-tags: []/' .golangci.yml >.golangci-untagged.yml
           grep -qx '  build-tags: \[\]' .golangci-untagged.yml ||
             { echo "::error::.golangci.yml's build-tags line changed; update the untagged lint step with it"; exit 1; }
       - name: lint (the files the tags leave out)
@@ -139,7 +142,7 @@ jobs:
       # lists the ones only a required module carries. Pinned by version; the module comes through the Go
       # checksum database like any other. The release job scans the built binary as well (release.yml).
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -tags tegobpf ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       - name: install.sh verification paths
         run: ./scripts/install_test.sh
       - name: install.sh macOS path
@@ -147,8 +150,6 @@ jobs:
       # Skips with a line where PowerShell is absent; the windows-install workflow runs it with PowerShell and the Pester suite.
       - name: Windows installer's script tests and Python tests
         run: ./scripts/install_windows_test.sh
-      - name: coverage.sh arguments and guest harvest
-        run: ./scripts/coverage_test.sh
       - name: bench-gate.sh's decision and runs (stand-ins for go and benchstat)
         run: ./scripts/bench-gate_test.sh
       - name: timing-budgets.sh's runs and decision (a stand-in for go)
@@ -165,6 +166,10 @@ jobs:
         run: python3 -I -m unittest
       - name: fuzz workflow corpus count handles an empty cache
         run: ./scripts/fuzz-corpus_test.sh
+      - name: the nightly fuzz matrix lists only targets its job can run
+        run: ./scripts/fuzz-targets_test.sh
+      - name: vet-platforms.sh lists every package with a Windows or macOS file
+        run: ./scripts/vet-platforms_test.sh
       # The raced job's integration step runs only the packages tag-twins.py says the tag changes something in; a wrong
       # "twin" would leave a package's tagged tests out, so each case it must tell apart has a package here.
       - name: tag-twins.py tells a package the tag changes from one it does not
@@ -173,24 +178,25 @@ jobs:
       # -count=50, and the same test closing once passes. The harness races its tests, which needs cgo.
       - name: fd-churn.sh's negative control (ADR 0023)
         run: ./scripts/fd-churn_test.sh
-      - name: skipgate.sh's allowlist and must-pass reading, regen.sh's steps
-        run: ./scripts/skipgate_test.sh && ./scripts/check-skiplists_test.sh && ./scripts/regen_test.sh
-      - name: release.sh push and tag refusals, bpf-toolchain.sh directory guard
-        run: ./scripts/release_test.sh && ./scripts/check-control-pin_test.sh && ./scripts/bpf-toolchain_test.sh && ./scripts/tree-files_test.sh && ./scripts/precommit_test.sh && ./scripts/check-bpf-objects_test.sh
-      - name: vm-matrix's KVM step waits for udev
-        run: ./test/vm/kvm-step_test.sh && ./test/vm/held-label_test.sh && ./test/vm/python-pkgs_test.sh && ./test/vm/fetch-kernel_test.sh && ./test/vm/guarded-run_test.sh && ./test/vm/bounded-run_test.sh && ./test/vm/fwd-run_test.sh && ./test/vm/kvm-modules_test.sh && ./test/vm/kvm-files_test.sh && ./test/vm/kvm-cleanup_test.sh && ./test/vm/tier2-pairs_test.sh && ./test/vm/pairs_test.sh && ./test/vm/doctor-refusal_test.sh && ./test/vm/doctor-facts_test.sh && ./test/vm/perf_test.sh && ./test/vm/kvm-run_test.sh && ./test/vm/ssh-suite_test.sh && ./test/vm/measure-plane-verifier_test.sh
-      # With kvm-step_test.sh above, this is make harness-test.
-      - name: the kill tests' (kill test 2's request pairing included), overhead harness's and kernel matrix's own tests (kt_run's bound, kill test 4's timing, kill test 5's budget and contracts, kill test 3's cache, run.sh's ledgers and rows, matrix.sh, root-suites.sh's copy)
+      - name: skipgate.sh's allowlist and must-pass reading, regen.sh's steps, ready.sh's checks over stand-ins
+        run: ./scripts/skipgate_test.sh && ./scripts/regen_test.sh && ./scripts/ready_test.sh
+      - name: flaky.sh's table, counts and refusals (a stand-in for go)
+        run: ./scripts/flaky_test.sh
+      - name: the kept output and timing of a failed run (keep-test-capture.sh, gated-test.sh and chrome-tests.sh over stand-ins)
+        run: ./scripts/keep-test-capture_test.sh
+      - name: release.sh push and tag refusals
+        run: ./scripts/release_test.sh && ./scripts/check-control-pin_test.sh && ./scripts/check-release-tags_test.sh && ./scripts/tree-files_test.sh && ./scripts/precommit_test.sh
+      - name: the kill tests' (kill test 2's request pairing included), and the overhead harness's own tests (kt_run's bound, kill test 4's timing, kill test 5's budget and contracts, kill test 3's cache, run.sh's ledgers and rows)
         run: >
           ./test/e2e/lib_test.sh && ./test/e2e/pydeps_test.sh && ./test/e2e/kt4_test.sh && ./test/e2e/kt5_test.sh && ./test/e2e/kt2_pairs_test.sh && ./test/e2e/m0_demo_test.sh && ./test/e2e/overhead/kt3_test.sh && ./test/e2e/overhead/bench_test.sh &&
-          ./test/e2e/overhead/run_test.sh && ./test/vm/matrix_test.sh && ./test/vm/capture-stack_test.sh && ./test/vm/root-suites_test.sh && ./test/vm/host-facts_test.sh
+          ./test/e2e/overhead/run_test.sh
 
   build-test-unit:
     # The unit steps, which put processes in a run cgroup and so run in the runner user's systemd manager: 8 minutes
-    # on a quiet hosted runner (5.5 of them the unit step, 2.1 the tegotesthooks one), 10 on a slower one; 25 is
-    # two and a half times that.
+    # on a quiet hosted runner (5.5 of them the unit step, 2.1 the tegotesthooks one), 10 on a slower one, and 20 on one
+    # with two processors; 40 is twice that.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,8 +204,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -226,7 +232,7 @@ jobs:
         shell: bash
         run: |
           status=0
-          ./scripts/in-user-manager.sh go test -count=1 -json ./... >"$RUNNER_TEMP/unit.json" || status=$?
+          ./scripts/in-user-manager.sh go test -count=1 -timeout 30m -json ./... >"$RUNNER_TEMP/unit.json" || status=$?
           ./scripts/skipgate.sh test/unit-skips.txt "$RUNNER_TEMP/unit.json" || status=1
           exit "$status"
       # The test hooks build's own tests (identity-config.md R27: it refuses a ledger root, anchor or own-log home in
@@ -234,25 +240,33 @@ jobs:
       # this tag, so no other step runs them. In the runner user's systemd manager, as the unit step: run tests
       # need its delegated cgroup subtree, and a step's own shell leaves descriptors open past the standard three.
       - name: unit (-tags tegotesthooks)
-        run: ./scripts/in-user-manager.sh go test -count=1 -tags tegotesthooks ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
+        run: ./scripts/in-user-manager.sh go test -count=1 -tags tegotesthooks ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/contracts/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/policy/entryfact/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/runtime/supervisor/ ./internal/selftest/
       - name: p0 example compiles clean
         run: go build -o /tmp/tego-ci ./cmd/tego && dir=$(mktemp -d) && mkdir -p "$dir/config" "$dir/out" && cp spec/agent/v0/example.p0.retriever.yaml "$dir/agent.yaml" && (cd "$dir" && /tmp/tego-ci compile agent.yaml --offline)
       # The unit steps' go test -json stream, kept when the job failed: a package go test killed at its -timeout said
       # nothing in the log but its FAIL line (internal/runtime at 600 s, 40de30f), and its stream holds every
       # test's output, the tests it was running, its panic and its goroutine dump, which skipgate.sh prints in part.
+      # tools/testcap reads that stream into every failed test's whole output, the tests a killed binary was running, a
+      # timing row for each test and the slowest tests: kept beside it in the artifact.
+      - name: the failed tests' output and the timing, read from the stream
+        if: failure()
+        continue-on-error: true
+        run: go run ./tools/testcap -dir "$RUNNER_TEMP/unit-capture" <"$RUNNER_TEMP/unit.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: build-test-json-unit
           retention-days: 14
           if-no-files-found: ignore
-          path: ${{ runner.temp }}/unit.json
+          path: |
+            ${{ runner.temp }}/unit.json
+            ${{ runner.temp }}/unit-capture
 
   build-test-integration:
-    # The unprivileged integration tier: 9.5 minutes on a quiet hosted runner and a little more than 11 on a slower
-    # one, which once had run 9 of them when the 30 minutes the job then had ended; 30 is two and a half times the slower figure.
+    # The unprivileged integration tier: 9.5 minutes on a quiet hosted runner, a little more than 11 on a slower one, and
+    # more than 27 on one with two processors (2026-12-25, where internal/runtime alone took more than 10); 60 is twice that.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,8 +274,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -277,8 +291,8 @@ jobs:
           echo "::error::no systemd user manager for $(id -un) after 30 s"; exit 1
       # Every package's integration tests, unprivileged: this step named four trees by hand (pkg, enforce,
       # launch, cgroup), so the runtime, the supervisor, the ledger, the forwarder, limits, observe, doctor,
-      # platform/sys and uprobe ran theirs only raced. The root-only ones skip here and
-      # run in root-suites. The whole output, not its last 50 lines: the list of packages is longer than that.
+      # platform/sys and uprobe ran theirs only raced. The root-only ones skip here:
+      # this edition runs no rules as root. The whole output, not its last 50 lines: the list of packages is longer than that.
       # As JSON through skipgate.sh with test/integration-skips.txt, as the unit step is: an enforcement test
       # that quietly started skipping stayed green here (round-2 security review, Low 3). CGO_ENABLED=0, as the
       # shipped binary is built: with cgo, the clone3-filter case cannot be staged and skips (9ffaa06).
@@ -288,17 +302,23 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           status=0
-          ./scripts/in-user-manager.sh go test -count=1 -tags integration -json ./... >"$RUNNER_TEMP/integration.json" || status=$?
+          ./scripts/in-user-manager.sh go test -count=1 -timeout 30m -tags integration -json ./... >"$RUNNER_TEMP/integration.json" || status=$?
           ./scripts/skipgate.sh test/integration-skips.txt "$RUNNER_TEMP/integration.json" || status=1
           exit "$status"
       # The integration step's go test -json stream, kept when the job failed (the unit job's comment says why).
+      - name: the failed tests' output and the timing, read from the stream
+        if: failure()
+        continue-on-error: true
+        run: go run ./tools/testcap -dir "$RUNNER_TEMP/integration-capture" <"$RUNNER_TEMP/integration.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: build-test-json-integration
           retention-days: 14
           if-no-files-found: ignore
-          path: ${{ runner.temp }}/integration.json
+          path: |
+            ${{ runner.temp }}/integration.json
+            ${{ runner.temp }}/integration-capture
 
   build-test:
     # The check the main ruleset requires, after the three jobs above. always(): a job skipped because one of them
@@ -349,15 +369,9 @@ jobs:
 
   build-test-arm64:
     # arm64 is a released architecture (.goreleaser.yaml), and this job builds and tests it. On GitHub's arm64
-    # runner: the static release build with the objects (uprobessl has an arm64 object of
-    # its own), vet of the arm64-only files, the unit tests through skipgate.sh as build-test runs them, the
-    # objects' unprivileged tests as bpf-gen runs them, and every program through the verifier as root, as
-    # bpf-load runs it on amd64. The privileged tests that need no new code run here as well: the
-    # decision plane's load, attach and step A hooks, the arming tests, and, as root through test/vm/root-suites.sh,
-    # the freeze, process-start, doctor, plane and seqcount-stress tests. They are the first runs of the plane on an
-    # arm64 kernel (ADR 0024 (15)), and the log of the first one is what fills that row: the
-    # whole suites stay amd64's (root-suites). The timeout bounds a hang and sits well above what the job takes, as
-    # the other jobs' do; the root step has a bound of its own, and each suite inside it another.
+    # runner: the static release build, vet of the arm64-only files, the unit tests through skipgate.sh as build-test runs them,
+    # and the arming tests with a real child stage. The timeout bounds a hang and sits well above what the job takes, as
+    # the other jobs' do.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -367,15 +381,15 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
-      - name: build (static, with the objects)
+      - name: build (static)
         run: make build
       - name: vet
-        run: go vet ./... && go vet -tags 'integration tegobpf' ./...
+        run: go vet ./... && go vet -tags integration ./...
       - name: the runner user's systemd manager
         shell: bash
         run: |
@@ -386,47 +400,9 @@ jobs:
         shell: bash
         run: |
           status=0
-          ./scripts/in-user-manager.sh go test -count=1 -json ./... >"$RUNNER_TEMP/unit.json" || status=$?
+          ./scripts/in-user-manager.sh go test -count=1 -timeout 30m -json ./... >"$RUNNER_TEMP/unit.json" || status=$?
           ./scripts/skipgate.sh test/unit-skips.txt "$RUNNER_TEMP/unit.json" || status=1
           exit "$status"
-      - name: the objects' tests (no privilege)
-        run: go test -count=1 -tags tegobpf ./internal/bpf/... ./bpf/...
-      # What the privileged steps below run on, ahead of them so that a log pasted from this job says which kernel it
-      # measured even when the first of them fails (ADR 0024 (15)): the kernel's own facts and what
-      # tego doctor, as root, makes of them. Nothing here can fail.
-      - name: the kernel the privileged steps run on, and doctor's answer for it
-        shell: bash
-        run: |
-          uname -srvm
-          echo "pagesize $(getconf PAGESIZE), $(nproc) CPUs"
-          echo "lsm: $(cat /sys/kernel/security/lsm 2>&1)"
-          echo "lockdown: $(cat /sys/kernel/security/lockdown 2>&1)"
-          echo "cgroup root: $(stat -fc %T /sys/fs/cgroup 2>&1)"
-          ls -l /sys/kernel/btf/vmlinux 2>&1 || true
-          grep -E '^CONFIG_(BPF_JIT|BPF_LSM|BPF_SYSCALL|DEBUG_INFO_BTF|FUNCTION_ERROR_INJECTION|DYNAMIC_FTRACE_WITH_[A-Z_]+|LTO_CLANG|SECURITY_LANDLOCK|FANOTIFY_ACCESS_PERMISSIONS|CGROUP_BPF|LOCKDOWN_LSM|PREEMPT[A-Z_]*)=' \
-            "/boot/config-$(uname -r)" 2>&1 || true
-          sudo ./bin/tego doctor --verbose 2>&1 || true
-      # Every program through the verifier, and the decision plane: each mode's hook set loads and
-      # attaches, and the step A hooks refuse inside a scratch cgroup and allow outside it. A mode this kernel lacks is
-      # a skipped subtest, and a test whose subtests all skip passes, so the second loop names a cell of fmod_ret mode,
-      # which these two tests load and decide in whatever the kernel's LSM list and preemption (a load is not gated by
-      # either; ADR 0024 (16) rules the mode out of a run, not out of the verifier): a run in which no fmod_ret cell
-      # passed is the plane not loading on this kernel, and the log then shows why.
-      - name: every program passes the verifier on its own, and the decision plane loads and decides, as root
-        shell: bash
-        working-directory: internal/bpf
-        run: |
-          CGO_ENABLED=0 go test -c -tags 'integration tegobpf' -o "$RUNNER_TEMP/bpf.test" .
-          sudo "$RUNNER_TEMP/bpf.test" -test.v \
-            -test.run 'TestObjectsLoadOnThisKernel|TestCORERelocationsResolve|TestPlaneLoadsAndAttaches|TestPlaneStepAHooksDecide' \
-            | tee "$RUNNER_TEMP/bpf.log"
-          for t in TestObjectsLoadOnThisKernel TestCORERelocationsResolve TestPlaneLoadsAndAttaches TestPlaneStepAHooksDecide; do
-            grep -q -- "--- PASS: $t " "$RUNNER_TEMP/bpf.log" || { echo "::error::$t did not pass on arm64"; exit 1; }
-          done
-          for t in TestPlaneLoadsAndAttaches TestPlaneStepAHooksDecide; do
-            grep -Eq -- "--- PASS: $t/decide_(pr|rd)/fmod_ret " "$RUNNER_TEMP/bpf.log" ||
-              { echo "::error::$t passed no fmod_ret cell on arm64: the plane loaded in no mode on this kernel"; exit 1; }
-          done
       # ADR 0021 (2)'s arming point against a real child stage: Arm is called once, after the stage's exec and before
       # its ack, and a failed Arm fails the run before the agent. Unprivileged tests (tier landlock, which every tier
       # arms through), run as build-test's integration step runs them, in the user manager and with cgo off.
@@ -441,109 +417,12 @@ jobs:
           for t in TestIntegrationArmFollowsTheStageExecAndPrecedesTheAck TestIntegrationFailedArmFailsTheRunBeforeTheAgent; do
             grep -q -- "--- PASS: $t " "$RUNNER_TEMP/arm.log" || { echo "::error::$t did not pass on arm64"; exit 1; }
           done
-      # The freeze, arming, process-start, doctor, plane and seqcount-stress tests (ADR 0021 A-0021-8,
-      # and §2.15), as root on this architecture: test/vm/root-suites.sh as the root-suites job runs it (VM_HOST=sudo,
-      # so the helpers a test builds at run time are built here as the runner user and served to root by go-shim.sh,
-      # where a root `go build` would write into the runner's caches as root), narrowed by VM_RUN to the tests below in
-      # the three packages that hold them, each suite bound to 20 minutes so that a hang names its suite. The script
-      # ends with `tego doctor --require cgroup` as root, so doctor's own answer for this kernel is in the log too.
-      # The loops require each test to have passed, not skipped (a skipped test is not a pass), and each plane test to
-      # have passed in the plane mode doctor selects, since a mode this kernel lacks skips its subtest and the test
-      # around it passes: fmod_ret mode, unless doctor rules it out before any load because this kernel preempts kernel
-      # code (ADR 0024 (16)). This runner's arm64 7.0 kernel is built SMP PREEMPT, so fmod_ret mode is ruled out there
-      # and doctor's refusal must name the preemption; the step runs no waiver (TEGO_TEST_PLANE_PREEMPT), since under
-      # full preemption a run in fmod_ret mode meets skipped programs, whose hooks proceed undecided. What tier cgroup
-      # selects then follows the runner image's LSM list, which has changed under this job (ADR 0024 (16) note
-      # 2026-11-26): with bpf in no LSM list no plane mode runs here, so the plane tests are left out and doctor must
-      # select the fanotify fallback; with bpf active (the image's 7.0.0-1020-azure kernel) doctor selects lsm mode,
-      # which LSM programs' exemption from the trampoline's recursion check keeps decided under preemption, and each
-      # plane test must pass its lsm cell. Anything else doctor selects fails the step. A freeze would fail this
-      # runner's job, not a host.
-      - name: the freeze, arming, process-start, doctor, plane and stress tests, as root through sudo
-        id: arm64root
-        shell: bash
-        timeout-minutes: 60
-        run: |
-          plane_tests='TestPlaneRunEndToEnd TestPlaneRunNamesTrueUnderRenamesAndMountMoves TestPlaneSeqcountStress'
-          plane_cell=fmod_ret
-          sudo ./bin/tego doctor --json | tee "$RUNNER_TEMP/doctor.json" >/dev/null
-          selected=$(jq -r .plane.selected "$RUNNER_TEMP/doctor.json")
-          fmod=$(jq -c '.plane.modes[] | select(.mode == "fmod_ret") | {ok, tested, detail}' "$RUNNER_TEMP/doctor.json")
-          echo "doctor's fmod_ret line: $fmod"
-          if jq -e '.plane.modes[] | select(.mode == "fmod_ret") | (.tested == false and (.detail | test("preempts kernel code|preemption model is not proven")))' \
-              "$RUNNER_TEMP/doctor.json" >/dev/null; then
-            case "$selected" in
-            fanotify)
-              echo "::notice::fmod_ret mode is ruled out on this kernel (it preempts kernel code) and no other plane mode passed; the plane tests are left out"
-              echo "plane_tests_left_out=yes" >>"$GITHUB_OUTPUT"
-              plane_tests=''
-              ;;
-            lsm)
-              jq -e '.plane.modes[] | select(.mode == "lsm") | (.ok == true and .tested == true)' "$RUNNER_TEMP/doctor.json" >/dev/null ||
-                { echo "::error::doctor selects lsm mode but its lsm line is not an ok, tested one"; exit 1; }
-              echo "::notice::fmod_ret mode is ruled out on this kernel (it preempts kernel code); the plane tests run in lsm mode, which bpf in the LSM list offers"
-              plane_cell=lsm
-              ;;
-            *)
-              echo "::error::doctor ruled fmod_ret mode out on this preemptive kernel but selects $selected, neither lsm nor the fanotify fallback"
-              exit 1
-              ;;
-            esac
-          fi
-          run='TestStartIdentityOutlivesPidReuse|TestStageExecUnderGCNeverWaitsOnItsOwnGroup|TestKilledListenerReleasesTheMount|TestUnmarkAllFlushesOnlyTheMountMarks|TestStoppedListenerHoldsItsMountUntilContinued|TestTier2ArmsAfterTheStageExec|TestIntegrationAsRoot'
-          for t in $plane_tests; do run="$run|$t"; done
-          VM_HOST=sudo VM_BPF=yes VM_SUITE_TIMEOUT=1200 VM_OUT=/tmp/arm64-root VM_RUN="$run" \
-            test/vm/root-suites.sh internal/platform/proc internal/runtime/enforce/cgroup internal/doctor
-          logs=/tmp/arm64-root/logs
-          for t in TestStartIdentityOutlivesPidReuse TestStageExecUnderGCNeverWaitsOnItsOwnGroup TestKilledListenerReleasesTheMount \
-                   TestUnmarkAllFlushesOnlyTheMountMarks TestStoppedListenerHoldsItsMountUntilContinued TestTier2ArmsAfterTheStageExec \
-                   TestIntegrationAsRoot $plane_tests; do
-            grep -q -- "--- PASS: $t " "$logs"/*.console || { echo "::error::$t did not pass on arm64"; exit 1; }
-          done
-          for t in $plane_tests; do
-            grep -q -- "--- PASS: $t/$plane_cell " "$logs"/*.console ||
-              { echo "::error::$t passed no $plane_cell cell on arm64: the plane does not run here (doctor's report is above)"; exit 1; }
-          done
-          [ -z "$plane_tests" ] || grep -h -- 'SEQCOUNT-STRESS' "$logs"/*.console
-      # Where the step above left the plane tests out (no plane mode runs on this kernel), the directory walk's stress
-      # cell runs here in fmod_ret mode under the test builds' waiver (TEGO_TEST_PLANE_PREEMPT=waive), and must pass: TestPlaneSeqcountStress is the one run
-      # of the plane's walk, which LSM mode uses too, on a CPU that reorders loads. Under this
-      # kernel's full preemption the trampoline skips plane programs, whose calls go on undecided (ADR 0024 (16)), so
-      # under the waiver the cell measures the walk and does not hold its wrong allows, which its SEQCOUNT-STRESS line
-      # counts (wrong_allow, waived=true); a torn walk, a short or idle run, or any other failure fails the step. The
-      # plane's decisions are held with no tolerance wherever the mode is admitted and by the plane tests under the
-      # waiver on x86_64; the end-to-end and rename cells are not run in fmod_ret mode here, since a skipped program
-      # leaves their decisions undecided on this kernel. TestStressTallyReadsLedgerLines, the cell's oracle, runs beside it
-      # because it is in both builds: the plain build holds no TestPlaneSeqcountStress, and root-suites' skip gate fails
-      # a build whose stream holds no result at all.
-      - name: the directory walk's stress cell in fmod_ret mode under the test waiver, as root through sudo
-        if: ${{ !cancelled() && steps.arm64root.outputs.plane_tests_left_out == 'yes' }}
-        shell: bash
-        timeout-minutes: 45
-        run: |
-          TEGO_TEST_PLANE_PREEMPT=waive VM_HOST=sudo VM_BPF=yes VM_SUITE_TIMEOUT=1200 VM_OUT=/tmp/arm64-root-waived \
-            VM_RUN='TestPlaneSeqcountStress|TestStressTallyReadsLedgerLines' test/vm/root-suites.sh internal/runtime/enforce/cgroup
-          logs=/tmp/arm64-root-waived/logs
-          grep -q -- "--- PASS: TestPlaneSeqcountStress/fmod_ret " "$logs"/*.console ||
-            { echo "::error::TestPlaneSeqcountStress passed no fmod_ret cell on arm64 under the waiver"; exit 1; }
-          grep -h -- 'SEQCOUNT-STRESS' "$logs"/*.console
-      - name: upload the privileged suites' logs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: root-suites-arm64
-          retention-days: 14
-          path: |
-            /tmp/arm64-root/logs/
-            /tmp/arm64-root/summary.json
-            /tmp/arm64-root-waived/logs/
-          if-no-files-found: warn
+
   scripts-and-workflows:
     # The shell scripts and these workflows had no linter. shellcheck reads every tracked
-    # *.sh at its default severity, SC1091 excepted (a sourced file that does not exist at lint time:
-    # guest-init.sh sources the guest's /.vm/env), and actionlint reads the workflows and hands their run:
+    # *.sh at its default severity, SC1091 excepted (a sourced file that does not exist at lint time), and actionlint reads the workflows and hands their run:
     # blocks to the same shellcheck. Both are the projects' static release builds, pinned by version and by
-    # the sha256 each release publishes, as bpf-load pins bpftool.
+    # the sha256 each release publishes.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -587,125 +466,11 @@ jobs:
         run: go test -count=1 ./examples/container/ -run '^TestRelease(Workflow|SigningInputs|AssetStaging)$'
 
 
-  bpf-gen:
-    # The committed bpf2go output (internal/bpf/*_bpfe[lb].{go,o}) must be exactly what the pinned
-    # toolchain makes of bpf/, or the objects a build embeds are not the C anyone reviewed. The toolchain is
-    # LLVM 20.1.8's release build run on Ubuntu 24.04's glibc, each fetched by scripts/bpf-toolchain.sh and
-    # checked by sha256: the release clang's output depends on the glibc it runs on (bpf/README.md), so
-    # `make gen` on any machine and this job give the same bytes only with both pinned.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
-      - name: download the modules, retried
-        shell: bash
-        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/tego/bpf-toolcache
-          key: bpf-toolchain-${{ hashFiles('scripts/bpf-toolchain.sh') }}
-      - name: the committed objects are what bpf/ compiles to
-        run: BPF_TOOLCHAIN="$HOME/.cache/tego/bpf-toolcache" ./scripts/check-bpf-objects.sh
-      - name: build and test with the objects (no privilege)
-        run: go build -tags tegobpf ./... && go test -count=1 -tags tegobpf ./internal/bpf/... ./bpf/...
-
-  bpf-load:
-    # Every program of every committed object passes the verifier on the runner's kernel,
-    # loaded one at a time so a rejection names its program, and through bpftool as well as cilium/ebpf; then
-    # the tier-2 backend attaches and decides for real, including a connect relayed on the agent's socket, a
-    # resolver query, a contract with no net: section and a TTL refresh (TestNet*OnRealKernel). GitHub's runners grant passwordless sudo. The suites skip without the
-    # capabilities, so each step also requires the tests it names to have passed rather than skipped.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
-      - name: download the modules, retried
-        shell: bash
-        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
-      - name: build the privileged suites
-        run: |
-          CGO_ENABLED=0 go test -c -tags 'integration tegobpf' -o "$RUNNER_TEMP/bpf.test" ./internal/bpf/
-          CGO_ENABLED=0 go test -c -tags 'integration tegobpf' -o "$RUNNER_TEMP/cgroup.test" ./internal/runtime/enforce/cgroup/
-      - name: every program passes the verifier on its own, as root
-        shell: bash
-        working-directory: internal/bpf
-        run: |
-          sudo "$RUNNER_TEMP/bpf.test" -test.v -test.run 'TestObjectsLoadOnThisKernel|TestCORERelocationsResolve|TestPlaneLoadsAndAttaches' \
-            | tee "$RUNNER_TEMP/bpf.log"
-          for t in TestObjectsLoadOnThisKernel TestCORERelocationsResolve TestPlaneLoadsAndAttaches; do
-            grep -q -- "--- PASS: $t " "$RUNNER_TEMP/bpf.log" || { echo "::error::$t did not pass"; exit 1; }
-          done
-      # bpftool is libbpf/bpftool's static release build, pinned by version and sha256 as LLVM is in bpf-gen (the
-      # sha256 is the one the release publishes beside the archive). The runner's kernel packages cannot provide
-      # it: the runner boots linux-azure-6.17, whose linux-tools-$(uname -r) on Ubuntu 24.04 ships no bpftool,
-      # so the path this step used to run did not exist. v7.7.0 with libbpf v1.7 is the pair bpf/README.md names
-      # for vmlinux.h and the vendored libbpf headers.
-      - name: the same objects through bpftool, as root
-        shell: bash
-        env:
-          BPFTOOL: v7.7.0
-          BPFTOOL_SHA256: 09150596f09356b0ff632dd7f9856e0ea86bf96b269e9bc94278d9a9432a268c
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/bpftool.tar.gz" \
-            "https://github.com/libbpf/bpftool/releases/download/$BPFTOOL/bpftool-$BPFTOOL-amd64.tar.gz"
-          echo "$BPFTOOL_SHA256  $RUNNER_TEMP/bpftool.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/bpftool.tar.gz" bpftool
-          bpftool="$RUNNER_TEMP/bpftool"
-          chmod 0755 "$bpftool"
-          "$bpftool" version
-          # No pinmaps: every map is LIBBPF_PIN_BY_NAME, so libbpf pins it under /sys/fs/bpf/<name> itself and
-          # refuses a second pin path; those pins go after each object. The glob is expanded by a root shell:
-          # /sys/fs/bpf is mode 700, so the runner's own shell would pass `tego_*` to rm unexpanded and rm -f
-          # would ignore it without a word.
-          # Every committed little-endian object, so a new one is loaded without editing this list. Left out:
-          # uprobessl_arm64 (this runner is amd64) and planetestfill (the plane's test-only filler).
-          n=0
-          for obj in internal/bpf/*_bpfel.o; do
-            case "$obj" in *uprobessl_arm64_bpfel.o|*planetestfill_bpfel.o) continue ;; esac
-            n=$((n + 1))
-            d=/sys/fs/bpf/tego-ci-probe
-            sudo mkdir -p "$d"
-            sudo "$bpftool" prog loadall "$obj" "$d"
-            echo "$obj: $(sudo ls "$d" | tr '\n' ' ')"
-            sudo sh -c 'rm -rf /sys/fs/bpf/tego-ci-probe /sys/fs/bpf/tego_*'
-          done
-          [ "$n" -gt 0 ] || { echo "::error::no bpfel object was found; nothing went through bpftool"; exit 1; }
-      - name: the tier-2 backend on the runner's kernel, as root
-        shell: bash
-        working-directory: internal/runtime/enforce/cgroup
-        run: |
-          sudo "$RUNNER_TEMP/cgroup.test" -test.v -test.run 'TestPrepareOnRealKernel|TestNet.*OnRealKernel|TestConnectApprovalOnRealKernel|TestTransportSelectorsOnRealKernel|TestFanotify' \
-            | tee "$RUNNER_TEMP/cgroup.log"
-          for t in TestPrepareOnRealKernel TestNetVerdictOnRealKernel TestNetUnrestrictedOnRealKernel \
-                   TestNetRefreshOnRealKernel TestNetworkControlsOnRealKernel TestNetworkListenAutobindOnRealKernel \
-                   TestNetworkImportedListenOnRealKernel TestNetworkExpiryOnRealKernel TestConnectApprovalOnRealKernel \
-                   TestNetworkDatagramAndByteLimitsOnRealKernel TestTransportSelectorsOnRealKernel \
-                   TestFanotifyRefusesDeniedRead TestFanotifyAllowedOpensKeepTheListener; do
-            grep -q -- "--- PASS: $t " "$RUNNER_TEMP/cgroup.log" || { echo "::error::$t did not pass"; exit 1; }
-          done
-      - name: fanotify round trip on the runner, as root (budget 30 µs; reported, not gated yet)
-        working-directory: internal/runtime/enforce/cgroup
-        run: sudo "$RUNNER_TEMP/cgroup.test" -test.run XXX -test.bench BenchmarkFanotifyRoundTrip -test.benchtime 20000x -test.count 3 -test.benchmem
-
   bench-gate:
     # ADR 0028 S1: the hot paths' benchmarks against the base's, on one runner in one job, so a change that slows
     # a decision the kernel waits on or makes a zero-allocation path allocate fails here instead of only showing
     # in a number nobody compares. The base is the pull request's base, or for a push the commit the branch was
-    # at before it (github.event.before), or HEAD^ when a force push left that commit out of the clone; a new
+    # at before it (github.event.before; a force push leaves it out of the clone, so it is fetched), or HEAD^ without it; a new
     # branch (before is all zeros) has nothing to compare with and the job says so and passes. scripts/
     # bench-gate.sh builds both trees' test binaries, runs them in ten rounds that alternate which side goes
     # first, and fails on allocs/op leaving zero, B/op over +10% and sec/op over +25% at p<0.01, per benchmark,
@@ -743,8 +508,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -771,8 +536,10 @@ jobs:
             echo "::notice::no base commit to compare with (a new branch); the bench gate is skipped"
             exit 0
           fi
+          # A force push leaves the commit the branch was at out of the clone, and GitHub still gives it by its id.
+          git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" || true
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "::notice::$base is not in the clone (a force push?); comparing with HEAD^"
+            echo "::notice::$base is not to be had (a force push?); comparing with HEAD^"
             base=$(git rev-parse --verify -q 'HEAD^') || { echo "::notice::HEAD has no parent; the bench gate is skipped"; exit 0; }
           fi
           echo "base $base, head $(git rev-parse HEAD)"
@@ -842,134 +609,6 @@ jobs:
         run: |
           [ "$RC" = 0 ] || { echo "::error::a timing budget was missed or not asserted (status '${RC:-none}'; the timing budgets step has the findings)"; exit 1; }
 
-  root-suites-shard:
-    # The privileged suites ran per push nowhere, only inside vm-matrix's report-only
-    # coverage step, and four packages' root-only tests ran nowhere at all. This is test/vm/root-suites.sh on
-    # the runner itself, through its passwordless sudo (VM_HOST=sudo), as bpf-load runs its two suites: each
-    # privileged package's static test binary (CGO_ENABLED=0, -tags integration, and the tegobpf variant
-    # beside it where the package's tests load the objects, which are committed, so nothing is generated
-    # here), run as root with -test.v from its own package directory, then `tego doctor --require cgroup` as
-    # root. The step fails on a failed test, a suite that did not build or ran nothing, and a doctor below
-    # tier cgroup. Under
-    # sudo a suite starts in the runner's service cgroup, where launch's three tests that need a delegated
-    # user@0.service skip; the list holds only tests that passed as root in a KVM guest set up that way. The
-    # script also holds every skip to test/vm/root-skips.txt, so a test that stops running
-    # as root fails the step.
-    #
-    # One job took 91 minutes (run 41706261848), the whole run's wall clock, 48 of them enforce/cgroup's
-    # tegobpf suite. So the suites run as the shards of test/vm/suites.sh's ROOT_SHARDS, one runner each (VM_SHARD):
-    # enforce/cgroup's two suites in six parts of their tests (ROOT_SPLITS), internal/runtime's two in three parts, test/conformance's, and every other
-    # package's in the last; the matrix lists the plan's names, in its order, as root-suites_test.sh checks. The job
-    # named root-suites, below, is the one the main ruleset requires: it holds every shard to have passed and runs
-    # the must-pass gate over all their logs.
-    # On every pull request and on a push to main, a fork's pull request included: the shards take about 20 minutes each,
-    # which costs nothing on a public repository's hosted runners, and the main ruleset requires root-suites, so a change is
-    # merged only after the privileged suites pass. A fork's code runs as root here as it does in bpf-load and
-    # build-test-arm64: on a fresh VM with no secrets and a read-only token, after a maintainer approves the run of a
-    # first-time contributor. root-suites, below, runs on the same events.
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    # enforce/cgroup has 50 minutes (VM_SUITE_TIMEOUT below) in each of its two builds: a part of its tests (a sixth)
-    # takes at most 22 minutes of both builds together on the guest numbers of 2026-11-19, and its whole tegobpf suite took 2517-3765 s in KVM guests on a
-    # loaded host. internal/runtime has the same 50 minutes: a third of its tegobpf suite took 12 minutes of tests on
-    # one hosted runner and ran past a 20-minute go test bound on a runner twice as slow the same day (2026-11-30).
-    # The other shards' suites have 25 minutes each, as before, so a suite that runs to its own bound
-    # is reported by root-suites.sh with its log, never cut off by the job's.
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false # every shard's verdict, as the one job gave every suite's
-      matrix:
-        shard: [cgroup-1, cgroup-2, cgroup-3, cgroup-4, cgroup-5, cgroup-6, runtime-1, runtime-2, runtime-3, conformance, cli, rest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
-      - name: download the modules, retried
-        shell: bash
-        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
-      # The suites' binaries go under /tmp, not $RUNNER_TEMP: that sits in the runner's 0750 home, where a test's child in
-      # a user namespace cannot reach the binary it execs by its path (the first run on GitHub: "fork/exec
-      # .../_temp/root-suites/bin/...: permission denied"). The deputy's tests, whose deputy runs as nobody, exec theirs
-      # through /proc/self/exe, as tego execs the deputy, which needs no search permission above the binary.
-      # TEGO_TEST_PLANE_PREEMPT=waive: this runner's 7.0 x86_64 kernel offers only full and lazy preemption, under which a
-      # product build rules fmod_ret mode out (ADR 0024 (16)), and bpf is in no LSM list, so without it no plane mode
-      # would run here. The waiver lets the suites' test builds probe and run fmod_ret mode all the same, to keep testing
-      # its decisions, as before the precondition; a run in it can still meet a skipped plane program, as it could then.
-      # The product build's doctor at the end of the step is not waived, and the next step holds its fmod_ret line.
-      - name: the privileged suites of this shard, as root through sudo; every skip allowed
-        env:
-          VM_SHARD: ${{ matrix.shard }}
-        run: TEGO_TEST_PLANE_PREEMPT=waive VM_SUITE_TIMEOUT="1500 internal/runtime/enforce/cgroup=3000 internal/runtime=3000" VM_HOST=sudo VM_BPF=yes VM_OUT=/tmp/root-suites test/vm/root-suites.sh
-      # The product build refuses fmod_ret mode on this kernel and says why (ADR 0024 (16)): unless doctor proves a
-      # preemption model that never preempts kernel code (none or voluntary), its fmod_ret line must be ruled out before
-      # any load, naming the preemption, and tier cgroup must not select the mode.
-      - name: the product doctor rules fmod_ret mode out where the kernel preempts kernel code
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          d=/tmp/root-suites/prebuilt/tego.tegobpf
-          [ -x "$d" ] || { echo "::error::no product build at $d"; exit 1; }
-          sudo "$d" doctor --json | tee "$RUNNER_TEMP/doctor-product.json" >/dev/null || true # the file is the runner user's
-          jq -c '{preempt: .plane.env.preempt, source: .plane.env.preempt_source, selected: .plane.selected,
-            fmod_ret: (.plane.modes[] | select(.mode == "fmod_ret") | {ok, tested, detail})}' "$RUNNER_TEMP/doctor-product.json"
-          case "$(jq -r '.plane.env.preempt // ""' "$RUNNER_TEMP/doctor-product.json")" in
-          none | voluntary) echo "::notice::this kernel never preempts kernel code; fmod_ret mode is offered"; exit 0 ;;
-          esac
-          jq -e '.plane.modes[] | select(.mode == "fmod_ret") | (.ok == false and .tested == false and
-              (.detail | test("preempts kernel code|preemption model is not proven")))' "$RUNNER_TEMP/doctor-product.json" >/dev/null ||
-            { echo "::error::the product doctor did not rule fmod_ret mode out on a kernel that preempts kernel code"; exit 1; }
-          jq -e '.plane.selected != "fmod_ret"' "$RUNNER_TEMP/doctor-product.json" >/dev/null ||
-            { echo "::error::the product doctor selects fmod_ret mode on a kernel that preempts kernel code"; exit 1; }
-      - name: upload the suites' logs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: root-suites-${{ matrix.shard }}
-          retention-days: 14
-          path: |
-            /tmp/root-suites/logs/
-            /tmp/root-suites/summary.json
-            /tmp/root-suites/shard.done
-          if-no-files-found: warn
-
-  root-suites:
-    # The check the main ruleset requires, after every shard above. always(): a job skipped because a shard failed
-    # would count as passed for a required check, so this one runs whatever they did and fails unless every shard
-    # succeeded. root-suites.sh --gather holds each shard of ROOT_SHARDS to have finished with 0, none missing, and
-    # checks test/vm/root-must-pass.txt over all the shards' go test -json logs together: a root-only test must have
-    # passed in some build and failed in none, as the one job checked it.
-    needs: root-suites-shard
-    if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: root-suites-*
-          path: ${{ runner.temp }}/root-suites
-      - name: every shard passed, and the root-only tests passed in them
-        run: test/vm/root-suites.sh --gather "$RUNNER_TEMP/root-suites"
-      - name: the shards' own verdict
-        if: always()
-        env:
-          RESULT: ${{ needs.root-suites-shard.result }}
-        run: '[ "$RESULT" = success ] || { echo "::error::root-suites-shard: $RESULT (a shard failed, was cancelled or was skipped)"; exit 1; }'
-      - name: upload the gathered logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: root-suites
-          retention-days: 14
-          path: ${{ runner.temp }}/root-suites/
-          if-no-files-found: warn
 
   race-shard:
     # One shard of the race job below (the check the main ruleset requires is `race`, the job after this one).
@@ -1040,8 +679,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -1142,8 +781,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -1189,15 +828,16 @@ jobs:
           shopt -s dotglob
           staged=(*)
           [ "${#staged[@]}" -eq "$(($(wc -l < "${sums[0]##*/}") + 1))" ] || { echo "::error::the handoff holds files the checksums file does not list"; ls -la; exit 1; }
+      # release.yml's check of the binaries it ships, on every target of that snapshot.
+      - name: no binary of the snapshot was built with the test hooks
+        run: scripts/check-release-tags.sh dist/tego_linux_*/tego dist/tego-control_linux_*/tego-control dist/tego-windows_windows_*/tego.exe
 
   coverage:
     # Report-only for now: per-package statement coverage of the unit and unprivileged integration suites
-    # together, merged from binary coverage data (GOCOVERDIR), uploaded as an artifact. The privileged
-    # suites' share, run as root in KVM guests (scripts/coverage.sh --vm), is collected by a run of
-    # vm-matrix.yml's debian-13 row and locally by `make coverage-vm`; floors for the root-only packages come
-    # after a few runs of that number.
+    # together, merged from binary coverage data (GOCOVERDIR), uploaded as an artifact.
+    # 21 to 25 minutes on a hosted runner; one with two processors had done half of it in 30.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1205,8 +845,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -1249,8 +889,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -1270,7 +910,8 @@ jobs:
     # The dashboard in a real browser (go test -tags chrome): nothing else compiles those tests. scripts/chrome-tests.sh
     # selects them, fails on any skip, and fails when there is no browser: a runner image without google-chrome is a red
     # job here, never a green one that tested nothing. The eleven matrix tests it leaves out by default (about 40 minutes
-    # between them on the development box) run with --full (TEGO_PRECOMMIT_CHROME=full in the private gate), not in this job.
+    # between them on the development box) run with --full (TEGO_PRECOMMIT_CHROME=full in make precommit), not in this job:
+    # chrome-matrix.yml runs them weekly.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -1280,8 +921,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build
-      # (bpf-gen); every later go command then reads the module cache.
+      # The module downloads first, retried: a stream error from proxy.golang.org once failed a job mid-build;
+      # every later go command then reads the module cache.
       - name: download the modules, retried
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
@@ -1309,9 +950,12 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-core
+          sudo apt-get install -y --no-install-recommends fonts-noto-core poppler-utils
           fc-match system-ui
           fc-match sans-serif
           fc-match system-ui | grep -q '"Noto Sans"' || { echo "::error::system-ui does not resolve to Noto Sans: the design's layout bounds would not be asserted"; exit 1; }
+      # Prints its small guides with the browser and reads them with poppler's tools (installed above).
+      - name: guide-pdfs.sh refuses a guide that is cut, too long or too small
+        run: ./scripts/guide-pdfs_test.sh
       - name: browser tests (-tags chrome)
         run: ./scripts/chrome-tests.sh

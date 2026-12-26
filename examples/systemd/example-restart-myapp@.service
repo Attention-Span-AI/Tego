@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # example-restart-myapp@.service: AN EXAMPLE, the service half of example-restart-myapp.socket, which says why and how.
 # One connection runs it once: it restarts myapp.service and nothing else. The connection is its standard input, and

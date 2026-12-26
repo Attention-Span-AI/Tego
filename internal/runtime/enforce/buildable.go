@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
-	cgroupenforce "github.com/attention-span-ai/tego/internal/runtime/enforce/cgroup"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
@@ -56,8 +55,8 @@ func Buildable(t backend.Tier) error {
 	case backend.TierCgroup, backend.TierBPFLSM:
 		if !objectsAvailable() {
 			return &NotBuiltError{Tier: t,
-				Why: "it loads the embedded BPF objects, and this build has none (built without -tags tegobpf)",
-				Fix: cgroupenforce.BuildFix}
+				Why: backend.NotBuiltWhy(),
+				Fix: backend.NotBuiltFix()}
 		}
 		return nil
 	// Handled after the switch, as any other value.

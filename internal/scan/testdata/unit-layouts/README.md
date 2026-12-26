@@ -20,7 +20,7 @@ The shape fixtures test measured layout capacity and the listed parser cases.
 `TestStockUnitContentCompatibility` separately parses every original file and
 collects the three image trees and the host distribution tree. IBus shell
 wrappers and environment expansion, and some Fedora Podman commands, receive
-an unresolved classification. Live systemd behavior is owed in a guest.
+an unresolved classification. Live systemd behavior has not been run in a virtual machine yet.
 
 ## Provenance
 
@@ -121,7 +121,7 @@ within each root, exact, template and dash-prefix directories precede the next
 root; type-wide `service.d` and `timer.d` follow all unit-name directories.
 Canonical-name drop-ins precede alias-name drop-ins. Different filenames merge
 lexically. Same-name alias drop-ins are visited in sorted alias-name order by
-this scanner; live parity for competing aliases is owed in a guest.
+this scanner; live parity for competing aliases has not been run in a virtual machine yet.
 
 
 ## Original content compatibility

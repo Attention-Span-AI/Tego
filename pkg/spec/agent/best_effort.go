@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -61,7 +61,7 @@ const (
 	// at every tier, except in a run whose handle claims exec pins (ADR 0048 (7)): there the kernel holds each exec to
 	// the decided facts.
 	BestEffortExecRules = "exec.rules/argv"
-	// BestEffortHostSocketsRoot: the unix-only state of a contract with no net: section (ADR 0070,
+	// BestEffortHostSocketsRoot: the unix-only state of a contract with net: {mode: open} (ADR 0070, ADR 0179,
 	// RuleTable.HostSocketsRefused) at tier cgroup or bpflsm. Kernel raw-name checks do not decide every unix
 	// destination for it yet: the cgroup unix programs and the decision plane's unix hooks hold no row for such a
 	// contract. A plane leaves connect, sendto and sendmsg notified (it narrows only the fs notifications, enforce-plane
@@ -105,14 +105,14 @@ var bestEffortWhy = map[string]string{
 	BestEffortGateExec: "an exec the exec gate allows is continued, and the kernel reads its image path and argv again",
 	BestEffortGateNetUnixDatagram: "an addressed unix datagram the net gate allows is continued, never relayed, " +
 		"so the kernel reads its address again",
-	BestEffortGateNetUnixConnect: "with no net: section and host_sockets: true, a unix connect the net gate allows " +
+	BestEffortGateNetUnixConnect: "under net: {mode: open} with host_sockets: true, a unix connect the net gate allows " +
 		"is continued, so the kernel reads its address again",
-	BestEffortHostSocketsDatagram: "with no net: section a send the supervisor does not relay (an unaddressed " +
+	BestEffortHostSocketsDatagram: "under net: {mode: open} a send the supervisor does not relay (an unaddressed " +
 		"sendmsg, a sendmmsg batch, one with ancillary data or MSG_MORE, or an addressed send on a connected " +
 		"seqpacket socket) is continued, so below Landlock ABI 9 a sibling thread that rewrites its address " +
 		"and swaps a unix datagram socket onto its descriptor can reach a host datagram socket such as the journal's; no " +
 		"stream daemon (docker.sock, the session bus, an SSH or gpg agent) is reachable so",
-	BestEffortHostSocketsRoot: "with no net: section the supervisor's relay and Landlock refuse outside sockets, as at tier landlock; " +
+	BestEffortHostSocketsRoot: "under net: {mode: open} the supervisor's relay and Landlock refuse outside sockets, as at tier landlock; " +
 		"root tiers also carry immutable Unix name checks, but those programs do not establish a peer inode for every alias, " +
 		"and a send the supervisor continues can re-read a changed destination: best effort at the root tiers for aliases and unsupported datagrams",
 }
@@ -370,6 +370,6 @@ func (k *compiler) warnBestEffort() {
 		}
 		k.ds.warnf(k.pos("gate"), CodeUnenforced, "best effort (%s): %s; the cell is recorded in run_start best_effort "+
 			"and never counted as enforced (ADR 0041 D1)", id, bestEffortWhy[id]).
-			fix("treat this gate cell as advisory against a hostile agent; a contract list (fs.write, deny_read, exec, net) decides in the kernel")
+			fix("treat this gate cell as advisory against a hostile agent; a contract list (fs.write, deny_read, exec, net) decides in the kernel").ofLevel()
 	}
 }

@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 export PATH=/usr/bin:/bin
 unset BASH_ENV ENV PROMPT_COMMAND CDPATH GLOBIGNORE
 if [ "${1:-}" = --tego-ci-clean ]; then

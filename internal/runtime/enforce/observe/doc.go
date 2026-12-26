@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package observe is the record-only backend used by learn mode and CI: Prepare returns a
 // handle with no Landlock ruleset and tier 1's seccomp filter, Capabilities is the empty observe column of

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -12,7 +12,7 @@ import (
 )
 
 func TestReadOnlyRefusesLinkedState(t *testing.T) {
-	for _, choice := range []struct{ agent, state string }{{"claude-code", "claude"}, {"codex", "codex"}, {"", "review"}} {
+	for _, choice := range []struct{ agent, state string }{{"claude-code", "claude"}, {"codex", "codex"}, {"pi", "pi"}, {"", "review"}} {
 		for _, at := range []string{".tego", filepath.Join(".tego", choice.state), filepath.Join(".tego", choice.state, "tmp")} {
 			t.Run(choice.state+"/"+at, func(t *testing.T) {
 				dir := project(t, "src/tmp/", "src/"+choice.state+"/tmp/")
@@ -48,14 +48,14 @@ func TestReviewChecksResolvedWriteTargets(t *testing.T) {
 	env := CheckEnv{Options: []agent.CompileOption{agent.WithHome(home), agent.WithPATH("/usr/bin:/bin")}}
 	// The contract as composed is accepted, though every table now holds the product's own rows for the standard data
 	// devices (ADR 0158): they are no write the review contract made.
-	if ds, ok := CheckReviewFile(r.Contract, filepath.Join(dir, "agent.yaml"), dir, env, ".tego/review/"); !ok {
+	if ds, ok := CheckReviewFile(r.Contract, filepath.Join(dir, "agent.yaml"), dir, env, ".tego/review/", ""); !ok {
 		t.Fatalf("the composed review contract was refused: %v", ds)
 	}
-	ds, ok := CheckReviewFile(contract, filepath.Join(dir, "agent.yaml"), dir, env, ".tego/review/")
+	ds, ok := CheckReviewFile(contract, filepath.Join(dir, "agent.yaml"), dir, env, ".tego/review/", "")
 	if ok {
 		t.Fatal("compiled write grant resolves through a nested state link into project content")
 	}
-	if !strings.Contains(fmt.Sprint(ds), "resolves outside") {
+	if !strings.Contains(fmt.Sprint(ds), "never through a link") {
 		t.Fatalf("unexpected refusal: %v", ds)
 	}
 }

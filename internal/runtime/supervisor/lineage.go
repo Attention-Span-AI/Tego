@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/attention-span-ai/tego/internal/fifo"
 )
 
 const (
@@ -21,9 +23,8 @@ const (
 // lineageCache remembers each refused process's lineage with the start time it was read for, so a flood of refusals
 // from one process walks /proc once and then revalidates with one stat read.
 type lineageCache struct {
-	mu    sync.Mutex
-	m     map[int]lineageEntry
-	order []int
+	mu sync.Mutex
+	m  *fifo.Map[int, lineageEntry]
 }
 
 type lineageEntry struct {
@@ -46,7 +47,7 @@ func (l *Loop) lineageOf(pid int) string {
 	}
 	c := &l.lineages
 	c.mu.Lock()
-	e, ok := c.m[pid]
+	e, ok := c.m.Get(pid)
 	c.mu.Unlock()
 	if ok && e.start == start {
 		return e.s
@@ -73,15 +74,8 @@ func (l *Loop) lineageOf(pid int) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
-		c.m = make(map[int]lineageEntry, lineageCacheSize)
+		c.m = fifo.New[int, lineageEntry](lineageCacheSize)
 	}
-	if _, ok := c.m[pid]; !ok {
-		if len(c.order) >= lineageCacheSize {
-			delete(c.m, c.order[0])
-			c.order = c.order[1:]
-		}
-		c.order = append(c.order, pid)
-	}
-	c.m[pid] = lineageEntry{start, s}
+	c.m.Put(pid, lineageEntry{start, s})
 	return s
 }

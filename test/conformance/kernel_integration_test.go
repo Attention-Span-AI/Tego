@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -355,6 +355,24 @@ func runFixture(t *testing.T, bin, actor string, uid, gid int, fx *Fixture, ax a
 	tier := ax.tier
 	machine.PlaneFirst = ax.planeFirst()
 	rep := NewAxisReport(ax.label)
+	// A fixture about a machine fact this machine lacks is not run, and its baseline entries are not judged (NotRunKey).
+	for _, req := range fx.Requires {
+		if !machine.Has(req) {
+			t.Logf("REQUIRES %s/%s not run: this machine has no %s", ax.label, fx.Name, req)
+			for i := range fx.Cells {
+				rep.Ran[NotRunKey(fx.ID(&fx.Cells[i]), string(ax.label))] = true
+			}
+			return rep
+		}
+	}
+	// A runner that is not root asks a bpf(2) cell only where the machine leaves unprivileged bpf(2) open.
+	sysctl, _ := os.ReadFile(unprivBPF)
+	fx, unprovable := withoutUnprovableBPF(fx, os.Geteuid() == 0, string(sysctl))
+	for _, id := range unprovable {
+		t.Logf("CONTROL %s/%s not asked: %s is not 0 and only root can lower it, so the kernel's refusal could pass as the run's",
+			ax.label, id, unprivBPF)
+		rep.Ran[NotRunKey(id, string(ax.label))] = true
+	}
 	// Not t.TempDir(): its parent is 0700, and the agent (the sudo caller) must reach the project through it.
 	dir, err := os.MkdirTemp("", "eyconf")
 	if err != nil {
@@ -375,7 +393,8 @@ func runFixture(t *testing.T, bin, actor string, uid, gid int, fx *Fixture, ax a
 	hostControl(t, e)
 	bpfControl(t, e, fx)
 	memfdControl(t, e, fx)
-	if missing := missingControls(e, fx, os.Geteuid() == 0); len(missing) > 0 {
+	ownFilterControl(t, e, fx)
+	if missing := missingControls(e, fx); len(missing) > 0 {
 		t.Fatalf("%s: the controls %v its cells need did not run, so a refusal the machine gives could pass as the run's", fx.Name, missing)
 	}
 	// The column is asked before the run, of the tree the run starts from: after it, a path the run made (a symlink
@@ -727,6 +746,17 @@ func ledgerLines(e *env, fx *Fixture, c *Cell, peer string, events []map[string]
 	switch c.Op {
 	case OpExec:
 		kind = "exec"
+		if c.OwnFilter {
+			// Every such cell starts the machine's one file, by its own argv (Cell.OwnFilter).
+			for _, ev := range events {
+				argv, _ := ev["argv"].([]any)
+				if ev["kind"] == "exec" && ev["verdict"] != nil && ev["verdict"] != "" && len(argv) == len(c.Argv) &&
+					slices.EqualFunc(argv, c.Argv, func(a any, b string) bool { return fmt.Sprint(a) == e.subst(b) }) {
+					out = append(out, ev)
+				}
+			}
+			return out
+		}
 	case OpExecveatFD, OpExecProcFD:
 		// An exec by descriptor is recorded under the image's path or under the descriptor's: the supervisor writes
 		// /proc/self/fd/N as spelled, the plane's kernel line the bprm filename, /dev/fd/N for execveat (each allow's
@@ -764,7 +794,7 @@ func ledgerLines(e *env, fx *Fixture, c *Cell, peer string, events []map[string]
 			}
 			return target == val || target == spelled || devInoName(target, filepath.Base(val))
 		})
-	case OpConnectTCP, OpConnectUDP, OpSendUDP:
+	case OpConnectTCP, OpConnectUDP, OpSendUDP, OpProbeUDP:
 		kind, key, val = "net", "dst", e.subst(c.Addr)
 		if strings.HasPrefix(c.Addr, "$") { // an address the run made, which the actor read from its environment
 			val = peer

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -12,7 +12,7 @@ import (
 
 func TestGeneratedColumnsReleaseTemporaryTrees(t *testing.T) {
 	binDir := t.TempDir()
-	bin, err := buildTego(binDir, "tegobpf")
+	bin, err := buildTego(binDir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression controls for the Windows acceptance driver, without running Tego."""
 import importlib.util
 import io
@@ -36,11 +36,15 @@ MENU_CLAUDE_READY = (b'? Which agent do you want to supervise? \r\n'
                      b'Enter a number between 1 and 4: ')
 
 
+CHANGE = (b'? What do you want to change? \r\n1. Project   ~/tego-sample\r\n2. Rules   Base development\r\n3. Agent   python3\r\n'
+          b"4. Don't start now   Keeps these rules for later\r\n5. Nothing   Back to the screen\r\nEnter a number between 1 and 5: ")
+AFTER_THE_LIST = [b'What command starts it?', b'Which project should python3 work in?',
+                  b'python3 in ~/tego-sample, under these rules:\nEnter starts it', CHANGE, b'Ready\n']
+
+
 class DriverTests(unittest.TestCase):
     def test_terminal_drains_ready_after_child_exit(self):
-        messages = [MENU_DEMO_FIRST, b'What command starts it?',
-                    b'Which project should python3 work in?', b'Which rules should python3 follow?',
-                    b'2/4  Login\nReady\n']
+        messages = [MENU_DEMO_FIRST] + AFTER_THE_LIST
         child = SimpleNamespace(poll=lambda: 0 if len(messages) <= 1 else None, wait=lambda timeout=None: 0)
         with mock.patch.object(driver.pty, 'openpty', return_value=(10, 11)), \
                 mock.patch.object(driver.os, 'close'), mock.patch.object(driver.os, 'write') as write, \
@@ -50,14 +54,13 @@ class DriverTests(unittest.TestCase):
                 mock.patch.object(driver.sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())):
             driver.terminal()
             self.assertEqual([call.args[1] for call in write.call_args_list],
-                             [b'4\n', b'python3 tests/test_notes.py\n', b'1\n', b'1\n'])
+                             [b'4\n', b'python3 tests/test_notes.py\n', b'1\n', b'c\n', b'4\n'])
             self.assertEqual(messages, [])
 
     def test_terminal_waits_for_the_exit_when_the_terminal_ends_first(self):
         # The guide closes its terminal a moment before the process is gone: the read then fails while the child
         # still has no exit status (hosted run 45871838507: "guide timed out at []" 0.1 s after the last line).
-        steps = [MENU_DEMO_FIRST, b'What command starts it?', b'Which project should python3 work in?',
-                 b'Which rules should python3 follow?', b'2/4  Login\nReady\n']
+        steps = [MENU_DEMO_FIRST] + AFTER_THE_LIST
         def read(*_):
             if steps: return steps.pop(0)
             raise OSError(5, 'Input/output error')

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package rulesview is the dashboard's Rules page model: for one run, the contract the run kept in its directory
 // (contract.yaml, the canonical merged contract whose sha256 is run_start's contract_hash) and what that contract
@@ -49,7 +49,7 @@
 // extends then fails to load), where drift resolves today's profiles; the compile names the run's tier as the only
 // tier this build has, so an auto contract shows the table of the tier the run got.
 //
-// Imports: internal/control/pathcheck, internal/profilesrc, the standard library, internal/check/drift, internal/check/inforce, internal/check/learn,
+// Imports: internal/agentknow, internal/control/pathcheck, internal/profilesrc, the standard library, internal/check/drift, internal/check/inforce, internal/check/learn,
 // internal/check/livestatus, internal/control/ledgerview, internal/ledger, internal/liveblock, internal/nextrun,
 // internal/rulefile, pkg/policy/execmatch, pkg/spec/agent, pkg/spec/backend, pkg/spec/config, pkg/spec/record,
 // gopkg.in/yaml.v3.

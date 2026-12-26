@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package status derives the run state machine from a ledger and its lock: running, waiting on
 // model, waiting on tool, stalled, done, lost, plus the current step and last decision (R7-R12).

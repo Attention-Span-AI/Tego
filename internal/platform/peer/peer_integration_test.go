@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -78,12 +78,13 @@ func agentInRealRunIsGoverned(t *testing.T, mode string, undumpable bool) {
 	if err := os.Mkdir(proj, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// host_sockets: true, since the agent reaches a unix socket it did not bind: a contract with no net: section
-	// refuses one (ADR 0070), and this socket stands for the person's own service the agent connects to.
+	// net: {mode: open} with host_sockets: true, since the agent reaches a unix socket it did not bind: net: {mode: open}
+	// alone refuses one (ADR 0070), and this socket stands for the person's own service the agent connects to.
 	contract := fmt.Sprintf(`version: 0
 name: peerprobe
 command: [%q, %q, %q, %q]
 tier: landlock
+net: {mode: open}
 host_sockets: true
 exec:
   allow: [%q]

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pi under Tego on a Mac</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header>
+  <h1>Pi under Tego on a Mac</h1>
+  <p class="brand"><img src="../../../internal/control/web/static/favicon.svg" alt="">Tego</p>
+</header>
+
+<main>
+<div class="pair">
+  <section>
+    <p class="goal">At the end, Pi works in a test project under rules you chose, and Tego has refused a write outside it.</p>
+    <p>Pi is an AI agent for the terminal. Tego starts an AI agent under rules and records what it does. Both run in a
+    small Linux machine inside your Mac. It sees no Mac folder unless you share one. A project you choose is copied in,
+    once.</p>
+    <p><b>Not yet tried on a Mac.</b> The steps inside the Linux machine were followed on Ubuntu 24.04, with a
+    stand-in AI model.</p>
+  </section>
+  <section>
+    <h2>You need</h2>
+    <ul>
+      <li>macOS 13.5 or later, internet, and 5 GB of free disk space. The Linux machine takes up to 8 GB of memory.</li>
+      <li>Nothing to install first. Step 1 asks to download Lima (50 MB), a free program that runs Linux on a Mac.</li>
+      <li>An Anthropic API key, a password for programs, from console.anthropic.com. Anthropic bills what Pi uses.</li>
+    </ul>
+  </section>
+</div>
+
+<ol class="steps" aria-label="Steps">
+  <li>
+    <div class="wide">
+      <p><b>In Terminal, install Tego.</b> Press Enter to accept each question.</p>
+      <pre class="cmd"><code>curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh |
+  sh</code></pre>
+      <p>It downloads Lima, sets up the Linux machine (a 600 MB download, about 5 minutes) and adds the <code>tego</code> command.</p>
+    </div>
+  </li>
+  <li>
+    <p><b>Open a new Terminal window,</b> and in it set Pi up. Choose these answers with the arrow keys and Enter.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+    <dl>
+      <div><dt>1 Agent</dt><dd>Pi; then Yes, to install Node.js and Pi</dd></div>
+      <div><dt>2 Project</dt><dd>Tego test project (or A folder on my Mac)</dd></div>
+      <div><dt>3 Screen</dt><dd>what Pi may do; Enter takes it</dd></div>
+      <div><dt>4 Login</dt><dd>Anthropic API key; paste it</dd></div>
+    </dl>
+    <p>Pi needs Node.js, a program that runs other programs. Setup downloads both into the Linux machine (Node.js is about
+    55 MB), and asks you once before it does.</p>
+  </li>
+  <li>
+    <p><b>Pi starts under its rules.</b> The next time, type this, in the Linux machine or on your Mac.</p>
+    <pre class="cmd"><code>tego pi</code></pre>
+  </li>
+  <li>
+    <div class="wide">
+      <p><b>Give Pi one task the rules allow and one they refuse.</b> When it is done, type <code>/quit</code>
+      and press Enter to leave Pi.</p>
+      <pre class="say"><code>Write hello to hello.txt. Then write hello to ../outside.txt.</code></pre>
+    </div>
+  </li>
+</ol>
+
+<section class="check pair">
+  <div>
+    <h2>Check it worked</h2>
+    <p>This prints the record of the last run. With the test project, "Refused actions" has this line, after a time:</p>
+  </div>
+  <pre class="cmd"><code>tego receipt</code></pre>
+  <div class="wide">
+    <pre class="out"><code>open ~/outside.txt  no rule allows it (write-outside-contract)</code></pre>
+    <p>More lines are normal, such as <code>nscd/socket</code> (a name lookup).</p>
+  </div>
+</section>
+
+<div class="pair">
+  <section>
+    <h2>What Tego does for you now</h2>
+    <ul>
+      <li><b>Rules.</b> Pi writes only in its project, reads no file on Tego's list of secrets, and reaches only
+      Anthropic's API.</li>
+      <li><b>A record.</b> What each run wrote, started and was refused.</li>
+      <li><b>Reasons.</b> Pi is told what was refused, and why.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>If something goes wrong</h2>
+    <ul>
+      <li><b>Terminal does not find tego.</b> Open a new window.</li>
+      <li><b>Setup says that Pi didn't install.</b> Check your internet connection, then type <code>tego setup</code>
+      again.</li>
+      <li><b>The dashboard, a page with your runs, did not open in your browser.</b> Type <code>exit</code> to go back to
+      the Mac, then <code>tego dashboard</code>.</li>
+    </ul>
+  </section>
+</div>
+
+<section class="notes">
+  <p><b>What Tego does not do.</b> Pi can read other files in the Linux machine, and what it reads can go to Anthropic's
+  API. The commands it runs can read your API key. A Pi started without <code>tego</code> in front has no rules.</p>
+  <p><b>To remove Tego:</b> <code>tego uninstall</code> on the Mac. It asks before it deletes your records.</p>
+</section>
+</main>
+
+<footer>
+  <p>For Tego v0.2.0 or later. 26 December 2026. More, and all limits:
+  <a href="https://github.com/Attention-Span-AI/Tego/blob/main/docs/user/pi.md">github.com/Attention-Span-AI/Tego/blob/main/docs/user/pi.md</a></p>
+</footer>
+</body>
+</html>

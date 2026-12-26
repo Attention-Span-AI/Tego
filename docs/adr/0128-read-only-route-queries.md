@@ -129,11 +129,14 @@ There is no contract key to turn the read off, because it would be a promise the
   the plane's `socket_create` holds decision 3.
 - **A daemon can change the network for an agent** (NetworkManager over the system bus, `tailscaled`, Docker). That is
   a unix socket the contract must name; a `net:` section with no such `unix:` entry refuses it, as it always did.
-- **With no `net:` section and `setuid: true`,** the agent keeps `CAP_NET_ADMIN`. That contract restricts no IP destination
-  (SEMANTICS §1). Only the relay's read (decision 2) applies; `write(2)` changes the network there
-  (`TestRootRouteChangesRefused`'s control).
+- **With `net: {mode: open}` and `setuid: true`,** the agent keeps `CAP_NET_ADMIN`. That contract restricts no IP
+  destination (SEMANTICS §1). Only the relay's read (decision 2) applies; `write(2)` changes the network there
+  (`TestRootRouteChangesRefused`'s control). (*Amended 2026-12-22*, [ADR 0179](0179-a-contract-with-no-net-section-refuses-connections.md):
+  this was the state of a contract with no `net:` section, which now has the default `net:` section and loses
+  `CAP_NET_ADMIN` as any `net:` section does.)
 - `sudo ip route add` and the like now fail under `setuid: true` with a `net:` section, by design. Compile's `setuid`
-  warning says so. An agent that must change the network needs a contract with no `net:` section.
+  warning says so. An agent that must change the network needs a contract with `net: {mode: open}` (before ADR 0179:
+  no `net:` section).
 - On a route socket nothing bound, the relayed send autobinds with the supervisor's pid as its port id, as ADR 0070 states.
   Under a listener policy so does a relayed bind with `nl_pid` 0. glibc, Go and iproute2 read the port id back with
   `getsockname`; a program comparing `nlmsg_pid` with `getpid()` would notice.
@@ -234,7 +237,8 @@ so it cannot name the deputy; such a run that holds its opens under kernel assur
   parity tests, `TestAllowed`, `TestEvaluateSocket`, `TestSocketAllowedIsTheADR0018Table`, `planeStepBCells`;
   `TestDropBoundingCapability`, `TestDropsNetAdmin`, `TestPrivilegedOrderingSwap`; on the real kernel,
   `TestIntegrationRouteQueries` (one python3 probe, exact line counts), `TestIntegrationNodeInterfaces` and
-  `TestRootRouteChangesRefused`, whose control is the same setuid-root probe with no `net:` section. Each fails with the
+  `TestRootRouteChangesRefused`, whose control is the same setuid-root probe with no `net:` section (`net: {mode: open}`
+  since ADR 0179). Each fails with the
   old behaviour put back: the relay in the unix-only state alone gives `if_nameindex` `EACCES`, the item as found, and with
   decision 4 taken out the setuid-root probe under a `net:` section puts `10.77.0.1/32` on `lo` by `send(2)`, which is what
   a `net:` section allowed before this ADR. The root test ran in a KVM guest on 6.17 at tiers cgroup and bpflsm, on the

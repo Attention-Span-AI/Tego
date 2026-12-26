@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -14,7 +14,7 @@ import (
 // WSL launch and GUI servers act outside the run. ADR 0113's fixed refusal must
 // survive both the general host-socket opt-out and an unrelated Unix allow.
 func TestBuiltinWSLServersHaveNoContractOptOut(t *testing.T) {
-	for _, extra := range []string{"", "host_sockets: true\n", "net: {allow: [\"unix:/srv/app/server.sock\"]}\n"} {
+	for _, extra := range []string{"", "net: {mode: open}\n", "net: {mode: open}\nhost_sockets: true\n", "net: {allow: [\"unix:/srv/app/server.sock\"]}\n"} {
 		t.Run(extra, func(t *testing.T) {
 			f := newFixture(t)
 			rt, _ := f.compile(f.load("version: 0\nname: wsl-ipc\ncommand: [\"python\"]\n" + extra))
@@ -63,6 +63,7 @@ func wslRefusals(ds []Diagnostic) []Diagnostic {
 // naming the entry, once. The machine's WSL facts are injected. Off WSL, and in a record-only run, nothing of this is
 // said (the built-in contradiction of a /run/WSL unix: entry stays as it was).
 func TestWSLLauncherCannotBeGiven(t *testing.T) {
+	t.Parallel()
 	f := newSocketFixture(t, "project/s")
 	sock := filepath.Join(f.project, "s")
 	l, err := net.Listen("unix", sock)
@@ -89,7 +90,7 @@ func TestWSLLauncherCannotBeGiven(t *testing.T) {
 		{"a unix: allow of a hard link to a launcher socket", unixAllow("unix:" + hard), "net[unix:" + hard + "]"},
 		{"a unix: ask of an interop socket", "version: 0\nname: t\ncommand: [\"python\"]\nnet: {ask: [\"unix:/run/WSL/1_interop\"]}\n", "net[unix:/run/WSL/1_interop]"},
 		{"a write grant of the launcher's folder", "version: 0\nname: t\ncommand: [\"python\"]\nfs: {write: [\"/run/WSL\"]}\n", "fs.write[/run/WSL]"},
-		{"host_sockets: true with a launcher socket no built-in covers", "version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n", "host_sockets: true reaches " + sock},
+		{"host_sockets: true with a launcher socket no built-in covers", "version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n", "host_sockets: true reaches " + sock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt, ds, err := f.compileErr(f.load(tc.contract), onWSL)
@@ -109,7 +110,7 @@ func TestWSLLauncherCannotBeGiven(t *testing.T) {
 	}
 	// host_sockets: true where every launcher socket is under the built-in refusal of /run/WSL compiles: the run
 	// refuses the socket whatever the contract says (ADR 0113), so nothing is given.
-	if _, ds, err := f.compileErr(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\n"), withWSLFacts(true, "/run/WSL/1_interop")); err != nil || len(wslRefusals(ds)) != 0 {
+	if _, ds, err := f.compileErr(f.load("version: 0\nname: t\ncommand: [\"python\"]\nhost_sockets: true\nnet: {mode: open}\n"), withWSLFacts(true, "/run/WSL/1_interop")); err != nil || len(wslRefusals(ds)) != 0 {
 		t.Errorf("host_sockets: true with the launcher's sockets under the built-in refusal: err %v\n%s", err, render(ds))
 	}
 	// Off WSL: no WSL words; the built-in contradiction of the /run/WSL entry is the one error, as before.

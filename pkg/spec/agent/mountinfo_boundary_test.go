@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -40,6 +40,7 @@ func TestCompileRefusesMovedControlMount(t *testing.T) {
 // TestCompileRefusesAmbiguousMountVisibility: two siblings at one point leave its visibility unknown, and the
 // refusal names the point; a parent cycle refuses the table whole (validateMountGraph) and says so.
 func TestCompileRefusesAmbiguousMountVisibility(t *testing.T) {
+	t.Parallel()
 	for _, topology := range []string{"siblings", "cycle"} {
 		t.Run(topology, func(t *testing.T) {
 			f := newFixture(t)
@@ -103,7 +104,7 @@ func TestLayerClosureKeepsUnreadableLiveCandidate(t *testing.T) {
 	if _, _, ok := table.lookup(candidate); ok {
 		t.Fatal("unsearchable candidate acquired an identity")
 	}
-	_, _, unseen, _ := layerClosure(table, []string{"/host/layers/private/lower"}, nil)
+	_, _, unseen, _, _ := layerClosure(table, []string{"/host/layers/private/lower"}, nil, nil)
 	if !strings.Contains(unseen, candidate) || !strings.Contains(unseen, "permission denied") {
 		t.Fatalf("unreadable live candidate disappeared: %q", unseen)
 	}

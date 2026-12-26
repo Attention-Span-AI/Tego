@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package capture captures model traffic and turns it into ssl_request/ssl_response events; chooses uprobe
 // or forwarder per process and records a gap event when neither applies.

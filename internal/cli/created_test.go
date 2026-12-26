@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -9,6 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 func TestCreatedListRoundTripsAndMergesWhatIsNamedTwice(t *testing.T) {
@@ -35,6 +40,38 @@ func TestCreatedListRoundTripsAndMergesWhatIsNamedTwice(t *testing.T) {
 	}
 	if _, err := loadCreated(home); err == nil {
 		t.Errorf("a list that cannot be read is an error, not an empty list")
+	}
+}
+
+// TestTheListWaitsForItsLockOnlySoLong: an agent may read the list's folder and so hold its lock. A run goes on without its
+// line, a login says why it was not made, and a removal says that the list stays as it is.
+func TestTheListWaitsForItsLockOnlySoLong(t *testing.T) {
+	r := newRig(t)
+	rigList(r, createdThing{Kind: createdProject, Path: r.path("gone/.tego")})
+	held, err := os.Open(filepath.Dir(r.path(createdRel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	old := createdLockWait
+	createdLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { createdLockWait = old })
+	thing := createdThing{Kind: createdFolder, Path: r.path("made")}
+	recordCreated(r.home, thing)
+	if err := listCreated(r.home, thing); err == nil || !strings.Contains(err.Error(), "another program") {
+		t.Errorf("a locked list: %v", err)
+	}
+	if code := r.everythingYes(); code != identity.ExitOK || !strings.Contains(r.out.String(), createdRel+": not changed: another program keeps it locked") {
+		t.Errorf("a removal beside a locked list: exit %d\n%s", code, r.out)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := listCreated(r.home, thing); err != nil {
+		t.Errorf("the lock is free: %v", err)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -24,6 +24,8 @@ var secretCommands = map[string]string{
 	"watch": "the same as run: it is run, with the command held to no contract",
 	"adopt": "the environment of the adopter and what its run's forwarder unseals",
 	"setup": "the same as start, on the guided path",
+	// The three go on as run in this process, and the first time in a folder take a login as setup does.
+	"claude": "the same as run", "codex": "the same as run", "pi": "the same as run",
 }
 
 // TestSecretHoldingCommandsAreExactlyThese: the commands that set HoldsSecrets in the real command table are the ones
@@ -82,6 +84,12 @@ func TestUndumpableBeforeAnyThingACommandDoes(t *testing.T) {
 			cmd, ok := find(commands(), name)
 			if !ok {
 				t.Fatalf("no command %s", name)
+			}
+			if cmd.Raw != nil { // it reads its words itself, where the others declare their flags
+				cmd.Raw = func(context.Context, []string, io.Writer, io.Writer) int {
+					*events = append(*events, "flags")
+					return identity.ExitOK
+				}
 			}
 			flags, run := cmd.Flags, cmd.Run
 			cmd.Flags = func(fs *flag.FlagSet) {

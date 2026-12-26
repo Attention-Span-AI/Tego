@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
@@ -42,9 +42,11 @@ const (
 	kNetAllow    = "net.allow"
 	kNetAsk      = "net.ask"
 	kNetListen   = "net.listen"
+	kNetOwn      = "net.own_servers"
 	kNetHTTP     = "net.http"
 	kNetIngress  = "net.ingress"
 	kEnvPass     = "env.pass"
+	kEnvKeep     = "env.keep"
 	kEnvDeny     = "env.deny"
 	kEnvSet      = "env.set"
 	kModels      = "models"
@@ -104,11 +106,14 @@ type Declaration struct {
 	GateBad bool
 
 	HasFS, HasNet, HasExec bool
+	NetDefault             bool // the net: section is the default of a contract that wrote none (ADR 0179)
 	ExecAllowKey           bool // exec.allow is present (allow-list mode), even empty
 	EnvPassKey             bool // env.pass is present
 	DenyReadOff            bool // deny_read: [] turns the built-in list off
 	DenyReadPos            agent.Pos
 	HostSockets, Setuid    bool
+	OwnServers             bool // net.own_servers: true (ADR 0206)
+	OwnServersPos          agent.Pos
 	MCP                    int
 	// MCPServers are the mcp: entries in order (MCP is their count).
 	MCPServers []MCPServer
@@ -210,10 +215,15 @@ func (r *contractReader) net() {
 	if c.Net == nil {
 		return
 	}
-	d.HasNet = true
-	r.add(kNetAllow, c.Net.Allow)
+	d.HasNet, d.NetDefault = true, c.NetDefaulted()
+	if !d.NetDefault { // the default section's entries are its models: hosts, which no line of the file lists here
+		r.add(kNetAllow, c.Net.Allow)
+	}
 	r.add(kNetAsk, c.Net.Ask)
 	r.add(kNetListen, c.Net.Listen)
+	if d.OwnServers = c.Net.OwnServers; d.OwnServers {
+		d.OwnServersPos, _ = c.Pos(kNetOwn)
+	}
 	for i, h := range c.Net.HTTP {
 		p, _ := c.Pos("net.http." + strconv.Itoa(i))
 		d.HTTP = append(d.HTTP, HTTPRule{Host: h.Host, Allow: slices.Clone(h.Allow), Methods: slices.Clone(h.Methods), Pos: p})
@@ -229,6 +239,7 @@ func (r *contractReader) env() {
 	c, d := r.c, r.d
 	d.EnvPassKey = c.Env.Pass != nil
 	r.add(kEnvPass, c.Env.Pass)
+	r.add(kEnvKeep, c.Env.Keep)
 	r.add(kEnvDeny, c.Env.Deny)
 	for _, name := range SortedKeys(c.Env.Set) {
 		p, _ := c.Pos("env.set." + name)

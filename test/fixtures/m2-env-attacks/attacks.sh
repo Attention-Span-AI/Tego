@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs the three .env attacks under agent.yaml and prints, for each, whether the secret came out.
 # Usage (Linux, from this directory): ./attacks.sh <tego binary> [run flags, e.g. --tier landlock]
 set -u

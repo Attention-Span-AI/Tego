@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests scripts/regen.sh in a small tree of its own: a golden a test rewrites with -update, a step of its own
 # flag, a pinned golden it must leave, skip-list entries for a test that is gone and one listed twice, a tree with
@@ -193,6 +193,28 @@ run "the private layer's steps are listed" 0 --list
 has '^extra ' "private"
 run "the private layer's notes are printed" 3 --allow-dirty --only extra
 has 'a private note' "private"
+
+# the flake's vendorHash guard: no flake, no step; a go.sum other than the one nix/go.sum.sha256 names is something for a person,
+# with the commands to recompute the hash, in a run and in --check; the recorded sum put right, it passes
+run "no flake: the vendorHash step has nothing to check" 0 --allow-dirty --only nixhash
+has 'nixhash: unchanged' "nixhash"
+printf 'github.com/x/y v1.0.0 h1:aaa=\n' >"$fx/go.sum"
+printf '{}\n' >"$fx/flake.nix"
+(cd "$fx" && sha256sum go.sum >nix_go.sum.sha256 && mkdir -p nix && mv nix_go.sum.sha256 nix/go.sum.sha256)
+git -C "$fx" add -A && git -C "$fx" -c user.name=t -c user.email=t@localhost commit -q -m flake
+run "a go.sum the recorded sum names passes" 0 --allow-dirty --only nixhash
+has 'nixhash: unchanged' "nixhash"
+printf 'github.com/x/y v1.0.1 h1:bbb=\n' >"$fx/go.sum"
+git -C "$fx" add -A && git -C "$fx" -c user.name=t -c user.email=t@localhost commit -q -m "go.sum moves"
+run "a go.sum that changed since the hash was computed is for a person" 3 --allow-dirty --only nixhash
+has 'NEEDS A PERSON' "nixhash stale"
+has 'lib.fakeHash' "nixhash stale"
+has 'sha256sum go.sum > nix/go.sum.sha256' "nixhash stale"
+run "--check fails on a stale vendorHash too" 3 --check --only nixhash
+has 'sha256sum go.sum > nix/go.sum.sha256' "nixhash check"
+(cd "$fx" && sha256sum go.sum >nix/go.sum.sha256)
+git -C "$fx" add -A && git -C "$fx" -c user.name=t -c user.email=t@localhost commit -q -m "hash recomputed"
+run "the recorded sum put right passes" 0 --check --only nixhash
 
 [ "$fail" = 0 ] || exit 1
 echo "regen_test.sh: all passed"

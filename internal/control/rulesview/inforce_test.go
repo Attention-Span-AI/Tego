@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -385,7 +385,7 @@ func TestInForceLiveBlocks(t *testing.T) {
 	}
 	f.add(`"kind":"run_end","source":"supervisor","reason":"exited","exit_code":0`)
 	v = f.inForce(t)
-	if !v.Ended || len(v.View.Group(inforce.GroupLive).Rules) != 0 || v.LiveBlocks != 1 {
+	if !v.Ended || len(v.View.Group(inforce.GroupLive).Rules) != 0 || v.LiveBlocks != 0 {
 		t.Errorf("ended %v live rules %d blocks %d, want an ended run with no live rule", v.Ended, len(v.View.Group(inforce.GroupLive).Rules), v.LiveBlocks)
 	}
 	if !strings.Contains(strings.Join(v.View.Notes, " "), "The run has ended, so its live block refuses nothing now.") {
@@ -469,7 +469,11 @@ func TestContractsFromRunsMarksAGoneFile(t *testing.T) {
 	if err := os.MkdirAll(locked, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(filepath.Join(proj, "nothing.yaml"), filepath.Join(base, "dangling.yaml")); err != nil {
+		t.Fatal(err)
+	}
 	gone := map[string]bool{
+		filepath.Join(base, "dangling.yaml"):      true,
 		filepath.Join(proj, "agent.yaml"):         false,
 		filepath.Join(base, "link", "agent.yaml"): false,
 		filepath.Join(proj, "removed.yaml"):       true,

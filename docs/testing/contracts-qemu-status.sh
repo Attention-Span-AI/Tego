@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Host wrapper. Keep raw QEMU exit status outside the harness's removed tmp tree.
 set -u
 : "${CONTRACTS_QEMU_REAL:?}" "${CONTRACTS_QEMU_STATUS:?}"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -96,7 +96,8 @@ func (s *Server) fillPendingLive(ctx context.Context, d *rulesData) {
 	p.Live = true
 	facts := ledgerview.LiveFactsOf(run)
 	if !facts.Observe && run.Contract != "" && d.CannotChange == "" {
-		p.Restart = "tego run " + shellword.Quote(run.Contract) + startCommand(run)
+		p.Restart = "tego run " + shellword.Quote(run.Contract) + startArgs(run)
+		p.OptionsUnsaid = runStartOf(run).Options == nil
 	}
 	ids := make([]string, 0, len(p.Changes))
 	for _, c := range p.Changes {
@@ -206,18 +207,36 @@ func containsState(states []string, s string) bool {
 	return false
 }
 
-// startCommand is " -- <argv>" of the run's run_start command, each word as a shell reads it, or "" when the line
-// has none or cannot be read (a command moved to a blob: the run page shows it).
-func startCommand(r *ledgerview.Run) string {
+// runStarted is what run's first line says of how it was started. Options is nil when the line does not say which
+// options were given.
+type runStarted struct {
+	Command []string  `json:"command"`
+	Options *[]string `json:"start_options"`
+}
+
+// runStartOf reads r's run_start; a run with none, or one that does not parse, says nothing.
+func runStartOf(r *ledgerview.Run) runStarted {
+	var p runStarted
 	evs := r.AllEvents()
-	if len(evs) == 0 || evs[0].Kind != "run_start" {
-		return ""
+	if len(evs) == 0 || evs[0].Kind != "run_start" || json.Unmarshal([]byte(evs[0].Raw), &p) != nil {
+		return runStarted{}
 	}
-	var p struct {
-		Command []string `json:"command"`
+	return p
+}
+
+// startArgs is what follows the contract's path on the line that starts r again: the options its run_start says were
+// given, then " -- <argv>" of its command, each word as a shell reads it. The command is left out when the line has
+// none or cannot be read (a command moved to a blob: the run page shows it).
+func startArgs(r *ledgerview.Run) string {
+	p := runStartOf(r)
+	var options string
+	if p.Options != nil {
+		for _, o := range *p.Options {
+			options += " " + shellword.Quote(o)
+		}
 	}
-	if json.Unmarshal([]byte(evs[0].Raw), &p) != nil || len(p.Command) == 0 {
-		return ""
+	if len(p.Command) == 0 {
+		return options
 	}
 	words := make([]string, len(p.Command))
 	for i, w := range p.Command {
@@ -229,9 +248,9 @@ func startCommand(r *ledgerview.Run) string {
 	if linewords.Mask(line) != line {
 		// An argument that looks like a credential is hidden everywhere the dashboard prints a command line (the line
 		// pages, Logs); a restart line must not print it either. The run's own page names the command.
-		return " -- <the command on the run's page: it holds a value that looks like a credential>"
+		return options + " -- <the command on the run's page: it holds a value that looks like a credential>"
 	}
-	return " -- " + line
+	return options + " -- " + line
 }
 
 // applyNowPost is POST /rules/change with do=applynow (postAllowed has passed it): the rule service places the live
@@ -248,6 +267,9 @@ func (s *Server) applyNowPost(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := ls.ApplyNow(r.Context(), rules.ApplyNowReq{ID: id, Run: run})
 	switch {
+	case errors.Is(err, rules.ErrNoAnswer):
+		s.redirectBack(w, r, back, flash{Text: noAnswerLine})
+		return
 	case errors.Is(err, rules.ErrNotPending), errors.Is(err, rules.ErrRefused), errors.Is(err, rules.ErrNotWritable):
 		s.redirectBack(w, r, back, flash{Text: "Nothing was applied: " + err.Error()})
 		return
@@ -255,19 +277,30 @@ func (s *Server) applyNowPost(w http.ResponseWriter, r *http.Request) {
 		s.serviceFail(w, "Apply now", err)
 		return
 	}
-	n, watched := 0, false
+	n, partly, watched := 0, 0, false
 	var failed []string
 	for _, l := range res {
+		if s.settleBegun(&l) {
+			l.Err = "not known, no answer came in time"
+		}
 		if l.OK {
 			n++
 			watched = watched || l.Observe
+			if l.Partly {
+				partly++
+			}
 		} else {
 			failed = append(failed, l.Block+": "+l.Err)
 		}
 	}
 	text := "Putting it in force on this run now (" + plural4(n, "live block", "live blocks") + ")."
-	if watched {
+	switch {
+	case watched:
 		text = "Recorded only on this run, which is only watched (" + plural4(n, "mark", "marks") + ")."
+	case partly == n && n > 0:
+		text = "Partly in force on this run (" + plural4(n, "live block", "live blocks") + "). " + partlyLine
+	case partly > 0:
+		text += " Partly in force: " + strconv.Itoa(partly) + " of them. " + partlyLine
 	}
 	if len(failed) > 0 {
 		text += " Not placed: " + strings.Join(failed, "; ") + "."

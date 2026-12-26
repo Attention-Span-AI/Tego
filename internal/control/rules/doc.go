@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package rules is the dashboard's rule service: the seam between the pages (internal/control/web, which decides and
 // writes nothing itself and imports neither internal/ledger nor internal/check) and the code that reads a run's line and
@@ -27,9 +27,10 @@
 // Reads, plans, compiles and writes run in the bounded own-image filesystem helper (internal/contracts) through
 // internal/control/pathcheck; the helper's environment is empty and caller identity, bases and config cross as explicit
 // data. A deadline abandons the worker; a catalogue failure keeps the ledger-only source entries and disables changes
-// with the cannot-tell reason. A timed-out submitted write has an uncertain outcome and must be checked before
-// it is repeated. Draft compiles use internal/control/draftcompile and internal/nextrun, offline; a preview then names
-// the host names its change adds that do not resolve here (Unresolved, hosts.go). These are warnings, never refusals.
+// with the cannot-tell reason. A write that was asked and not answered in time is a *LostAnswer (lost.go): it may have
+// been made, it is never asked again here, and Became says from the file and its journal whether it was. Draft
+// compiles use internal/control/draftcompile and internal/nextrun, offline; a preview then names the host names its
+// change adds that do not resolve here (Unresolved, hosts.go). These are warnings, never refusals.
 //
 // Imports: pkg/spec/agentdiff, the standard library, gopkg.in/yaml.v3, golang.org/x/sys/unix, internal/check/rule, internal/check/inforce,
 // internal/check/livestatus,

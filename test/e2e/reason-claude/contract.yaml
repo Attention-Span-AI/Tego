@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The boundary the reason-channel end-to-end runs are held to (README.md, "End to end"). run.sh (the real Claude Code)
 # and the CI twin (fakeclaude, e2e_integration_test.go) fill in the @...@ names and write the result beside the run;
@@ -39,7 +39,8 @@ exec:
   deny: ["git push"]
 net:
   # Nothing is reached directly: the forwarder's listener is the one route to the model and is admitted by the run.
-  allow: ["unix:/var/run/nscd/socket"]
+  # The name-service socket is not allowed: beside net.dns.mode: off it would let the run resolve names through the daemon (ADR 0174 D13).
+  allow: []
   dns:
     # No name lookup leaves the box: the agent reaches the model by the forwarder's address and needs no name.
     mode: "off"

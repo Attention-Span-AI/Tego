@@ -1,4 +1,4 @@
-usage: tego session list [--json]
+usage: tego session list [--all] [--json]
    or: tego session show <session> | --last [--json]
    or: tego session stop <session>
    or: tego session pause <session>

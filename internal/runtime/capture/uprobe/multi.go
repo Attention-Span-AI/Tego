@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 
@@ -284,30 +285,32 @@ func closeProbes(links []io.Closer) {
 	}
 }
 
-// adoptMulti rejects an existing multi pair it cannot prove is this build's
-// dispatchers (validMultiLinks) rather than replacing it while another shared
-// holder could still be using it, or placing individual probes beside it, which
-// would capture every TLS call of the run set twice (ADR 0026 (7)). That is left
-// to a run without the dispatchers (none loaded): a run of the same build with
-// them adopts a pair any other run placed.
-func (a *EBPFAttacher) adoptMulti(dir, path string, plan multiPlan) ([]io.Closer, bool, error) {
+// adoptMulti adopts the multi pair pinned at dir when it is provably this
+// build's dispatchers on the library (validMultiLinks), and reports adopted with
+// its links. A pair it cannot prove, which a run without the dispatchers (none
+// loaded) also meets, is never left with individual probes beside it, which
+// would capture every TLS call of the run set twice (ADR 0026 (7)): it is
+// replaced when no other run holds the library and refused while one does
+// (replaceUnproved). A link whose type cannot be read may be one of a pair, so
+// the lock is asked for it too; two links of another type are what a placer that
+// died left, which nobody holds and place clears.
+func (s *sharedAttacher) adoptMulti(dir, path string, plan multiPlan, hold *os.File) ([]io.Closer, bool, error) {
 	links, ok := adoptLinks(dir, 2)
 	if !ok {
 		return nil, false, nil
 	}
-	if a.validMultiLinks(links, path, plan) {
+	if s.validMultiLinks(links, path, plan) {
 		return links, true, nil
 	}
-	isMulti := false
-	for _, c := range links {
-		if l, ok := c.(link.Link); ok {
-			info, err := l.Info()
-			isMulti = isMulti || err == nil && info.Type == link.UprobeMultiType
-		}
+	pair := false
+	for _, l := range links {
+		f, err := pinnedLinkFacts(l)
+		pair = pair || err != nil || f.typ == link.UprobeMultiType
 	}
-	closeProbes(links)
-	if isMulti {
-		return nil, false, fmt.Errorf("%w: pinned multi pair ownership differs at %s", ErrAttachFailed, dir)
+	if !pair {
+		closeProbes(links)
+		return nil, false, nil
 	}
-	return nil, false, nil
+	return nil, false, s.replaceUnproved(dir, links, hold,
+		fmt.Sprintf("the pair of multi probes pinned at %s cannot be proved this build's", dir))
 }

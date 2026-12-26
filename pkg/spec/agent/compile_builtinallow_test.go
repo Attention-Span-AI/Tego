@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -31,6 +31,7 @@ func contradictions(ds []Diagnostic) []Diagnostic {
 // with a fix that names the supported way. The SSH-agent exception, an exact container-daemon socket (its own warning)
 // and a socket no built-in covers compile without it.
 func TestBuiltinRefusedAllowIsAContradiction(t *testing.T) {
+	t.Parallel()
 	f := newSocketFixture(t, "project/link")
 	link := filepath.Join(f.project, "link")
 	if err := os.Symlink("/run/user/4242/bus", link); err != nil {
@@ -161,6 +162,7 @@ func builtinAskContract(entry string) string {
 // it does for net.allow. The SSH-agent exception and a socket no built-in covers still compile; a record-only run
 // refuses nothing and says nothing.
 func TestBuiltinRefusedAskIsAContradiction(t *testing.T) {
+	t.Parallel()
 	f := newSocketFixture(t, "project/link")
 	link := filepath.Join(f.project, "link")
 	if err := os.Symlink("/run/user/4242/bus", link); err != nil {

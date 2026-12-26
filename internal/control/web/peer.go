@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The peer-uid check. The URL token can sit in a browser's argv for its lifetime (a link pasted
@@ -212,6 +214,12 @@ func unmap(ap netip.AddrPort) netip.AddrPort { return netip.AddrPortFrom(ap.Addr
 func (s *Server) notYours(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	_, _ = fmt.Fprintf(w, "tego-control serve: this dashboard serves only the user who started it.\n%v.\n"+
-		"Open it as that user, or start your own: tego-control serve.\n", err)
+	_, _ = fmt.Fprintf(w, "This dashboard serves only the user who started it.\n%s.\n"+
+		"Open it as that user, or start your own: run tego dashboard as yourself.\n", capitalized(err.Error()))
+}
+
+// capitalized is s with its first letter in upper case: an error's text starts a line of its own on the 403 page.
+func capitalized(s string) string {
+	first, n := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(first)) + s[n:]
 }

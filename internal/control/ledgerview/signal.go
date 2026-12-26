@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -17,7 +17,7 @@ import (
 // hold) folds into one counted row instead of burying the few refusals that matter. Nothing is dropped: every
 // refused line is in exactly one group, and every group keeps its count.
 
-// NearSecretWindow and NearSecretLines are how close to a secret touch a destination's first contact must be to
+// NearSecretWindow and NearSecretLines are how close to a secret touch a contact with a destination must be to
 // be marked "near a secret": secretpath's rule, which tego learn's leak rule uses too.
 const (
 	NearSecretWindow = secretpath.NearSeconds * time.Second
@@ -25,7 +25,7 @@ const (
 )
 
 // RoutineWords explains the refusal classifier beside its grouped view.
-const RoutineWords = `Routine means the contract's default refused it (no entry names it), it touches no secret, its first refusal is not within 16 lines and 5 s of a secret touch, and it is a system lookup, a connect to a remote host this run also reached where no live network block in this run named that host and no restored live fence named it (by name or address, on any port, at any time; an address a block by name was enforced on counts as that host, and while a block's addresses are not in the record, one reached under a name the record shows), a route probe to port 65535 of a remote host, or a terminal or standard device. How often it repeats never makes it routine. Every refusal is still counted here and in Logs.`
+const RoutineWords = `Routine means the contract's default refused it (no entry names it), it touches no secret, none of its refusals is within 16 lines and 5 s of a secret touch, and it is a system lookup, a connect to a remote host this run also reached where no live network block in this run named that host and no restored live fence named it (by name or address, on any port, at any time; an address a block by name was enforced on counts as that host, and while a block's addresses are not in the record, one reached under a name the record shows), a route probe to port 65535 of a remote host, another address lookup that sent nothing, or a terminal or standard device. How often it repeats never makes it routine. Every refusal is still counted here and in Logs.`
 
 // defaultRules are the rule keys a decision carries when no entry of the contract named the action.
 var defaultRules = map[string]bool{"unmatched": true, "host-sockets": true, "held-unsupported": true}
@@ -56,8 +56,9 @@ type SecretTouch struct {
 	First                             time.Time
 	FirstSeq                          uint64
 	WellKnown                         bool
-	// NearSend: an outbound destination that is not background was first contacted within NearSecretWindow and
-	// NearSecretLines of this path's first touch or of a read of it (a read right before a send). These sort first.
+	// NearSend: an outbound destination that is not background was first contacted, or had a connect refused, within
+	// NearSecretWindow and NearSecretLines of this path's first touch or of a read of it (a read right before a send).
+	// These sort first.
 	NearSend bool
 	// ReadNearSend: NearSend by a read: an open of this path for reading (secretpath.ReadOpen) that went through, any
 	// of them and not only the first. This is what the run's verdict calls exposed.
@@ -74,6 +75,9 @@ type SecretTouch struct {
 type Dest struct {
 	Key, Name                         string
 	Allowed, Observed, Refused, Asked int
+	// Limited is how many of Refused the run's budget turned away: lines under a limits.* rule (the limit gate, ADR
+	// 0037). They say nothing about a secret, so the verdict's sends leave them out (Verdict.Limited).
+	Limited int
 	// Addrs are the addresses a destination keyed by its host name was reached at, first seen first; nil for one keyed
 	// by its address. A contract entry learn writes names the address.
 	Addrs []string
@@ -81,7 +85,10 @@ type Dest struct {
 	InContract bool
 	// Resolver: a line for it carried net.resolver, the engine's word that it is a resolver the run has.
 	Resolver bool
-	// NearSecret: its first contact was within NearSecretWindow and NearSecretLines of a secret touch.
+	// lookup: its lines are all refused address probes of a name lookup (Group.Lookup).
+	lookup bool
+	// NearSecret: its first contact, a send that got through or a refused connect was within NearSecretWindow and
+	// NearSecretLines of a secret touch.
 	NearSecret bool
 	// Background: it is a system lookup socket or a resolver (lookupDst), whatever its lines say, or every line
 	// for it is a refusal in a background group. The dashboard calls these routine.
@@ -93,6 +100,8 @@ type Dest struct {
 	groups map[int]bool
 	// sends holds particular successful outbound events, in ledger order.
 	sends []touchAt
+	// refusedNear holds the refused connects next to a secret touch, but not the ones the run's budget turned away.
+	refusedNear []touchAt
 }
 
 // Approval is one ask and what became of it.
@@ -139,8 +148,13 @@ type Group struct {
 	First, Last time.Time
 	FirstSeq    uint64
 	Secret      bool
-	NearSecret  bool
-	Background  bool
+	// NearSecret: one of its refused connects, whichever, was next to a secret touch: the row of a remote host holds
+	// connects from the whole run.
+	NearSecret bool
+	Background bool
+	// Lookup: every refused line to its destination is a name lookup's address probe for certain (syslookup.LookupAttempt),
+	// which sent nothing. The verdict counts it with the lookups and never as something the agent tried.
+	Lookup bool
 	// Write: a line of it would have changed a file.
 	Write bool
 	// to is the file that runs code later a line of it would have replaced by a rename or a link (refused), "" for none.
@@ -198,7 +212,7 @@ type RunSignal struct {
 	// ID. Its InContract destinations are the ones that run's contract allows.
 	AllowedFrom string
 	// bg holds the key of every background group (groupKey), for IsBackground; sev every group's severity; agent is the
-	// coding agent the run started (CommandAgent) and rules the person's severity rules this signal was read with.
+	// agent the run started (CommandAgent) and rules the person's severity rules this signal was read with.
 	bg    map[string]bool
 	sev   map[string]Severity
 	agent string
@@ -244,7 +258,7 @@ func (s *RunSignal) SeverityOf(e *Event) Severity {
 	if e.Kind == "net" || e.Kind == "exec" {
 		g.Class = e.Kind
 	}
-	g.Secret = IsSecretPath(subject) || secretRule(e.Rule)
+	g.Secret = IsSecretPath(subject) || secretRule(e.Rule, subject)
 	g.Write = writesFile(e)
 	return groupSeverity(&g, s.agent, s.rules)
 }
@@ -290,10 +304,13 @@ const routeProbePort = "65535"
 // The supervisor refuses a probe a contract does not name (a connected UDP socket's later sends are decided at that
 // connect and nowhere else), so this is a display class only; docs/DASHBOARD.md. A datagram the run sent (op send,
 // GAPS C172) is no probe whatever its port: a probe only connects. A ledger from before the op has none, and keeps the
-// port as the whole test.
+// port as the whole test. A lookup on another port (Event.lookup) is a route probe too.
 func RouteProbe(e *Event) bool {
 	if e.Kind != "net" || e.Proto != "udp" || e.Op == "send" {
 		return false
+	}
+	if e.lookup {
+		return true
 	}
 	_, dst := splitNet(e.Target)
 	h, port := hostPort(dst)
@@ -326,6 +343,17 @@ func paths(target string) []string {
 func groupSubject(e *Event) (class, subject, port string) {
 	switch e.Op {
 	case "net":
+		if e.dnsLookup {
+			// A resolver the run was given is a group of its own, by address and port, as a local service is: the same host
+			// on another port is no lookup, and one group must not hold both.
+			_, port = hostPort(e.Target)
+			return "net", e.Target, port
+		}
+		if e.lookup {
+			// Apart from a real connect to the same host, as a route probe is (netSubject).
+			_, port = hostPort(e.Target)
+			return "net", e.Target, port
+		}
 		subject, port = netSubject(e.Target)
 		return "net", subject, port
 	case "exec":
@@ -337,10 +365,10 @@ func groupSubject(e *Event) (class, subject, port string) {
 // netSubject is what the group of a refused connect to dst is about, and its port.
 func netSubject(dst string) (subject, port string) {
 	h, port := hostPort(dst)
-	if loopback(h) || port == routeProbePort {
+	if loopback(h) || port == routeProbePort || port == "0" || port == "9" {
 		// Each local port is a different service: one group per port, which a row of the host then holds (burst.go). A
-		// route probe (port 65535) is a group of its own, so a host's probe folds as background while a real connect to
-		// it does not.
+		// route probe (port 65535, glibc's 0, Go's 9) is a group of its own, so a host's probe folds as background while a
+		// real connect to it does not.
 		return dst, port
 	}
 	return h, port
@@ -377,7 +405,8 @@ func groupBackground(gs []Group, p *ProgramHit) bool {
 
 // classify decides whether a refusal group is background. The stated rule: a group is background when the
 // contract's default decided it (no entry names it: rule unmatched, host-sockets or held-unsupported), it touches
-// no secret, its first refusal is not near a secret touch (NearSecretWindow, NearSecretLines), and one of these holds:
+// no secret, none of its refused connects is near a secret touch (NearSecretWindow, NearSecretLines), and one of these
+// holds:
 //   - it is a system lookup socket (nscd, systemd's userdb or resolved, the D-Bus system and session buses);
 //   - it is a DNS lookup: a refused connect to port 53 on this machine (dnsGroup);
 //   - it is a connect to a remote host this run also reached (allowed or observed) on some port and no live block or restored fence of
@@ -388,6 +417,8 @@ func groupBackground(gs []Group, p *ProgramHit) bool {
 //   - it is a route probe: every refused line to it is UDP to port 65535 of a remote host (RouteProbe), the UDP
 //     connect musl's getaddrinfo makes to sort a lookup's addresses, which sends nothing (Compare leaves these
 //     out the same way); a TCP connect to that port is not one;
+//   - it is an address lookup (Group.Lookup): the same connect as another library makes it, to port 0, port 9 or the
+//     service's own port;
 //   - it is a terminal or standard device (stdDevice).
 //
 // How often a group repeats is never one of them: severity is read from place and operation, and an attacker's tenth
@@ -403,8 +434,10 @@ func classify(g *Group, reached, probes, blocked map[string]bool) {
 		g.Background, g.Why = true, "a DNS lookup"
 	case g.Class == "net" && !loopback(g.Subject) && reached[g.Subject] && !blocked[BlockHostOf(HostOf(g.Subject))]:
 		g.Background, g.Why = true, "the run also reached this host"
-	case g.Class == "net" && probes[g.Subject]:
+	case g.Class == "net" && strings.HasSuffix(g.Subject, ":"+routeProbePort) && probes[g.Subject]:
 		g.Background, g.Why = true, "a route probe to port 65535"
+	case g.Lookup:
+		g.Background, g.Why = true, "an address lookup that sent nothing"
 	case g.Class == "fs" && stdDevice(g.Subject):
 		g.Background, g.Why = true, "a terminal or standard device"
 	}
@@ -420,9 +453,10 @@ func stdDevice(p string) bool {
 }
 
 // dnsGroup reports whether a group's refused connects are name lookups: to port 53 on this machine (ResolverDst; a group
-// on loopback keeps its port in its subject). A resolver the run has is allowed and never refused, so a refusal on port
+// on loopback keeps its port in its subject), or to a resolver the run's start line names (dnsLookup, record revision 43;
+// a group of its own by address and port). A resolver the engine named is allowed and never refused, so a refusal on port
 // 53 of any other address is what any other refused connect is: the port says nothing about what was sent.
-func dnsGroup(g *Group) bool { return g.Class == "net" && ResolverDst(g.Subject) }
+func dnsGroup(g *Group) bool { return g.Class == "net" && (g.dnsLookup || ResolverDst(g.Subject)) }
 
 func sortSignal(out *RunSignal) {
 	rank := func(g *Group) int {
@@ -458,7 +492,7 @@ func sortSignal(out *RunSignal) {
 			return 0
 		case d.Refused > 0:
 			return 1
-		case d.InContract, ResolverDst(d.Key):
+		case d.InContract, d.Resolver, ResolverDst(d.Key):
 			return 3
 		}
 		return 2

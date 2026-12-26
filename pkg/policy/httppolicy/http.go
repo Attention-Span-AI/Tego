@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package httppolicy compiles the forwarder's bounded HTTP request policy.
 // It performs no I/O and its compiled policy is immutable.
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -181,6 +182,30 @@ func (p *Policy) Covers(authority string) bool {
 		}
 	}
 	return false
+}
+
+// Grant is what one entry lets through: requests to Authority with one of Methods, every method when it has none, whose
+// decoded path is one of Prefixes or beneath it ("/" is every path).
+type Grant struct {
+	Authority         string
+	Methods, Prefixes []string
+}
+
+// Grants are the entries as Match reads them, copied, for a comparison of two policies.
+func (p *Policy) Grants() []Grant {
+	if p == nil {
+		return nil
+	}
+	out := make([]Grant, len(p.entries))
+	for i, e := range p.entries {
+		out[i] = Grant{Authority: e.authority, Methods: slices.Clone(e.methods), Prefixes: slices.Clone(e.paths)}
+		for j, prefix := range out[i].Prefixes {
+			if prefix == "" {
+				out[i].Prefixes[j] = "/"
+			}
+		}
+	}
+	return out
 }
 
 // RuleNames are the declared rule identities for drift accounting.

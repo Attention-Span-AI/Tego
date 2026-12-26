@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Sourced by tools which reuse a caller-selected output directory. Prints its
 # physical path, or refuses before deletion. An empty/new directory can be claimed;
 # a nonempty one needs the tool's own regular, nonsymlink marker.

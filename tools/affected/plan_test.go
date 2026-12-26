@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -350,6 +350,23 @@ func TestMakePlan(t *testing.T) {
 		run:       []string{"./internal/check/rule TestDocsCiteRules"},
 		notInUnit: []string{"./internal/cli"},
 	}, {
+		// Every branch adds one: with the full gate for it, no branch would be scoped.
+		name:      "a changelog entry, or a row file of a page, is the docs gate like the page it becomes",
+		changed:   []string{"changes/20261222-0410-wp3-01.frag", "docs/gaps/C9.frag"},
+		mode:      "docs",
+		run:       []string{"./internal/check/rule TestDocsCiteRules"},
+		notInUnit: []string{"./internal/cli"},
+	}, {
+		name:    "an entry beside a source change keeps the change scoped",
+		changed: []string{"changes/20261222-0410-wp3-01.frag", "internal/runtime/supervisor/tier.go"},
+		mode:    "scoped",
+		unit:    []string{"./internal/runtime/supervisor"},
+	}, {
+		name:    "a .frag file outside the pages' folders is still a file nobody owns",
+		changed: []string{"notes/x.frag"},
+		mode:    "full",
+		reason:  "no package owns it",
+	}, {
 		name:    "Markdown inside testdata is not docs",
 		changed: []string{"internal/cli/testdata/help.md"},
 		mode:    "scoped",
@@ -612,7 +629,7 @@ func TestSelfTestFixturesAreGlobal(t *testing.T) {
 	if start < 0 || end < start {
 		t.Fatal("scripts/precommit.sh has no script_tests function")
 	}
-	scripts := regexp.MustCompile(`(?:scripts|test)/[A-Za-z0-9_./-]*_test\.sh`).FindAllString(body[start:end], -1)
+	scripts := regexp.MustCompile(`\b(?:scripts|test|tools)/[A-Za-z0-9_./-]*_test\.sh`).FindAllString(body[start:end], -1)
 	if len(scripts) < 10 {
 		t.Fatalf("found %d self-tests in script_tests: %v", len(scripts), scripts)
 	}
@@ -672,7 +689,7 @@ func TestHooksListIsTheGateStep(t *testing.T) {
 	if _, err := hooksList([]byte("pc_add tests unit \"unit tests\" step gated_unit ./...\n")); err == nil {
 		t.Error("a gate with no tegotesthooks step gave a list")
 	}
-	if _, err := hooksList([]byte("\tpc_add tests unit \"unit tests (-tags tegotesthooks)\" step hooks_test\n")); err == nil {
+	if _, err := hooksList([]byte("\tpc_add tests hooks \"unit tests (-tags tegotesthooks)\" step hooks_test\n")); err == nil {
 		t.Error("a tegotesthooks step that names no directory gave a list")
 	}
 }
@@ -684,7 +701,7 @@ func TestHooksTaggedReadsTheConstraint(t *testing.T) {
 		want            bool
 	}{
 		{"tagged", "a_test.go", "//go:build tegotesthooks\n\npackage a\n", true},
-		{"tagged with another", "a_test.go", "// SPDX-License-Identifier: Apache-2.0\n\n//go:build linux && tegotesthooks\n\npackage a\n", true},
+		{"tagged with another", "a_test.go", "// SPDX-License-Identifier: AGPL-3.0-only\n\n//go:build linux && tegotesthooks\n\npackage a\n", true},
 		{"named in a comment", "a_test.go", "// see tegotesthooks\npackage a\n", false},
 		{"not a test file", "a.go", "//go:build tegotesthooks\n\npackage a\n", false},
 	} {

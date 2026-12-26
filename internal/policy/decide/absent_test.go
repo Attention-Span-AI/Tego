@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -81,5 +81,44 @@ func TestAbsentRowReadIsRefusedByEveryModel(t *testing.T) {
 	}
 	if name, ok := AbsentRead(rt, backend.TierObserve, "/h/.codex/auth.json"); ok {
 		t.Errorf("AbsentRead at observe = %s", name)
+	}
+}
+
+// TestAbsentRowsFolderCanBeListed: a folder made during the run at an absent built-in row's place inherits READ_DIR from
+// the folder above it, so tier landlock lets it be listed while every read of a file in it is refused (public issue 169).
+// A file, a folder of a run that holds its reads and a folder elsewhere get no such answer, and AdvisoryFS keeps saying
+// that the run withholds a read there, which a watch of it asks.
+func TestAbsentRowsFolderCanBeListed(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		dir     bool
+		tier    backend.Tier
+		held    bool
+		listed  bool
+		through bool // DirectoryReadThrough, tier landlock's alone
+	}{
+		{"/h/.codex", true, backend.TierLandlock, false, true, true},
+		{"/h/.codex/sessions", true, backend.TierLandlock, false, true, true},
+		{"/h/.codex/auth.json", false, backend.TierLandlock, false, false, false},
+		{"/h/.codex", true, backend.TierLandlock, true, false, false},
+		{"/h/.codex", true, backend.TierCgroup, false, true, false},
+		{"/h/.codex", true, backend.TierBPFLSM, false, true, false},
+		{"/h/.codex", true, backend.TierObserve, false, false, false},
+		{"/h/notes", true, backend.TierLandlock, false, false, false},
+	} {
+		rt := absentRT(tc.tier)
+		if tc.held {
+			rt.Reads.Mode = agent.ReadsHeld
+		}
+		if got := AbsentListing(rt, tc.tier, tc.path, tc.dir); got != tc.listed {
+			t.Errorf("AbsentListing(%s, dir %v) at %s held %v = %v, want %v", tc.path, tc.dir, tc.tier, tc.held, got, tc.listed)
+		}
+		list := NewAdvisoryTablesFor(rt).Resolved
+		if got := DirectoryReadThrough(rt, list, tc.path, tc.dir); got != tc.through {
+			t.Errorf("DirectoryReadThrough(%s, dir %v) at %s held %v = %v, want %v", tc.path, tc.dir, tc.tier, tc.held, got, tc.through)
+		}
+		if _, v, _ := AdvisoryFS(rt, list, tc.path, record.FSOpen, unix.O_RDONLY|unix.O_DIRECTORY, true); tc.listed && v != record.VerdictRefused {
+			t.Errorf("AdvisoryFS of %s at %s = %s, want refused: the run withholds a read there", tc.path, tc.tier, v)
+		}
 	}
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """check-paths.py: no tracked path may be one a Windows checkout, or a common tool, cannot hold.
 
     scripts/check-paths.py              the tree's own files (scripts/tree-files.sh: tracked and new, not ignored)

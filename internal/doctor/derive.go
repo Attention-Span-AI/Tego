@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -10,6 +10,7 @@ import (
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
+	enforcecg "github.com/attention-span-ai/tego/internal/runtime/enforce/cgroup"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
@@ -53,6 +54,9 @@ func (st probeState) missingFor(t backend.Tier) []string {
 // missingAs is missingFor(t) for the section of tier asked, which inherits t's list: a line that names the
 // tier it is about names asked, so tier bpflsm's root line says bpflsm, not cgroup.
 func (st probeState) missingAs(t, asked backend.Tier) []string {
+	if st.leftOut(t) { // no answer of the machine's would change this one
+		return append(st.missingAs(backend.TierLandlock, asked), fmt.Sprintf("build: %v", st.buildable(t)))
+	}
 	if st.rootTierWhy != "" && (t == backend.TierCgroup || t == backend.TierBPFLSM) {
 		// This precondition is read even when the run's reach skips the root
 		// probes. No plane mode or cached answer can repair PID identities.
@@ -97,6 +101,9 @@ func (st probeState) missingAs(t, asked backend.Tier) []string {
 		// cgroup exist. Tier bpflsm inherits the line through this list, so it is not repeated there.
 		if st.root && !st.testedHooks(backend.TierCgroup) {
 			failed(CheckPrograms)
+		}
+		if st.bpffs != nil {
+			add("%v", st.bpffs)
 		}
 	case backend.TierBPFLSM:
 		out = append(out, st.missingAs(backend.TierCgroup, asked)...)
@@ -160,6 +167,12 @@ func (st probeState) buildable(t backend.Tier) error {
 		return st.built(t)
 	}
 	return enforce.Buildable(t)
+}
+
+// leftOut reports whether tier t is one this edition of Tego has not (backend.RootLevelsHere): doctor then offers
+// it nowhere, and names it only to a person who asked for it.
+func (st probeState) leftOut(t backend.Tier) bool {
+	return !backend.RootLevelsHere() && t != backend.TierLandlock && st.buildable(t) != nil
 }
 
 // blocksEveryTier lists the D5 answers that stand between this machine and every enforcement tier
@@ -266,7 +279,7 @@ func (st probeState) missing(reached backend.Tier) map[backend.Tier][]string {
 		if t == backend.TierObserve {
 			continue
 		}
-		if reached != "" && t.AtOrBelow(reached) {
+		if reached != "" && t.AtOrBelow(reached) || st.leftOut(t) {
 			continue
 		}
 		if reasons := st.missingFor(t); len(reasons) > 0 {
@@ -295,7 +308,11 @@ func (st probeState) missing(reached backend.Tier) map[backend.Tier][]string {
 // available; a tier no build of this version carries has no fix line at all, since naming a machine
 // change for it would promise a tier the change cannot deliver.
 func (st probeState) fix(reached backend.Tier) string {
-	return st.fixFor(nextTier(reached))
+	next := nextTier(reached)
+	if next != "" && st.leftOut(next) {
+		return ""
+	}
+	return st.fixFor(next)
 }
 
 // fixFor is the one line that makes tier next available, by the rules fix describes; "" when nothing is
@@ -308,6 +325,9 @@ func (st probeState) fixFor(next backend.Tier) string {
 	}
 	if fixes := st.tierOneFixes(); next == backend.TierLandlock || len(fixes) > 0 {
 		return strings.Join(fixes, "; and ")
+	}
+	if st.leftOut(next) {
+		return backend.NotBuiltFix()
 	}
 	if st.unprobed(next) {
 		return "run tego machine check for what tier " + string(next) + " needs here"
@@ -353,11 +373,18 @@ func (st probeState) fixFor(next backend.Tier) string {
 			return fix
 		}
 	}
+	if st.bpffs != nil {
+		return bpffsFix
+	}
 	if next == backend.TierBPFLSM {
 		return st.planeFix()
 	}
 	return ""
 }
+
+// bpffsFix is the remedy for a machine whose bpf filesystem is not mounted, which systemd does at every boot.
+const bpffsFix = "mount -t bpf bpf " + enforcecg.DefaultBPFFS + ", and again at every boot where systemd does not (in a container, " +
+	"bind the host's " + enforcecg.DefaultBPFFS + ")"
 
 // tierRows is D7's rows for the hooks of tier t, in D7's order.
 func (st probeState) tierRows(t backend.Tier) []HookResult {

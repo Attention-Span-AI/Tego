@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -230,5 +230,24 @@ func TestUpdateShowsTheInstallerSettingsItFindsInTheEnvironmentBeforeAsking(t *t
 	r.run("n\n")
 	if strings.ContainsAny(r.out.String(), "\x1b\x07") {
 		t.Errorf("a raw control character in a setting reached the screen:\n%q", r.out)
+	}
+}
+
+// TestTheInstallerComesOverHTTPSOnly: curl takes the installer from no address that is not https, also when it is sent
+// on to another one.
+func TestTheInstallerComesOverHTTPSOnly(t *testing.T) {
+	dir := t.TempDir()
+	asked := filepath.Join(dir, "asked")
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+asked+"\necho script\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tools := &installerTools{environ: []string{"PATH=" + dir + ":/usr/bin:/bin"}, stderr: &bytes.Buffer{}, stdout: &bytes.Buffer{}}
+	const url = "https://example.com/install.sh"
+	if _, err := tools.fetchInstaller(t.Context(), url); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(asked)
+	if want := "-fsSL\n--proto\n=https\n--proto-redir\n=https\n--\n" + url + "\n"; err != nil || string(got) != want {
+		t.Errorf("curl was asked with %q (%v), want %q", got, err, want)
 	}
 }

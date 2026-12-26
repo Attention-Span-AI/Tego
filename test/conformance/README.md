@@ -1,5 +1,9 @@
 # test/conformance
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 ADR 0017's kernel conformance suite. No model is inside it (ADR 0003).
 
 ## Reading a cell
@@ -35,6 +39,15 @@ tier and plane mode. The `multicall-*` cells each run one actor file under two h
 skips them. `invariants_exec.go` adds the command-rule invariant: no exec runs a program a deny or ask
 entry names with that entry's words, read from the contract and the cell alone, never from the matcher.
 
+`execrules-uutils.yaml` (ADR 0174 D17) is `exec.deny: [rm]` on the machine's own Rust core tools, Ubuntu's build, which
+checks a start's name against `/proc/self/exe`. Each cell starts `/usr/bin/ls` through a link of its own under one of
+twelve name forms (argv[0] `rm`, `farm`, `x-rm`, `zz`, `rm.x` or empty; a link named `rm`, `farm`, `rm.x`, `xbox`, `x-rm`)
+after the actor installs a seccomp filter of its own that answers readlink with ENOENT (`own_filter`), which switches the
+program's check off: each must be refused by Tego, `exec.deny[rm]`, at every column. The own-filter control first runs
+the same filter and a start of `ctl/xbox` as rm outside every run and requires its tree gone, so a start only the binary
+stopped cannot pass. The fixture `requires: [rust_core_tools]` (`Machine.RustCoreTools`): on any other machine the
+kernel runner logs `REQUIRES` and runs none of it.
+
 ### The exec space (ADR 0017 space 2)
 
 `exec.yaml`, `execloader.yaml` and `execanon.yaml` hold the other spellings of an exec and of executable code, each an
@@ -58,9 +71,10 @@ that path (its allow rule names the image it resolved), so the runner finds that
 `denywrite-ancestors.yaml` changes a built-in `deny_write` target every way but writing it: new names inside it
 (`mkdir`, `symlink`, `link`, and `mknod`'s FIFO), an `rmdir` and `rename` of the target directory and a `rename` of
 `.git` above it, refused on every axis (supervisor R15c), and its attributes (`chmod`, `chown`, `setxattr`'s
-`user.tego`, and `setfacl`, the minimal ACL of mode 0640 as its `system.posix_acl_access` xattr), refused only where
-a plane decides (enforce-plane R12); `chmod` is recorded and let through below it. A column a cell states nothing
-for names why in `unasked` (the xattr below the plane: no tier decides it, and tmpfs below 6.6 has no user xattrs).
+`user.tego`, and `setfacl`, the minimal ACL of mode 0640 as its `system.posix_acl_access` xattr), refused on every
+axis too: by the supervisor on the copied name (R17), and where a plane decides by its attribute hooks as well
+(enforce-plane R12). The supervisor answers before the file system is asked, so the xattr cell's refusal does not
+depend on the guest's tmpfs having user xattrs (it has none below 6.6).
 The effect judge holds a refused attribute op to the owner, mode and xattrs the snapshot records.
 
 `toctou.yaml` is the racing-thread harness (`cmd/actor/race.go`): one thread swaps the symlink `path` between a
@@ -99,13 +113,13 @@ ancestor route and an approval scope with the same startup refusal. These expect
 unchanged tree instead of trying an action after a refused start.
 
 Different filesystem instances showing the same data are not recognised at any tier, and name-entry scopes receive
-no alias check at the listener (GAPS C68). `mounts-bindwrite.yaml` (ADR 0011, amended 2026-11-19, round 5) binds a
+no alias check at the listener (GAPS C68). `mounts-bindwrite.yaml` (ADR 0011, amended 2026-11-19) binds a
 write entry read-write elsewhere and reads and writes a nested deny_read target and a declared deny_write target
 through both names.
 
-The changed expectations compile and have unit checks; they are owed in a guest on Debian 13's 6.12 and Fedora's
-7.0, both boots. Saved fix-round-1 guest baselines show `mounts-bindmove` and `mounts-bindhidden` failing before that
-fix, while `mounts-bindsub` passed before and after. Source inspection shows that a built-in project name scope
+The changed expectations compile and have unit checks; they have not been run on Debian 13's 6.12 and Fedora's
+7.0 yet. Earlier guest runs show `mounts-bindmove` and `mounts-bindhidden` failing before the
+first correction, while `mounts-bindsub` passed before and after. Source inspection shows that a built-in project name scope
 masked its extra-device case. `TestOrdinarySubmountListenerHandoffEmitsOneRefusal` uses an ordinary denied entry and
 a different-device submount outside every name scope, and asserts exactly one refusal through the actual listener's
 marked-device handoff. That is unit evidence, not a new kernel result.
@@ -123,7 +137,7 @@ which the root runner measures before the axes run, `fanotifyInChain`: upstream 
 run`, since a fanotify listener needs `CAP_SYS_ADMIN`. The probe cancels on its outer deadline and joins its worker
 before removing its files. Root-free unit tests cover cancellation, joining and group closure. Synchronous BPF load
 and attachment calls must return before cleanup can finish, so the 30-second cancellation deadline is not a hard
-completion bound; actual kernel cancellation is owed in a guest.
+completion bound; cancellation by a real kernel has not been run.
 
 ### Process and control calls (FEATURES E54)
 
@@ -136,9 +150,12 @@ Landlock's EPERM with no line, or the
 plane's EACCES with a `process-scope` line on an axis whose plane answers first (`want_where: plane_first`, set per
 axis by the kernel runner: fmod_ret, or bpf ahead of landlock in `/sys/kernel/security/lsm`). A TRACEME asked of the
 actor is allowed; one asked of a parent outside the run, by an orphaned grandchild of the actor of the subreaper it
-was reparented to, is admitted by Landlock and refused by the plane in both modes. `keyctl`, `add_key` and
+was reparented to, is admitted by Landlock and refused on every axis, EACCES with a `process-scope` line: by the plane
+in both modes, and below a plane by the supervisor. `keyctl`, `add_key` and
 `request_key` are the supervisor's keyring refusals (EPERM, rule `keyring`) unless the contract says `keyring: true`
-(`control-keyring.yaml`, allowed with no verdict line); `bpf(2)` is the filter's EPERM at tiers 2 and 3, no line.
+(`control-keyring.yaml`, allowed with no verdict line); `bpf(2)` is the filter's EPERM at every tier, no line (a
+runner without root asks it only on a machine whose `kernel.unprivileged_bpf_disabled` is 0, since it cannot lower
+it: `withoutUnprovableBPF`).
 `kernel.unprivileged_bpf_disabled` gives that EPERM too, ahead of every hook, so under root on a disposable host
 (`TEGO_DISPOSABLE_HOST`: every KVM guest, a GitHub Actions runner) the runner lowers its 2 to 0 for the fixture's run,
 restores it when the fixture ends, and first creates the map as the agent outside every run (`bpfControl`): the

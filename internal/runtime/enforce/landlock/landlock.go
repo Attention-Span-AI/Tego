@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -157,8 +157,9 @@ func provide(s backend.Set, c backend.Capability, ok bool) {
 }
 
 // Prepare builds the run's kernel objects before clone3 (§4): opens every rule path O_PATH|O_CLOEXEC
-// and holds the fds, enumerates deny_read siblings (R3/R4), grants exec targets with their loaders
-// and interpreters (R5), adds the net (R6/R22) and unix (R21) backstops, creates the ruleset with the
+// and holds the fds, enumerates deny_read siblings (R3/R4), each given its rule and closed before the next is
+// opened unless the rule needs its descriptor (mustHold, mountedAt), grants exec targets with their loaders
+// and interpreters (R5), adds the net (R6/R22) and unix (R21) backstops, builds the ruleset with the
 // ABI's handled masks (R2) and assembles the seccomp filter (R9–R16). All-or-nothing: any failure
 // closes every fd opened so far (I1). Call exactly once per run.
 func (b *Backend) Prepare(ctx context.Context, rt *agent.RuleTable, run Run) (*Handle, error) {
@@ -212,11 +213,18 @@ type builder struct {
 	fsPlan      fsplan.Plan
 	listenHeld  map[string]int // listener path -> dedicated parent entry; never an alias in fds.paths
 	builtinDirs map[[2]uint64]string
-	levels      map[string]snapshotLevel // each enumerated ancestor's one listing (noteLevel), for the Snapshot
+	rulesetFD   int                      // the ruleset under construction, while rulesetOpen (openRuleset)
+	rulesetOpen bool                     // a landlock_create_ruleset was made and its number is the builder's to close
+	levels      map[string]snapshotLevel // each enumerated ancestor (level), for the Snapshot
+	granted     inodeSet                 // the inode of every sibling ruleSibling granted, in listing order, for the Snapshot
 
 	governed     []governedPath // write/ask/deny_read entries, resolved once for R5's loader check
 	governedOnce bool
 	execResolved []string // rt.Exec paths resolved on first use, "" until then (resolvedExec)
+
+	// linkExemptions are the multiply linked loaders held under ADR 0174 D5's store exemption, each once (linkExempt).
+	linkExemptions []agent.LinkExemption
+	linkExempt     map[devIno]bool
 
 	execUnrestricted bool // no exec: section ⇒ EXECUTE joins the read sets (SEMANTICS §1)
 	execAnonymous    bool // exec.anonymous: true ⇒ the run opted into anonymous-image exec: no memfd arm, exec.deny off the capability line (SEMANTICS §4)
@@ -251,8 +259,17 @@ func newBuilder(ctx context.Context, rt *agent.RuleTable, run Run, p abiProfile,
 	return bd
 }
 
-// build runs the stages in order; each returns the first error so the caller can release the fds.
+// build is assemble, with the ruleset of a failed build closed; the caller releases the held fds.
 func (bd *builder) build() (*Handle, error) {
+	h, err := bd.assemble()
+	if err != nil {
+		return nil, errors.Join(err, bd.closeOwnRuleset())
+	}
+	return h, nil
+}
+
+// assemble runs the stages in order; each returns the first error.
+func (bd *builder) assemble() (*Handle, error) {
 	if err := bd.ctx.Err(); err != nil { // E20: a stop before the first open
 		return nil, fmt.Errorf("landlock: prepare cancelled: %w", err)
 	}
@@ -275,24 +292,30 @@ func (bd *builder) build() (*Handle, error) {
 	fopts := filterOpts{full: bd.rt.Record == agent.RecordFull,
 		gateRead: bd.rt.Gate.Has(gate.FSRead),
 		// Held reads notify every open too (ADR 0069 D2), and so do reason reads (ADR 0077), never part of hasAsk.
-		askRead:   bd.rt.HasAskRead() || bd.rt.ReadsHeld() || bd.rt.ReasonReadsNotified(),
-		gateWrite: bd.rt.Gate.Has(gate.FSWrite),
+		askRead:    bd.rt.HasAskRead() || bd.rt.ReadsHeld() || bd.rt.ReasonReadsNotified(),
+		gateWrite:  bd.rt.Gate.Has(gate.FSWrite),
+		guardAttrs: bd.rt.ProtectsWrites(), // the same predicate the supervisor's refusal of an attribute change asks
 		// R11e: every enforcing filter, since a watch reads no file and only the supervisor refuses one.
 		watches: true,
 		// R11b: no thread of a run whose net: section or net gate decides destinations may route around them.
 		sourceRoute: bd.netRestricted || bd.rt.Gate.Has(gate.Net),
 		frames:      bd.rt.DecidesDatagrams(), // R11d: the same predicate the supervisor's pending-frame refusal asks
 		abi:         bd.profile.Version, memfd: memfd, socket: SocketArmFor(bd.rt),
-		signals:       bd.profile.Version < minSignalScopeABI,
-		procScope:     true,                    // no Landlock ABI scopes prlimit or scheduling (procScopeTest)
+		signals:   bd.profile.Version < minSignalScopeABI,
+		procScope: true, // no Landlock ABI scopes prlimit or scheduling (procScopeTest)
+		// Tier landlock has no root-tier arm, and bpf(2) is the one call of that arm the kernel admits unprivileged.
+		bpfDeny:       bd.rt.Tier != backend.TierCgroup && bd.rt.Tier != backend.TierBPFLSM,
+		traceme:       true,                    // the ptrace scope admits a TRACEME asked of a parent outside the run
 		heldOpens:     bd.rt.NeedsOpenDeputy(), // no domain of the run's own beneath the deputy's (ADR 0041 D2)
 		strictNet:     bd.rt.NetworkAssurance() == agent.NetAssuranceKernel,
 		listenControl: bd.rt.Listen != nil || bd.netRestricted, listenersAllowed: len(bd.rt.Listen) > 0,
-		unixBinds: bd.unixRestricted, // R11c: the supervisor's record of the run's own unix sockets
-		ingress:   bd.rt.Ingress != nil,
-		rootTier:  bd.rt.Tier == backend.TierCgroup || bd.rt.Tier == backend.TierBPFLSM,
-		builtin:   bd.rt.Builtins != nil,
-		ioUring:   bd.run.IOUring && bd.rt.Contract != nil && bd.rt.Contract.IOUring}
+		unixBinds:  bd.unixRestricted, // R11c: the supervisor's record of the run's own unix sockets
+		ingress:    bd.rt.Ingress != nil,
+		ownServers: bd.rt.OwnServersAt(bd.rt.Tier),
+		rootTier:   bd.rt.Tier == backend.TierCgroup || bd.rt.Tier == backend.TierBPFLSM,
+		relayGuard: bd.rt.RelaysStdioServer(), // no process of the run attaches to the relay's shim or server
+		builtin:    bd.rt.Builtins != nil,
+		ioUring:    bd.run.IOUring && bd.rt.Contract != nil && bd.rt.Contract.IOUring}
 	filter, err := assembleFilter(NativeArch(), fopts)
 	if err != nil {
 		return nil, err
@@ -321,6 +344,7 @@ func (bd *builder) build() (*Handle, error) {
 		ask:         hasAsk(bd.rt),
 		listenHeld:  bd.listenHeld,
 		snapshot:    bd.snapshot(),
+		linkExempt:  bd.linkExemptions,
 	}, nil
 }
 
@@ -372,10 +396,57 @@ func (bd *builder) planeKeys() error {
 		}
 		bd.fds.add(fd, p, kindPlaneKey, 0, &st)
 	}
+	if err := bd.planeSharedFiles(); err != nil {
+		return err
+	}
 	if err := bd.planeExecLinks(); err != nil {
 		return err
 	}
 	return bd.planeListenParents()
+}
+
+// planeSharedFiles gives each fs row a descriptor of its own where two rows' paths are held under one: two hard links
+// of a file two deny_write entries name, say. The fill's templates are keyed by descriptor, and only the kernel can say
+// whether two names are one inode (two files of an overlay can share their numbers), so it is asked about each. The
+// first row of an entry keeps its descriptor, which a mounted root on the file shares. A directory has no hard links:
+// two rows on one are a bind mount's, which the plan refuses.
+func (bd *builder) planeSharedFiles() error {
+	taken := make(map[int]bool, len(bd.run.Plane.FS))
+	for i := range bd.run.Plane.FS {
+		path := bd.run.Plane.FS[i].Path
+		idx, ok := bd.fds.paths[path]
+		if !ok {
+			continue // did not exist: no row (the fill skips it)
+		}
+		held := bd.fds.open[idx]
+		if !taken[idx] || held.FD < 0 || held.IsDir {
+			taken[idx] = true
+			continue
+		}
+		if err := bd.planeOwnLink("fs row", path, held); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// planeOwnLink opens path, without following it, as a descriptor of the plane's own beside held, the entry its inode
+// is held under. A path that is another inode now was replaced since it was held, and fails Prepare.
+func (bd *builder) planeOwnLink(what, path string, held openPath) error {
+	if err := bd.tick(); err != nil {
+		return err
+	}
+	fd, st, err := openAt(unix.AT_FDCWD, path, false, bd.fds)
+	if err != nil {
+		return err
+	}
+	if (devIno{dev: st.Dev, ino: st.Ino}) != held.id {
+		_ = unix.Close(fd)
+		return fmt.Errorf("%w: %s %q is dev %d:%d ino %d now, not the inode held for it through %q: the path was replaced while Prepare held it",
+			ErrRulesetBuild, what, path, unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino, held.Path)
+	}
+	bd.fds.link(fd, path, &st)
+	return nil
 }
 
 // The iterator's templates are keyed by descriptor number. Give declarations
@@ -439,19 +510,9 @@ func (bd *builder) planeExecLinks() error {
 		if at, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(held.FD)); err == nil && at == e.Path {
 			continue
 		}
-		if err := bd.tick(); err != nil {
+		if err := bd.planeOwnLink("exec entry", e.Path, held); err != nil {
 			return err
 		}
-		fd, st, err := openAt(unix.AT_FDCWD, e.Path, false, bd.fds)
-		if err != nil {
-			return err
-		}
-		if (devIno{dev: st.Dev, ino: st.Ino}) != held.id {
-			_ = unix.Close(fd)
-			return fmt.Errorf("%w: exec entry %q is dev %d:%d ino %d now, not the inode held for it through %q: the path was replaced while Prepare held it",
-				ErrRulesetBuild, e.Path, unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino, held.Path)
-		}
-		bd.fds.link(fd, e.Path, &st)
 	}
 	return nil
 }

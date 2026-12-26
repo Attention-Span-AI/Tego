@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -371,7 +371,7 @@ func TestDuplicateCheckCostIsLinear(t *testing.T) {
 			return took
 		}
 	}
-	small, large := bestInterleaved(3, loads(1_000), loads(8_000))
+	small, large := bestInterleaved(t, 3, loads(1_000), loads(8_000))
 	t.Logf("load: %v of CPU at 1,000 repeats, %v at 8,000", small, large)
 	if large > 24*small+20*time.Millisecond {
 		t.Errorf("the duplicate check costs %v at 8,000 repeats against %v at 1,000: it grows faster than the entries", large, small)

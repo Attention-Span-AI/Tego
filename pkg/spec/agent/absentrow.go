@@ -1,12 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 // AbsentRow is one row of the built-in deny_read list that did not exist when the table compiled (RuleTable.AbsentDenyRead,
@@ -63,16 +64,17 @@ func (rt *RuleTable) AbsentRowOf(p string) (AbsentRow, bool) {
 // absentAt is AbsentRow.At for a row whose walk lands at the absolute path res: the first name on res that does not
 // exist, directly beneath the nearest directory that does. ok is false where that nearest existing node is not a
 // directory (nothing can be made beneath a file) or cannot be looked at. A res that exists by now (made since the
-// caller looked) is its own At: the Landlock builder then holds it and denies it.
-func absentAt(res string) (string, bool) {
+// caller looked) is its own At: the Landlock builder then holds it and denies it. look is the compile's
+// (compiler.look), which refuses it where a look is not the path's own answer.
+func absentAt(res string, look func(path string, follow bool) (uint32, error)) (string, bool) {
 	child := ""
 	for cur := filepath.Clean(res); ; cur = filepath.Dir(cur) {
-		fi, err := os.Lstat(cur)
+		mode, err := look(cur, false)
 		if err == nil {
 			if child == "" {
 				return cur, true
 			}
-			return child, fi.IsDir()
+			return child, mode == unix.S_IFDIR
 		}
 		if !errors.Is(err, fs.ErrNotExist) || cur == "/" {
 			return "", false
@@ -83,16 +85,19 @@ func absentAt(res string) (string, bool) {
 
 // danglingPlace is where the final symlink p leads when nothing is there yet: the place a login writing through
 // the link makes its file (walkTarget, which follows a final link leading nowhere). ok is false for a p that is
-// not a symlink, a link whose target exists, and one no walk places (a loop).
-func danglingPlace(p string) (string, bool) {
-	fi, err := os.Lstat(p)
-	if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+// not a symlink, a link whose target exists, and one no walk places (a loop). A look at p the machine failed refuses
+// the compile (probeFailed): its "not a link" or "something is there" is the machine's answer.
+func (k *compiler) danglingPlace(p string) (string, bool) {
+	mode, err := statMode(p, false)
+	if err != nil || mode != unix.S_IFLNK {
+		k.probeFailed(k.acc.failure("lstat", p, err))
 		return "", false
 	}
-	if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := statMode(p, true); !errors.Is(err, fs.ErrNotExist) {
+		k.probeFailed(k.acc.failure("stat", p, err))
 		return "", false
 	}
-	w := walkTarget(p)
+	w := k.walkTarget(p)
 	if !w.placed || !filepath.IsAbs(w.place) {
 		return "", false
 	}

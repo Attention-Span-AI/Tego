@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/fifo"
 )
 
 // procAdmitter is the production admitter (R19a), shaped so that admitting one connection does not cost more for
@@ -268,13 +270,12 @@ type dirWalk struct {
 
 // cgroupDirs is the run cgroups' directories by id, shared by every listener of the process (GAPS C75): a run has a
 // listener for each model host it may reach, each with an admitter of its own, and each used to walk the tree for
-// the same directory on its first connection. order is the keys by when they were kept, oldest first.
+// the same directory on its first connection.
 var cgroupDirs = struct {
 	sync.Mutex
-	dirs    map[cgroupDirKey]string
-	order   []cgroupDirKey
+	dirs    *fifo.Map[cgroupDirKey, string]
 	walking map[cgroupDirKey]*dirWalk
-}{dirs: map[cgroupDirKey]string{}, walking: map[cgroupDirKey]*dirWalk{}}
+}{dirs: fifo.New[cgroupDirKey, string](maxCgroupDirs), walking: map[cgroupDirKey]*dirWalk{}}
 
 // sharedCgroupDir is the directory of the cgroup with id under mount: the one kept, while that directory still has
 // the id (a cgroup's id is fixed for the boot; one whose inode is something else was removed, and is looked for
@@ -283,15 +284,14 @@ var cgroupDirs = struct {
 func sharedCgroupDir(mount string, id uint64) (string, error) {
 	k := cgroupDirKey{mount, id}
 	cgroupDirs.Lock()
-	if dir, ok := cgroupDirs.dirs[k]; ok {
+	if dir, ok := cgroupDirs.dirs.Get(k); ok {
 		cgroupDirs.Unlock()
 		if got, err := cgroupIDOf(dir); err == nil && got == id {
 			return dir, nil
 		}
 		cgroupDirs.Lock()
-		if cgroupDirs.dirs[k] == dir {
-			delete(cgroupDirs.dirs, k)
-			cgroupDirs.order = slices.DeleteFunc(cgroupDirs.order, func(o cgroupDirKey) bool { return o == k })
+		if now, _ := cgroupDirs.dirs.Get(k); now == dir {
+			cgroupDirs.dirs.Delete(k)
 		}
 	}
 	if w, ok := cgroupDirs.walking[k]; ok {
@@ -306,12 +306,7 @@ func sharedCgroupDir(mount string, id uint64) (string, error) {
 		cgroupDirs.Lock()
 		delete(cgroupDirs.walking, k)
 		if w.err == nil && w.dir != "" {
-			if len(cgroupDirs.order) >= maxCgroupDirs {
-				delete(cgroupDirs.dirs, cgroupDirs.order[0])
-				cgroupDirs.order = cgroupDirs.order[1:]
-			}
-			cgroupDirs.dirs[k] = w.dir
-			cgroupDirs.order = append(cgroupDirs.order, k)
+			cgroupDirs.dirs.Put(k, w.dir)
 		}
 		cgroupDirs.Unlock()
 		close(w.done)
@@ -319,6 +314,26 @@ func sharedCgroupDir(mount string, id uint64) (string, error) {
 	w.err = fmt.Errorf("%w: walk of %s did not finish", ErrPeer, mount) // what a panic in the walk leaves for waiters
 	w.dir, w.err = findCgroupDir(mount, id)
 	return w.dir, w.err
+}
+
+// hintCgroupDir keeps dir as the directory of the cgroup with id under mount, when its inode is id: the launcher made
+// the run's cgroup and knows where, so the first connection of the run's listeners need not search the tree for it
+// (28 to 67 ms on a host of 780 cgroups, and more the more cgroups come before the run's). A dir that is not that
+// cgroup (another inode, or none) is kept for nothing, and the walk finds the directory as before.
+func hintCgroupDir(mount string, id uint64, dir string) {
+	if dir == "" || id == 0 {
+		return
+	}
+	if got, err := cgroupIDOf(dir); err != nil || got != id {
+		return
+	}
+	k := cgroupDirKey{mount, id}
+	cgroupDirs.Lock()
+	defer cgroupDirs.Unlock()
+	if _, ok := cgroupDirs.dirs.Get(k); ok {
+		return
+	}
+	cgroupDirs.dirs.Put(k, dir)
 }
 
 // findCgroupDir is the directory under the cgroup2 mount whose inode, a cgroup's id, is id. It walks the

@@ -20,6 +20,7 @@ in a separate job with a fresh checkout and reviewed inputs.
 bash, pinned shellcheck and actionlint. The Go verifier fixtures run separately. No sample is a real GitHub
 acceptance run. The receipt JSON's no-signature note remains true: cryptographic checks use detached bundles.
 
-The launcher passes base variables under the contract. Use no-prod to restrict destinations; tego/ci alone
-does not. Landlock records are advisory against a hostile process. Root tracing can miss lines.
+The launcher passes base variables under the contract. A contract with no `net:` section, tego/ci alone
+included, refuses every destination but its models' hosts; no-prod keeps that against `net: {mode: open}`.
+Landlock records are advisory against a hostile process. Root tracing can miss lines.
 The no-root runner may require enable-linger setup. Named agent secrets remain deferred.

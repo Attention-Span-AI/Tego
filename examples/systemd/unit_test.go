@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package systemd
 
@@ -105,7 +105,7 @@ func TestUnitTemplateExitStatuses(t *testing.T) {
 	wantOnce(t, name, u, "Service", map[string]string{
 		"Type":                     "exec",
 		"ExecStart":                "%h/.local/bin/tego run --service %i",
-		"Environment":              "\"PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin\"",
+		"Environment":              "\"PATH=%h/.local/bin:/run/wrappers/bin:/etc/profiles/per-user/%u/bin:%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin\"",
 		"Restart":                  "on-failure",
 		"SuccessExitStatus":        strconv.Itoa(identity.ExitStoppedTerm),
 		"RestartPreventExitStatus": strconv.Itoa(identity.ExitStoppedTerm) + " " + strconv.Itoa(identity.ExitLauncher),

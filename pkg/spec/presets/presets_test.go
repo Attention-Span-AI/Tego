@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package presets
 
@@ -62,11 +62,12 @@ func TestResolveNamesAndPins(t *testing.T) {
 		"tego/no-secrets", "tego/no-secrets@1", "tego/no-prod", "tego/no-prod@1",
 		"tego/repo-only-writes", "tego/repo-only-writes@1",
 		"tego/ci", "tego/ci@1",
+		"tego/nix-dev-shell", "tego/nix-dev-shell@1",
 	}
 	if got := (Source{}).Names(); !slices.Equal(got, want) {
 		t.Errorf("Names() = %v, want %v", got, want)
 	}
-	if p := List(); len(p) != 4 || p[0].Name != "no-secrets" || p[1].Name != "no-prod" || p[2].Name != "repo-only-writes" || p[3].Name != "ci" {
+	if p := List(); len(p) != 5 || p[0].Name != "no-secrets" || p[1].Name != "no-prod" || p[2].Name != "repo-only-writes" || p[3].Name != "ci" || p[4].Name != "nix-dev-shell" {
 		t.Errorf("List() = %+v", p)
 	}
 }
@@ -358,7 +359,7 @@ func hostGroupsOf(t *testing.T) []HostGroup {
 	return gs
 }
 
-// TestHostGroups: the seven groups, in the file's order, each with entries.
+// TestHostGroups: the eight groups, in the file's order, each with entries.
 func TestHostGroups(t *testing.T) {
 	var names []string
 	for _, g := range hostGroupsOf(t) {
@@ -367,7 +368,7 @@ func TestHostGroups(t *testing.T) {
 			t.Errorf("group %s has no host", g.Name)
 		}
 	}
-	if want := []string{"github", "npm", "pypi", "crates", "go-proxy", "rubygems", "maven-central"}; !slices.Equal(names, want) {
+	if want := []string{"github", "npm", "yarn", "pypi", "crates", "go-proxy", "rubygems", "maven-central"}; !slices.Equal(names, want) {
 		t.Errorf("groups %v, want %v", names, want)
 	}
 	gs := hostGroupsOf(t)
@@ -442,3 +443,80 @@ func flatten(prefix string, m map[string]any) map[string]any {
 func isTrue(v any) bool { b, ok := v.(bool); return ok && b }
 
 func equals(s string) func(any) bool { return func(v any) bool { return v == s } }
+
+// nixDevShellNames is revision 1 of tego/nix-dev-shell, ADR 0174 D14: the 29 names a dev shell's compiler, linker and
+// pkg-config wrappers and build tools read (each with its reason in the file), the three wrapper role names of each of the
+// two systems Tego builds for, sorted as the file has them.
+var nixDevShellNames = []string{
+	"NIX_CFLAGS_COMPILE", "NIX_LDFLAGS",
+	"NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu", "NIX_BINTOOLS_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu", "NIX_PKG_CONFIG_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu",
+	"NIX_CC_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu", "NIX_BINTOOLS_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu", "NIX_PKG_CONFIG_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu",
+	"PKG_CONFIG_PATH", "PKG_CONFIG", "NIX_HARDENING_ENABLE", "NIX_ENFORCE_NO_NATIVE",
+	"CC", "CXX", "LD", "AR", "AS", "NM", "RANLIB", "STRIP", "OBJCOPY", "OBJDUMP", "READELF", "SIZE", "STRINGS",
+	"CONFIG_SHELL", "NIX_BUILD_CORES", "SOURCE_DATE_EPOCH", "IN_NIX_SHELL",
+}
+
+func passOf(t *testing.T, file string) []string {
+	t.Helper()
+	var out []string
+	if env, ok := decode(t, file)["env"].(map[string]any); ok {
+		pass, _ := env["pass"].([]any)
+		for _, v := range pass {
+			out = append(out, v.(string))
+		}
+	}
+	return out
+}
+
+// TestNixDevShellRevisionOne: revision 1 sets env.pass and nothing else, and its names are exactly the 29 of the design
+// (ADR 0174 D14, signed by the review: none struck), none credential-shaped, none twice.
+func TestNixDevShellRevisionOne(t *testing.T) {
+	got := decode(t, revisionFile("nix-dev-shell", 1))
+	if len(got) != 1 || got["env"] == nil || len(got["env"].(map[string]any)) != 1 {
+		t.Fatalf("the file sets more than env.pass: %#v", got)
+	}
+	names := passOf(t, revisionFile("nix-dev-shell", 1))
+	if !slices.Equal(names, nixDevShellNames) || len(names) != 29 {
+		t.Errorf("nix-dev-shell@1 passes\n %v\nwant\n %v", names, nixDevShellNames)
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if seen[n] || credentialShaped(n) {
+			t.Errorf("%s is passed twice or is credential-shaped", n)
+		}
+		seen[n] = true
+	}
+}
+
+// TestNixDevShellLeavesTempNames: the temporary-folder names point into /tmp/nix-shell.*, which a run cannot write, and
+// passing them makes gcc stop; a revision that adds one by accident fails here, with the reason. The script texts and the
+// derivation's attributes stay out for the reasons in the file's header.
+func TestNixDevShellLeavesTempNames(t *testing.T) {
+	left := []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "shellHook", "buildPhase", "out", "outputs", "NIX_BUILD_TOP", "NIX_GCROOT", "builder", "stdenv",
+		"HOST_PATH", "NIX_CC", "NIX_BINTOOLS", "NIX_STORE", "buildInputs", "nativeBuildInputs", "PATH", "HOME"}
+	p := catalog[len(catalog)-1]
+	if p.Name != "nix-dev-shell" {
+		t.Fatalf("the last preset is %s", p.Name)
+	}
+	for n := 1; n <= p.Revision; n++ {
+		pass := passOf(t, revisionFile(p.Name, n))
+		for _, name := range left {
+			if slices.Contains(pass, name) {
+				t.Errorf("%s passes %s: the shell's temporary folder, a script text or a derivation attribute (a temporary folder is set by the contract with env.set, as an absolute path); PATH and HOME are tego/no-secrets' and are not repeated", p.Pinned(n), name)
+			}
+		}
+	}
+}
+
+// TestNixDevShellDisjointFromNoSecrets: the two presets' lists concatenate (R5) with no name twice: 25 and 29 make 54.
+func TestNixDevShellDisjointFromNoSecrets(t *testing.T) {
+	a, b := passOf(t, revisionFile("no-secrets", 1)), passOf(t, revisionFile("nix-dev-shell", 1))
+	for _, n := range b {
+		if slices.Contains(a, n) {
+			t.Errorf("%s is in both", n)
+		}
+	}
+	if len(a)+len(b) != 54 {
+		t.Errorf("%d and %d names", len(a), len(b))
+	}
+}

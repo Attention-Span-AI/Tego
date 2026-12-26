@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package result
 
@@ -205,5 +205,36 @@ func TestPlainFooterSaysWhatEachLineMeans(t *testing.T) {
 	var b bytes.Buffer
 	if err := Footer(&b, s, false); err != nil || !strings.Contains(b.String(), "Scope: basic uid 1000; status partial; check unreadable-observed.") {
 		t.Errorf("CLI footer changed: %v\n%s", err, b.String())
+	}
+}
+
+// A unit folder that is a link (NixOS's /etc/systemd/{system,user} are links into the store) is said to be one, and
+// that none of its units is looked at.
+func TestWriteSourceNamesUnitLinksOnNixOS(t *testing.T) {
+	loc := "/etc/systemd/system"
+	var b strings.Builder
+	writeSource(&b, Source{ID: "source-3", Kind: "system_unit_root", Locator: &loc, State: "not-read", Reason: "symlink", NotRead: 1})
+	for _, want := range []string{"reason symlink", "could not be read", "links into the Nix store", "none of them is looked at", "docs/user/nixos.md"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("line lacks %q: %s", want, b.String())
+		}
+	}
+	other := "/home/u/.config/foo"
+	b.Reset()
+	writeSource(&b, Source{ID: "source-4", Kind: "meta", Locator: &other, State: "not-read", Reason: "symlink", NotRead: 1})
+	if strings.Contains(b.String(), "Nix store") {
+		t.Errorf("a link elsewhere is blamed on NixOS: %s", b.String())
+	}
+}
+
+// A nil errs (a caller whose output and error are one stream) prints the footer once, in the text itself.
+func TestRenderWithNoErrorStreamPrintsTheFooterOnce(t *testing.T) {
+	s := Snapshot{Mode: "basic", Status: "ok", Check: "not-requested"}
+	var out bytes.Buffer
+	if err := Render(&out, nil, s, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "Scope: basic"); n != 1 {
+		t.Errorf("the footer is printed %d times:\n%s", n, out.String())
 	}
 }

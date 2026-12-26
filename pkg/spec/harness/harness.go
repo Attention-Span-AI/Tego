@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package harness
 
@@ -18,6 +18,8 @@ const (
 	ClaudeCode Name = "claude-code"
 	// Codex is OpenAI's Codex CLI.
 	Codex Name = "codex"
+	// Pi is the terminal agent whose command is pi (pi.dev).
+	Pi Name = "pi"
 	// Generic is any other agent: it is told of the reason file by TEGO_REASON only.
 	Generic Name = "generic"
 	// None provisions nothing: the run is what it was before the key existed.
@@ -25,7 +27,7 @@ const (
 )
 
 // Names is every value the key takes, in the order the schema and the docs list them.
-func Names() []Name { return []Name{Auto, ClaudeCode, Codex, Generic, None} }
+func Names() []Name { return []Name{Auto, ClaudeCode, Codex, Pi, Generic, None} }
 
 // Parse reads a harness: value; "" (the key absent) is Auto.
 func Parse(s string) (Name, error) {
@@ -37,11 +39,11 @@ func Parse(s string) (Name, error) {
 			return n, nil
 		}
 	}
-	return "", fmt.Errorf("harness %q is not auto, claude-code, codex, generic or none", s)
+	return "", fmt.Errorf("harness %q is not auto, claude-code, codex, pi, generic or none", s)
 }
 
-// Detect is the harness a command's basename names: claude is Claude Code, codex is Codex, anything else is
-// generic. It looks at the name alone, never at the file: a wrapper script named claude is detected as Claude Code,
+// Detect is the harness a command's basename names: claude is Claude Code, codex is Codex, pi is Pi, anything else
+// is generic. It looks at the name alone, never at the file: a wrapper script named claude is detected as Claude Code,
 // which is what its user asked for by naming it so, and a contract that means otherwise writes harness: generic.
 func Detect(basename string) Name {
 	switch basename {
@@ -49,6 +51,8 @@ func Detect(basename string) Name {
 		return ClaudeCode
 	case "codex":
 		return Codex
+	case "pi":
+		return Pi
 	}
 	return Generic
 }
@@ -109,10 +113,23 @@ type Run struct {
 	Env []string
 	// AllowList says the run's images are restricted (an exec: section with an allow key, ADR 0048 (1)).
 	AllowList bool
+	// Models are the listeners of the run's forwarder, one for each models[] entry in the contract's order; nil when the
+	// run has no forwarder. For a harness that reads no base-URL variable and takes its route from the provision.
+	Models []ModelListener
 	// ReadUserFile reads one of the user's own files for the provisioner (a settings file to merge), as the
 	// launcher may: refused under a deny_read entry of the run, at euid 0, for anything but a regular file, and above
 	// MaxUserFile bytes. Never nil.
 	ReadUserFile func(path string) ([]byte, error)
+}
+
+// ModelListener is one models[] entry of the run's contract with the forwarder's listener for it.
+type ModelListener struct {
+	// Provider, Host and Port are the entry's.
+	Provider string
+	Host     string
+	Port     int
+	// URL is the listener's plaintext origin, with no path: a request sent there goes on to Host with its path unchanged.
+	URL string
 }
 
 // MaxUserFile bounds what Run.ReadUserFile returns.
@@ -146,6 +163,12 @@ type Provision struct {
 	Files []File
 	// Hook is the program the harness execs, nil for none.
 	Hook *Hook
+	// Routes names the model providers whose calls a file of this provision points at the run's forwarder
+	// (Run.Models), for a harness that reads no base-URL variable. A provision that is dropped takes them with it.
+	Routes []string
+	// Unrouted says, one sentence each, which model calls of this run's agent have no way to the run's forwarder although
+	// the contract has one: an enforcing run refuses them, and compile and the run warn of each.
+	Unrouted []string
 	// Summary is one line saying what was provisioned, for compile and the own log.
 	Summary string
 }

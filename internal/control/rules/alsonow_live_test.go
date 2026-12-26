@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -59,7 +59,7 @@ func TestNowOptionsFenceLift(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := s.nowOptions(context.Background(), []string{"r-adj", "r-locked"}, []rule.Change{tt.c}, "/p", rest)
+			got := s.nowOptions(context.Background(), []string{"r-adj", "r-locked"}, []rule.Change{tt.c}, "/p", rest, nil)
 			if len(got) != 2 {
 				t.Fatalf("options = %+v, want one per run", got)
 			}
@@ -96,7 +96,7 @@ func TestNowOptionsFenceTakenBack(t *testing.T) {
 		},
 	}
 	got := s.nowOptions(context.Background(), []string{"r-adj"}, []rule.Change{{Key: "net.allow", Entry: "api.stripe.com:443"}},
-		"/p", map[string][]string{"net.allow": {}})
+		"/p", map[string][]string{"net.allow": {}}, nil)
 	if len(got) != 1 || got[0].FenceLift || got[0].Why != whyTakenBack {
 		t.Errorf("taken back: %+v", got)
 	}

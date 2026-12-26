@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package budgetwindow
 
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/limits"
 	"github.com/attention-span-ai/tego/internal/testutil/ledgertest"
 )
@@ -57,5 +58,29 @@ func TestReadASplitRecordIsCountedAsTheOneFile(t *testing.T) {
 	}
 	if err != nil && !errors.Is(err, ErrUnprovable) {
 		t.Fatalf("err = %v, want ErrUnprovable or the run named unattributed", err)
+	}
+}
+
+// TestReadARunTheWriterSplitIsCountedAsTheOneFile: the same spends recorded by a Writer that rotates every few lines
+// and by one that does not add up the same, so a run split across segment boundaries loses and doubles nothing.
+func TestReadARunTheWriterSplitIsCountedAsTheOneFile(t *testing.T) {
+	spends := []int{100, 200, 300, 400, 500, 600, 700, 800}
+	one := newFixture(t)
+	one.run(spec{source: sourceA, start: now.Add(-2 * time.Hour), spends: spends, end: true})
+	want, err := one.read(one.runID(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	split := newFixture(t)
+	id := split.run(spec{source: sourceA, start: now.Add(-2 * time.Hour), spends: spends, end: true, segment: 700})
+	if segs, err := ledger.RecordStat(filepath.Join(split.root, id)); err != nil || segs.Layout != ledger.LayoutSegmented || segs.Segments < 4 {
+		t.Fatalf("RecordStat = %+v, %v: the Writer made too few segments", segs, err)
+	}
+	got, err := split.read(split.runID(now))
+	if err != nil {
+		t.Fatalf("a run the Writer split: %v", err)
+	}
+	if got.Runs != want.Runs || tokens(got) != tokens(want) || tokens(want) != 3600 || !reflect.DeepEqual(byMinute(got.Carry), byMinute(want.Carry)) {
+		t.Fatalf("a run the Writer split counts %+v (%d tokens), the one file %+v (%d)", got, tokens(got), want, tokens(want))
 	}
 }

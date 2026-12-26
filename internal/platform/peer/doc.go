@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package peer is the one peer check every local socket of Tego's that serves the person makes on a connection
 // (ADR 0100 (3) and (7)): ask.sock and the dashboard's listener adopt it, each in its own package.
@@ -55,5 +55,5 @@
 // holds is a sys.FD (ADR 0023), the pidfd closed before Identify returns and every descriptor of a probe when it ends.
 //
 // Imports: standard library, golang.org/x/sys/unix, internal/runscope, internal/platform/sys, internal/platform/proc
-// (its stat parser), pkg/spec/identity (the message format) (depguard platform-peer-imports)
+// (its stat parser), internal/platform/sockdiag (the exact TCP lookup's request, exchange and probe), pkg/spec/identity (the message format) (depguard platform-peer-imports)
 package peer

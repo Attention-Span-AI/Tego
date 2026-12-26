@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -54,6 +54,9 @@ type doctorReport struct {
 	// MachineAnswer is the run-probe cache's machine half, as root: whether a root run of this binary on this boot
 	// skips the kernel check, how old the answer is and who kept it; absent unprivileged.
 	MachineAnswer *doctor.MachineAnswer `json:"machine_answer,omitempty"`
+	// MachineAnswerBefore is the same answer as it stood before this check probed (the check keeps one): whether the
+	// machine was warm when it started, by tego machine warm or a run; absent unprivileged.
+	MachineAnswerBefore *doctor.MachineAnswer `json:"machine_answer_before,omitempty"`
 	// Baseline carries config completeness even when the JSON consumer does not read stderr.
 	Baseline *doctorBaseline `json:"baseline,omitempty"`
 	// RunMembership is membershipLine: this process's own run-membership answer and the seccomp mode the rule
@@ -80,12 +83,12 @@ func cmdDoctor() Command {
 	return Command{
 		Name:    "doctor",
 		Summary: "check the machine: kernel, BTF, cgroup v2, Landlock, seccomp, LSM, programs, fanotify, swap",
-		Usage:   "[--verbose] [--json] [--no-scope] [--require <landlock|cgroup|bpflsm>]",
+		Usage:   "[--verbose] [--json] [--no-scope] [--require <" + strings.TrimPrefix(tierChoices(), "auto|") + ">]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&asJSON, "json", false, "one JSON object")
 			fs.BoolVar(&verbose, "verbose", false, "every check with its reason, the capability matrix and what each protection level above this one needs (the default says only whether Tego is ready, and one next step)")
 			fs.BoolVar(&noScope, "no-scope", false, "check this shell without rehearsing entry into a user scope")
-			fs.StringVar(&require, "require", "", "exit 211 unless this tier is available (landlock|cgroup|bpflsm)")
+			fs.StringVar(&require, "require", "", "exit 211 unless this tier is available ("+strings.TrimPrefix(tierChoices(), "auto|")+")")
 		},
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			if fs.NArg() != 0 {
@@ -123,6 +126,7 @@ func runDoctorMode(ctx context.Context, asJSON, verbose bool, require string, no
 		message(stderr, "", 0, 0, "tego doctor: machine config: "+err.Error(), config.CodeUntrusted)
 		return identity.ExitError // R25: Tego's own error (I/O on a config layer)
 	}
+	before := machineAnswerBefore()
 	rep, err := doctor.Run(ctx, m, tier)
 	if err != nil {
 		message(stderr, "", 0, 0, "tego doctor: "+err.Error(), codeIO)
@@ -130,11 +134,12 @@ func runDoctorMode(ctx context.Context, asJSON, verbose bool, require string, no
 	}
 	notePlaneProbes(nil, "tego doctor", rep)
 	f := gatherDoctorFacts(m, rep, stderr)
+	f.machineBefore = before
 	switch {
 	case asJSON:
 		err = writeJSON(stdout, f.report(m, rep))
 	case !verbose:
-		err = writeDoctorBrief(stdout, stderr, rep, doctor.Brief{Extra: briefExtras(f.dash, f.dunit, f.ub, f.ledger)})
+		err = writeDoctorBrief(stdout, stderr, rep, doctor.Brief{Extra: f.briefExtras()})
 	default:
 		err = f.writeFull(stdout, m, rep)
 	}
@@ -166,6 +171,19 @@ type doctorFacts struct {
 	rc         *routingCheck
 	membership string
 	machine    *doctor.MachineAnswer
+	// machineBefore is the machine answer as it stood before the probe, nil unless this process may read it.
+	machineBefore *doctor.MachineAnswer
+	oldPlace      string // oldContractPlace: a contract where no run reads it
+}
+
+// machineAnswerBefore reads the machine answer before doctor's own probe keeps one: as root only, nil otherwise.
+func machineAnswerBefore() *doctor.MachineAnswer {
+	if !config.InitNSRoot() {
+		return nil
+	}
+	uid, _ := config.InvokingUID()
+	a := doctor.ReadMachineAnswerNow(uid)
+	return &a
 }
 
 func gatherDoctorFacts(m *config.Machine, rep *doctor.Report, stderr io.Writer) doctorFacts {
@@ -175,7 +193,8 @@ func gatherDoctorFacts(m *config.Machine, rep *doctor.Report, stderr io.Writer) 
 		f.rings = ringUse(f.builds, m)
 	}
 	f.dash = checkDashboard()
-	f.dunit = checkDashboardUnit()
+	f.dunit = checkDashboardUnit(m.Home)
+	f.oldPlace = oldContractPlace(m.Home)
 	f.ub = checkUserBus()
 	f.mc = checkMulticall()
 	f.rc = checkRouting(hostaddr.ReadLocalTable)
@@ -189,6 +208,15 @@ func gatherDoctorFacts(m *config.Machine, rep *doctor.Report, stderr io.Writer) 
 	return f
 }
 
+// briefExtras are the brief's lines for these facts.
+func (f doctorFacts) briefExtras() []string {
+	out := briefExtras(f.dash, f.dunit, f.ub, f.ledger)
+	if f.oldPlace != "" {
+		out = append(out, f.oldPlace)
+	}
+	return out
+}
+
 // report is the --json document: the probe's report with every check beside it, and the baseline the config gave.
 func (f doctorFacts) report(m *config.Machine, rep *doctor.Report) doctorReport {
 	baseline := &doctorBaseline{Known: m.BaselineKnown()}
@@ -198,7 +226,7 @@ func (f doctorFacts) report(m *config.Machine, rep *doctor.Report) doctorReport 
 		}
 	}
 	return doctorReport{Version: buildInfo(debug.ReadBuildInfo), Report: rep, Ledger: f.ledger, Builds: f.builds,
-		Rings: f.rings, MachineAnswer: f.machine, Dashboard: f.dash, DashboardUnit: f.dunit, UserBus: f.ub, Multicall: f.mc,
+		Rings: f.rings, MachineAnswer: f.machine, MachineAnswerBefore: f.machineBefore, Dashboard: f.dash, DashboardUnit: f.dunit, UserBus: f.ub, Multicall: f.mc,
 		Routing: f.rc, Baseline: baseline, RunMembership: f.membership}
 }
 
@@ -217,6 +245,11 @@ func (f doctorFacts) writeFull(stdout io.Writer, m *config.Machine, rep *doctor.
 	}
 	if f.membership != "" {
 		if _, err := fmt.Fprintln(stdout, f.membership); err != nil {
+			return err
+		}
+	}
+	if f.machineBefore != nil {
+		if _, err := fmt.Fprintln(stdout, f.machineBefore.LineBefore()); err != nil {
 			return err
 		}
 	}
@@ -241,6 +274,11 @@ func (f doctorFacts) writeFull(stdout io.Writer, m *config.Machine, rep *doctor.
 	}
 	if f.ub != nil {
 		if err := writeUserBusCheck(stdout, *f.ub); err != nil {
+			return err
+		}
+	}
+	if f.oldPlace != "" {
+		if _, err := fmt.Fprintf(stdout, "\nwarn contracts: %s\n", f.oldPlace); err != nil {
 			return err
 		}
 	}
@@ -598,7 +636,11 @@ func briefExtras(dash dashboardCheck, dunit *dashboardUnitCheck, ub *userBusChec
 	var out []string
 	if dunit != nil {
 		// The dashboard's process was killed and its unit is held as failed: the short report says so too, with the one command.
-		out = append(out, "the dashboard stopped unexpectedly: "+dunit.Detail+"; fix: "+dunit.Fix)
+		lead := "the dashboard stopped unexpectedly: "
+		if !dunit.Failed {
+			lead = "" // a declared unit that is stopped: the detail says so
+		}
+		out = append(out, lead+dunit.Detail+"; fix: "+dunit.Fix)
 	}
 	if !dash.OK {
 		s := "the dashboard cannot start here: " + dash.Detail
@@ -615,7 +657,7 @@ func briefExtras(dash dashboardCheck, dunit *dashboardUnitCheck, ub *userBusChec
 		out = append(out, s)
 	}
 	if lc != nil {
-		out = append(out, "the record folder holds runs that no sweep has finished or that came from another machine (tego doctor --verbose lists them)")
+		out = append(out, "the record folder holds runs that no sweep has finished or that came from another machine (tego machine check --verbose lists them)")
 	}
 	return out
 }

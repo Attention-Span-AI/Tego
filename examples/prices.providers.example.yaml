@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# A price table for the models of OpenAI and Google Gemini, in the format of examples/prices.example.yaml (the Claude
+# table): USD per million tokens, each model keyed by its name exactly as the answer reports it. Install one of the two
+# files, or merge the rows you use into one: a model the installed table does not name is charged at that table's
+# dearest rates, so a table that lists every model of every provider charges an unknown Claude model at the dearest
+# rate of that whole table. See docs/OPERATIONS.md ("The price table"). Never an exact figure: every surface that shows a cost says
+# "est.".
+#
+# Read on 2026-12-21 from the providers' own price pages, which give no "last updated" date themselves:
+#   OpenAI  https://developers.openai.com/api/docs/pricing  (platform.openai.com/docs/pricing redirects there), Standard tier
+#   Gemini  https://aistudio.google.com/docs/pricing        (ai.google.dev/gemini-api/docs/pricing redirects there), Standard tier
+#
+# What these rows are and are not:
+# - OpenAI prices a prompt above 272K tokens at a higher rate than the one listed here (the page's "long" column). One
+#   entry holds one rate: the rows hold the short-context rate, so a run that sends prompts above 272K spends more than
+#   the estimate says. Edit the rate of a model you run that way.
+# - cache_write_per_mtok is the page's 12-hour write price, the dearer of its two (30 minutes and 12 hours): the usage
+#   object does not say which lifetime a write had. A model the page shows no write price for has no
+#   cache_write_per_mtok, so an answer that reports cache writes for it is unpriced, never charged $0.
+# - A model with no cache_read_per_mtok is unpriced for an answer that reports cached tokens, the same way.
+# - Gemini 3.6 and 3.8 Flash are listed with the rates the page gives from 2027-01-01 (half again as much as through
+#   2026): an estimate that is too high ends a run early, one that is too low lets it spend past its budget.
+# - Gemini models with a price per prompt-size tier or per modality (the audio and live models, the 3.x preview and lite
+#   models) are not listed: their entries would price a prompt the page prices differently. Add the row you need.
+# - Not listed: Mistral, Cohere, Amazon Bedrock and Azure OpenAI. Their pricing pages do not give an API model id next
+#   to each price (Mistral and Cohere), or show no per-model price to a reader (Amazon Bedrock's), or price a deployment
+#   by region and deployment type (Azure). Add the entry of your model with the price your invoice uses.
+# - An answer billed under a premium (Gemini's flex or priority tier, a Bedrock service tier, Cohere's search units) is
+#   never priced by this table: it is charged at the dearest rates, twice those for a premium.
+#
+# Install it where tego reads it, readable and writable by you alone:
+#   install -m 600 examples/prices.providers.example.yaml ~/.tego/prices.yaml
+version: 1
+updated: 2026-12-21
+models:
+  # OpenAI: input, output, cache reads, cache writes (12 hours)
+  gpt-6.3-astra:  {input_per_mtok: 8,     output_per_mtok: 40,  cache_read_per_mtok: 0.40,  cache_write_per_mtok: 20}
+  gpt-6.2-astra:  {input_per_mtok: 8,     output_per_mtok: 40,  cache_read_per_mtok: 0.40,  cache_write_per_mtok: 20}
+  gpt-6-astra:    {input_per_mtok: 10,    output_per_mtok: 50,  cache_read_per_mtok: 1,     cache_write_per_mtok: 25}
+  gpt-6.2-sol:    {input_per_mtok: 2,     output_per_mtok: 10,  cache_read_per_mtok: 0.10,  cache_write_per_mtok: 5}
+  gpt-6.1-sol:    {input_per_mtok: 2,     output_per_mtok: 10,  cache_read_per_mtok: 0.10,  cache_write_per_mtok: 5}
+  gpt-6-sol:      {input_per_mtok: 2,     output_per_mtok: 10,  cache_read_per_mtok: 0.20,  cache_write_per_mtok: 5}
+  gpt-6.1-terra:  {input_per_mtok: 1,     output_per_mtok: 5,   cache_read_per_mtok: 0.05,  cache_write_per_mtok: 2.50}
+  gpt-6-luna:     {input_per_mtok: 0.10,  output_per_mtok: 0.50, cache_read_per_mtok: 0.01, cache_write_per_mtok: 0.25}
+  gpt-5.6-sol:    {input_per_mtok: 5,     output_per_mtok: 30,  cache_read_per_mtok: 0.50,  cache_write_per_mtok: 12.50}
+  gpt-5.6-terra:  {input_per_mtok: 2,     output_per_mtok: 12,  cache_read_per_mtok: 0.20,  cache_write_per_mtok: 5}
+  gpt-5.6-luna:   {input_per_mtok: 0.20,  output_per_mtok: 1.20, cache_read_per_mtok: 0.02, cache_write_per_mtok: 0.50}
+  gpt-5.5:        {input_per_mtok: 5,     output_per_mtok: 30,  cache_read_per_mtok: 0.50}
+  gpt-5.5-pro:    {input_per_mtok: 30,    output_per_mtok: 180}
+  gpt-5.4:        {input_per_mtok: 2.50,  output_per_mtok: 15,  cache_read_per_mtok: 0.25}
+  gpt-5.4-pro:    {input_per_mtok: 30,    output_per_mtok: 180}
+  gpt-5.4-mini:   {input_per_mtok: 0.75,  output_per_mtok: 4.50, cache_read_per_mtok: 0.075}
+  gpt-5.4-nano:   {input_per_mtok: 0.20,  output_per_mtok: 1.25, cache_read_per_mtok: 0.02}
+  gpt-5.3-codex:  {input_per_mtok: 1.75,  output_per_mtok: 14,  cache_read_per_mtok: 0.175}
+  gpt-5.2:        {input_per_mtok: 1.75,  output_per_mtok: 14,  cache_read_per_mtok: 0.175}
+  gpt-5.2-pro:    {input_per_mtok: 21,    output_per_mtok: 168}
+  gpt-5.1:        {input_per_mtok: 1.25,  output_per_mtok: 10,  cache_read_per_mtok: 0.125}
+  gpt-5-search-api: {input_per_mtok: 1.25, output_per_mtok: 10, cache_read_per_mtok: 0.125}
+  chat-latest:    {input_per_mtok: 5,     output_per_mtok: 30,  cache_read_per_mtok: 0.50}
+  gpt-4.1:        {input_per_mtok: 2,     output_per_mtok: 8,   cache_read_per_mtok: 0.50}
+  gpt-4.1-mini:   {input_per_mtok: 0.40,  output_per_mtok: 1.60, cache_read_per_mtok: 0.10}
+  gpt-4o:         {input_per_mtok: 2.50,  output_per_mtok: 10,  cache_read_per_mtok: 1.25}
+  gpt-4o-mini:    {input_per_mtok: 0.15,  output_per_mtok: 0.60, cache_read_per_mtok: 0.075}
+  # Google Gemini: input, output (thinking tokens included), cache reads
+  gemini-4-carbon:   {input_per_mtok: 4,    output_per_mtok: 20,  cache_read_per_mtok: 0.20}
+  gemini-4-neon:     {input_per_mtok: 3,    output_per_mtok: 15,  cache_read_per_mtok: 0.15}
+  gemini-helium:     {input_per_mtok: 1.50, output_per_mtok: 7.50, cache_read_per_mtok: 0.075}
+  gemini-4-hydrogen: {input_per_mtok: 1.50, output_per_mtok: 7.50, cache_read_per_mtok: 0.075}
+  gemini-3.8-flash:  {input_per_mtok: 1.50, output_per_mtok: 7.50, cache_read_per_mtok: 0.15}
+  gemini-3.6-flash:  {input_per_mtok: 1.50, output_per_mtok: 7.50, cache_read_per_mtok: 0.15}

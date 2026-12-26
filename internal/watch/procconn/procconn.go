@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package procconn is the agent watcher's eyes on process starts. It
 // listens on the Linux proc connector (NETLINK_CONNECTOR, the kernel's own fork/exec/exit notifications)

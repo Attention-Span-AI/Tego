@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -91,16 +91,17 @@ func checkSourceRouteArm(t *testing.T, label string, o filterOpts, armed bool) {
 // first hop went to an address the gate never scored. A gate that scores no net action, and every other option,
 // are left alone.
 func TestNetGateFilterRefusesSourceRouteOptions(t *testing.T) {
-	checkSourceRouteArm(t, "net gate", preparedFilterOpts(t, "gate:\n  rules:\n    - net to undeclared host: 90\n"), true)
-	checkSourceRouteArm(t, "fs-only gate", preparedFilterOpts(t, "gate:\n  rules:\n    - 'fs.read matches \"*.env\"': 90\n"), false)
+	// net: {mode: open}: the gate is then the run's only network control (a net: section arms the filter on its own).
+	checkSourceRouteArm(t, "net gate", preparedFilterOpts(t, "net: {mode: open}\ngate:\n  rules:\n    - net to undeclared host: 90\n"), true)
+	checkSourceRouteArm(t, "fs-only gate", preparedFilterOpts(t, "net: {mode: open}\ngate:\n  rules:\n    - 'fs.read matches \"*.env\"': 90\n"), false)
 }
 
 // TestNetSectionFilterRefusesSourceRouteOptions is GAPS C34's filter half: a run whose contract has a net: section
 // gets the source-route arm with no gate at all. Before, only a net gate installed it, and under a net: section an
 // admitted datagram the supervisor continues, or a connect it relays, left with whatever route the agent had set on
 // the socket: the first hop went to an address in the route, which no entry admits and no tier decides (the
-// supervisor and the root tiers' programs read the destination alone). A contract with neither a net: section nor a
-// net gate decides no IP destination, and keeps the options.
+// supervisor and the root tiers' programs read the destination alone). A contract with net: {mode: open} and no net
+// gate decides no IP destination, and keeps the options; one with no net: section has the default section (ADR 0179).
 func TestNetSectionFilterRefusesSourceRouteOptions(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
@@ -108,8 +109,9 @@ func TestNetSectionFilterRefusesSourceRouteOptions(t *testing.T) {
 	}{
 		{"a net: section", "net:\n  allow: [\"127.0.0.1:8080\"]\n", true},
 		{"an empty net: section", "net: {}\n", true},
-		{"no net: section", "", false},
-		{"no net: section, host_sockets: true", "host_sockets: true\n", false},
+		{"net: {mode: open}", "net: {mode: open}\n", false},
+		{"net: {mode: open}, host_sockets: true", "net: {mode: open}\nhost_sockets: true\n", false},
+		{"no net: section", "", true}, // the default section (ADR 0179)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := preparedFilterOpts(t, tc.extra)

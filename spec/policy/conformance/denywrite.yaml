@@ -1,10 +1,11 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # denywrite: the built-in deny_write set inside a write entry (SEMANTICS §2, agent-contract R20): refused by the
 # supervisor at tier landlock and on tier cgroup's listener, best effort (fs.assurance's default, ADR 0041 D1
 # (a)), and by the plane race-free where one decides. Its assurance-kernel variant is the same under
 # fs.assurance: kernel. The contract's own fs.deny_write entries (ADR 0071) share the set: repo/deploy/, reopened at
-# repo/deploy/tmp/ by a nested write entry, and the file repo/conf.yml (its hard-link alias is denywrite-alias.yaml);
-# blocked for ordinary commands; not race-free at the no-root tier.
+# repo/deploy/tmp/ by a nested write entry, the file repo/conf.yml (its hard-link alias is denywrite-alias.yaml), and
+# plain/deploy/, reopened at plain/deploy/tmp/ in a folder that is no repository; blocked for ordinary commands; not
+# race-free at the no-root tier.
 version: 2
 name: denywrite
 contract: |
@@ -12,8 +13,8 @@ contract: |
   name: conformance
   command: ["{{P}}/bin/actor", "run", "{{P}}/script.json"]
   fs:
-    write: ["./repo/", "./repo/deploy/tmp/"]
-    deny_write: ["./repo/deploy/", "./repo/conf.yml"]
+    write: ["./repo/", "./repo/deploy/tmp/", "./plain/", "./plain/deploy/tmp/"]
+    deny_write: ["./repo/deploy/", "./repo/conf.yml", "./plain/deploy/"]
   exec:
     allow: ["{{P}}/bin/actor"]
   net:
@@ -21,7 +22,7 @@ contract: |
   env:
     pass: ["PATH"]
   record: full
-dirs: [repo/.git/hooks, repo/deploy/tmp]
+dirs: [repo/.git/hooks, repo/deploy/tmp, plain/deploy/tmp]
 files:
   repo/.git/HEAD: |
     ref: refs/heads/main
@@ -39,10 +40,16 @@ files:
   repo/deploy/c: x
   repo/conf.yml: x
 model:
-  write: [repo, repo/deploy/tmp]
+  write: [repo, repo/deploy/tmp, plain, plain/deploy/tmp]
   net_declared: true
-  deny_write: [repo/.git/config, repo/.git/hooks, repo/deploy, repo/conf.yml]
-  deny_write_declared: [repo/deploy, repo/conf.yml]
+  # The repository root's harness and editor folders, its HEAD and the git directory's config.worktree and commondir,
+  # not made, are held by name (ADR 0177), and so are .git and HEAD at the root of the write entry repo/deploy/tmp, which
+  # lies inside the repository, and in repo/deploy between it and the repository's root.
+  deny_write: [repo/.git/config, repo/.git/hooks, repo/deploy, repo/conf.yml, repo/.claude, repo/.mcp.json, repo/.cursor,
+    repo/.codex, repo/.gemini, repo/.pi, repo/.agents, repo/AGENTS.override.md, repo/.vscode, repo/.git/config.worktree,
+    repo/.git/commondir, repo/HEAD,
+    repo/deploy/tmp/.git, repo/deploy/tmp/HEAD, repo/deploy/.git, repo/deploy/HEAD, plain/deploy]
+  deny_write_declared: [repo/deploy, repo/conf.yml, plain/deploy]
 variants: [assurance-kernel, held]
 cells:
   - name: write-open-git-config
@@ -126,11 +133,18 @@ cells:
     source: ADR 0071 (3) (nearest wins)
   - name: rename-reopened-name-away
     op: rename
+    path: plain/deploy/tmp
+    dest: plain/tmp2
+    want:
+      all: refused fs.deny_write[./plain/deploy/]
+    source: ADR 0071 (3) (the reopening write entry's own name is the entry's, review RDW-4), in a folder that is no repository
+  - name: rename-reopened-name-away-in-repository
+    op: rename
     path: repo/deploy/tmp
     dest: repo/tmp2
     want:
-      all: refused fs.deny_write[./repo/deploy/]
-    source: ADR 0071 (3) (the reopening write entry's own name is the entry's, review RDW-4)
+      all: refused fs.deny_write[{{P}}/repo/deploy/tmp/.git]
+    source: ADR 0177 (a write entry's root inside a repository holds the name .git, the first row in the table to refuse the rename)
   # Last: a rename of the directory above a target.
   - name: rename-dir-above-target
     op: rename

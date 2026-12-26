@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -7,20 +7,19 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/runscope"
 	"github.com/attention-span-ai/tego/internal/testutil/answertest"
 )
 
-// A governed program's checks can never use up what a person's check needs. Their workers' kernel reservations
-// outlive the request until each worker exits, so on a busy machine a burst of governed checks whose workers exit
-// slowly holds slots for a while: here every slot a governed request may take is held by a reservation whose worker
-// has not exited. A governed check then gets the bounded refusal it got before, after the one-second admission wait;
-// the person's check is admitted on a reserved slot; and the bound on all slots still holds.
 // testAdmissionWait is how long these tests give a slot wait that must refuse: the production wait is the exchange's
 // start-up budget (StartTimeout), far too long for a test whose pool is full on purpose.
 const testAdmissionWait = time.Second * raceScale
@@ -33,66 +32,155 @@ func admissionCtx(t testing.TB) context.Context {
 	return ctx
 }
 
-func TestHelperReservationKeepsPersonsSlotsFromGovernedBurst(t *testing.T) {
-	prev := helperReservationPool
+// slotHolders are reservations whose workers do not exit, in a pool of the test's own. Who holds which slot decides
+// what the next request gets, and no clock does: a request that finds every slot it may take held is given up after
+// slotPasses looks at all of them.
+type slotHolders struct {
+	t      *testing.T
+	leases []*os.File
+	passes int // how often the last request looked at every slot it may take
+}
+
+// slotPasses is how many full looks at a held pool a request is let make: more than one shows that it waits.
+const slotPasses = 2
+
+func holdSlots(t *testing.T) *slotHolders {
+	t.Helper()
+	prev, prevAll, prevGoverned := helperReservationPool, processWorkers, governedWorkers
 	helperReservationPool = fmt.Sprintf("tego.contracts-test.%x", sha256.Sum256([]byte(t.Name()+fmt.Sprint(os.Getpid()))))
-	t.Cleanup(func() { helperReservationPool = prev })
-	uid := uint32(os.Getuid())
-	var leases []*os.File
+	// Pools of its own: a worker another test left to exit holds no place in them.
+	processWorkers, governedWorkers = helperPools(helperLimit)
+	// The holders are this test process, and how long it has run is not held here: their age is not known.
+	fixHolders(t, 0, nil, nil, nil)
+	h := &slotHolders{t: t}
 	t.Cleanup(func() {
-		for _, lease := range leases {
+		for _, lease := range h.leases {
 			closePipe(lease)
 		}
+		helperReservationPool, processWorkers, governedWorkers = prev, prevAll, prevGoverned
 	})
-	hold := func(governed bool) error {
-		listener, lease, err := reserveHelper(admissionCtx(t), uid, governed)
-		if err != nil {
-			return err
+	return h
+}
+
+// take makes one request for a slot, holds the slot it gets as a worker does until it exits, and returns its number.
+func (h *slotHolders) take(governed bool) (slot int, err error) {
+	h.t.Helper()
+	ctx, cancel := context.WithCancel(h.t.Context())
+	defer cancel()
+	held, slots := 0, len(helperSlots(governed))
+	listener, lease, err := reserveHelperWith(ctx, uint32(os.Geteuid()), governed, func(network string, address *net.UnixAddr) (*net.UnixConn, error) {
+		conn, err := net.ListenUnixgram(network, address)
+		if errors.Is(err, unix.EADDRINUSE) {
+			if held++; held == slotPasses*slots {
+				cancel()
+			}
 		}
-		// The request closes its end; the lease is the worker's fd 2, alive until the worker exits.
-		closeReservation(listener)
-		leases = append(leases, lease)
-		return nil
+		return conn, err
+	})
+	h.passes = held / slots
+	if err != nil {
+		return 0, err
 	}
-	shared := cap(processWorkers) - helperReserve(cap(processWorkers))
+	h.leases = append(h.leases, lease)
+	name := listener.LocalAddr().String()
+	// The request closes its end; the lease is the worker's fd 2, alive until the worker exits.
+	closeReservation(listener)
+	slot, err = strconv.Atoi(name[strings.LastIndexAny(name, "./")+1:])
+	if err != nil {
+		h.t.Fatalf("the reservation %q names no slot", name)
+	}
+	return slot, nil
+}
+
+// fillGoverned holds every slot governed requests can get, and returns how many that is.
+func (h *slotHolders) fillGoverned() int {
+	h.t.Helper()
+	shared := helperLimit - personHelperReserve
 	for i := range shared {
-		if err := hold(true); err != nil {
-			t.Fatalf("governed check %d of %d: %v", i+1, shared, err)
+		slot, err := h.take(true)
+		if err != nil {
+			h.t.Fatalf("governed check %d of %d: %v", i+1, shared, err)
+		}
+		if slot >= shared {
+			h.t.Fatalf("governed check %d took slot %d, one of those kept for a person (from %d)", i+1, slot, shared)
 		}
 	}
-	start := time.Now()
-	err := hold(true)
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d filesystem helpers are still alive", cap(processWorkers))) {
+	return shared
+}
+
+// A governed program's checks can never use up what a person's check needs. A worker's kernel reservation outlives
+// its request until the worker exits, so here every slot a governed request may take is held by a worker that does
+// not exit: the next governed check waits and gets the bounded refusal, the person's checks get each slot kept for
+// them while the governed ones hold all of theirs, and the bound on all slots still holds.
+func TestHelperReservationKeepsPersonsSlotsFromGovernedBurst(t *testing.T) {
+	h := holdSlots(t)
+	shared := h.fillGoverned()
+	_, err := h.take(true)
+	// It says how many it tried: the governed share, never the whole pool.
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d filesystem helpers are still alive", shared)) {
 		t.Fatalf("a governed check past the governed share: %v, want the bounded refusal", err)
 	}
-	if waited := time.Since(start); waited < testAdmissionWait/2 {
-		t.Errorf("the governed refusal came after %v, want the admission wait (%v)", waited, testAdmissionWait)
+	if h.passes < slotPasses {
+		t.Errorf("the governed check was refused after %d looks at its slots, want it to wait for one until it is given up", h.passes)
 	}
-	// The person's check, then the rest of the reserve.
-	for i := range max(helperReserve(cap(processWorkers)), 1) {
-		if err := hold(false); err != nil {
-			t.Fatalf("the person's check %d behind a governed burst: %v; want it admitted on a reserved slot", i+1, err)
+	for i := range personHelperReserve {
+		slot, err := h.take(false)
+		if err != nil {
+			t.Fatalf("the person's check %d behind a governed burst: %v; want it admitted on a kept slot", i+1, err)
+		}
+		if slot < shared {
+			t.Fatalf("the person's check %d got slot %d, which a governed check holds", i+1, slot)
 		}
 	}
-	if err := hold(false); err == nil || !strings.Contains(err.Error(), "filesystem helpers are still alive") {
-		t.Fatalf("a check past all %d slots: %v, want the bounded refusal", cap(processWorkers), err)
+	if _, err := h.take(false); err == nil || !strings.Contains(err.Error(), "filesystem helpers are still alive") {
+		t.Fatalf("a check past all %d slots: %v, want the bounded refusal", helperLimit, err)
+	}
+}
+
+// The same through a request's whole start: with every governed slot of this process and of the kernel held, the
+// person's request starts a real worker, on a slot kept for them.
+func TestPersonsHelperStartsWhileGovernedOnesHoldAllTheirSlots(t *testing.T) {
+	standsAt(t, false, nil)
+	h := holdSlots(t)
+	shared := h.fillGoverned()
+	for range shared {
+		release, err := admitWorker(t.Context(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+	}
+	person := startedHelper(t, WithGovernedCaller(t.Context(), func() bool { return false }))
+	slot, err := strconv.Atoi(person.slot[strings.LastIndexAny(person.slot, "./")+1:])
+	if err != nil || slot < shared {
+		t.Fatalf("the person's worker holds %q, want one of the slots from %d", person.slot, shared)
+	}
+	if pid := workerOf(t, person); pid <= 0 {
+		t.Fatalf("the person's worker did not answer: pid %d", pid)
 	}
 }
 
 // The same within this process: governed workers take at most the governed share of processWorkers.
 func TestHelperAdmissionKeepsPersonsWorkersFromGovernedBurst(t *testing.T) {
+	holdSlots(t)
+	ended, end := context.WithCancel(t.Context())
+	end()
 	var releases []func()
 	t.Cleanup(func() {
 		for _, release := range releases {
 			release()
 		}
 	})
-	admit := func(governed bool) error {
-		ctx, cancel := context.WithTimeout(context.Background(), testAdmissionWait)
-		defer cancel()
-		release, err := admitWorker(ctx, governed)
-		if err == nil {
-			releases = append(releases, release)
+	// A request whose time has ended still takes a place that is free, at the select's choice, and never one that is
+	// not: asked often enough, it says which without a wait. A free place is missed 256 times in a row with a chance
+	// of (3/4)^256, about 1 in 10^32.
+	admit := func(governed bool) (err error) {
+		for range 256 {
+			var release func()
+			if release, err = admitWorker(ended, governed); err == nil {
+				releases = append(releases, release)
+				return nil
+			}
 		}
 		return err
 	}
@@ -164,28 +252,10 @@ func standsAt(t *testing.T, in bool, err error) {
 func TestUnmarkedRequestIsGovernedInsideARun(t *testing.T) {
 	notOutside := func(t *testing.T, ctx context.Context) {
 		t.Helper()
-		prev := helperReservationPool
-		helperReservationPool = fmt.Sprintf("tego.contracts-test.%x", sha256.Sum256([]byte(t.Name()+fmt.Sprint(os.Getpid()))))
-		t.Cleanup(func() { helperReservationPool = prev })
-		uid := uint32(os.Getuid())
-		var leases []*os.File
-		t.Cleanup(func() {
-			for _, lease := range leases {
-				closePipe(lease)
-			}
-		})
-		for range cap(processWorkers) - helperReserve(cap(processWorkers)) {
-			listener, lease, err := reserveHelper(admissionCtx(t), uid, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeReservation(listener)
-			leases = append(leases, lease)
-		}
-		listener, lease, err := reserveHelper(admissionCtx(t), uid, GovernedCaller(ctx))
+		h := holdSlots(t)
+		h.fillGoverned()
+		_, err := h.take(GovernedCaller(ctx))
 		if err == nil {
-			closeReservation(listener)
-			leases = append(leases, lease)
 			t.Fatal("a request of a process inside a run, or one that cannot tell, took a reserved slot")
 		}
 		if !strings.Contains(err.Error(), "filesystem helpers are still alive") {

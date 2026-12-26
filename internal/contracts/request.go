@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/offlinecompile"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
-	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
@@ -35,21 +35,11 @@ type CompileContext struct {
 	Now       *time.Time
 }
 
-func (c CompileContext) options() []agent.CompileOption {
-	opts := []agent.CompileOption{agent.WithRuntimeDir(c.RuntimeDirs...), agent.WithOwnBinaries(c.OwnBinary), agent.WithEnviron(c.EnvNames)}
-	if c.Caller != nil {
-		opts = append(opts, agent.WithCallerContext(*c.Caller), agent.WithRuntimeDir(c.Caller.RuntimeDirs...), agent.WithClock(func() time.Time { return c.Caller.CheckedAt }))
-	}
-	if c.ChainAnchor != "" {
-		opts = append(opts, agent.WithChainAnchor(c.ChainAnchor))
-	}
-	if c.MountInfo != nil {
-		opts = append(opts, agent.WithMountInfo(*c.MountInfo))
-	}
-	if c.Now != nil {
-		opts = append(opts, agent.WithClock(func() time.Time { return *c.Now }))
-	}
-	return opts
+// inputs is the context as offlinecompile's inputs, the one definition the rule write paths' compile shares
+// (nextrun.CompileLoaded).
+func (c CompileContext) inputs() offlinecompile.Inputs {
+	return offlinecompile.Inputs{OwnBinary: c.OwnBinary, Environ: c.EnvNames, Caller: c.Caller, ChainAnchor: c.ChainAnchor,
+		MountInfo: c.MountInfo, Now: c.Now, RuntimeDirs: c.RuntimeDirs}
 }
 
 type checkRequest struct {

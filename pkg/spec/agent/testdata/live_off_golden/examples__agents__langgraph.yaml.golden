@@ -18,6 +18,6 @@ error: $REPO/examples/agents/langgraph.yaml:75:15: mcp:files "./.venv/bin/python
   fix: fix the path or name the binary by basename to search PATH
 warning: $REPO/examples/agents/langgraph.yaml:76:12: mcp "files" is behind Tego's relay: its MCP client starts the server as `tego mcp relay`, which exec.allow must admit [exec-rule]
   fix: add the tego binary (its absolute path) to exec.allow
-warning: $REPO/examples/agents/langgraph.yaml:83:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
+note: $REPO/examples/agents/langgraph.yaml:83:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
   fix: for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job
 error: invalid contract: $REPO/examples/agents/langgraph.yaml:59:11: command "./.venv/bin/python": $REPO/examples/agents/.venv/bin/python does not exist [path-missing]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -89,7 +89,7 @@ func TestBPFControlHoldsTheLoweringForEveryFixture(t *testing.T) {
 	}
 }
 
-// TestControlsAskedAndMissing: each kind of cell asks its control, a bpf cell's only under root, and a control that
+// TestControlsAskedAndMissing: each kind of cell asks its control, and a control that
 // did not mark itself passed is missing, which fails the fixture in runFixture (deleting a control's call left every
 // test green).
 func TestControlsAskedAndMissing(t *testing.T) {
@@ -99,26 +99,60 @@ func TestControlsAskedAndMissing(t *testing.T) {
 		{Name: "memfd-exec", Op: OpMemfdExec},
 		{Name: "read", Op: OpRead, Path: "w/f"},
 	}}
-	if got := controlsAsked(&fx, true); !slices.Equal(got, []string{controlHost, controlBPF, controlMemfd}) {
-		t.Errorf("under root: %v", got)
+	if got := controlsAsked(&fx); !slices.Equal(got, []string{controlHost, controlBPF, controlMemfd}) {
+		t.Errorf("the fixture's controls: %v", got)
 	}
-	if got := controlsAsked(&fx, false); !slices.Equal(got, []string{controlHost, controlMemfd}) {
-		t.Errorf("without root: %v", got)
-	}
-	if got := controlsAsked(&Fixture{Cells: []Cell{{Name: "read", Op: OpRead}}}, true); len(got) != 0 {
+	if got := controlsAsked(&Fixture{Cells: []Cell{{Name: "read", Op: OpRead}}}); len(got) != 0 {
 		t.Errorf("a fixture with no such cell: %v", got)
 	}
 	e := &env{}
-	if got := missingControls(e, &fx, true); !slices.Equal(got, []string{controlHost, controlBPF, controlMemfd}) {
+	if got := missingControls(e, &fx); !slices.Equal(got, []string{controlHost, controlBPF, controlMemfd}) {
 		t.Errorf("none ran: missing %v", got)
 	}
 	e.passed(controlHost)
 	e.passed(controlMemfd)
-	if got := missingControls(e, &fx, true); !slices.Equal(got, []string{controlBPF}) {
+	if got := missingControls(e, &fx); !slices.Equal(got, []string{controlBPF}) {
 		t.Errorf("the bpf control did not run: missing %v", got)
 	}
 	e.passed(controlBPF)
-	if got := missingControls(e, &fx, true); len(got) != 0 {
+	if got := missingControls(e, &fx); len(got) != 0 {
 		t.Errorf("every control ran: missing %v", got)
+	}
+}
+
+// TestBPFCellsAreAskedOnlyWhereTheirRefusalCanBeShown: every tier's filter refuses bpf(2), so a bpf cell has a want
+// on every axis, the tier landlock one a runner without root runs too. That runner cannot lower
+// kernel.unprivileged_bpf_disabled, so on a machine that sets it (or whose value it cannot read) the cells leave its
+// fixture, named, and no bpf control is asked; with the sysctl at 0, and under root, the fixture is asked whole.
+func TestBPFCellsAreAskedOnlyWhereTheirRefusalCanBeShown(t *testing.T) {
+	fx := Fixture{Name: "control", Cells: []Cell{
+		{Name: "keyctl", Op: OpKeyctl},
+		{Name: "bpf-map-create", Op: OpBPF},
+		{Name: "read", Op: OpRead, Path: "w/f"},
+	}}
+	for _, tc := range []struct {
+		name, sysctl string
+		root, whole  bool
+	}{
+		{"root, the sysctl set", "2\n", true, true},
+		{"no root, the sysctl open", "0\n", false, true},
+		{"no root, the sysctl set", "2\n", false, false},
+		{"no root, set until reboot", "1\n", false, false},
+		{"no root, the sysctl unread", "", false, false},
+	} {
+		asked, dropped := withoutUnprovableBPF(&fx, tc.root, tc.sysctl)
+		if tc.whole {
+			if asked != &fx || len(dropped) != 0 {
+				t.Errorf("%s: the fixture lost %v", tc.name, dropped)
+			}
+			continue
+		}
+		if !slices.Equal(dropped, []string{"control/bpf-map-create"}) || len(asked.Cells) != 2 || len(fx.Cells) != 3 ||
+			slices.Contains(controlsAsked(asked), controlBPF) {
+			t.Errorf("%s: dropped %v, %d cells asked of %d, controls %v", tc.name, dropped, len(asked.Cells), len(fx.Cells), controlsAsked(asked))
+		}
+	}
+	if asked, dropped := withoutUnprovableBPF(&Fixture{Cells: []Cell{{Name: "read", Op: OpRead}}}, false, "2"); len(dropped) != 0 || len(asked.Cells) != 1 {
+		t.Errorf("a fixture with no bpf cell: dropped %v", dropped)
 	}
 }

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* The run page's Processes tab (templates/procs.tmpl): the process tree as nested lists, each branch a <details>.
    Colours are the tokens.css variables only, so both themes follow. */
 .pt-sum { margin: 0; }

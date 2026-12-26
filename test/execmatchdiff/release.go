@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatchdiff
 
@@ -123,4 +123,15 @@ func ReleasedRowRefuses(row any, entry string, argv []string) bool {
 	}
 	f := old.Facts{Requested: argv[0], Image: argv[0], Argv0: argv[0], Argv: argv, ArgvComplete: true}
 	return old.NewIndex(rs, []*old.Pattern{p}, old.IndexOptions{}).Decide(&f).Outcome == old.OutcomeRefused
+}
+
+// ReleasedRows copies caller-supplied rows into the frozen matcher's row type, so one contract can be built over
+// the same grammar in both matchers.
+func ReleasedRows(rows ...any) *old.Rows {
+	rs := make([]*old.Row, len(rows))
+	for i, row := range rows {
+		rs[i] = new(old.Row)
+		copyReleaseValue(reflect.ValueOf(rs[i]).Elem(), reflect.ValueOf(row).Elem())
+	}
+	return old.NewRows(rs...)
 }

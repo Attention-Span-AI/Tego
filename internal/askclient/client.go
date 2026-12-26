@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package askclient
 
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -15,6 +16,15 @@ import (
 
 	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 )
+
+// GaveUp reports whether a call ended on this side before the broker replied: its deadline passed, its context ended, or the
+// connection closed without a reply. The broker may then still have done what was asked (a forget that waited for a busy
+// answer, then wrote its line), so a caller must not say the thing was not done.
+func GaveUp(err error) bool {
+	var ne net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || (errors.As(err, &ne) && ne.Timeout())
+}
 
 // OpenSocketDir opens the run directory path without following a symlink at its last component, and returns it with
 // the socket's address under /proc/self/fd, which keeps socket addresses short even for deeply nested configured
@@ -151,7 +161,7 @@ func Detail(ctx context.Context, dir string, expectedPID int, id string) (askpro
 	return *r.Request, nil
 }
 
-// Answer answers one held request. With always, the answer also stands for the rest of the run, for the same
+// Answer answers one held request. With always, the answer also stands for the rest of the run, and for the agent's later runs when its contract sets ask.remember, for the same
 // operation, rule and exact target (ErrNotRememberable, ErrStandingFull or ErrStandingBusy leave the request
 // pending, so the caller can answer it once instead).
 func Answer(ctx context.Context, dir string, expectedPID int, id string, approve, always bool) (askproto.Decision, error) {
@@ -163,6 +173,33 @@ func Answer(ctx context.Context, dir string, expectedPID int, id string, approve
 		cmd.Remember = &always
 	}
 	return answer(ctx, dir, expectedPID, cmd, nil)
+}
+
+// Standing lists the standing answers the run holds, oldest first, and how many more the reply could not hold.
+func Standing(ctx context.Context, dir string, expectedPID int) ([]askproto.StandingItem, int, error) {
+	r, e := Call(ctx, dir, expectedPID, askproto.Command{Action: askproto.ActionStanding}, nil)
+	return r.Standing, r.StandingMore, e
+}
+
+// Forget takes back the standing answer of ask id, or every one when id is empty, and reports how many it took back
+// (ErrNotStanding for an id that does not stand). Each is recorded in the run before it is removed.
+func Forget(ctx context.Context, dir string, expectedPID int, id string) (int, error) {
+	cmd := askproto.Command{Action: askproto.ActionForget, Via: ViaOf(ctx)}
+	switch {
+	case id == "":
+		all := true
+		cmd.All = &all
+	case !askproto.ValidID(id):
+		return 0, askproto.ErrProtocol
+	default:
+		cmd.AskID = id
+	}
+	r, e := Call(ctx, dir, expectedPID, cmd, nil)
+	if cmd.Via != "" && errors.Is(e, askproto.ErrProtocol) {
+		cmd.Via = ""
+		r, e = Call(ctx, dir, expectedPID, cmd, nil)
+	}
+	return r.Forgotten, e
 }
 
 type viaKey struct{}

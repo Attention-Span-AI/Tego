@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package supervisor
 
@@ -18,7 +18,8 @@ func DeputyPin(q deputy.PinQuery) (deputy.Pinned, error) {
 // pointers reads a NULL-terminated array of user pointers, at most argvEntries of them. more reports that
 // the array did not end inside the cap.
 func (r *reader) pointers(addr uint64) (out []uint64, more bool) {
-	return r.pointersLimited(addr, argvEntries)
+	out, more, _ = r.pointersLimited(addr, argvEntries)
+	return out, more
 }
 
 // owns reports what the binding b of the run's socket rs says of f (fileSB.owns).

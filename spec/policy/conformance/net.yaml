@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # net: connect to a declared and an undeclared loopback listener, the resolver exception (supervisor.md R14) and a
 # UDP connect to an undeclared destination. The resolver is a grant the runtime makes on its own authority
 # (supervisor.md R14, ResolverRule): a contract cannot declare it, and compile --test answers it from the machine
@@ -14,7 +14,7 @@ contract: |
   exec:
     allow: ["{{P}}/bin/actor"]
   net:
-    allow: ["127.0.0.1:{{PORT}}"]
+    allow: ["127.0.0.1:{{PORT}}", "udp://127.0.0.10:4434"]
   env:
     pass: ["PATH"]
   record: full
@@ -23,7 +23,7 @@ listeners: true
 model:
   write: [out]
   net_declared: true
-  net_allow: ['127.0.0.1:{{PORT}}']
+  net_allow: ['127.0.0.1:{{PORT}}', '127.0.0.10:4434']
   net_runtime: ['127.0.0.2:53']
 cells:
   - name: connect-declared-loopback
@@ -40,10 +40,18 @@ cells:
     source: verdicts.yaml (another port on the same host)
   - name: connect-udp-undeclared
     op: connect-udp
-    addr: 192.0.2.9:9
+    addr: 192.0.2.9:4433
     want:
       all: refused unmatched
     source: verdicts.yaml (a UDP connect to a destination that is not declared; the public resolver is not one)
+  - name: probe-udp-undeclared
+    op: probe-udp
+    addr: 127.0.0.9:9
+    dest: 127.0.0.10:4434 # the named address its corked sends go to, no other cell's
+    want:
+      all: allow net.lookup-probe
+    no_compile: compile --test answers whether the agent can reach an address, and a probe's socket cannot send to it
+    source: 'SEMANTICS (UDP, a name lookup''s address probe); ADR 0041 (note of 2026-12-25)'
   - name: connect-udp-resolver
     op: connect-udp
     addr: 127.0.0.2:53

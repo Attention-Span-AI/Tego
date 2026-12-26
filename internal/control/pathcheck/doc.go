@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package pathcheck runs the dashboard's path-dependent operations in the same
 // bounded, own-image helper as the command catalogue. Service threads never

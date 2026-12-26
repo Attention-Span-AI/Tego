@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -15,6 +15,7 @@ import (
 // TestBuiltinDenyReadMountCompatibility measures layout compatibility using the real built-in expansion.
 // These are modeled mount layouts, not captures or claims about every installation of a distribution.
 func TestBuiltinDenyReadMountCompatibility(t *testing.T) {
+	t.Parallel()
 	var cases []struct {
 		Name, Home, Project, HomeTarget, Assumption string
 		Want                                        map[string][]string

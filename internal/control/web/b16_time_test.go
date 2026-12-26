@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -94,6 +94,7 @@ func TestTimedBlockFollowsTheLaunchersClock(t *testing.T) {
 // fills with its own zone, so an "until" typed there is read in the zone the person typed it in. Nothing filled it
 // before, so the dashboard read it in its own zone (another system's browser, behind the relay, typed another one).
 func TestTimeLimitFormsCarryTheBrowsersZone(t *testing.T) {
+	t.Parallel()
 	s, c, _ := liveFenceServer(t)
 	for _, page := range []string{"/runs/" + adjRun, "/rules?run=" + adjRun} {
 		body := do(s, "GET", page, "127.0.0.1:8484", c).Body.String()

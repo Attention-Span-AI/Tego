@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command checkexits checks the two exit-code rules the CLI spec states as CI checks, on the Go
 // syntax tree rather than with a grep, so an import alias, a dot import, a call split across lines or os.Exit

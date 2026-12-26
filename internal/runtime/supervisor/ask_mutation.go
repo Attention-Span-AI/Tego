@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -26,10 +26,10 @@ import (
 // is made by this process under the task's identity, never continued. The scope grants the run nothing in the kernel
 // (SEMANTICS §3.1), so nothing inside the run can make it: the open deputy's own domain and the plane would refuse it.
 // What makes the completion race-free is where it acts: each end is the one name in a directory pinned O_PATH by a
-// walk made as the task, and every directory a scope governs is one the agent has no right to rename, create in or
-// remove from (Landlock at every tier, the plane at tiers 2 and 3), so the pinned directories stay where the person was
-// shown they are while the person decides. The completion still checks each pin's place and each name's object again
-// before the syscall, which only a process outside the run could have changed.
+// walk made as the task and with the task's own reach (walkOwn), and every directory a scope governs is one the agent has
+// no right to rename, create in or remove from (Landlock at every tier, the plane at tiers 2 and 3), so the pinned
+// directories stay where the person was shown they are while the person decides. The completion still checks each pin's
+// place and each name's object again before the syscall, which only a process outside the run could have changed.
 
 // mutationArgs are what a mutation's syscall carries besides its names: unlinkat's AT_REMOVEDIR, renameat2's flags,
 // mkdir's mode.
@@ -63,6 +63,7 @@ type mutationEnd struct {
 	present bool
 	leafID  fileID
 	leafDir bool
+	leafReg bool
 }
 
 func (e *mutationEnd) path() string { return filepath.Join(e.dirPath, e.leaf) }
@@ -135,16 +136,19 @@ func (k sysKernel) PrepareAskMutation(q mutationQuery) (*heldMutation, error) {
 	return h, nil
 }
 
-// pinMutationEnd walks the directory part of e's name as the task's lookup does (walkExec: its root and cwd or dirfd,
-// every symlink followed, the parent walk filename_parentat makes) and holds it O_PATH, then reads what the final name
-// holds there, never following it.
+// pinMutationEnd walks the directory part of e's name as the task's lookup does (its root and cwd or dirfd, every symlink
+// followed, the parent walk filename_parentat makes), no further than the task's own reach (walkOwn: errAnotherProcess),
+// and holds it O_PATH, then reads what the final name holds there, never following it.
 func pinMutationEnd(q mutationQuery, e mutationEndQuery) (mutationEnd, error) {
 	end := mutationEnd{dir: -1}
 	parent, leaf, err := mutationLeaf(e.path, q.dirOnly())
 	if err != nil {
 		return end, err
 	}
-	fd, _, _, err := walkExec(pathQuery{tid: q.tid, dirfd: e.dirfd, path: parent}, false)
+	fd, _, _, err := walkOwn(pathQuery{tid: q.tid, dirfd: e.dirfd, path: folderPart(parent)}, false)
+	if errors.Is(err, errAnotherProcess) {
+		return end, err
+	}
 	if err != nil {
 		return end, errKernelAnswers // the task's own parent walk fails the same way
 	}
@@ -171,7 +175,9 @@ func pinMutationEnd(q mutationQuery, e mutationEndQuery) (mutationEnd, error) {
 	var leafSt unix.Stat_t
 	switch err = unix.Fstatat(fd, leaf, &leafSt, unix.AT_SYMLINK_NOFOLLOW); {
 	case err == nil:
-		end.present, end.leafID, end.leafDir = true, fileID{dev: leafSt.Dev, ino: leafSt.Ino}, leafSt.Mode&unix.S_IFMT == unix.S_IFDIR
+		kind := leafSt.Mode & unix.S_IFMT
+		end.present, end.leafID = true, fileID{dev: leafSt.Dev, ino: leafSt.Ino}
+		end.leafDir, end.leafReg = kind == unix.S_IFDIR, kind == unix.S_IFREG
 	case errors.Is(err, unix.ENOENT):
 	default:
 		return end, errKernelAnswers // the name's own lookup fails (EACCES on search, ENAMETOOLONG)
@@ -290,7 +296,7 @@ func (e *mutationEnd) unchanged() bool {
 // no supervisor floor: a floor's refusal on the copied names is final, ADR 0041 D3 (1)), and answers it: the
 // supervisor's own completion on the pinned names once approved, a refusal otherwise. It reports whether it answered
 // the notification; when it did not (no end in a scope, a form it does not make, a mutation the kernel fails before
-// its permission check), the caller's path answers it as before.
+// its permission check, a name behind another process's /proc entries), the caller's path answers it as before.
 func (l *Loop) askMutation(n *notif, r *reader, q mutationQuery, d fsDecided) bool {
 	c := l.table.Load()
 	rt := c.pol.Rules
@@ -357,9 +363,10 @@ func (l *Loop) askMutation(n *notif, r *reader, q mutationQuery, d fsDecided) bo
 		// across (Landlock's REFER), EXDEV, so a tool copies and unlinks instead, each asked where it lands.
 		return refuse(unix.EXDEV, reasonFor(q.op), name, true, nil)
 	}
-	// A person's live block refuses before anyone is asked, as it refuses a held open (liveFS), and again after the
-	// answer, which a block added while the person decided outranks.
-	if ld, blocked := l.liveMutation(n, r, q.op, h); blocked {
+	// A person's live block refuses before anyone is asked, as it refuses a held open (liveFS). One that lands while the
+	// person decides takes the request back, and one in force once the answer came outranks it.
+	live := func() (fsDecided, bool) { return l.liveMutation(n, r, q.op, h) }
+	if ld, blocked := live(); blocked {
 		return refuse(refusalErrno, ld.reason, ld.rule, false, nil)
 	}
 	for i := range h.ends {
@@ -397,19 +404,26 @@ func (l *Loop) askMutation(n *notif, r *reader, q mutationQuery, d fsDecided) bo
 	if gd != nil && gd.Verdict == gate.Refused {
 		return refuse(refusalErrno, record.ReasonFSGate, gd.Rule, false, gd)
 	}
-	req := ask.Request{Op: q.op, Target: p1, Rule: name, Hold: ask.HoldMutation, PID: l.tgidOf(n.pid), TID: n.pid}
+	// A scored question covers nothing more: the person judges the one act its score is of.
+	req := ask.Request{Op: q.op, Target: p1, Rule: name, Hold: ask.HoldMutation, PID: l.tgidOf(n.pid), TID: n.pid, CoversCreate: gd == nil && h.freesFile()}
 	if q.op != record.FSUnlink && q.op != record.FSMkdir {
 		req.Target2 = p2
 	}
 	if gd != nil {
 		req.Score, req.GateRule = &gd.Score, gd.Rule
 	}
-	decision, err := l.askHeld(n, req)
+	decision, err := l.askHeldUnless(n, req, func() bool { _, hit := live(); return hit })
 	decision.CloseAlternate()
 	if n.gone {
 		return true
 	}
 	if err != nil || !decision.Approved {
+		// A request taken back for a block names the block; a person's denial and a timeout keep their own reason.
+		if err != nil {
+			if ld, blocked := live(); blocked {
+				return refuse(refusalErrno, ld.reason, ld.rule, false, gd)
+			}
+		}
 		return refuse(refusalErrno, record.Reason(askReason(decision, err)), name, false, gd)
 	}
 	if !l.valid(n) {
@@ -418,7 +432,7 @@ func (l *Loop) askMutation(n *notif, r *reader, q mutationQuery, d fsDecided) bo
 	if !l.askScopeValid(scope, p1) || (p2 != "" && len(h.ends) > 1 && !l.askScopeValid(scope, p2)) {
 		return refuse(refusalErrno, record.ReasonAskUnavailable, name, false, gd)
 	}
-	if ld, blocked := l.liveMutation(n, r, q.op, h); blocked {
+	if ld, blocked := live(); blocked {
 		return refuse(refusalErrno, ld.reason, ld.rule, false, gd)
 	}
 	if rule, why, refused := l.mutationNameRefused(q, h); refused {
@@ -427,6 +441,9 @@ func (l *Loop) askMutation(n *notif, r *reader, q mutationQuery, d fsDecided) bo
 	moved, err := k.CompleteAskMutation(h)
 	if moved {
 		return refuse(refusalErrno, record.ReasonAskUnavailable, name, false, gd)
+	}
+	if err == nil {
+		l.settleReplace(n, h, decision.CoversCreate) // before the task goes on to its create
 	}
 	l.respond(n, respResult(0, err))
 	result := int64(0)
@@ -473,6 +490,7 @@ func (l *Loop) emitHumanMutation(n *notif, req ask.Request, op, p, p2 string, pe
 
 // liveMutation matches a held mutation's pinned names against the run's live blocks (liveFS): both ends of a rename or a
 // link, a symlink's own name but never its stored target. blocked reports a refusal, whose rule and reason d carries.
+// The hold's watcher calls it too: with ends that carry no task spelling it reads nothing of n.
 func (l *Loop) liveMutation(n *notif, r *reader, op string, h *heldMutation) (d fsDecided, blocked bool) {
 	ends := make([]fsEnd, len(h.ends))
 	for i := range h.ends {
@@ -501,6 +519,20 @@ func (q mutationQuery) dirObject() bool {
 	return q.op == record.FSMkdir || (q.op == record.FSUnlink && q.args.flags&unix.AT_REMOVEDIR != 0)
 }
 
+// heldEndsRefused is heldMove's question of a rename's or a link's pinned ends, at tier landlock in a run that holds its
+// reads: what the copied names did not show, a person's approval must not move out of the rules either.
+func (c *compiled) heldEndsRefused(q mutationQuery, h *heldMutation) (rule string, reason record.Reason, refused bool) {
+	if c.heldReads == nil || (q.op != record.FSRename && q.op != record.FSLink) || len(h.ends) < 2 {
+		return "", "", false
+	}
+	src, dst := &h.ends[0], &h.ends[1]
+	rule, reason, refused = c.heldMoveRefused(q.op, src.path(), dst.path(), src.leafDir)
+	if !refused && q.op == record.FSRename && q.args.flags&unix.RENAME_EXCHANGE != 0 {
+		return c.heldMoveRefused(q.op, dst.path(), src.path(), dst.leafDir)
+	}
+	return rule, reason, refused
+}
+
 // mutationNameRefused is ADR 0043's interface 2 for a held mutation, as heldNameRefused is for a held
 // open: the completion is made by this process, outside any plane, so at the tiers whose mechanisms decide name entries
 // (cgroup and bpflsm, D7) an approval would otherwise make, remove or move a file at a name an entry covers, or move a
@@ -510,6 +542,9 @@ func (q mutationQuery) dirObject() bool {
 // Asked on the pinned ends before any person is, and again once the answer came, against the table then in force.
 func (l *Loop) mutationNameRefused(q mutationQuery, h *heldMutation) (rule string, reason record.Reason, refused bool) {
 	c := l.table.Load()
+	if c.tier() == backend.TierLandlock {
+		return c.heldEndsRefused(q, h)
+	}
 	if t := c.tier(); (t != backend.TierCgroup && t != backend.TierBPFLSM) || !c.fsIx.HasNames() || q.dirObject() || len(h.ends) == 0 {
 		return "", "", false
 	}

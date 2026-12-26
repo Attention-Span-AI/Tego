@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -78,35 +78,28 @@ func startLinuxReady(interrupts <-chan os.Signal) (*linuxReady, int, error) {
 		line string
 		err  error
 	}
-	answered := make(chan answer, 1)
+	answered := make(chan answer, 2) // the line, and the child's end
 	go func() {
 		line, readErr := bufio.NewReaderSize(output, 4096).ReadSlice('\n')
 		answered <- answer{line: string(line), err: readErr}
 	}()
-	timer := time.NewTimer(90 * time.Second)
-	defer timer.Stop()
-	var failure string
-	select {
-	case <-interrupts:
-		r.close()
-		return nil, 130, nil
-	case response := <-answered:
-		if response.err == nil && strings.TrimRight(response.line, "\r\n") == scopeReadyLine {
-			return r, 0, nil
-		}
-		failure = "Linux did not confirm its required user scope"
-	case <-r.done:
-		failure = "Linux exited before confirming its required user scope"
-	case <-timer.C:
-		failure = "Linux did not confirm its required user scope within 90 seconds"
+	go func() {
+		<-r.done
+		answered <- answer{err: io.EOF}
+	}()
+	response, err := await(answered, interrupts, os.Stderr, linuxStillStarting)
+	if err == nil && response.err == nil && strings.TrimRight(response.line, "\r\n") == scopeReadyLine {
+		return r, 0, nil
 	}
 	r.close()
 	// Wait completed all stderr copying before log is read. Ctrl-C can race
 	// the bootstrap's EOF; a person's cancellation is never a repair error.
-	select {
-	case <-interrupts:
+	if err != nil || left(interrupts) {
 		return nil, 130, nil
-	default:
+	}
+	failure := "Linux did not confirm its required user scope"
+	if response.err != nil {
+		failure = "Linux exited before confirming its required user scope"
 	}
 	if detail := strings.TrimSpace(string(r.log.data)); detail != "" {
 		failure += ": " + detail

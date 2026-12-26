@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"golang.org/x/sys/unix"
@@ -57,16 +58,28 @@ func TestGuideFirstChoiceFollowsTheMachine(t *testing.T) {
 			t.Setenv("ANTHROPIC_API_KEY", "x")
 		}, "Claude Code", map[string]string{"Claude Code": "installed, signed in", "Codex": "not installed"}, false},
 		{"installed and signed in with a saved login", func(t *testing.T, home string) {
+			fakeProgram(t, "claude")
+			if err := saveLogin(home, "ANTHROPIC_API_KEY", "saved-token"); err != nil {
+				t.Fatal(err)
+			}
+		}, "Claude Code", map[string]string{"Claude Code": "installed, signed in", "Codex": "not installed"}, false},
+		{"installed and signed in with a login of its own", func(t *testing.T, home string) {
 			fakeProgram(t, "codex")
+			saveCodexLogin(t, home)
+		}, "Codex", map[string]string{"Codex": "installed, signed in", "Claude Code": "not installed"}, false},
+		// The full-screen Codex the guide sets up reads no key from a variable, so one there signs it in to nothing.
+		{"a key for codex exec is no login", func(t *testing.T, home string) {
+			fakeProgram(t, "codex")
+			t.Setenv("CODEX_API_KEY", "y")
 			if err := saveLogin(home, "CODEX_API_KEY", "saved-token"); err != nil {
 				t.Fatal(err)
 			}
-		}, "Codex", map[string]string{"Codex": "installed, signed in", "Claude Code": "not installed"}, false},
-		{"two agents ready keep their order", func(t *testing.T, _ string) {
+		}, guideDemo.label, map[string]string{"Codex": "installed, not signed in"}, true},
+		{"two agents ready keep their order", func(t *testing.T, home string) {
 			fakeProgram(t, "claude")
 			fakeProgram(t, "codex")
 			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
-			t.Setenv("CODEX_API_KEY", "y")
+			saveCodexLogin(t, home)
 		}, "Claude Code", map[string]string{"Claude Code": "installed, signed in", "Codex": "installed, signed in"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,8 +138,8 @@ func TestGuideFirstRunWithNoAccount(t *testing.T) {
 	sample := filepath.Join(home, guideSample)
 	wantAll(t, "first run", out,
 		"No agent here is installed and signed in, so the demonstration agent is first",
-		"1/4  Agent", "Demonstration agent (recommended)", "2/4  Login", "Nothing to log in to: the demonstration agent runs on this machine, with no account and no network",
-		"3/4  Project", "✓ Created ~/tego-sample", "4/4  Rules", "✓ Created agent tego-demo", "Writes only in demo-out/ · never reads secrets · reaches no host",
+		"Demonstration agent (recommended)", "Nothing to log in to: the demonstration agent runs on this machine, with no account and no network",
+		"✓ Created ~/tego-sample", "✓ Saved these rules as tego-demo", "Writes only in demo-out/ · never reads secrets · reaches no host",
 		"Ready", "Agent       tego-demo · Demonstration agent", "Rules       Demonstration rules",
 		"First run", `A "Permission denied" message beside "refused" is the refusal working: it is not an error.`, "The demonstration run finished. What it did is in its record: tego receipt.",
 		"Next steps", "tego receipt", "cd "+sample+" && tego run tego-demo", "tego rules edit tego-demo", "tego setup")
@@ -176,6 +189,7 @@ func TestGuideFirstRunWithNoAccount(t *testing.T) {
 func TestGuideDemonstrationKeepsEditedRules(t *testing.T) {
 	home, _ := demoGuide(t, "1\n")
 	path := filepath.Join(home, ".config/tego/agents", guideDemoName+".yaml")
+	editSavedRules(t, guideDemoName)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +215,7 @@ func TestGuideDemonstrationRunFailure(t *testing.T) {
 	noLogins(t)
 	machineNothing(t)
 	t.Chdir(f.Home)
-	guideDemoRun = func(context.Context, string, string) error { return errors.New("exit status 125") }
+	guideRun = func(context.Context, string, string, []string) error { return errors.New("exit status 125") }
 	code, out, errs := runGuide(t, "1\n")
 	if code != identity.ExitFinding {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
@@ -217,12 +231,12 @@ func TestGuideNoAgentInstalledOffersAWayBack(t *testing.T) {
 	fakeProgram(t, "claude")
 	t.Chdir(f.Home)
 	// Claude Code is second (installed, not signed in); at its login the last choice goes back; then the demonstration.
-	code, out, errs := runGuide(t, "2\n3\n1\n")
+	code, out, errs := runGuide(t, "2\n1\n\n3\n1\n")
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	wantAll(t, "way back", out, "How do you want to log in to Claude Code?", "Choose another agent", "The demonstration run finished")
-	if got := strings.Count(out, "1/4  Agent"); got != 2 {
+	if got := strings.Count(out, "Which agent do you want to supervise?"); got != 2 {
 		t.Errorf("the first question was asked %d times, want 2:\n%s", got, out)
 	}
 	if !reflect.DeepEqual(demoRuns, []string{filepath.Join(f.Home, guideSample) + " tego-demo"}) {
@@ -247,7 +261,7 @@ func TestGuideSignInLeftReturnsToTheQuestion(t *testing.T) {
 		}
 		return "sk-ant-oat01-second-try-0123456789", nil
 	}
-	code, out, errs := runGuide(t, "2\n1\n1\n2\n1\n1\n")
+	code, out, errs := runGuide(t, "2\n1\n\n1\n1\n")
 	if code != identity.ExitOK || calls != 2 {
 		t.Fatalf("exit %d after %d sign-ins\n%s\n%s", code, calls, out, errs)
 	}
@@ -297,7 +311,7 @@ func TestGuideWordsFitEveryAgent(t *testing.T) {
 	fakeProgram(t, "claude")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
 	t.Chdir(f.Home)
-	code, out, errs := runGuide(t, "1\n1\n1\n")
+	code, out, errs := runGuide(t, "1\nc\n4\n1\nc\n2\n1\n\n") // the agents' list, the screen and the rules' list
 	if code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
@@ -308,7 +322,7 @@ func TestGuideWordsFitEveryAgent(t *testing.T) {
 	}
 }
 
-// guideStateRoutes are the three machine states driven through a real terminal to the end of the guide. Each step waits
+// guideStateRoutes are the machine states driven through a real terminal to the end of the guide. Each step waits
 // for text after the previous step's and then types its keys.
 func guideStateRoutes() map[string]struct {
 	steps []guidePTYStep
@@ -321,23 +335,26 @@ func guideStateRoutes() map[string]struct {
 		// Nothing installed: the first choice is the demonstration agent, and the first run follows.
 		"nothing": {[]guidePTYStep{{"Which agent do you want to supervise?", "\r"}},
 			[]string{"[demo-ran tego-sample tego-demo]", "The demonstration run finished", "Next steps", "tego setup"}},
+		// The same on a terminal that says it has no rows and no columns, as a serial console does: the menus are lines to
+		// answer with a number, because Huh drew nothing there and the guide seemed to hang.
+		"nosize": {[]guidePTYStep{{"Which agent do you want to supervise?", ""}, {"Enter a number between 1 and ", "\r"}},
+			[]string{"1. Demonstration agent", "[demo-ran tego-sample tego-demo]", "The demonstration run finished", "Next steps"}},
 		// Installed, not signed in: Claude Code's sign-in is left with one key, the login question comes back, the way
 		// back leads to the first question, and the demonstration ends the walk in a first run.
 		"unsigned": {[]guidePTYStep{
-			{"Which agent do you want to supervise?", "\x1b[B\r"},
+			pickClaude,
+			{"Which project should Claude Code work in?", "\r"},
+			{startKeys, "\r"},
 			{"How do you want to log in to Claude Code?", "\r"},
 			{"[signin-ready]", "\x03"},
 			{"sign-in ended without a login", ""},
 			{"How do you want to log in to Claude Code?", "\x1b[B\x1b[B\r"},
-			{"1/4  Agent", ""},
 			{"Which agent do you want to supervise?", "\r"}},
 			[]string{"[demo-ran tego-sample tego-demo]", "The demonstration run finished", "Next steps"}},
-		// Signed in: the agent stays first and the guide ends with the command that starts its first session.
-		"signedin": {[]guidePTYStep{
-			{"Which agent do you want to supervise?", "\r"},
-			{"Which project should Claude Code work in?", "\r"},
-			{"Which rules should Claude Code follow?", "\r"}},
-			[]string{"✓ Logged in to Claude Code", "Ready", "Next steps", "tego run tego-sample"}},
+		// Signed in: no question about the agent or its login. "Don't start now" ends with the command that starts its first
+		// session.
+		"signedin": {append([]guidePTYStep{{"Which project should Claude Code work in?", "\r"}}, changeRow(4)...),
+			[]string{"set in this window", "Ready", "Next steps", "&& tego claude"}},
 	}
 }
 
@@ -357,25 +374,29 @@ func TestGuideMachineStates(t *testing.T) {
 // guide would start is replaced by stand-ins, and the guide runs on the real terminal it was given.
 func guideStateHelper(t *testing.T, state string) {
 	t.Helper()
+	if strings.HasPrefix(state, "start-") || strings.HasPrefix(state, "window-") {
+		guideStartHelper(t, state)
+		return
+	}
 	f := onFixture(t, "fresh")
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "1")
 	noLogins(t)
-	prevDashboard, prevDemo, prevLook, prevInstall := guideDashboard, guideDemoRun, guideLookPath, guideInstall
+	prevDashboard, prevRun, prevLook, prevInstall := guideDashboard, guideRun, guideLookPath, guideInstall
 	t.Cleanup(func() {
-		guideDashboard, guideDemoRun, guideLookPath, guideInstall = prevDashboard, prevDemo, prevLook, prevInstall
+		guideDashboard, guideRun, guideLookPath, guideInstall = prevDashboard, prevRun, prevLook, prevInstall
 	})
 	guideDashboard = func(context.Context, string, io.Writer) string { return "" }
 	guideInstall = func(context.Context, string, io.Writer) error {
 		t.Error("the guide ran an installer")
 		return errStopped
 	}
-	guideDemoRun = func(_ context.Context, dir, agent string) error {
+	guideRun = func(_ context.Context, dir, agent string, _ []string) error {
 		fmt.Printf("[demo-ran %s %s]\n", filepath.Base(dir), agent)
 		return nil
 	}
 	switch state {
-	case "nothing":
+	case "nothing", "nosize":
 		guideLookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	case "unsigned":
 		// Claude Code is installed. Its own sign-in waits on the terminal until the person's Ctrl-C ends it.
@@ -414,7 +435,7 @@ func guideStateHelper(t *testing.T, state string) {
 // runGuideToEnd runs this test binary's helper for state on a pseudo-terminal, types each step's keys once its text is
 // on the screen, and holds the walk to its end: exit 0, each wanted text printed, the terminal's modes as they were, and
 // the sign-in's process gone.
-func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []string) {
+func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []string, nots ...string) {
 	t.Helper()
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -434,8 +455,10 @@ func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []str
 		t.Fatal(err)
 	}
 	defer func() { _ = slave.Close() }()
-	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: 40, Col: 120}); err != nil {
-		t.Fatal(err)
+	if state != "nosize" {
+		if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: 40, Col: 120}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	before, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
 	if err != nil {
@@ -556,18 +579,18 @@ func runGuideToEnd(t *testing.T, state string, steps []guidePTYStep, wants []str
 	if strings.Contains(out, "Stopped. Run tego setup") {
 		t.Errorf("the walk ended at a stop:\n%s", out)
 	}
+	for _, not := range nots {
+		if strings.Contains(out, not) {
+			t.Errorf("the walk's output holds %q:\n%s", not, out)
+		}
+	}
 	if b, err := os.ReadFile(childPID); err == nil {
 		for _, value := range strings.Fields(string(b)) {
 			pid, _ := strconv.Atoi(value)
-			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			testutil.Eventually(t, func() bool {
 				st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-				if err != nil || strings.Contains(string(st), ") Z ") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the sign-in's process %d is still running", pid)
-				}
-			}
+				return err != nil || strings.Contains(string(st), ") Z ")
+			}, fmt.Sprintf("the sign-in's process %d has ended", pid))
 		}
 	}
 	after, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)

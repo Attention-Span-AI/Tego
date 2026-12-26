@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Which process a demo helper's pid file names, and whether it is still the one the demo started.
 
 A pid number alone says nothing: the process may have ended and the number been given to another program, and a
@@ -13,6 +13,8 @@ file only when the process with that pid
 
    procid.py stamp PID            prints "<pid> <start time>"; exit 1 when there is no such process
    procid.py ours FILE SCRIPT [PORT]  exit 0 when FILE names a process that passes all of the above
+   procid.py alive FILE           exit 0 while the process FILE names, with that start time, has not ended (it may not yet
+                                  run the helper's script: a shell starts it and becomes it a moment later)
    procid.py stop FILE SCRIPT [PORT]  SIGTERM to that process when it passes, else nothing. Exit 0: it was sent; 10: FILE
                                   names no live process (no file, a file with no pid, a process that has ended); 11: it
                                   names a live process that does not pass, which is left running
@@ -22,14 +24,19 @@ It reads /proc only. Any doubt (a missing file, an unreadable entry, a second fi
 import os, signal, sys
 
 
-def start_time(pid):
+def stat_fields(pid):
+    """The fields of /proc/<pid>/stat after the command name: [0] is the state, [19] the start time."""
     try:
         with open("/proc/%d/stat" % pid, "rb") as f:
             data = f.read().decode("utf-8", "replace")
     except OSError:
-        return None
+        return []
     # The command name is in parentheses and may hold spaces and parentheses: the fields start after the last ")".
-    rest = data[data.rfind(")") + 1:].split()
+    return data[data.rfind(")") + 1:].split()
+
+
+def start_time(pid):
+    rest = stat_fields(pid)
     return rest[19] if len(rest) > 19 and rest[19].isdigit() else None  # field 22 overall, the 20th after the name
 
 
@@ -73,16 +80,27 @@ def holds_listener(pid, port):
     return False
 
 
-def ours(path, script, port):
+def stamped(path):
+    """The pid and the start time FILE holds, or (0, None) when it does not hold the two numbers stamp printed."""
     try:
         with open(path) as f:
             fields = f.read().split()
     except OSError:
-        return None
-    if len(fields) != 2 or not fields[0].isdigit() or not fields[1].isdigit():
-        return None
-    pid = int(fields[0])
-    if pid <= 1 or start_time(pid) != fields[1] or script not in argv_of(pid):
+        return 0, None
+    if len(fields) != 2 or not fields[0].isdigit() or not fields[1].isdigit() or int(fields[0]) <= 1:
+        return 0, None
+    return int(fields[0]), fields[1]
+
+
+def alive(path):
+    pid, started = stamped(path)
+    rest = stat_fields(pid) if pid else []
+    return len(rest) > 19 and rest[19] == started and rest[0] not in ("Z", "X")  # ended, and not yet collected: not alive
+
+
+def ours(path, script, port):
+    pid, started = stamped(path)
+    if not pid or start_time(pid) != started or script not in argv_of(pid):
         return None
     if port is not None and not holds_listener(pid, port):
         return None
@@ -118,6 +136,8 @@ def main(argv):
             return 1
         print(argv[2], st)
         return 0
+    if len(argv) == 3 and argv[1] == "alive":
+        return 0 if alive(argv[2]) else 1
     if len(argv) in (4, 5) and argv[1] in ("ours", "stop"):
         port = int(argv[4]) if len(argv) == 5 and argv[4].isdigit() else None
         if argv[1] == "ours":

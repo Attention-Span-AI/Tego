@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -135,11 +135,7 @@ func TestUnreadableClientLineIsRecorded(t *testing.T) {
 		{"a wire form past the bound", func(sh *shim) {
 			sh.client(`{"jsonrpc":"2.0","id":2,"method":"ping","x":"` + strings.Repeat("\u0085", MaxLine/3) + `"}`)
 		}},
-		{"a line the shim dropped as too long", func(sh *shim) {
-			if err := sh.fw.Write(Frame{Oversize: "c"}); err != nil {
-				sh.t.Fatal(err)
-			}
-		}},
+		{"a line the shim dropped as too long", func(sh *shim) { sh.send(Frame{Oversize: "c"}) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, sk, _ := start(t, nil, filesServer())
@@ -163,9 +159,7 @@ func TestUnreadableClientLineIsRecorded(t *testing.T) {
 func TestOversizeServerLineIsNoRefusal(t *testing.T) {
 	s, sk, _ := start(t, nil, filesServer())
 	sh, _ := dial(t, s, "files", filesCmd)
-	if err := sh.fw.Write(Frame{Oversize: "s"}); err != nil {
-		t.Fatal(err)
-	}
+	sh.send(Frame{Oversize: "s"})
 	sh.client(toolCall(3, "read_file"))
 	if f := sh.read(); string(f.ToServer) != toolCall(3, "read_file") {
 		t.Fatalf("the first frame back: %+v", f)

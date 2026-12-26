@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Exercise the real command printers with synthetic logins and a stand-in engine.
 # No agent, server, user manager or real ledger is started.
 set -euo pipefail
@@ -30,7 +30,7 @@ for login in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; do
 		esac
 		printf '%s' "$canary" >"$t/expected"
 		# Test all demo quoting helpers without executing the demos.
-		for kit in supply-chain-demo live-modes-demo demo; do
+		for kit in supply-chain-demo demo; do
 			quote=shq
 			[ "$kit" != demo ] || quote=q
 			awk -v fn="$quote()" '$1 == fn && $2 == "{" {copy=1} copy {print} copy && /}$/ {exit}' \

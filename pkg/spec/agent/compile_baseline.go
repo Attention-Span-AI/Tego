@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -99,11 +99,7 @@ func (k *compiler) materializeBaseline() error {
 	if b.Empty() {
 		return nil
 	}
-	uid, _ := config.InvokingUID()
-	owner := config.BaselineOwner{UID: uid, Home: k.o.home}
-	if k.o.ownerSet {
-		owner.UID = k.o.ownerUID
-	}
+	owner := config.BaselineOwner{UID: k.acc.agent, Home: k.o.home}
 	if owner.UID < 0 || uint64(owner.UID) >= uint64(^uint32(0)) {
 		k.ds.errorf(k.cpos, CodeBaselinePlacement, "baseline owner uid %d is not a valid governed uid", owner.UID).
 			fix("select the agent owner's valid passwd uid and home before compiling")

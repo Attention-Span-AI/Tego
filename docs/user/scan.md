@@ -48,7 +48,7 @@ For CI, `tego scan --check` prints the report and **writes no saved result**:
 | --- | --- |
 | 0 | No outside process match was observed, with no process gap, or unreadable programs were explicitly accepted with --allow-unreadable-programs. Configured sources do not decide this check. |
 | 1 | At least one outside match was observed; this takes priority over process gaps. |
-| 2 | Invalid flags, signatures or arguments; usage is printed. |
+| 2 | Invalid flags, signatures or arguments; usage is printed. Also a plain scan (without `--check`) started as root or through sudo: it is refused, because a plain scan looks at your own processes and cannot tell whose they are then. In text the refusal is one sentence on stderr and nothing on stdout (no usage text, no result block); with `--json` the same sentence is on stderr and the failed result (`status: failed`, reason `privilege`, `scan-not-performed`, 1,695 bytes on the NixOS guest) is on stdout, for a program that reads it. With `--check` the refusal is exit 125, in text and in `--json` the same way. |
 | 3 | No outside match among readable processes; some own program files could not be read, with no other process gap. The count and pids are reported. Tego cannot tell whether these are agents. |
 | 125 | Refusal, unusable proc, output failure, or unknown process coverage, without a definite outside match. |
 
@@ -93,8 +93,10 @@ Historical evidence is never “running now”. Paths can themselves contain pri
 names. Argument values, environment blocks, credentials and ignored settings
 values are never retained. Selected server names remain private metadata. Process environments are never opened.
 
-The default catalog recognises the existing Claude, Codex, OpenCode and Gemini
-rules. These are name and wrapper matches, not authenticity checks. Use a custom
+The default catalog recognises the existing Claude, Codex, OpenCode, Gemini and Pi
+rules. These are name and wrapper matches, not authenticity checks. Pi names its own
+process `pi`, two letters another program of yours may use too: `--signature pi=`
+leaves its rules out. Use a custom
 signature when needed; matches get numbered user-rule names in the report:
 
 ```sh
@@ -231,7 +233,7 @@ reject the new mode refusal code. Use matching builds to read the newer result.
 
 The [Agents list](agents.md) reads saved observations and remembered discoveries.
 
-Not built yet. Pyproject.toml and the approved Agents page remain later slices.
+A scan does not read `pyproject.toml`.
 
 To record an agent, fill in the command you normally start it with:
 
@@ -239,14 +241,14 @@ To record an agent, fill in the command you normally start it with:
 tego watch -- <the command you start it with>
 ```
 
-Scan never reconstructs that command from discovered input. Real vendor-layout,
-privilege, namespace and syscall checks in a guest are still owed; fixture tests
-cover this command's data flow and privacy.
-
-The reproducible vendor, permission and scale checks are owed in a guest.
+Scan never reconstructs that command from discovered input. Tests with made-up
+folders cover this command's data flow and privacy. It has not been tried on real
+installations of each vendor, as another user or in another namespace.
 
 Configured MCP servers come only from `~/.claude.json`, `./.mcp.json`,
-user/project `.codex/config.toml`, and user/project `.gemini/settings.json`.
+user/project `.codex/config.toml`, user/project `.gemini/settings.json`, and Pi's
+`~/.pi/agent/mcp.json` and `./.pi/mcp.json`. A Pi folder moved by `PI_CODING_AGENT_DIR`
+is not looked for.
 JSON selects `mcpServers`; TOML selects `mcp_servers`. From Claude's user file,
 only `projects.<current folder>.mcpServers` is selected, with scope `local`.
 Other remembered project folders are skipped without retaining their paths.
@@ -262,7 +264,7 @@ Scan reads bounded service/timer files and merges instance, template, dash-prefi
 and type drop-ins. Directory precedence is applied before specificity among
 instance, template and dash-prefix folders; type-wide drop-ins have lower priority.
 Distinct filenames merge lexically. ExecStart resets and multiple commands are
-supported for oneshot services. Native and Node starts use the nine inherited
+supported for oneshot services. Native and Node starts use the eleven inherited
 catalog rules, with argument tokens discarded immediately and secret-like flag
 values skipped. A measured subset of systemd ExecStart quoting, escapes, prefixes
 and continuation handling is supported. The versioned differential fixtures
@@ -326,9 +328,10 @@ unread default unit roots appear in the footer: `/etc/xdg/systemd/user`,
 
 Catalog c3 adds D/E rows and additive configured counts and detail fields to
 `tego.scan/1`, including Claude scope `local` and source reason `unresolved`.
-New readers still accept c1/c2. Older readers may reject these additions; keep
+Catalog c5 is c3 with Pi's rows, and c6 is c4, the advanced scan's, with them.
+New readers still accept c1 to c4. Older readers may reject these additions; keep
 the CLI and dashboard builds matched. Configured servers and units alone do not
-tick the guide's Find step. Real installs and kernel behavior remain owed in a guest.
+tick the guide's Find step. Real installations have not been tried.
 
 
 With initial-namespace root, `tego scan --advanced` also reads process facts for
@@ -479,12 +482,11 @@ every kernel metadata byte or a promise about process memory. A cap leaves an
 explicit unknown remainder, never a negative finding. Filesystem IO already blocked in the kernel can overrun the deadline.
 Stock distribution measurements and exact fixture limits are recorded in
 [the scan design](../adr/0145-tego-scan.md#measured-advanced-input-bounds).
-Fix round 1 passed the credential, hostile-source, canary, directory-change
+The first fix passed the credential, hostile-source, canary, directory-change
 and destination regressions on full Fedora 44 with kernel 7.0.14 and AlmaLinux
-9.8. The fixture uses matching stand-in programs and a real Tego run. Remaining
-namespace/mount variants, live container-manager attribution, live cron behavior
-and vendor-install comparisons are owed in a guest.
-These measured rows do not establish those unrun cases.
+9.8. The fixture uses matching stand-in programs and a real Tego run. Not tried yet:
+other namespace and mount variants, live container managers, live cron jobs and real
+vendor installations.
 
 Unit-alias link text spends the same configured-input byte allowance. Each
 read reserves up to 4,097 bytes, including failed and repeated reads. Reaching

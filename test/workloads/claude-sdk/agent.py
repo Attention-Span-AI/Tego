@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """The Claude Agent SDK (Python) workload of kill test 7 (a) (docs/FEATURES.md I3 and "Kill test 7": "a
 Claude Agent SDK (Python) agent with `capture: forwarder` ...; every model request is `ssl_request
 source=forwarder`; a deliberate direct connect to `api.anthropic.com:443` is `refused`").

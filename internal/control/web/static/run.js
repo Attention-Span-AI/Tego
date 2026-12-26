@@ -1,15 +1,23 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Keep a selected late tab reachable without changing the page's scroll position.
 (function () {
   'use strict';
+  function show(tab) {
+    var tabs = document.querySelector('.run-content nav.tabs');
+    if (!tabs || !tab) return;
+    var box = tabs.getBoundingClientRect(), t = tab.getBoundingClientRect(), last = box.right - (parseFloat(getComputedStyle(tabs).paddingInlineEnd) || 0); // the end padding lies under the fading edge
+    if (t.left < box.left) tabs.scrollLeft += t.left - box.left;
+    else if (t.right > last) tabs.scrollLeft += t.right - last;
+  }
   function current() {
     var tabs = document.querySelector('.run-content nav.tabs');
-    var tab = tabs && tabs.querySelector('[aria-current="page"]');
-    if (!tab) return;
-    var left = tab.offsetLeft - tabs.offsetLeft;
-    if (left < tabs.scrollLeft) tabs.scrollLeft = left;
-    else if (left + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = left + tab.offsetWidth - tabs.clientWidth;
+    show(tabs && tabs.querySelector('[aria-current="page"]'));
   }
+  // A tab that takes the keyboard's focus comes wholly into view too: the strip does not leave it cut at its edge.
+  document.addEventListener('focusin', function (e) {
+    var tab = e.target && e.target.closest && e.target.closest('.run-content nav.tabs a');
+    if (tab) show(tab);
+  });
   // A timeline row's details open in place, under the row (the same panel as an opened Logs row, GET /logs/line), not on
   // a page of their own. The row's link stays a link to the line's page: it is what a script-less browser, a middle
   // click, a new-tab click and "Open line N" use. A click on it opens the panel and moves focus to it; Close (or Escape)

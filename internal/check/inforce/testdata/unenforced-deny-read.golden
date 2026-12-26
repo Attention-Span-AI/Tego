@@ -21,14 +21,14 @@ Network: Where the agent can connect.
   Cannot connect anywhere.
 
 Settings it gets: Environment variables the agent starts with, by name. Values are never shown here.
-  Gets every variable in your shell, secrets included.
+  Gets every variable in your shell except those that look like credentials (keys, tokens, passwords), which are removed before it starts.
 
 Limits: When the run is stopped or slowed down.
   No limits of its own: this computer's defaults apply.
 
 Always on: Protections every run gets, written in no rules file.
   - Can never read the usual secret files: SSH and cloud keys, browser profiles, .env files and similar  [Enforced by the operating system; built in]
-  - Can never change files that would run code outside the agent: git hooks, shell startup files and agent settings  [Best effort: tego refuses it, but a program built to race tego could get past; built in]
+  - Can never change files that would run code outside the agent: git hooks, shell startup files, agent settings and the user's systemd units  [Best effort: tego refuses it, but a program built to race tego could get past; built in]
   - Can write the standard data devices /dev/null, /dev/zero, /dev/full, /dev/random and /dev/urandom, which hold no file; no other device  [built in]
   - Cannot reach session services, non-SSH credential agents, system D-Bus, X11 or the listed multiplexer and editor sockets; protects their folders from changes  [Best effort: tego refuses it, but a program built to race tego could get past; built in]
   - Cannot reach tego's control sockets or local control ports; its own runtime folder stays available  [Best effort: tego refuses it, but a program built to race tego could get past; built in]
@@ -44,7 +44,7 @@ Rule keys:
   never-read fs.deny_read fs.deny_read[./work/secrets/] not_enforced
   programs exec.allow exec[bash] enforced (+1 more)
   always-on built-in.deny_read fs.deny_read[$T/home/.ssh] enforced (+1 more)
-  always-on built-in.deny_write fs.deny_write[$T/proj/work/.git/hooks] best_effort
+  always-on built-in.deny_write fs.deny_write[$T/proj/work/.claude] best_effort (+13 more)
   always-on built-in.standard_devices builtin.standard_devices none
   always-on builtin.host_ipc builtin.host_ipc best_effort
   always-on builtin.tego_surface builtin.tego_surface best_effort

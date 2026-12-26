@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -34,6 +34,7 @@ func TestBoundedServicePreservesGuardRefusal(t *testing.T) {
 }
 
 func TestBoundedServicePreviewAndGuardedWrite(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	machine := config.Builtin()
 	machine.Home = f.s.Home
@@ -75,6 +76,7 @@ func TestSlowCompilerChildDoesNotSpendTheLocationsBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes longer than the location budget")
 	}
+	defer contracts.StretchChecks(contracts.CheckTimeout)() // the product's own limit, not the run's (TestMain)
 	f := newFixture(t)
 	machine := config.Builtin()
 	machine.Home = f.s.Home

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package guide
 
@@ -582,8 +582,11 @@ func (f *facts) contract() {
 	if c, why := f.preferred(); c != nil {
 		st := f.set(StepContract, Done, fmt.Sprintf("%s compiles now", c.name), c.path)
 		st.Link = why
-		if c.linked != nil {
+		switch {
+		case c.linked != nil:
 			st.Link += fmt.Sprintf("; compiled as run %s ran it, from its folder at its tier", f.runs.short(c.linked.id))
+		case c.project != "":
+			st.Link += "; compiled in its project " + pathWords(c.project) + ", where tego run " + c.name + " runs it"
 		}
 		return
 	}

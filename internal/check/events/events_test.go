@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package events
 
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -207,6 +208,9 @@ func TestSummarySaysHeldReadsAndAlternates(t *testing.T) {
 	}{
 		{record.KindAsk, `{"ask_id":"q-1","hold":"open","op":"read","target":"/home/u/.aws/credentials"}`, "open read /home/u/.aws/credentials"},
 		{record.KindAsk, `{"ask_id":"q-1","hold":"open","op":"open","target":"/w/held/a"}`, "open /w/held/a"},
+		{record.KindAsk, `{"ask_id":"q-1","hold":"mutation","op":"unlink","target":"/w/held/a"}`, "mutation /w/held/a"},
+		{record.KindAsk, `{"ask_id":"q-1","hold":"connect","op":"connect","target":"192.0.2.7:443"}`, "connect 192.0.2.7:443"},
+		{record.KindAsk, `{"ask_id":"q-1","hold":"mutation","op":"unlink","target":"/w/held/a","covers_create":true}`, "mutation /w/held/a (" + record.CoversCreateWords("unlink", true) + ")"},
 		{record.KindAnswer, `{"ask_id":"q-1","by":"uid:1000 pid:7","after_s":2,"approved":false,"alternate":"/home/u/fake","alternate_dev":2049,"alternate_ino":7}`, "alternate /home/u/fake (not the file asked for) by uid:1000 pid:7 after 2s"},
 		{record.KindAnswer, `{"ask_id":"q-1","by":"standing:q-0","after_s":0,"approved":false,"alternate":"/home/u/fake"}`, "alternate /home/u/fake (not the file asked for) by standing:q-0 after 0s"},
 		{record.KindAnswer, `{"ask_id":"q-1","by":"uid:1000 pid:7","after_s":2,"approved":true}`, "approved by uid:1000 pid:7 after 2s"},
@@ -231,6 +235,70 @@ func TestSummarySaysMCPCalls(t *testing.T) {
 	} {
 		if got := Summary(&record.Event{Kind: record.KindMCP, Payload: []byte(payload)}); got != want {
 			t.Errorf("Summary(%s) = %q, want %q", payload, got, want)
+		}
+	}
+}
+
+// TestSummaryNamesWhatAHostSocketGives: a refused connect to a socket the built-in list names shows what the socket
+// gives, after the destination; a net line with no `what` (any other destination, or an older record) is as before.
+func TestSummaryNamesWhatAHostSocketGives(t *testing.T) {
+	e := &record.Event{Kind: record.KindNet}
+	if err := e.SetPayload(record.NetPayload{Proto: "unix", Dst: "unix:/nix/var/nix/daemon-socket/socket", What: "the Nix daemon (the system service that builds as root)"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Summary(e), "unix unix:/nix/var/nix/daemon-socket/socket [the Nix daemon (the system service that builds as root)]"; got != want {
+		t.Errorf("Summary = %q, want %q", got, want)
+	}
+	old := &record.Event{Kind: record.KindNet}
+	if err := old.SetPayload(record.NetPayload{Proto: "unix", Dst: "unix:/nix/var/nix/daemon-socket/socket"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Summary(old), "unix unix:/nix/var/nix/daemon-socket/socket"; got != want {
+		t.Errorf("an older record: Summary = %q, want %q", got, want)
+	}
+}
+
+// TestSummarySaysWhatBecameOfAnOwnServer: a line of net.own_servers shows the address a server got, a port that was in use
+// and a port nobody listened on; the same payload under another rule is as before.
+func TestSummarySaysWhatBecameOfAnOwnServer(t *testing.T) {
+	for _, tc := range []struct {
+		p    record.NetPayload
+		rule string
+		want string
+	}{
+		{record.NetPayload{Op: "bind", Proto: "tcp", Dst: "0.0.0.0:3000", Bound: "127.0.0.1:3000"}, agent.OwnServersRule, "tcp 0.0.0.0:3000 [opened on 127.0.0.1:3000]"},
+		{record.NetPayload{Op: "bind", Proto: "tcp", Dst: "127.0.0.1:3000", SyscallRet: -98, SyscallErrno: 98}, agent.OwnServersRule, "tcp 127.0.0.1:3000 [the port was in use]"},
+		{record.NetPayload{Proto: "tcp", Dst: "127.0.0.1:3000", SyscallRet: -111, SyscallErrno: 111}, agent.OwnServersRule, "tcp 127.0.0.1:3000 [nobody listened there]"},
+		{record.NetPayload{Proto: "tcp", Dst: "127.0.0.1:3000"}, agent.OwnServersRule, "tcp 127.0.0.1:3000"},
+		{record.NetPayload{Proto: "tcp", Dst: "127.0.0.1:3000", SyscallRet: -111, SyscallErrno: 111}, "net[127.0.0.1:3000]", "tcp 127.0.0.1:3000"},
+	} {
+		e := &record.Event{Kind: record.KindNet, Rule: tc.rule}
+		if err := e.SetPayload(tc.p); err != nil {
+			t.Fatal(err)
+		}
+		if got := Summary(e); got != tc.want {
+			t.Errorf("Summary = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestSummarySaysARefusedBuiltInRowIsBuiltIn: round ten, A. A refusal by the built-in secret-manager rows named
+// fs.deny_read[/run/secrets] and looked like a rule the person wrote; the line now says the place is protected on every
+// machine that has it. A declared entry elsewhere reads as before.
+func TestSummarySaysARefusedBuiltInRowIsBuiltIn(t *testing.T) {
+	for rule, want := range map[string]string{
+		"fs.deny_read[/run/secrets]":          "open /run/secrets.d/1/app_token [a built-in row: Tego protects this place on every machine that has it]",
+		"fs.deny_read[/run/user/1000/agenix]": "open /run/secrets.d/1/app_token [a built-in row: Tego protects this place on every machine that has it]",
+		"fs.deny_read[/run/user/x/agenix]":    "open /run/secrets.d/1/app_token",
+		"fs.deny_read[/srv/mine]":             "open /run/secrets.d/1/app_token",
+		"fs.write[/run/secrets]":              "open /run/secrets.d/1/app_token",
+	} {
+		e := &record.Event{Kind: record.KindFS, Rule: rule}
+		if err := e.SetPayload(record.FSPayload{Op: "open", Path: "/run/secrets.d/1/app_token"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := Summary(e); got != want {
+			t.Errorf("%s: Summary = %q, want %q", rule, got, want)
 		}
 	}
 }

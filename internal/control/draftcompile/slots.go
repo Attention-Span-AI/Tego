@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -29,6 +29,28 @@ const compilerReserve = 1
 // WithGoverned marks ctx's compilations as made for a governed program's request: they never take the reserved slot.
 func WithGoverned(ctx context.Context) context.Context {
 	return context.WithValue(ctx, governedKey{}, true)
+}
+
+// HoldSharedSlotsForTest takes every compiler slot a governed program's check of pool may use and keeps them until
+// release is called: a test of another package then sees from a check's answer whether it was marked governed. A
+// governed check is refused as busy; any other is admitted on the slot kept for it.
+func HoldSharedSlotsForTest(pool string) (release func(), err error) {
+	ctx := WithGoverned(WithPool(context.Background(), pool))
+	var held []*os.File
+	release = func() {
+		for _, lease := range held {
+			_ = lease.Close() // the reservation carries no data: there is nothing to flush
+		}
+	}
+	for range cap(slots) {
+		lease, err := compilerLease(ctx, time.Now())
+		if err != nil {
+			release()
+			return nil, err
+		}
+		held = append(held, lease)
+	}
+	return release, nil
 }
 
 // admissionWait is how long a check waits for a compiler slot and the instant it gives up: AdmissionWait for a request

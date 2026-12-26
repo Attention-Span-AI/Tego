@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -64,21 +64,7 @@ func TestShellHiddenCaptionsInChrome(t *testing.T) {
 				if !measured.Stable {
 					t.Errorf("caption padding changes visible table geometry: %s", geometry)
 				}
-				var ax struct {
-					Nodes []struct {
-						Ignored bool
-						Role    struct{ Value string }
-						Name    struct{ Value string }
-					}
-				}
-				if err := json.Unmarshal(c.call(t, tb.session, "Accessibility.getFullAXTree", map[string]any{}), &ax); err != nil {
-					t.Fatal(err)
-				}
-				found := false
-				for _, node := range ax.Nodes {
-					found = found || (!node.Ignored && node.Role.Value == "table" && node.Name.Value == "Refused actions, High first")
-				}
-				if !found {
+				if !readAX(t, tb).Has("table", "Refused actions, High first") {
 					t.Error("native detections table lost its full caption as its accessible name")
 				}
 			})

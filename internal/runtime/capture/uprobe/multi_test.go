@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -12,6 +12,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 )
 
 func TestMultiPlanRetainsExactTLSOperationsAndReadPairs(t *testing.T) {
@@ -86,6 +87,33 @@ func TestMultiPartialPairIsClosedBeforeFallback(t *testing.T) {
 				t.Fatalf("links=%v err=%v order=%v returnClosed=%v entryClosed=%v", links, err, order, ret.closed, entry.closed)
 			}
 		})
+	}
+}
+
+// TestAPairStaysPinnedWhenTheLibraryLockDoesNotTell: a pair this run cannot prove is not replaced when the lock
+// gives no answer (a hold that is not open any more stands in for one): the library is refused.
+func TestAPairStaysPinnedWhenTheLibraryLockDoesNotTell(t *testing.T) {
+	probes := libraryProbes()
+	k := newAdoptionKernel(t, probes)
+	s, lib, id, dir := k.adoptionFixture(t)
+	pair := k.pinPair(t, dir, link.UprobeMultiType)
+	plan, err := planMulti(probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := holdLibrary(t, s, id)
+	_ = hold.Close()
+	links, adopted, err := s.adoptMulti(dir, lib, plan, hold)
+	if !errors.Is(err, ErrAttachFailed) || adopted || links != nil {
+		t.Fatalf("adoptMulti = %v, %v, %v; want the library refused", links, adopted, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("the pair was changed: %v %v", entries, err)
+	}
+	for i, l := range pair {
+		if !l.closed {
+			t.Errorf("link %d is still open", i)
+		}
 	}
 }
 

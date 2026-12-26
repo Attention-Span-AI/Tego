@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -16,8 +15,10 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/registry"
+	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // cmdRulesImport is `tego rules import <file | https link>`: it brings rules into the user registry, the one place
@@ -39,6 +40,9 @@ func cmdRulesImport() Command {
 				message(stderr, "", 0, 0, "tego rules import: give one rules file or https link: tego rules import <file | https link>", codeUsage)
 				return identity.ExitUsage
 			}
+			if refuseGoverned("rules import", stderr) { // it replaces rules a later run is held to
+				return identity.ExitFinding
+			}
 			src := fs.Arg(0)
 			m := verbMachine("rules import", stderr)
 			if m == nil {
@@ -54,34 +58,50 @@ func cmdRulesImport() Command {
 				message(stderr, "", 0, 0, "tego rules import: "+err.Error(), agent.CodeSchema)
 				return identity.ExitFinding
 			}
-			// Checked in an empty folder: no project is known yet, so nothing passes because of what happens to be in
-			// the folder the command runs in. tego setup checks the folders in the agent's own project.
-			neutral, err := os.MkdirTemp("", "tego-import-")
-			if err != nil {
-				message(stderr, "", 0, 0, "tego rules import: "+err.Error(), codeIO)
-				return identity.ExitError
-			}
-			defer func() { _ = os.RemoveAll(neutral) }()
-			_, err = checkRules(ctx, m, src, text, stderr, agent.WithCwd(neutral), agent.DeferMissingPaths())
-			if err != nil {
-				fmt.Fprintln(stdout, "✗ Not imported: the rules have errors (above); fix them and import again")
-				return identity.ExitFinding
-			}
 			places, rerr := registryPlaces(m)
 			if rerr != nil {
-				printRefusedName(stderr, "tego rules import", rerr)
+				printRefusedName(stderr, "tego rules import", name, m, rerr)
 				return identity.ExitError
 			}
 			sv := registry.Save{Places: places, Name: name, Text: text, From: []string{places.Dir}}
 			dest, err := sv.Path()
-			if err != nil {
+			if err != nil && name != "" { // text that is no YAML has no name, and the check below says what is wrong with it
 				message(stderr, "", 0, 0, "tego rules import: "+err.Error(), agent.CodeSchema)
 				return identity.ExitFinding
 			}
-			replace := false
+			// Checked in an empty folder: no project is known yet, so nothing passes because of what happens to be in
+			// the folder the command runs in. tego setup checks the folders in the agent's own project. And checked as the
+			// file it is saved as: one of its write entries may well hold the file it comes from.
+			neutral, remove, err := emptyFolder("")
+			if err != nil {
+				message(stderr, "", 0, 0, "tego rules import: "+err.Error(), codeIO)
+				return identity.ExitError
+			}
+			defer remove()
+			missing, err := checkRules(ctx, m, dest, src, text, stderr, agent.WithCwd(neutral), agent.DeferMissingPaths())
+			if err != nil {
+				fmt.Fprintln(stdout, "✗ Not imported: the rules have errors (above); fix them and import again")
+				return identity.ExitFinding
+			}
+			// The project's own file of this name is what tego run <name> reads in this folder already. A saved copy
+			// beside it would make the name mean two files, so there is nothing to import. A name the saved rules hold
+			// too does not resolve here, and goes on to the question about replacing them.
+			if own, err := places.Resolve(name); err == nil && own.Registry == registry.Project && sameFile(own.Path, src) {
+				fmt.Fprintf(stdout, "✓ %s is already this project's rules for %s: tego run %s reads it here. Nothing was changed.\n",
+					record.Printable(tildeHome(own.Path, m.Home)), name, name)
+				return identity.ExitOK
+			}
+			var over *replacedRules
+			change := rulefile.Change{Summary: "replaced by imported rules"}
 			if _, err := os.Stat(dest); err == nil {
+				if over, err = openReplaced(m, dest); err != nil {
+					message(stderr, "", 0, 0, "tego rules import: "+err.Error(), codeIO)
+					return identity.ExitError
+				}
+				effect, direction := over.compareAnywhere(ctx, m, text)
+				change.Direction = string(direction)
 				terminal := isTerminalFile(os.Stdin)
-				yes, err := askOverwrite(os.Stdin, terminal, stdout, tildeHome(dest, m.Home)+" already exists", force)
+				yes, err := askOverwrite(os.Stdin, terminal, stdout, tildeHome(dest, m.Home)+" already exists", effect, force)
 				if err != nil {
 					return identity.ExitError
 				}
@@ -93,10 +113,10 @@ func cmdRulesImport() Command {
 					fmt.Fprintf(stdout, "✓ Kept %s as it is\n", tildeHome(dest, m.Home))
 					return identity.ExitOK
 				}
-				replace = true
 				sv.From = nil // the name resolves to the very rules being replaced
 			}
-			if _, err := saveGuideRules(sv, replace); err != nil {
+			_, note, err := saveGuideRules(ctx, sv, over, change)
+			if err != nil {
 				var se *registry.SaveError
 				if errors.As(err, &se) {
 					message(stderr, dest, 0, 0, "tego rules import: "+err.Error(), registry.CodeEntry)
@@ -110,7 +130,22 @@ func cmdRulesImport() Command {
 				where = "Tego's VM: "
 			}
 			fmt.Fprintf(stdout, "✓ Imported %s into %s%s\n", name, where, tildeHome(dest, m.Home))
-			writeHint(stderr, "use these rules for your agent (Use saved rules)", "tego setup")
+			if note != "" {
+				fmt.Fprintln(stdout, note)
+			}
+			for _, l := range missing {
+				fmt.Fprintln(stdout, "! "+l)
+			}
+			project, _ := places.ProjectOf(name) // no link, or one that cannot be read: only this folder is looked at
+			from := src
+			if strings.HasPrefix(src, "https://") {
+				from = ""
+			}
+			for _, l := range otherCopyLines(name, dest, text, from, m.Home, project, places.Dir) {
+				fmt.Fprintln(stdout, "! "+l)
+			}
+			// The run of these rules, not tego setup: setup writes rules of its own unless "Use saved rules" is picked.
+			writeHint(stderr, "start the agent under these rules, from your project's folder:", "tego run "+name)
 			return identity.ExitOK
 		},
 	}
@@ -169,12 +204,15 @@ var importFetch = func(ctx context.Context, url string) ([]byte, error) {
 	return got.buf.Bytes(), nil
 }
 
-// importName is the saved rules' name: their own name: line, or else the file or link's base name without .yaml or
-// .yml, then written into the rules as their name:.
+// importName is the saved rules' name: their own, or else the file or link's base name without .yaml or .yml (and without
+// the .rejected of an edit that tego rules edit kept), then written into the rules as their name:. Text that is no YAML
+// keeps its fault for the check of the rules, which says where it is.
 func importName(src string, text []byte) (string, []byte, error) {
-	if l := rulesNameLine.Find(text); l != nil {
-		v, _, _ := strings.Cut(strings.TrimPrefix(string(l), "name:"), " #") // a YAML comment after the value
-		n := strings.Trim(strings.TrimSpace(v), `"'`)
+	n, err := registry.NameIn(text)
+	if err != nil {
+		return "", text, nil
+	}
+	if n != "" {
 		if !registry.IsName(n) {
 			return "", nil, fmt.Errorf("%s names its rules %q; a name is lowercase letters, digits and -, at most 40", src, n)
 		}
@@ -184,15 +222,12 @@ func importName(src string, text []byte) (string, []byte, error) {
 	if !strings.HasPrefix(src, "https://") {
 		base = filepath.Base(src)
 	}
-	n := strings.TrimSuffix(strings.TrimSuffix(base, ".yaml"), ".yml")
+	n = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(base, ".rejected"), ".yaml"), ".yml")
 	if !registry.IsName(n) {
 		return "", nil, fmt.Errorf("%s has no name: line; add one, for example name: my-agent", src)
 	}
-	line := []byte("name: " + n + "\n")
-	if rest, ok := bytes.CutPrefix(text, []byte("---\n")); ok { // keep the document marker first: one document
-		return n, append(append([]byte("---\n"), line...), rest...), nil
-	}
-	return n, append(line, text...), nil
+	text, err = withName(text, n)
+	return n, text, err
 }
 
 // curlWhy says in words why curl did not fetch a link, from its exit status (curl(1), EXIT CODES).

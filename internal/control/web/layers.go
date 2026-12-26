@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -48,7 +48,6 @@ type navEntry struct {
 // coreNav are the core's own entries of the Preview nav.
 var coreNav = []navEntry{
 	{Href: "/mcp", Key: "mcp", Icon: "i-terminal", Label: "MCP tools"},
-	{Href: "/routes", Key: "routes", Icon: "i-link", Label: "Model routes"},
 }
 
 // layers are the layers this build carries. A layer's init appends to it, so it is read only after every registration.
@@ -103,6 +102,28 @@ func layerNav() []navEntry {
 	}
 	slices.SortStableFunc(out, func(a, b navEntry) int { return cmp.Compare(a.Order, b.Order) })
 	return out
+}
+
+// moreCurrent reports whether the page whose chrome Nav value is nav has its entry among those the More button holds
+// where the strip has no room for them (601 to 860 px): Contracts, Detections, This machine, the Overview when Agents
+// is the first entry, and with the preview option the layers' entries. The button is marked current on those pages:
+// the entry's own mark is inside the closed menu there.
+func moreCurrent(nav string, agentsNav, preview bool) bool {
+	switch nav {
+	case "rules", "detections", "machine":
+		return true
+	case "overview":
+		return agentsNav
+	}
+	if !preview {
+		return false
+	}
+	for _, e := range layerNav() {
+		if !e.Soon && e.Key == nav {
+			return true
+		}
+	}
+	return false
 }
 
 // layerAttention is what this build's layers add to the Overview's attention list, in the order the layers registered.

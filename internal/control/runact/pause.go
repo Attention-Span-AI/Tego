@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -55,15 +55,16 @@ func Pause(ctx context.Context, root, run string, on bool) (Paused, error) {
 	}
 	// The launcher must be there to apply it: a free lock, or one held by a process that is not the run's launcher
 	// (runlock.LauncherGone, by pid and start time), has none. A run paused when its launcher died is never resumed
-	// (ADR 0124): nothing would decide or record what it does; tego stop ends it.
+	// (ADR 0124): nothing would decide or record what it does; tego stop ends it. The rule is liveblock.CheckPause's,
+	// the one `tego pause` applies.
 	gone, err := runlock.LauncherGone(dir)
 	if err != nil {
 		return Paused{}, err
 	}
-	if gone {
+	switch err := liveblock.CheckPause(liveblock.Target{Run: run, Running: !gone, TakesPause: liveblock.TakesControl(dir)}); {
+	case errors.Is(err, liveblock.ErrNotRunning):
 		return Paused{}, ErrPauseNotRunning
-	}
-	if !liveblock.TakesControl(dir) {
+	case err != nil:
 		return Paused{}, fmt.Errorf("%w (run %s)", ErrPauseUnsupported, run)
 	}
 	out, by := Paused{Run: run}, liveblock.By("dashboard")

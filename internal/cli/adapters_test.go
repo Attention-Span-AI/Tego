@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -73,6 +73,27 @@ func TestCompilePrintsTheHarness(t *testing.T) {
 	if code != identity.ExitOK || !strings.Contains(out, "\nharness   claude-code provisions: claude-settings.json with the hook on ") ||
 		!strings.Contains(out, "\nharness   env TEGO_CLAUDE_SETTINGS\n") || strings.Contains(out, "harness   argv") {
 		t.Fatalf("claude-code's provisioner: exit %d\n%s\n%s", code, out, errs)
+	}
+	// Pi's own provisioner puts the model route in the extension file, beside the hook. Where the exec rules refuse the
+	// hook's program the provision is dropped, and compile says the route goes with it.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = run(t, "compile", "--offline", write("harness: pi\ncapture: forwarder\n"+
+		"models:\n  - {provider: anthropic, host: api.anthropic.com, port: 443}\nexec:\n  deny: ["+filepath.Base(self)+"]\n"))
+	if code != identity.ExitOK || !strings.Contains(errs, "["+tegoruntime.WarnHarnessHookRefused+"]") ||
+		!strings.Contains(errs, "a run gives the agent TEGO_REASON only, and its anthropic model calls have no route to the run's forwarder: "+
+			"an enforcing run refuses them, never passes them around it") {
+		t.Fatalf("Pi's denied hook: exit %d\n%s\n%s", code, out, errs)
+	}
+	// Pi's model calls that have no way to the forwarder are named, beside those that have one.
+	code, out, errs = run(t, "compile", "--offline", write("harness: pi\ncapture: forwarder\nmodels:\n"+
+		"  - {provider: openai, host: openrouter.ai, port: 443}\n  - {provider: bedrock, host: bedrock-runtime.us-east-1.amazonaws.com, port: 443}\n"))
+	if code != identity.ExitOK || !strings.Contains(out, "Pi's openrouter model calls go through the run's forwarder") ||
+		!strings.Contains(errs, "warning: Pi's amazon-bedrock model calls do not go through the run's forwarder") ||
+		!strings.Contains(errs, "["+tegoruntime.WarnHarnessModelUnrouted+"]") {
+		t.Fatalf("Pi's unrouted provider: exit %d\n%s\n%s", code, out, errs)
 	}
 	// A claude command naming its own --settings path: compile reads none of the user's files, so it makes the run's
 	// checks of the path, prints the provision made with an empty file in its place and says a run merges the file,
@@ -210,7 +231,8 @@ func TestCompilePrintsTheHarness(t *testing.T) {
 
 	// A deny-list that denies the hook's program: the run would drop the provision, and compile says why.
 	code, _, errs = run(t, "compile", "--offline", write("harness: claude-code\nexec:\n  deny: ["+filepath.Base(exe)+"]\n"))
-	if code != identity.ExitOK || !strings.Contains(errs, "["+tegoruntime.WarnHarnessHookRefused+"]") || !strings.Contains(errs, "rule exec.deny[") {
+	if code != identity.ExitOK || !strings.Contains(errs, "["+tegoruntime.WarnHarnessHookRefused+"]") || !strings.Contains(errs, "rule exec.deny[") ||
+		strings.Contains(errs, "no route to the run's forwarder") {
 		t.Fatalf("a denied hook: exit %d\n%s", code, errs)
 	}
 	// A gate exec rule scoring the hook into the ask band: compile --test's exec row and the supervisor refuse it.
@@ -294,8 +316,8 @@ func TestRunConnectsTheHarnessProvisioners(t *testing.T) {
 		t.Fatalf("Deps.Harness is nil: the run cannot reach a provisioner\n%s", stderr.String())
 	}
 	for _, n := range harness.Names() {
-		if p := got.Harness(n); (p != nil) != (n == harness.ClaudeCode) {
-			t.Errorf("Deps.Harness(%s) = %T, want a provisioner for claude-code only in this build", n, p)
+		if p := got.Harness(n); (p != nil) != (n == harness.ClaudeCode || n == harness.Pi) {
+			t.Errorf("Deps.Harness(%s) = %T, want a provisioner for claude-code and pi only in this build", n, p)
 		}
 	}
 	// auto is the harness of the command the run executes: `tego run c.yaml -- claude` for a contract whose own

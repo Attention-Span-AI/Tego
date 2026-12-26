@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package chaincheck
 
@@ -52,7 +52,21 @@ type Walk struct {
 	offset  int64 // where the next line starts
 	// naming is what CheckNames found about a segmented run directory's names; the zero value finds nothing.
 	naming Naming
+	linked Linked // what the last Step linked, valid when ok
+	ok     bool
 }
+
+// Linked is one line a Walk linked: its decoded event (nil for a newer version's line, Newer then), and the line check
+// as it stood after it.
+type Linked struct {
+	Event *record.Event
+	Newer bool
+	After LineCheck
+}
+
+// Linked is what the last Step linked, for another reader of the same pass that would decode and check that line
+// again. ok is false when the Step linked nothing: a refused line, a torn tail or a framing error.
+func (w *Walk) Linked() (l Linked, ok bool) { return w.linked, w.ok }
 
 // NewWalk starts the check of the run whose directory is named dirName (the last component of the path that names
 // it, internal/ledger's RunDirPath): every line must carry that id when it is a run id, and the first line's id
@@ -82,6 +96,7 @@ func (w *Walk) Report() Report {
 // Step takes the next framed line and the error its framing gave (ScanLines). It returns stop at a torn tail, which
 // ends the walk, and a finding (wrapping ErrUnverified) or the framing's read error otherwise.
 func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
+	w.ok = false
 	if scanErr != nil {
 		if errors.Is(scanErr, ErrLedgerReplaced) {
 			// A file that was not the one the run directory listed: the record changed under the read, a finding
@@ -108,7 +123,7 @@ func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
 		return true, fmt.Errorf("%w: %w", ErrUnverified, AfterRunEnd(w.check.Chain.Len(), w.offset))
 	}
 	line := w.check.Chain.Len() // the number of the line in hand, which Add may count before it refuses it
-	_, newer, err := w.check.Add(l.Data)
+	e, newer, err := w.check.Add(l.Data)
 	if errors.Is(err, record.ErrNewerRecord) {
 		// A record a newer Tego wrote is whole, and this build cannot judge it: not a finding, so not ErrUnverified.
 		return true, err
@@ -122,6 +137,7 @@ func (w *Walk) Step(l Line, scanErr error) (stop bool, err error) {
 	}
 	w.rep.Started, w.rep.Ended = w.check.Started, w.check.Ended
 	w.offset += int64(len(l.Data)) + 1
+	w.linked, w.ok = Linked{Event: e, Newer: newer, After: w.check}, true
 	return false, nil
 }
 

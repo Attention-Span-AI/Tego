@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -607,6 +607,8 @@ func TestModelEndpointByName(t *testing.T) {
 	g.refresh(context.Background())
 	if dec, ok := g.match(netip.MustParseAddrPort("203.0.113.9:443")); !ok || dec.rule != "models.port[api.anthropic.com:443]" {
 		t.Error("after the name resolved, its port admitted an undeclared address")
+	} else if dec.host != "" {
+		t.Errorf("another host's address on the model's port is recorded as %q", dec.host)
 	}
 	if dec, ok := g.match(netip.MustParseAddrPort("160.79.104.10:443")); !ok || dec.rule != "models[api.anthropic.com:443]" {
 		t.Errorf("after the name resolved, its address = %+v %v, want refused", dec, ok)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -273,6 +273,11 @@ func TestIntegrationKernelRecordCapturesTheAnthropicSDK(t *testing.T) {
 	site := os.Getenv("TEGO_ANTHROPIC_SITE")
 	if site == "" {
 		t.Skip("TEGO_ANTHROPIC_SITE names no Anthropic SDK site directory (test/e2e/pydeps.sh's anthropic-site)")
+	}
+	// root-suites.sh copies the host's cached site into the guest and names it here: a name with nothing behind it is a
+	// copy that failed, not a box without the SDK.
+	if fi, err := os.Stat(site); err != nil || !fi.IsDir() {
+		t.Fatalf("TEGO_ANTHROPIC_SITE names %s, which is not a directory (%v): the site was not copied", site, err)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {

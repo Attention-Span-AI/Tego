@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -61,6 +61,13 @@ func diskWaitSkipReason(err error) string {
 // stayInUninterruptibleSleep puts one thread of this process in state D for d, or until ctx ends. It returns the error
 // of making the listener (diskWaitSkipReason reads it), or nil when the wait was held and ended.
 func stayInUninterruptibleSleep(ctx context.Context, d time.Duration) error {
+	return holdInUninterruptibleSleep(ctx, d, nil)
+}
+
+// holdInUninterruptibleSleep is stayInUninterruptibleSleep that also says, on thread when it is not nil, which thread it
+// holds (its tid), once the listener is made and before the hold: a caller that must know the hold took effect looks at
+// that thread's state and no other's (probeDiskWait; any thread of the process may be in state D for a real disk wait).
+func holdInUninterruptibleSleep(ctx context.Context, d time.Duration, thread chan<- int) error {
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread() // never unlocked: the thread, with its filter, ends with this goroutine
@@ -83,6 +90,9 @@ func stayInUninterruptibleSleep(ctx context.Context, d time.Duration) error {
 		if err != nil {
 			done <- err
 			return
+		}
+		if thread != nil {
+			thread <- unix.Gettid()
 		}
 		// The hold is a vfork, a raw system call the Go runtime counts the thread as running, and the answer that ends it
 		// is made by another goroutine: testutil.HeldCall turns the collector off, runs a collection to completion and only
@@ -132,42 +142,56 @@ func answerExec(ctx context.Context, fd int, d time.Duration, stop <-chan struct
 
 // probeDiskWait tries the state once and says why it cannot be made: "" when it can. An error that is not one of the
 // known refusals is returned as itself, a real failure.
-func probeDiskWait() (skip string, fail error) {
+func probeDiskWait(t testing.TB) (skip string, fail error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ended := make(chan error, 1)
-	go func() { ended <- stayInUninterruptibleSleep(ctx, 5*time.Second) }()
+	thread := make(chan int, 1)
+	go func() { ended <- holdInUninterruptibleSleep(ctx, 5*time.Second, thread) }()
+	finish := func() {
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(testutil.TimeLeft(t)):
+			killDescendantsHeld()
+		}
+	}
+	// The attempt either fails at the listener (its error says why it cannot be made) or names the thread it holds. It is
+	// that thread's state that says the hold took effect: another thread of this process may be in state D for a real
+	// disk wait (the whole unit set writes files while other builds load the disk), and reading it as ours made the probe
+	// report a hold that was never made, which the tests that inject a refusal then failed on, now and then.
+	var tid int
+	select {
+	case err := <-ended:
+		return probeEnded(err)
+	case tid = <-thread:
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-ended:
-			if r := diskWaitSkipReason(err); r != "" {
-				return r, nil
-			}
-			if err != nil {
-				return "", err
-			}
-			return "the held vfork ended by itself before it was seen in state D", nil
+			return probeEnded(err)
 		default:
 		}
-		if threads, err := procScheduler(os.Getpid(), 0); err == nil && anyUninterruptible(threads) {
-			cancel()
-			select {
-			case <-ended:
-			case <-time.After(10 * time.Second):
-				killDescendantsHeld()
-			}
+		if threads, err := procScheduler(os.Getpid(), 0); err == nil && threads[tid].State == 'D' {
+			finish()
 			return "", nil
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	cancel()
-	select {
-	case <-ended:
-	case <-time.After(10 * time.Second):
-		killDescendantsHeld()
-	}
+	finish()
 	return "the vfork parent did not show state D within 3 s", nil
+}
+
+// probeEnded is probeDiskWait's answer when the attempt ended by itself.
+func probeEnded(err error) (skip string, fail error) {
+	if r := diskWaitSkipReason(err); r != "" {
+		return r, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "the held vfork ended by itself before it was seen in state D", nil
 }
 
 var diskWaitProbe struct {
@@ -180,7 +204,7 @@ var diskWaitProbe struct {
 // another reason, and otherwise registers the check that no held process of the test outlives it.
 func requireDiskWait(t *testing.T) {
 	t.Helper()
-	diskWaitProbe.Do(func() { diskWaitProbe.skip, diskWaitProbe.fail = probeDiskWait() })
+	diskWaitProbe.Do(func() { diskWaitProbe.skip, diskWaitProbe.fail = probeDiskWait(t) })
 	if diskWaitProbe.fail != nil {
 		t.Fatalf("the uninterruptible wait could not be made, and not for a reason that means it cannot be here: %v", diskWaitProbe.fail)
 	}
@@ -282,7 +306,7 @@ func TestDiskWaitRefusalsAreSkips(t *testing.T) {
 			before := seccompNotifyListener
 			seccompNotifyListener = func(*unix.SockFprog) (int, error) { return -1, errno }
 			t.Cleanup(func() { seccompNotifyListener = before })
-			skip, fail := probeDiskWait()
+			skip, fail := probeDiskWait(t)
 			if skip == "" || fail != nil {
 				t.Fatalf("the probe under %v: skip %q, failure %v", errno, skip, fail)
 			}
@@ -294,7 +318,7 @@ func TestDiskWaitRefusalsAreSkips(t *testing.T) {
 	before := seccompNotifyListener
 	seccompNotifyListener = func(*unix.SockFprog) (int, error) { return -1, unix.EFAULT }
 	t.Cleanup(func() { seccompNotifyListener = before })
-	if skip, fail := probeDiskWait(); skip != "" || fail == nil {
+	if skip, fail := probeDiskWait(t); skip != "" || fail == nil {
 		t.Fatalf("an unexpected error was not a failure: skip %q, failure %v", skip, fail)
 	}
 }
@@ -309,7 +333,7 @@ func TestUninterruptibleSleepIsStateD(t *testing.T) {
 		cancel()
 		select {
 		case <-over:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testutil.TimeLeft(t)):
 			killDescendantsHeld()
 		}
 	})
@@ -318,13 +342,8 @@ func TestUninterruptibleSleepIsStateD(t *testing.T) {
 		return err == nil && anyUninterruptible(threads)
 	}, "a thread of this process is in state D while the wait is held")
 	cancel()
-	select {
-	case err := <-ended:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(testutil.WaitCeiling()):
-		t.Fatal("the wait did not end when asked to")
+	if err := testutil.Await(t, ended, "the wait ends when asked to"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -337,11 +356,7 @@ func TestHeldChildIsEndedByItsPidAndNothingIsLeft(t *testing.T) {
 	t.Cleanup(killDescendantsHeld) // a wait that fails leaves no held child
 	testutil.Eventually(t, func() bool { return len(heldDescendants()) != 0 }, "a held child appears")
 	killDescendantsHeld()
-	select {
-	case <-ended:
-	case <-time.After(testutil.WaitCeiling()):
-		t.Fatal("the vfork did not return after its child was ended")
-	}
+	testutil.Await(t, ended, "the vfork returns after its child is ended")
 	testutil.EventuallyErr(t, func() error {
 		if left := heldDescendants(); len(left) != 0 {
 			return fmt.Errorf("held children %v are left after being ended", left)
@@ -382,9 +397,41 @@ func TestKilledHelperLeavesNoHeldChild(t *testing.T) {
 		_, err := readParsedStat(child)
 		return err != nil
 	}, fmt.Sprintf("the held child %d is gone after the helper that held it was killed (it dies with its thread)", child))
-	select {
-	case <-exchanged:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the exchange did not end after its helper was killed")
+	testutil.Await(t, exchanged, "the exchange ends after its helper was killed")
+}
+
+// TestDiskWaitProbeIgnoresAnotherThreadInStateD is why TestDiskWaitRefusalsAreSkips failed once in a whole unit run, under a
+// loaded disk: the probe took ANY thread of the process in state D as its own hold having worked, and a thread blocked on a
+// real disk wait is in state D too, so the probe could report a hold that was never made ("skip \"\", failure nil") where the
+// test had made the listener fail. Here another thread is held in state D on purpose while the probe's own attempt is
+// refused: the probe still says why it cannot be made.
+func TestDiskWaitProbeIgnoresAnotherThreadInStateD(t *testing.T) {
+	requireDiskWait(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	over := make(chan struct{})
+	held := make(chan int, 1)
+	go func() { _ = holdInUninterruptibleSleep(ctx, time.Hour, held); close(over) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-over:
+		case <-time.After(testutil.TimeLeft(t)):
+			killDescendantsHeld()
+		}
+	})
+	// The hold names its thread after it read seccompNotifyListener; receiving that name orders the read before this
+	// test replaces the variable below. The kernel's thread state is not an ordering the race detector sees.
+	tid := testutil.Await(t, held, "the other hold is made")
+	testutil.Eventually(t, func() bool {
+		threads, err := procScheduler(os.Getpid(), 0)
+		return err == nil && threads[tid].State == 'D'
+	}, "another thread of this process is in state D")
+	before := seccompNotifyListener
+	seccompNotifyListener = func(*unix.SockFprog) (int, error) { return -1, unix.EACCES }
+	t.Cleanup(func() { seccompNotifyListener = before })
+	for range 5 {
+		if skip, fail := probeDiskWait(t); skip == "" || fail != nil {
+			t.Fatalf("the probe, its listener refused, beside a thread in state D: skip %q, failure %v", skip, fail)
+		}
 	}
 }

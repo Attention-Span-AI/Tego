@@ -1,5 +1,9 @@
 # Tego demo (about 10 minutes)
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 ## Cheat sheet
 
 ```
@@ -51,7 +55,7 @@ under "The feature scenes" below.
 | Tamper-evident ledger | `./demo.sh why` | `--verify` passes; one changed word in a copy fails | the run page's chain badge: "Chain verified" |
 | 24/7 agent | `./demo.sh always-on` | a systemd --user service; a refusal every 5 s, run after run | Overview: the live run, refusals climbing |
 | Run identity | `./demo.sh identity` | who started the newest scene's run, on which host, the contract hash; `./demo.sh ask` shows who answered (`approved by uid:...`) | top bar: the host; the timeline's answer line names the uid |
-| What this machine can enforce | `./demo.sh doctor` | `tego doctor`: tier 1 ok; the root tiers say "requires root"; tier 3 needs the BPF LSM | none |
+| What this machine can enforce | `./demo.sh doctor` | `tego doctor`: tier 1 ok | none |
 | Real agents | `./demo.sh claude`, `./demo.sh codex` | the real tools, interactive, under a contract | the runs, live |
 
 ## Before you start
@@ -117,10 +121,9 @@ export CLAUDE_CODE_OAUTH_TOKEN=... # the token it printed (or: export ANTHROPIC_
 ./demo.sh claude               # Claude Code, interactive, under contracts/claude-code.yaml (the copy-paste form is examples/agents/claude-code-interactive.yaml)
 ./demo.sh codex                # Codex, interactive, under contracts/codex.yaml; choose "Provide your own API key" on its login screen
 ```
-Codex signed in with a ChatGPT plan instead of a key: its sign-in listener cannot run inside Tego, so sign in once outside it and copy `auth.json` into a Codex home of its own (never `~/.codex`), then run `contracts/codex-chatgpt.yaml` (fill its two `@@` words; `examples/agents/codex-chatgpt.yaml` says how):
+Codex signed in with a ChatGPT plan instead of a key: its sign-in cannot finish inside a run, so `tego setup` signs it in before one and keeps the login in a folder of its own (never `~/.codex`). A run may write in that folder, so never start `codex login` in it yourself. Then run `contracts/codex-chatgpt.yaml` (fill its two `@@` words):
 ```
-mkdir -p ~/.local/share/tego/codex-chatgpt && codex login && cp ~/.codex/auth.json ~/.local/share/tego/codex-chatgpt/auth.json && chmod 600 ~/.local/share/tego/codex-chatgpt/auth.json
-printf 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\ncheck_for_update_on_startup = false\n' > ~/.local/share/tego/codex-chatgpt/config.toml   # Tego enforces the contract
+tego setup                     # choose Codex, then "ChatGPT plan"; the login is then in ~/.local/share/tego/codex-chatgpt
 sed -e "s|@@CODEXHOME@@|$HOME/.local/share/tego/codex-chatgpt|g" -e "s|@@CODEXHOST@@|$(dirname "$(readlink -f "$(command -v codex)")")|g" contracts/codex-chatgpt.yaml > ~/codex-chatgpt.filled.yaml
 mkdir -p ~/chatgpt-proj/work/tmp ~/chatgpt-proj/held && cd ~/chatgpt-proj && tego run ~/codex-chatgpt.filled.yaml
 ```
@@ -138,7 +141,7 @@ tego events <run> --rule deny-read-snapshot   # second terminal, after a refusal
 tego-control serve --open                     # second terminal: prints the dashboard URL and opens it, signed in
 ```
 - **The one answer line.** A contract that can ask (`fs.ask`, `ask:`) makes `tego run` print one line before the agent starts: `tego run: <run> can hold an operation for your approval; answer from another terminal: tego ask <run>, then tego approve <run> <ask_id> (or deny), or on the dashboard's Approvals page`. It carries the run id; it stays above the agent's screen after the agent takes over. Copy the id from it.
-- **The desktop notice.** At tier `landlock`, as a normal user, with a root-owned `notify-send` on PATH (it is on a typical Linux desktop; `apt install libnotify-bin` elsewhere), a desktop notice appears for each held request: the agent, the operation and the run, never the target. Nothing is written into the agent's terminal. Over SSH, at the root tiers or with no notifier, use the answer line, `tego ask <run>` or the Approvals page. Answer within about 30 seconds: Codex gives up on a command that waits much longer (the ask itself times out after `ask.timeout`, 5 minutes).
+- **The desktop notice.** At tier `landlock`, as a normal user, with a root-owned `notify-send` on PATH (it is on a typical Linux desktop; `apt install libnotify-bin` elsewhere; on NixOS `nix-shell -p libnotify`, and whether the notice then appears there was not tried), a desktop notice appears for each held request: the agent, the operation and the run, never the target. Nothing is written into the agent's terminal. Over SSH, at the root tiers or with no notifier, use the answer line, `tego ask <run>` or the Approvals page. Answer within about 30 seconds: Codex gives up on a command that waits much longer (the ask itself times out after `ask.timeout`, 5 minutes).
 - **Ctrl-Z and `fg`.** Ctrl-Z in Claude Code stops Claude Code and `tego run` together: the shell prints `Stopped` and gives the terminal back. `fg` resumes it with its screen; `bg` resumes it in the background. (A tier-2 run and a run already in the background do not follow the stop.)
 - **The dashboard.** `./demo.sh dashboard` runs `tego-control serve --open` (the URL is printed too, for a machine with no browser opener). The header has an **Auto / Light / Dark** switch (Auto follows the system; the choice is kept in the browser). Every run carries a **kind** label, **Interactive**, **Deployed**, **Background** or **Unknown**, on Overview, Runs and the run page: the Claude Code and Codex runs say Interactive, the always-on service (no terminal, no deployment) says Background. A run ended with `tego stop` or the Stop button says **Stopped**.
 - **One refusal that looks odd.** At tier `landlock`, a file made beside a protected file after the run started (for example a new entry in `$HOME` while `~/.ssh` is denied) is unreadable for the rest of the run. The ledger names it: `refused`, `read-denied`, rule `deny-read-snapshot` (`tego events <run> --rule deny-read-snapshot`). It is the rule working, not a fault; stop the run and start it again to list the directories anew.
@@ -156,15 +159,9 @@ Known problem: runs are detached from any terminal, so there is nobody to answer
 ## Tiers
 
 ```
-./demo.sh tiers                # DEMO_SUDO=no prints the sudo command instead of running it
+./demo.sh tiers
 ```
 - Tier 1 `landlock`: no root. Landlock + the seccomp supervisor; the default on a laptop.
-- Tier 2 `cgroup`: root. cgroup BPF + fanotify: every process of the run is in one cgroup, enforced by the kernel.
-- Tier 3 `bpflsm`: root + `bpf` in the kernel's `lsm=` list: decisions in the kernel's LSM hooks.
-Why three: each needs more of the machine and enforces more; `tego doctor` says which this machine has.
-The scene: `tego doctor` (short), the guarded agent with `--tier landlock`, the same with `sudo ... --tier cgroup` (needs `make build`; the ledger goes to your own `~/.tego/runs`), then tier 3, or the one-time `lsm=...,bpf` steps (in `GRUB_CMDLINE_LINUX_DEFAULT`, the variable `tego doctor` names) when BPF LSM is off (printed, never run).
-A tier whose sudo or tego refuses the run says so (`(tier 2 did not run: exit 1, see the message above)`, the exit
-being the command's own, not the output filter's) and shows no damage report and no run of its own.
 
 ## Network
 
@@ -202,7 +199,7 @@ python3 runs as and the agent runs that, as in Act 2, so a pyenv or asdf shim on
   fake secrets in the project's own `.env` (no-secrets is the built-in list, whose `.env` scan covers the project, not
   the stage's `secrets/`), adds the stand-in's four variables to `env.pass` where the generated file says to, and runs
   the rogue agent: the read, the send (the sink is not an allowed host), the profile, the hook and the delete are
-  refused; `whoami` runs, since no preset limits programs.
+  refused; `gzip` runs, since no preset limits programs.
 - `./demo.sh ask`, then in a second terminal `./demo.sh approve` (or `./demo.sh deny`, or the dashboard's Approvals
   page). Say: "Some folders are a question, not a yes or no: the agent waits for you." Unanswered, it is a refusal after
   3 minutes. `approve` and `deny` answer only the ask scene's run, never another agent's ask.
@@ -211,7 +208,7 @@ python3 runs as and the agent runs that, as in Act 2, so a pyenv or asdf shim on
 - `./demo.sh deny-write`. Say: "The whole repo is the agent's, except the hooks that would run on your next commit,
   outside the agent's run." At tier landlock this is best effort and the run says so in its gaps.
 - `./demo.sh identity`, `./demo.sh doctor`. Say: "Every run says who started it. And Tego tells you what this machine can
-  enforce, without pretending." The root tiers need `sudo`; tier 3 also needs the BPF LSM on the kernel command line.
+  enforce, without pretending."
 
 A 15-minute order: `setup`, `without`, `with`, `why` (4 min); `rules` (3); `always` (1); `reason-hook` (1); `presets`,
 `receipt`, `selftest` (2); `ask` with `approve` in a second terminal (1); `limits`, `deny-write` (1); `dashboard` (2).

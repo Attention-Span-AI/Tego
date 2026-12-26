@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -146,6 +146,8 @@ func (l Lists) Explain(kind, op, verdict string) string {
 		return "Open by default"
 	case kind == "exec" || op == "exec":
 		return "Program not in contract"
+	case op == "bind" || op == "listen":
+		return "Port not in contract"
 	case kind == "net" || op == "net" || op == "connect":
 		return "Host not in contract"
 	case refused:

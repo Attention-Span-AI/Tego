@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sys
 
@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestParseStatusCreds reads the four lines RunAs is decided by, and refuses a status file that lacks one
@@ -21,8 +23,8 @@ func TestParseStatusCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := TaskCreds{EUID: 1001, FSUID: 1003, EGID: 2001, FSGID: 2003, Groups: []uint32{4, 27, 1000}, CapEff: 0x400}
-	if !got.Equal(want) {
-		t.Errorf("parsed %+v, want %+v", got, want)
+	if !got.Equal(want) || got.RUID != 1000 || got.SUID != 1002 {
+		t.Errorf("parsed %+v, want %+v with the real user 1000 and the saved one 1002", got, want)
 	}
 	empty, err := ParseStatusCreds([]byte("Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\nCapEff:\t0\n"))
 	if err != nil || len(empty.Groups) != 0 {
@@ -39,6 +41,27 @@ func TestParseStatusCreds(t *testing.T) {
 	} {
 		if _, err := ParseStatusCreds([]byte(bad)); !errors.Is(err, ErrCredentials) {
 			t.Errorf("%s: err = %v, want ErrCredentials", name, err)
+		}
+	}
+}
+
+// TestMaySignal: the kernel's own rule for a signal (kill(2)): the sender's real or effective user is the receiver's real
+// or saved one, or the sender holds CAP_KILL. The receiver's effective user, a set-user-ID program's, counts for nothing.
+func TestMaySignal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		from, to TaskCreds
+		want     bool
+	}{
+		"the same user":                      {TaskCreds{RUID: 1, EUID: 1}, TaskCreds{RUID: 1, SUID: 1, EUID: 1}, true},
+		"another user":                       {TaskCreds{RUID: 1, EUID: 1}, TaskCreds{RUID: 2, SUID: 2, EUID: 2}, false},
+		"the sender's real user alone":       {TaskCreds{RUID: 1, EUID: 9}, TaskCreds{RUID: 2, SUID: 1, EUID: 2}, true},
+		"the sender's effective user alone":  {TaskCreds{RUID: 9, EUID: 1}, TaskCreds{RUID: 1, SUID: 2, EUID: 2}, true},
+		"the receiver's effective user only": {TaskCreds{RUID: 1, EUID: 1}, TaskCreds{RUID: 2, SUID: 2, EUID: 1}, false},
+		"CAP_KILL":                           {TaskCreds{RUID: 1, EUID: 1, CapEff: 1 << unix.CAP_KILL}, TaskCreds{RUID: 2, SUID: 2, EUID: 2}, true},
+		"another capability":                 {TaskCreds{RUID: 1, EUID: 1, CapEff: 1 << unix.CAP_CHOWN}, TaskCreds{RUID: 2, SUID: 2, EUID: 2}, false},
+	} {
+		if got := tc.from.MaySignal(tc.to); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
 }
@@ -62,6 +85,32 @@ func TestRunAsOwnCredentialsRunsInline(t *testing.T) {
 		}()
 		_ = RunAs(own, func() { panic("boom") })
 	}()
+}
+
+// TestRunAsRunsUndumpable: a thread that took other ids runs fn in a process whose dumpable flag is 0, on a host too
+// whose fs.suid_dumpable is 1, where the id change itself has set the flag to 1 (commit_creds): fn may take a secret
+// into this memory. Taking the ids needs root, so the kernel's part is played here
+// (TestIntegrationRunAsTakesTheTaskCredentials takes them).
+func TestRunAsRunsUndumpable(t *testing.T) {
+	was, err := Dumpable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := takeCreds
+	t.Cleanup(func() { takeCreds = prev; _ = SetDumpable(was) })
+	takeCreds = func(TaskCreds) error { return SetDumpable(true) }
+	other, err := ReadTaskCreds(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.EUID, other.FSUID = other.EUID+1, other.FSUID+1
+	on, derr := true, error(nil)
+	if err := RunAs(other, func() { on, derr = Dumpable() }); err != nil {
+		t.Fatal(err)
+	}
+	if on || derr != nil {
+		t.Errorf("Dumpable() = %t, %v while fn runs, want false", on, derr)
+	}
 }
 
 // TestRunAsRefusesWhatItCannotTake: without CAP_SETUID a thread cannot take another user's ids, and fn

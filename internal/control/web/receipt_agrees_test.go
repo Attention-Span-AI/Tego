@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -55,7 +55,7 @@ func TestReceiptTabCountsRoutineSockets(t *testing.T) {
 		t.Fatalf("tego session show lacks %q:\n%s", want, text)
 	}
 	// The tab says tego receipt's sentence, from the receipt (NoConnectionWords), not its own shorter one.
-	for _, want := range []string{"None, besides 2 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket)."} {
+	for _, want := range []string{"None, besides 2 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send)."} {
 		if !strings.Contains(page, html.EscapeString(want)) {
 			t.Errorf("the Receipt tab lacks %q", want)
 		}
@@ -71,7 +71,7 @@ func TestReceiptTabCountsRoutineSockets(t *testing.T) {
 	if !strings.Contains(text, also) {
 		t.Fatalf("tego session show lacks %q:\n%s", also, text)
 	}
-	if !strings.Contains(page, html.EscapeString(also+"'s netlink socket), not counted above.")) {
+	if !strings.Contains(page, html.EscapeString(also+"'s netlink socket, address lookups that cannot send), not counted above.")) {
 		t.Errorf("the Receipt tab lacks %q", also)
 	}
 }
@@ -90,7 +90,7 @@ func TestReceiptTabNamesTheKernelTLSRefusalBuiltIn(t *testing.T) {
 		line(run, "py", 2, at(2), "refused", `"rule":"unmatched","reason":"net-not-allowed","op":"setsockopt","target":"TCP_ULP \"tls\""`),
 		line(run, "py", 3, at(3), "refused", `"rule":"unmatched","reason":"net-not-allowed","op":"net","target":"203.0.113.9:443"`),
 		line(run, "py", 4, at(4), "run_end", `"reason":"exit","exit_code":0`))
-	for _, want := range []string{"       2  built in, no rule allows it: kernel TLS", "       1  not allowed by any rule (net-not-allowed)"} {
+	for _, want := range []string{"       2  built in, no rule allows it: kernel TLS", "       1  no rule allows it (net-not-allowed)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("tego session show lacks %q:\n%s", want, text)
 		}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -120,10 +120,20 @@ func TestIntegrationPlaneProbeOnThisKernel(t *testing.T) {
 	}
 	// The golden files are the KVM guest's kernel (test/vm, 6.17) on its two boots; another kernel's arities or
 	// build may differ, so there the answer is logged and the assertions above hold it.
-	if got := planeGuestGolden(st, rows); strings.HasPrefix(release, planeGuestKernel) {
-		checkGolden(t, "plane-guest-"+boot+".golden", got)
-	} else {
-		t.Logf("%s is not the guest's %s: golden not compared; answer:\n%s", release, planeGuestKernel, got)
+	// What this box cannot be held to is said, not failed: its answers above are held on any box.
+	golden := "plane-guest-" + boot + ".golden"
+	if !lsm.BPFActive {
+		t.Logf("not checked here: LSM mode's loads and answers (bpf is not in this boot's LSM list; the lsm= boot's run holds them)")
+	}
+	got := planeGuestGolden(st, rows)
+	guest, _ := os.ReadFile(filepath.Join("testdata", golden))
+	switch why := goldenNotComparable(string(guest), lsm.Modules); {
+	case !strings.HasPrefix(release, planeGuestKernel):
+		t.Logf("%s is not the guest's %s: %s not compared; answer:\n%s", release, planeGuestKernel, golden, got)
+	case why != "":
+		t.Logf("%s not compared: %s; answer:\n%s", golden, why, got)
+	default:
+		checkGolden(t, golden, got)
 	}
 
 	// What the known answers add to the probe, warm: a second probe of this boot, with the binary, BTF and fixtures'

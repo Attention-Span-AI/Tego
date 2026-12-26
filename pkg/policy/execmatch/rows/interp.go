@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rows
 
@@ -55,7 +55,7 @@ func interpreters() []*execmatch.Row {
 		// arguments, and each --loader names, with none; and it imports each module --test-reporter names that is not
 		// one of its own reporters when a test runs, with the script's arguments too (probed, with --test and with a
 		// script that runs a test). It finds a script or a -r module named without its .js (probed).
-		Interp: &execmatch.InterpSpec{Versions: []string{"20.19.4", "22.21.1"}, Fallback: fallbackNodeRow(), ArgvRewrite: nodeArgvRewrite, Code: []string{"eval", "print"}, CodeUnless: []string{"interactive", "build-snapshot"},
+		Interp: &execmatch.InterpSpec{Versions: []string{"20.19.4", "22.21.1"}, Fallback: fallbackNodeRow(), ArgvRewrite: nodeArgvRewrite, Code: []string{"eval", "print"}, CodeUnless: []string{"interactive", "build-snapshot"}, CheckOnly: []string{"check"},
 			Preload: []string{"require", "import", "test-reporter"}, Loaders: []string{"loader"}, Scripts: entryScripts,
 			Extensions: []string{".js"}},
 	}
@@ -74,7 +74,7 @@ func interpreters() []*execmatch.Row {
 		return &execmatch.Row{
 			Tool: tool, Names: names, Version: version, Docs: tool + "(1)", Source: src,
 			Root:   leaf(shSyn, shOpts()...),
-			Interp: &execmatch.InterpSpec{Code: []string{"c", "s"}, Scripts: entryScripts},
+			Interp: &execmatch.InterpSpec{Code: []string{"c", "s"}, CheckOnly: []string{"n"}, Scripts: entryScripts},
 		}
 	}
 	perl := &execmatch.Row{
@@ -84,7 +84,7 @@ func interpreters() []*execmatch.Row {
 			opt("0", "0"), opt("C", "C"), opt("d", "d"), opt("D", "D"), val("F", "F"), opt("l", "l"),
 			flag("n", "n"), flag("p", "p"), flag("a", "a"), flag("c", "c"), flag("s", "s"), flag("S", "S"), flag("T", "T"),
 			flag("t", "t"), flag("u", "u"), flag("U", "U"), flag("v", "v"), flag("V", "V"), flag("w", "w"), flag("W", "W"), flag("X", "X")),
-		Interp: &execmatch.InterpSpec{Code: []string{"e", "E"}, Scripts: entryScripts},
+		Interp: &execmatch.InterpSpec{Code: []string{"e", "E"}, CheckOnly: []string{"c"}, Scripts: entryScripts},
 	}
 	ruby := &execmatch.Row{
 		Tool: "ruby", Version: "3", Docs: "ruby(1)", Source: execmatch.SourceDocumented,
@@ -94,7 +94,7 @@ func interpreters() []*execmatch.Row {
 			flag("a", "a"), flag("c", "c"), flag("d", "d", "debug"), flag("l", "l"), flag("n", "n"), flag("p", "p"),
 			flag("s", "s"), flag("S", "S"), flag("v", "v", "verbose"), flag("w", "w"), flag("y", "y", "yydebug"),
 			flag("version", ""), flag("help", "h")),
-		Interp: &execmatch.InterpSpec{Code: []string{"e"}, Scripts: entryScripts},
+		Interp: &execmatch.InterpSpec{Code: []string{"e"}, CheckOnly: []string{"c"}, Scripts: entryScripts},
 	}
 	return []*execmatch.Row{
 		python, node,
@@ -296,7 +296,7 @@ func multicall() []*execmatch.Row {
 	coreutils.ProgOption, coreutils.Argv0Strip = "coreutils-prog", "lt-"
 	coreutils.Docs = "coreutils --help; GNU coreutils src/coreutils.c (--coreutils-prog)"
 	coreutils.Applets, coreutils.Argv1Endings, coreutils.NoAppletEnding = uutilsApplets, []string{"utils", "box"}, "utils"
-	coreutils.LinkNames = uutilsLinkNames
+	coreutils.LinkNames, coreutils.Argv1Names, coreutils.Keys = uutilsLinkNames, []string{"relpath"}, uutilsKeys
 	busybox := mc("busybox", "1.37.0", execmatch.SourceProbed)
 	busybox.Argv0Prefix = true
 	toybox := mc("toybox", "0.8", execmatch.SourceDocumented)
@@ -341,6 +341,29 @@ var uutilsApplets = []string{
 	"shred", "shuf", "sleep", "sort", "split", "stat", "stdbuf", "stty", "sum", "sync", "tac", "tail", "tee",
 	"test", "timeout", "touch", "tr", "true", "truncate", "tsort", "tty", "uname", "unexpand", "uniq", "unlink",
 	"users", "vdir", "wc", "who", "whoami", "yes",
+}
+
+// uutilsKeys are the utility names (the keys of the build's own table) of every uutils build read, which the uutils
+// readings resolve a program name against (execmatch.Row.Keys; uutils.go): the 118 keys of 0.2.2 (`coreutils --list` on
+// Ubuntu 25.10, hashsum's aliases and `[` among them), which hold the names rust-coreutils 0.10.0 and 0.12.0 link on
+// Ubuntu 26.04 and later (their packages' hard-link lists, read; relpath is no key of any of them), the keys 0.13.0
+// builds (Cargo.toml's utility features, read) and main's four additions (hostname, kill, more, uptime). The Cargo.toml
+// feature lists of 0.10.0, 0.12.0 and main were not read: a name of them outside this list is unresolved, which reads a
+// start as every ruled tool the list holds and so refuses more, but a deny of a tool outside the list reads nothing of the
+// file, so a newer build's keys are added here before it is claimed. Two properties of this list carry the soundness of the resolve rule
+// and are held by TestUutilsKeysHaveNoSeparator: no key has a byte outside a-z and 0-9 except `[` and the four
+// sha3-*sum names, and no key is a suffix of another after a separator.
+var uutilsKeys = []string{
+	"[", "arch", "b2sum", "b3sum", "base32", "base64", "basename", "basenc", "cat", "chcon", "chgrp", "chmod", "chown",
+	"chroot", "cksum", "comm", "cp", "csplit", "cut", "date", "dd", "df", "dir", "dircolors", "dirname", "du", "echo",
+	"env", "expand", "expr", "factor", "false", "fmt", "fold", "groups", "hashsum", "head", "hostid", "hostname", "id",
+	"install", "join", "kill", "link", "ln", "logname", "ls", "md5sum", "mkdir", "mkfifo", "mknod", "mktemp", "more",
+	"mv", "nice", "nl", "nohup", "nproc", "numfmt", "od", "paste", "pathchk", "pinky", "pr", "printenv", "printf",
+	"ptx", "pwd", "readlink", "realpath", "rm", "rmdir", "runcon", "seq", "sha1sum", "sha224sum", "sha256sum",
+	"sha3-224sum", "sha3-256sum", "sha3-384sum", "sha3-512sum", "sha384sum", "sha3sum", "sha512sum", "shake128sum",
+	"shake256sum", "shred", "shuf", "sleep", "sort", "split", "stat", "stdbuf", "stty", "sum", "sync", "tac", "tail",
+	"tee", "test", "timeout", "touch", "tr", "true", "truncate", "tsort", "tty", "uname", "unexpand", "uniq", "unlink",
+	"uptime", "users", "vdir", "wc", "who", "whoami", "yes",
 }
 
 // uutilsLinkNames are the names the builds read link uutils' file under that end with no name of uutilsApplets and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -131,6 +131,31 @@ func TestReceiptNotesFollowShownNumbers(t *testing.T) {
 	i := strings.Index(body, `<div class="panel-body rc-block rc-notes">`)
 	if i < 0 || !strings.Contains(body[i:], note) || !strings.Contains(body[i:], "/logs.jsonl?run="+secondRequestRun) {
 		t.Error("the note for a shown count is not in its own padded block with the complete record")
+	}
+}
+
+// TestTheAskTileCountsWhatAPersonWasAsked: the tile says what the terminal's last line says, and counts apart the questions an
+// answer given for always took.
+func TestTheAskTileCountsWhatAPersonWasAsked(t *testing.T) {
+	pages, err := parsePages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := receipt.Receipt{Run: secondRequestRun, Asks: receipt.Asks{Asked: 3, Approved: 3, List: []receipt.Ask{
+		{AskID: "q-1", Answer: "approved", By: "uid:1000 pid:42"}, {AskID: "q-2", Answer: "approved", By: "standing:q-1"}, {AskID: "q-3", Answer: "approved", By: "standing:q-1"},
+	}}}
+	var b bytes.Buffer
+	if err := pages["run"].ExecuteTemplate(&b, "receipt", &receiptView{R: &r}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	walk(parseHTML(t, "receipt", b.String()), func(n *html.Node) {
+		if id, _ := attr(n, "data-number"); id == "run.receipt-asked" || id == "run.receipt-approved" || id == "run.receipt-standing" {
+			got[id] = strings.TrimSpace(text(n))
+		}
+	})
+	if got["run.receipt-asked"] != "1" || got["run.receipt-approved"] != "3" || got["run.receipt-standing"] != "2" {
+		t.Errorf("the tile counts %v, want 1 asked, 3 approved and 2 by an answer for always", got)
 	}
 }
 

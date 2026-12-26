@@ -1,12 +1,10 @@
 bin/
 *.o
-# The bpf2go output is committed (internal/bpf/gen.go), so a build with -tags tegobpf needs no clang, and
-# CI regenerates it and fails on any difference (.github/workflows/ci.yml, job bpf-gen). Its objects are the
-# one kind of .o this tree keeps.
-!internal/bpf/*_bpfel.o
-!internal/bpf/*_bpfeb.o
 .tego/runs/
 dist/
+# The stamped installers a release build writes (scripts/stamp-installers.sh); not under dist/, which goreleaser empties
+# after its before hooks.
+/release-stamped/
 __pycache__/
 
 # A stray `go build -o tego` at the repo root; the Makefile builds into bin/.

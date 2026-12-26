@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package scan
 
@@ -477,7 +477,7 @@ func (a *assembly) addCatalogRules() {
 	for _, m := range projectMarkers {
 		s.Rules = append(s.Rules, result.Rule{ID: m.id, Name: m.name, Origin: "catalog"})
 	}
-	for _, client := range []string{"claude", "codex", "gemini"} {
+	for _, client := range []string{"claude", "codex", "gemini", "pi"} {
 		s.Rules = append(s.Rules, result.Rule{ID: "mcp-" + client, Name: client, Origin: "catalog"})
 	}
 	for _, r := range catalog.Rows() {
@@ -487,7 +487,7 @@ func (a *assembly) addCatalogRules() {
 		}
 	}
 	if a.o.Advanced {
-		for _, name := range []string{"claude", "codex", "opencode", "gemini"} {
+		for _, name := range []string{"claude", "codex", "opencode", "gemini", "pi"} {
 			s.Rules = append(s.Rules, result.Rule{ID: "cron-" + name, Name: name, Origin: "catalog"})
 		}
 	}

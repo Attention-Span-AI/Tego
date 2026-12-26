@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runstart reads the bounded run-start metadata used by contract discovery
 // and projects the same fields for the dashboard. It reads only the first record

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -10,6 +10,7 @@ import (
 )
 
 func TestOpaqueProxyRefusesDeclaredAndInheritedModelBudgets(t *testing.T) {
+	t.Parallel()
 	for _, protocol := range []string{"connect: ['api.example.com:443']", "websocket: [{host: api.example.com, allow: [/socket]}]"} {
 		base := "version: 0\nname: proxy-budget\ncommand: [/bin/true]\ncapture: forwarder\nmodels: [{host: api.example.com, port: 443, provider: anthropic}]\nnet: {proxy: {" + protocol + "}}\n"
 		for _, budget := range []string{"tokens: 1", "cost_usd: 0.0001", "repeats: 1"} {

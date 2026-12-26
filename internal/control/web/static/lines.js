@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Line numbers beside the raw contract editors (C126). A textarea marked data-lines gets a gutter of line numbers that
    follows its scrolling, the number of the line the cursor is on marked, and a "Line L of N, column C" status under it;
    a diagnostic's "line N" link moves the cursor to that line. Without this script the editor is the plain textarea and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -155,7 +155,7 @@ func TestReceiptWords(t *testing.T) {
 	s := newServer(t, markFixture(t))
 	c := login(t, s)
 	page := get(t, s, c, "/runs/"+markGuardRun+"/receipt")
-	if m := regexp.MustCompile(`· took (\d+ ms)</span>`).FindStringSubmatch(page); m == nil || !strings.Contains(page, `<span class="rc-v">`+m[1]+`</span>`) {
+	if m := regexp.MustCompile(`took (\d+ ms)</span>`).FindStringSubmatch(page); m == nil || !strings.Contains(page, `<span class="rc-v">`+m[1]+`</span>`) {
 		t.Errorf("the Receipt's time taken is not in the dashboard's duration form: %v", m)
 	}
 	if strings.Contains(page, "Stall minutes") {
@@ -247,5 +247,34 @@ func TestCompareHeadline(t *testing.T) {
 	if !strings.Contains(none, "Compare needs two runs") || !strings.Contains(none, "tego watch -- &lt;agent&gt;") ||
 		!strings.Contains(none, "tego run &lt;contract.yaml&gt; -- &lt;agent&gt;") || strings.Contains(none, `class="cmp-form"`) {
 		t.Error("an empty Compare does not say how to make two runs, or still shows the pickers")
+	}
+}
+
+// TestReceiptOutcomeDetail: the words beside the receipt's badge add to the badge and never repeat it. While the run
+// is running the badge says all there is; with no end recorded the words are only the reason.
+func TestReceiptOutcomeDetail(t *testing.T) {
+	zero, two := 0, 2
+	noEnd := ledgerview.Receipt{}
+	noEnd.Time.Note = "no run_end line"
+	for _, tc := range []struct {
+		name         string
+		rc           ledgerview.Receipt
+		word, detail string
+	}{
+		{"running", ledgerview.Receipt{}, "Running", ""},
+		{"no end recorded", noEnd, "No end recorded", "the run was lost or is still running"},
+		{"finished", ledgerview.Receipt{Ended: true, ExitCode: &zero}, "Finished", "exited with code 0"},
+		{"failed", ledgerview.Receipt{Ended: true, ExitCode: &two}, "Failed", "exited with code 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &receiptView{R: &tc.rc}
+			word, detail := v.OutcomeWord(), v.OutcomeDetail()
+			if word != tc.word || detail != tc.detail {
+				t.Errorf("badge %q and words %q, want %q and %q", word, detail, tc.word, tc.detail)
+			}
+			if strings.Contains(strings.ToLower(detail), strings.ToLower(word)) {
+				t.Errorf("the words %q repeat the badge %q", detail, word)
+			}
+		})
 	}
 }

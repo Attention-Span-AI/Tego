@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/reason"
 )
 
@@ -91,49 +94,37 @@ type Claim struct {
 	NotListed uint64 `json:"not_listed,omitempty"`
 }
 
-const (
-	// maxPending bounds Pending; a hook that would pass it prints nothing and claims nothing, so the refusals stay
-	// for a later hook.
-	maxPending = 8
-	// claimStale is how old a claim may get before another hook of its owner tells its refusals again though the
-	// claimer is still there: past the hook timeout Claude Code ends a hook, so none prints after it.
-	claimStale = (HookTimeout + 1) * time.Second
-)
+// maxPending bounds Pending; a hook that would pass it prints nothing and claims nothing, so the refusals stay for a
+// later hook.
+const maxPending = 8
 
-// stateDir is hook-state/, opened without following a link: the lock is held on it, and the state file in it is
-// read and replaced by its path. The path is the agent's own to change (the hook runs as the agent), so no other
-// user's file can stand in for it; what a link could still redirect, the run's own rules bound.
+// stateDir is hook-state/, opened once without following a link: the lock is held on it, and the state file is read
+// and replaced beneath that descriptor (internal/platform/beneath), never by the folder's path again, so the file
+// written is always in the folder that is locked. The path is kept for messages. The folder is the agent's own to
+// change (the hook runs as the agent), so no other user's file can stand in for it.
 type stateDir struct {
-	dir  *os.File
+	dir  *sys.FD
 	path string
 }
 
 // openStateDir opens dir/hook-state.
 func openStateDir(dir string) (*stateDir, error) {
 	path := filepath.Join(dir, StateDirName)
-	fh, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	fd, err := sys.Strict(sys.Own(unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)))
 	switch {
 	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR):
 		return nil, fmt.Errorf("%w: %s is not a directory", errState, StateDirName)
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", errState, err)
 	}
-	return &stateDir{dir: fh, path: path}, nil
+	return &stateDir{dir: fd, path: path}, nil
 }
 
 // lock takes the exclusive lock on the directory within budget, polling. Closing the directory releases it.
 func (d *stateDir) lock(budget time.Duration) error {
-	rc, err := d.dir.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("%w: %w", errState, err)
-	}
 	deadline := time.Now().Add(budget)
 	for {
-		var ferr error
-		if err := rc.Control(func(fd uintptr) { ferr = unix.Flock(int(fd), unix.LOCK_EX|unix.LOCK_NB) }); err != nil {
-			return fmt.Errorf("%w: %w", errState, err)
-		}
-		switch {
+		switch ferr := d.dir.Flock(unix.LOCK_EX | unix.LOCK_NB); {
 		case ferr == nil:
 			return nil
 		case errors.Is(ferr, unix.EINTR):
@@ -153,13 +144,18 @@ func (d *stateDir) close() { _ = d.dir.Close() } // a read-only directory: nothi
 // read is the state file of run: the zero state of run when there is none yet; refused when it is a link, not a
 // regular file, longer than MaxStateBytes, not a v1 state, or another run's.
 func (d *stateDir) read(run string) (State, error) {
-	fh, err := openRegular(filepath.Join(d.path, StateFileName))
+	fd, _, err := beneath.Open(context.Background(), d.dir, d.path, StateFileName, beneath.Options{Flags: unix.O_RDONLY})
 	switch {
 	case errors.Is(err, unix.ENOENT):
 		return State{V: StateVersion, Run: run}, nil
 	case errors.Is(err, unix.ELOOP):
 		return State{}, errStateLink
 	case err != nil:
+		return State{}, fmt.Errorf("%w: %w", errState, err)
+	}
+	fh, err := fd.Release(StateFileName)
+	if err != nil {
+		_ = fd.Close() // the release's error is the one to report
 		return State{}, fmt.Errorf("%w: %w", errState, err)
 	}
 	defer func() { _ = fh.Close() }() // read-only: nothing to flush
@@ -180,19 +176,24 @@ func (d *stateDir) read(run string) (State, error) {
 	return s, nil
 }
 
-// write replaces the state file with s: written whole to a temporary name and renamed over it, so a hook killed
-// mid-write leaves the old state, never a torn one.
+// write replaces the state file with s: written whole to a temporary name and renamed over it, both in the held
+// folder, so a hook killed mid-write leaves the old state, never a torn one.
 func (d *stateDir) write(s State) error {
 	b, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errState, err)
 	}
-	tmp := filepath.Join(d.path, stateTmpName)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, 0o600)
+	fd, _, err := beneath.Open(context.Background(), d.dir, d.path, stateTmpName,
+		beneath.Options{Flags: unix.O_WRONLY | unix.O_CREAT | unix.O_TRUNC, Mode: 0o600})
 	if errors.Is(err, unix.ELOOP) {
 		return errStateLink
 	}
 	if err != nil {
+		return fmt.Errorf("%w: %w", errState, err)
+	}
+	fh, err := fd.Release(stateTmpName)
+	if err != nil {
+		_ = fd.Close() // the release's error is the one to report
 		return fmt.Errorf("%w: %w", errState, err)
 	}
 	if _, err := fh.Write(b); err != nil {
@@ -202,7 +203,8 @@ func (d *stateDir) write(s State) error {
 	if err := fh.Close(); err != nil {
 		return fmt.Errorf("%w: %w", errState, err)
 	}
-	if err := os.Rename(tmp, filepath.Join(d.path, StateFileName)); err != nil {
+	err = d.dir.Borrow(func(n int) error { return unix.Renameat(n, stateTmpName, n, StateFileName) })
+	if err != nil {
 		return fmt.Errorf("%w: %w", errState, err)
 	}
 	return nil
@@ -212,7 +214,7 @@ func (d *stateDir) write(s State) error {
 var errNotRegular = errors.New("not a regular file")
 
 // openRegular opens path to read without following a link at its last element or blocking on a FIFO, and refuses
-// anything but a regular file.
+// anything but a regular file. It is the reason file's open: the file is the launcher's, in the run's runtime folder.
 func openRegular(path string) (*os.File, error) {
 	fh, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -292,16 +294,15 @@ func claim(f *reason.File, s *State, owner string, redo map[uint64]bool, carry u
 }
 
 // reap takes from s.Pending the claims this hook (harness owner) tells again: its owner's, or a claim of a hook with
-// no harness, whose claimer is gone or whose claim is older than claimStale. It returns their seqs and not-listed
-// counts. A claim of another harness is left for that harness's next hook, however old, and dropped only when that
-// harness is gone (its pid and start time no longer name a process), so a session that runs no hook for a while does not
-// lose a note.
+// no harness, whose claimer is gone. It returns their seqs and not-listed counts. A claim's age says nothing: a claimer
+// that is still there has printed its note or will, however long its run was paused or the machine asleep, and a hook
+// that hangs is ended by its harness at the hook timeout and is gone then. A claim of another harness is left for that
+// harness's next hook, and dropped only when that harness is gone (its pid and start time no longer name a process), so a
+// session that runs no hook for a while does not lose a note.
 func reap(s *State, owner string, p procs) (redo map[uint64]bool, carry uint64) {
-	now := p.now()
 	kept := s.Pending[:0:0]
 	for _, c := range s.Pending {
-		age := now.Sub(time.Unix(c.At, 0))
-		gone := age > claimStale || !p.alive(c.By)
+		gone := !p.alive(c.By)
 		switch {
 		case gone && (c.Owner == owner || c.Owner == ""):
 			if redo == nil {

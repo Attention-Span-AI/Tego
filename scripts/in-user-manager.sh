@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # in-user-manager.sh — runs a command inside the invoking user's systemd user manager, in a scope of its own
 # under user@<uid>.service: the place an unprivileged tego run can put its agent in its run cgroup.

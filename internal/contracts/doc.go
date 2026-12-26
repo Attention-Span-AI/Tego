@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package contracts builds a read-only catalog above the registry and ledger
 // view. It compiles today's sources offline, without selecting or preparing a

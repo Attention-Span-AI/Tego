@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -154,7 +154,7 @@ func TestPhoneAttentionIncompleteSourcesInChrome(t *testing.T) {
 					c.call(t, tb.session, "Page.navigate", map[string]any{"url": srv.URL})
 					tb.until(t, "rendered", `document.readyState==='complete' && !!document.querySelector('main h1,main .vt')`)
 					if pg.name == "approvals" && tc.source.forApprovals() == (attentionSource{}) {
-						if tb.eval(t, `Array.from(document.querySelectorAll('main h3')).some(e=>e.checkVisibility() && e.textContent.includes('Nothing waiting'))`) != "true" {
+						if tb.eval(t, `Array.from(document.querySelectorAll('main h2')).some(e=>e.checkVisibility() && e.textContent.includes('Nothing waiting'))`) != "true" {
 							t.Error("unrelated source qualified the waiting headline")
 						}
 						return
@@ -164,7 +164,7 @@ func TestPhoneAttentionIncompleteSourcesInChrome(t *testing.T) {
 							t.Errorf("phone hides incomplete source fact %s", words)
 						}
 					}
-					if tb.eval(t, `Array.from(document.querySelectorAll('main h1,main h3,main .vt')).some(e=>e.checkVisibility() && /Nothing needs you|Nothing waiting|No secret read or unexpected send recorded/.test(e.textContent))`) != "false" {
+					if tb.eval(t, `Array.from(document.querySelectorAll('main h1,main h2,main h3,main .vt')).some(e=>e.checkVisibility() && /Nothing needs you|Nothing waiting|No secret read or unexpected send recorded/.test(e.textContent))`) != "false" {
 						t.Error("phone gives an all-clear with an incomplete source")
 					}
 				})

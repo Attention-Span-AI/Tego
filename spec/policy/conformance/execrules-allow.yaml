@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # execrules-allow: an allow-list contract whose path entries with words constrain git (ADR 0048 (1)):
 # the directory t/ grants every copy, and git runs only as an allow entry names it; a deny entry still
 # refuses what an allow entry names, and the image floor decides before any command rule.

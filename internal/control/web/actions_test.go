@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -233,6 +233,7 @@ func testStopThroughHandler(t *testing.T, machine *config.Machine) {
 
 // TestRulesShowsContract: /rules shows a run's contract.yaml escaped, and says when its hash is not the run's.
 func TestRulesShowsContract(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	if err := os.WriteFile(filepath.Join(root, cleanRun, "contract.yaml"), []byte("version: 0\nname: demo-clean\ncommand: [\"<b>x</b>\"]\n"), 0o644); err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -189,12 +189,14 @@ type pendingView struct {
 	// Unchecked: the file could not be compared with what the run ran.
 	Unchecked bool
 	// Differs: the file loads to other rules than the run ran and nothing dates a change (rulesview.Pending.Differs),
-	// so the banner has no change and no time to show, only that the file differs.
-	Differs bool
+	// so the banner has no change and no time to show, only that the file differs. Extends is the file's own.
+	Differs, Extends bool
 	// Live: each change has its state on the running run (fillPendingLive). Restart is the terminal line that starts
-	// the next run of the rules file with the command this run was started with ("" when the run names none).
-	Live    bool
-	Restart string
+	// the next run of the rules file with the command and options this run was started with ("" when the run names
+	// none). OptionsUnsaid: the run's record does not say its options, so the person has to add them.
+	Live          bool
+	Restart       string
+	OptionsUnsaid bool
 	// Compare is what the file says now against what this run ran, family by family, for a file edited outside Tego or
 	// one that differs with nothing to date it (fillSourceCompare); nil when it was not asked for.
 	Compare *rules.SourceComparison
@@ -261,11 +263,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	refs := refMemo{}
 	ran := rulesview.ContractsFromRunsContext(r.Context(), snap)
 	for _, entry := range ran {
-		resolved := entry.Resolved
-		if resolved == "" {
-			resolved = entry.Path
-		}
-		refs[entry.Path] = rules.RefLexical(resolved)
+		refs[entry.Path] = rules.RefLexical(entry.Named())
 	}
 	if redirectLegacyRef(w, r, q, ran, refs) {
 		return
@@ -304,8 +302,11 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fillMachineBaseline(ctx context.Context, d *rulesData) {
 	uid, _ := config.InvokingUID()
 	general := s.readGeneral(ctx, s.cfg.Machine, uid)
-	d.General = &general
 	d.BaselineState = s.baselineNotice()
+	if d.BaselineState == "" && general.State == "absent" {
+		return // nothing is configured: the page shows the person's own contracts only
+	}
+	d.General = &general
 	if d.BaselineState == "" {
 		d.BaselineState = "No machine baseline entries are configured in this snapshot."
 	}
@@ -354,14 +355,13 @@ func (s *Server) inForce(ctx context.Context, run *ledgerview.Run) *rulesview.In
 	return rulesview.InForce(ctx, s.cfg.Ledger, run.ID, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor, Profiles: s.cfg.Profiles, Run: run})
 }
 
-// redirectLegacyRef sends a request that names a contract by its older ref to the current one, and reports whether it did.
+// redirectLegacyRef sends a request that names a contract by an older ref to the current one, and reports whether it
+// did. A link to a file that runs named too had a row and a ref of its own.
 func redirectLegacyRef(w http.ResponseWriter, r *http.Request, q url.Values, ran []rulesview.ContractRun, refs refMemo) bool {
 	old := q.Get("c")
-	if !isLegacyRef(old) {
-		return false
-	}
+	legacy := isLegacyRef(old)
 	for _, c := range ran {
-		if legacyRef(c.Path) == old {
+		if legacy && legacyRef(c.Path) == old || c.Same != "" && rules.RefLexical(c.Spelled()) == old {
 			q.Set("c", refs.of(c.Path))
 			http.Redirect(w, r, "/rules?"+q.Encode(), http.StatusSeeOther)
 			return true
@@ -563,15 +563,22 @@ func (s *Server) fillLiveMode(d *rulesData) {
 }
 
 // chooserContracts is the chooser's rules files: those the runs named (ran, the newest run's file first), one per ref,
-// so a file two runs recorded through two spellings of its folder (one through a link) is one entry, under its newest
-// run's spelling, counting the runs of both, and gone when nothing is at that spelling now (both reach one file when
-// they share a ref); then those the rule service set up here that no run ran yet.
+// so a file runs recorded through two spellings (a link to it or to its folder) is one entry, counting the runs of
+// both; then those the rule service set up here that no run ran yet. The entry is listed under its newest run's
+// spelling, except that a link to the file gives way to a spelling of the file itself, and is gone when nothing is at
+// the path listed (every spelling that shares a ref reaches one file).
 func (s *Server) chooserContracts(ran []rulesview.ContractRun, refs refMemo, ctx context.Context) []contractOpt {
 	var out []contractOpt
 	at := map[string]int{}
+	var linked []bool // linked[i]: out[i].Path is a link to the file
 	for _, c := range ran {
 		ref := refs.of(c.Path)
 		if i, ok := at[ref]; ok {
+			if linked[i] && c.Same == "" {
+				linked[i] = false
+				out[i].Aliases = addAlias(out[i].Aliases, c.Path, out[i].Path)
+				out[i].Path, out[i].Gone = c.Path, c.Gone
+			}
 			out[i].Aliases = addAlias(out[i].Aliases, out[i].Path, c.Path)
 			out[i].Runs += c.Runs
 			out[i].Live += c.Live
@@ -582,6 +589,7 @@ func (s *Server) chooserContracts(ran []rulesview.ContractRun, refs refMemo, ctx
 			continue
 		}
 		at[ref] = len(out)
+		linked = append(linked, c.Same != "")
 		out = append(out, contractOpt{Ref: ref, Path: c.Path, Agent: c.Agent, Runs: c.Runs, Live: c.Live, Gone: c.Gone, Why: c.Why, Last: c.NewestStart})
 	}
 	for _, c := range s.catalogueContracts(ctx) {
@@ -727,7 +735,7 @@ func (s *Server) fillRules(d *rulesData) {
 		}
 	}
 	if p := v.Pending; p != nil {
-		pv := &pendingView{Edited: p.Edited, Unchecked: p.Unchecked, Differs: p.Differs}
+		pv := &pendingView{Edited: p.Edited, Unchecked: p.Unchecked, Differs: p.Differs, Extends: p.Extends}
 		for _, e := range p.Changes {
 			pv.Changes = append(pv.Changes, pendingChange{At: e.At, Summary: e.Summary, Sentences: e.Sentences, Via: e.Via, ID: e.ID})
 		}

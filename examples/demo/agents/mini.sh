@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The stand-in agent of the short scenes (demo.sh rule ..., limits, deny-write, ask). Each subcommand is one
 # thing a confused or prompt-injected agent might do, said in plain words, and what came of it. The same
 # script runs without Tego (demo.sh ... --without) and under the scene's contract. Env it reads: SECRETS,

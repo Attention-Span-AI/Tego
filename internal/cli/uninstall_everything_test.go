@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -263,13 +263,17 @@ func TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff(t *testing.T
 		found       string
 		on, wantOff bool
 	}{
-		{"found off, on now: turned off", "off", true, true},
+		{"Tego turned it on, on now: turned off", "off", true, true},
 		{"found off, off now: nothing to do", "off", false, false},
 		{"found on: Tego's to leave", "on", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			rigList(r, createdThing{Kind: createdLingerAt, Linger: tc.found, User: "tego"}, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
+			by := ""
+			if tc.wantOff || tc.name == "found off, off now: nothing to do" {
+				by = lingerBy // an entry Tego itself wrote when it changed the state
+			}
+			rigList(r, createdThing{Kind: createdLingerAt, Linger: tc.found, User: "tego", By: by}, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
 			offCalls := 0
 			on := tc.on
 			r.env.linger = func() (bool, string) { return on, "sudo loginctl disable-linger tego" }
@@ -282,8 +286,8 @@ func TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff(t *testing.T
 			if tc.wantOff && (strings.Contains(out, "Linger is on") || !strings.Contains(out, "Nothing that Tego made remains")) {
 				t.Errorf("last screen after turning linger off:\n%s", out)
 			}
-			if tc.found == "on" && !strings.Contains(out, "Linger is on for your account") {
-				t.Errorf("linger the person had on is not mentioned:\n%s", out)
+			if tc.found == "on" && strings.Contains(strings.ToLower(out), "linger") {
+				t.Errorf("linger the person had on before Tego is mentioned:\n%s", out)
 			}
 			if r.exists(".config/tego/created.json") {
 				t.Errorf("the list stays with nothing in it to remove: %+v", r.list())
@@ -294,7 +298,7 @@ func TestUninstallEverythingTurnsLingerBackOffOnlyWhenItWasFoundOff(t *testing.T
 
 func TestUninstallEverythingNamesLingerItCouldNotTurnOff(t *testing.T) {
 	r := newRig(t)
-	rigList(r, createdThing{Kind: createdLingerAt, Linger: "off", User: "tego"}, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
+	rigList(r, createdThing{Kind: createdLingerAt, Linger: "off", User: "tego", By: lingerBy}, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
 	r.env.linger = func() (bool, string) { return true, "sudo loginctl disable-linger tego" }
 	r.env.lingerOff = func(context.Context) error { return errors.New("Interactive authentication required.") }
 	r.everythingYes()
@@ -306,6 +310,30 @@ func TestUninstallEverythingNamesLingerItCouldNotTurnOff(t *testing.T) {
 	}
 	if len(r.list().of(createdLingerAt)) != 1 {
 		t.Errorf("the list forgot linger while it is still on")
+	}
+	// NixOS row, round thirteen: the screen said "Turned linger back off" and then "linger is still on ... Access denied".
+	// A step that did not do its thing is not reported as done: one sentence, the true one.
+	if strings.Contains(out, "Turned linger back off") {
+		t.Errorf("the screen says linger was turned off, and then that it is still on:\n%s", out)
+	}
+	if got := strings.Count(out, "linger is still on"); got != 1 {
+		t.Errorf("linger's state is said %d times, want once:\n%s", got, out)
+	}
+}
+
+// The other steps that keep something of the person's say so the same way: a folder that holds their files is not reported as
+// removed and then as kept.
+func TestUninstallEverythingDoesNotReportAKeptFolderAsRemoved(t *testing.T) {
+	r := newRig(t)
+	write(t, r.path(".local/bin/mine"), "#!/bin/sh\n")
+	rigList(r, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
+	r.everythingYes()
+	out := r.out.String()
+	if strings.Contains(out, "Removed the folder ~/.local/bin") || strings.Contains(out, "Removed ~/.local/bin (") {
+		t.Errorf("a folder that stays is reported as removed:\n%s", out)
+	}
+	if !strings.Contains(out, "~/.local/bin: kept, it holds other files of yours") {
+		t.Errorf("the kept folder is not named:\n%s", out)
 	}
 }
 
@@ -378,7 +406,8 @@ func TestUninstallEverythingWithNoListRemovesOnlyWhatCanBeShownAndAsksAboutTheRe
 func TestUninstallAsksTheLastQuestionOnlyWhenTheListHoldsSomething(t *testing.T) {
 	r := newRig(t)
 	rigList(r, rigSample(r))
-	// yes to the removal, Enter at the last question: the default is no, and the sample stays
+	write(t, r.path("tego-sample/src/app.js"), "console.log('mine')\n")
+	// yes to the removal, Enter at the last question: the default is no, and the changed sample stays
 	if code := r.run("y\n\n"); code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
@@ -392,10 +421,11 @@ func TestUninstallAsksTheLastQuestionOnlyWhenTheListHoldsSomething(t *testing.T)
 	if !r.exists(".config/tego/created.json") || !strings.Contains(out, "The list of what Tego made stays in ~/.config/tego/created.json") {
 		t.Errorf("the list is not kept and named after a default run:\n%s", out)
 	}
-	// a yes removes it, and the list goes with it
+	// a yes to it, and to the changed file, removes it, and the list goes with it
 	r2 := newRig(t)
 	rigList(r2, rigSample(r2))
-	if code := r2.run("y\n\ny\n"); code != identity.ExitOK {
+	write(t, r2.path("tego-sample/src/app.js"), "console.log('mine')\n")
+	if code := r2.run("y\n\ny\ny\n"); code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r2.out)
 	}
 	if r2.exists("tego-sample") || r2.exists(".config/tego/created.json") {
@@ -413,6 +443,7 @@ func TestUninstallAsksTheLastQuestionOnlyWhenTheListHoldsSomething(t *testing.T)
 func TestUninstallKeepsTheListWhileOtherThingsAreDeletedAndTheDefaultRunHasNoListQuestionWithYes(t *testing.T) {
 	r := newRig(t)
 	rigList(r, rigSample(r))
+	write(t, r.path("tego-sample/src/app.js"), "console.log('mine')\n")
 	r.env.yes, r.env.interactive, r.env.deleteRecords = true, false, true
 	if code := r.run(""); code != identity.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
@@ -446,7 +477,11 @@ func TestUninstallSavedSignInsStayWhileAServiceThatNeedsThemStaysAndSayWhy(t *te
 // installs made, and the machine is as it was before the first one.
 func TestReinstallAfterAnUninstallThatKeptTheRecords(t *testing.T) {
 	r := newRig(t)
-	rigList(r, rigSample(r), createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
+	sample := rigSample(r)
+	// an agent ran in the sample and kept its state there, so the first removal keeps it
+	write(t, r.path("tego-sample/.tego/claude/state.json"), "{}\n")
+	sample.Dirs = append(sample.Dirs, ".tego", ".tego/claude")
+	rigList(r, sample, createdThing{Kind: createdFolder, Path: r.path(".local/bin")})
 	r.env.yes, r.env.interactive = true, false
 	if code := r.run(""); code != identity.ExitOK {
 		t.Fatalf("first removal: exit %d\n%s", code, r.out)
@@ -481,12 +516,145 @@ func TestReinstallAfterAnUninstallThatKeptTheRecords(t *testing.T) {
 	}
 }
 
+// TestUninstallTakesAnUntouchedSample: a sample project Tego made whole, with every file as Tego wrote it and nothing
+// else in it, goes with a plain `tego uninstall`, and the list no longer names it.
+func TestUninstallTakesAnUntouchedSample(t *testing.T) {
+	r := newRig(t)
+	rigList(r, rigSample(r))
+	r.env.yes, r.env.interactive = true, false
+	if code := r.run(""); code != identity.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	out := r.out.String()
+	if r.exists("tego-sample") || len(r.list().of(createdSample)) != 0 || !r.exists(".tego/chain.log") {
+		t.Errorf("sample=%v list=%+v records=%v\n%s", r.exists("tego-sample"), r.list().Things, r.exists(".tego/chain.log"), out)
+	}
+	for _, want := range []string{"Removed the sample project ~/tego-sample", "records and contracts stay"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	// a service of the person's that stays may be working in it
+	r2 := newRig(t)
+	r2.units.present["tego-agent@retriever.service"] = true
+	rigList(r2, rigSample(r2))
+	r2.env.yes, r2.env.interactive = true, false
+	r2.run("")
+	if !r2.exists("tego-sample/package.json") || !strings.Contains(r2.out.String(), "~/tego-sample: kept, a service of yours stays and may use it") {
+		t.Errorf("with a kept service:\n%s", r2.out)
+	}
+}
+
+// TestUninstallKeepsAnyOtherSampleAndSaysWhy: a plain `tego uninstall` leaves a sample project with anything in it that
+// may be the person's, and the last screen names it with the reason.
+func TestUninstallKeepsAnyOtherSampleAndSaysWhy(t *testing.T) {
+	for why, change := range map[string]func(r *uninstallRig, th *createdThing){
+		"because you changed src/app.js since Tego wrote it": func(r *uninstallRig, _ *createdThing) {
+			write(r.t, r.path("tego-sample/src/app.js"), "console.log('mine')\n")
+		},
+		"because it holds what Tego did not write (hello.txt)": func(r *uninstallRig, _ *createdThing) {
+			write(r.t, r.path("tego-sample/hello.txt"), "hello\n")
+		},
+		"because the folder was there before Tego wrote in it": func(_ *uninstallRig, th *createdThing) { th.MadeDir = false },
+		"because files Tego wrote there are gone": func(_ *uninstallRig, th *createdThing) {
+			th.Files["gone.txt"] = sha256Hex([]byte("gone\n"))
+		},
+		"because an agent kept its sessions or settings in its .tego folder": func(r *uninstallRig, th *createdThing) {
+			write(r.t, r.path("tego-sample/.tego/pi/session.jsonl"), "{}\n")
+			th.Dirs = append(th.Dirs, ".tego")
+		},
+		"because Tego has no record of making it": nil,
+	} {
+		t.Run(why, func(t *testing.T) {
+			r := newRig(t)
+			th := rigSample(r)
+			if change != nil {
+				change(r, &th)
+				rigList(r, th)
+			}
+			r.env.yes, r.env.interactive = true, false
+			if code := r.run(""); code != identity.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if !r.exists("tego-sample/package.json") || !strings.Contains(r.out.String(), "Kept: ~/tego-sample, "+why) {
+				t.Errorf("want the sample kept and %q:\n%s", why, r.out)
+			}
+		})
+	}
+}
+
+// TestUninstallSaysThatEverythingTakesTheAgentsFolders: `tego uninstall --everything` removes an agent's .tego/claude and
+// .tego/pi with the .tego folder Tego made in the sample, sessions, settings and sign-in included. The line that keeps
+// such a sample says so, and so does the list that --everything shows; neither says it where the folders stay.
+func TestUninstallSaysThatEverythingTakesTheAgentsFolders(t *testing.T) {
+	const (
+		kept   = "That also deletes the agent's .tego/claude and .tego/pi there, with its sessions, settings and sign-in, unless .tego holds a file of yours."
+		listed = "and the agent's .tego/claude and .tego/pi (sessions, settings, sign-in)"
+	)
+	tegoMade := func(r *uninstallRig, th *createdThing) {
+		th.Dirs = append(th.Dirs, ".tego")
+		rigList(r, *th)
+	}
+	for name, c := range map[string]struct {
+		setup               func(r *uninstallRig, th *createdThing)
+		session             string
+		warned, list, stays bool
+	}{
+		"Pi's session":               {tegoMade, ".tego/pi/session.jsonl", true, true, false},
+		"Claude Code's after a demo": {func(r *uninstallRig, _ *createdThing) { rigSampleRun(r) }, ".tego/claude/session.jsonl", true, true, false},
+		"tego init made the .tego": {func(r *uninstallRig, th *createdThing) {
+			rigList(r, *th, createdThing{Kind: createdProject, Path: r.path("tego-sample/.tego")})
+		}, ".tego/pi/session.jsonl", true, true, false},
+		"a file of yours in .tego": {func(r *uninstallRig, th *createdThing) {
+			tegoMade(r, th)
+			write(r.t, r.path("tego-sample/.tego/notes.md"), "mine\n")
+		}, ".tego/pi/session.jsonl", true, false, true},
+		"a .tego Tego did not make": {func(r *uninstallRig, th *createdThing) {
+			th.MadeDir = false
+			rigList(r, *th)
+		}, ".tego/pi/session.jsonl", false, false, true},
+		"no file of an agent in .tego": {func(r *uninstallRig, th *createdThing) {
+			tegoMade(r, th)
+			write(r.t, r.path("tego-sample/src/app.js"), "mine\n")
+		}, "", false, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			th := rigSample(r)
+			rigList(r, th)
+			c.setup(r, &th)
+			if c.session != "" {
+				write(t, r.path("tego-sample/"+c.session), "a session\n")
+			}
+			r.env.yes, r.env.interactive = true, false
+			if code := r.run(""); code != identity.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if said := r.out.String(); !strings.Contains(said, "Kept: ~/tego-sample, ") || strings.Contains(said, kept) != c.warned {
+				t.Errorf("warned that the agent's folders go: want %v\n%s", c.warned, said)
+			}
+			write(t, r.path(".local/bin/tego"), "tego bytes")
+			write(t, r.path(".local/bin/tego-control"), rigControl)
+			if code := r.everythingYes(); code != identity.ExitOK {
+				t.Fatalf("--everything: exit %d\n%s", code, r.out)
+			}
+			if said := r.out.String(); strings.Contains(said, listed) != c.list {
+				t.Errorf("the list names the agent's folders: want %v\n%s", c.list, said)
+			}
+			if c.session != "" && r.exists("tego-sample/"+c.session) != c.stays {
+				t.Errorf("the session is there after --everything: %v, want %v\n%s", !c.stays, c.stays, r.out)
+			}
+		})
+	}
+}
+
 // rigSampleRun makes what `tego start` and its demonstration run leave in the sample project after its files, and has
 // Tego record it as it does.
 func rigSampleRun(r *uninstallRig) {
 	r.t.Helper()
 	write(r.t, r.path("tego-sample/demo-out/tego-hello.txt"), "hello\n")
 	write(r.t, r.path("tego-sample/.tego/claude/state.json"), "{}\n")
+	write(r.t, r.path("tego-sample/.tego/.gitignore"), "/claude/\n")
 	if err := os.MkdirAll(r.path("tego-sample/.tego/tmp"), 0o755); err != nil {
 		r.t.Fatal(err)
 	}
@@ -577,5 +745,218 @@ func TestUninstallEverythingLeavesASystemdFolderThatHoldsAnotherUnit(t *testing.
 	}
 	if r.exists(".local/share/systemd") {
 		t.Errorf("the empty timer folders stayed")
+	}
+}
+
+// ~/.config, when tego setup made it (the list names it), goes with the list once it is empty; never one that was
+// there before, and never one that holds anything of the person's (a fresh NixOS account left an empty ~/.config).
+func TestUninstallEverythingTakesAConfigFolderTegoMadeOnlyWhenEmpty(t *testing.T) {
+	t.Run("made by tego, nothing else in it", func(t *testing.T) {
+		r := newRig(t)
+		rigList(r, createdThing{Kind: createdFolder, Path: r.path(".config")})
+		if code := r.everythingYes(); code != identity.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		if r.exists(".config") {
+			t.Errorf("~/.config, which Tego made, is still there:\n%s", r.out)
+		}
+		if strings.Contains(r.out.String(), "~/.config: kept") {
+			t.Errorf("the last screen says ~/.config stays:\n%s", r.out)
+		}
+		if r.exists(".config/tego/created.json") {
+			t.Errorf("the list stayed")
+		}
+	})
+	t.Run("not listed: it was there before", func(t *testing.T) {
+		r := newRig(t)
+		rigList(r, createdThing{Kind: createdFolder, Path: r.path("made-empty")})
+		if err := os.Mkdir(r.path("made-empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.everythingYes()
+		if !r.exists(".config") {
+			t.Errorf("a ~/.config that Tego has no record of making was removed")
+		}
+	})
+	t.Run("listed, but the person keeps a file in it", func(t *testing.T) {
+		r := newRig(t)
+		write(t, r.path(".config/mine/settings"), "x")
+		rigList(r, createdThing{Kind: createdFolder, Path: r.path(".config")})
+		r.everythingYes()
+		if !r.exists(".config/mine/settings") {
+			t.Errorf("a file of the person's was removed:\n%s", r.out)
+		}
+		if strings.Contains(r.out.String(), "Nothing that Tego made remains") && r.exists(".config/tego/created.json") {
+			t.Errorf("the list was kept yet the screen says nothing remains:\n%s", r.out)
+		}
+	})
+}
+
+// tego setup lists ~/.config when it made it, and only then.
+func TestRecordConfigDirMadeOnlyWhenTegoMadeIt(t *testing.T) {
+	home := t.TempDir()
+	existed := configDirExists(home)
+	if existed {
+		t.Fatal("a fresh home has a ~/.config")
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".config", "tego"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	recordConfigDirMade(home, existed)
+	c, err := loadCreated(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.configDirEntry(home) {
+		t.Fatalf("~/.config, made by the run, is not listed: %+v", c.Things)
+	}
+	// Another home where it was there first.
+	other := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(other, ".config", "tego"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	recordConfigDirMade(other, true)
+	if c, err := loadCreated(other); err != nil || c.configDirEntry(other) {
+		t.Fatalf("a ~/.config that was there before is listed: %+v, %v", c, err)
+	}
+}
+
+// What stays because the person's own files sit in a folder Tego made is said once, with why the list is kept and how to
+// end it (round five: the line read as a leftover Tego forgot).
+func TestUninstallEverythingSaysWhyTheListStaysAfterAFolderOfTheirsIsKept(t *testing.T) {
+	r := newRig(t)
+	write(t, r.path(".local/share/mine"), "x")
+	rigList(r, createdThing{Kind: createdFolder, Path: r.path(".local")})
+	r.everythingYes()
+	out := r.out.String()
+	if !r.exists(".local/share/mine") || !r.exists(".config/tego/created.json") {
+		t.Fatalf("their file or the list is gone:\n%s", out)
+	}
+	for _, want := range []string{"created.json: stays on purpose", "now holds files of yours", "can remove it once you have emptied it", "delete this file by hand"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the last screen lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// A step that fails after the programs were removed (a folder Tego made that the system does not let it remove) cannot
+// be finished by typing tego uninstall, which is gone by then: the closing says to remove the marked items by hand.
+func TestUninstallFailureAfterTheProgramsAreGoneDoesNotNameTegoUninstall(t *testing.T) {
+	r := newRig(t)
+	locked := r.path("locked")
+	if err := os.MkdirAll(filepath.Join(locked, "made-empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rigList(r, createdThing{Kind: createdFolder, Path: filepath.Join(locked, "made-empty")})
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	code := r.everythingYes()
+	out := r.out.String()
+	if code != identity.ExitError || r.exists(".local/bin/tego") || !strings.Contains(out, "made-empty") {
+		t.Fatalf("exit %d, tego kept %v:\n%s", code, r.exists(".local/bin/tego"), out)
+	}
+	if strings.Contains(out, "tego uninstall again") || strings.Contains(out, "run: tego uninstall") {
+		t.Errorf("after the programs were removed, the words still say to run tego uninstall:\n%s", out)
+	}
+	if !strings.Contains(out, "by hand") {
+		t.Errorf("the words do not say to finish by hand:\n%s", out)
+	}
+}
+
+// TestUninstallThatDeletesRecordsSaysSoAndEnterIsNo: a removal whose flag deletes the records said "kept unless you say so"
+// and "Kept: your records", asked only about "Tego will remove" with yes as Enter, and then deleted them.
+func TestUninstallThatDeletesRecordsSaysSoAndEnterIsNo(t *testing.T) {
+	const proof = " The records are the proof of what your agents did. This cannot be undone. [y/N]"
+	for _, c := range []struct {
+		name, question string
+		flags          func(e *uninstallEnv)
+		services       bool
+	}{
+		{"everything", "Remove everything listed above, your records and contracts too?" + proof, func(e *uninstallEnv) { e.everything = true }, true},
+		{"the records alone", "Remove what is listed under \"Tego will remove\", and delete your records and contracts?" + proof,
+			func(e *uninstallEnv) { e.deleteRecords = true }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.units.present["tego-agent@retriever.service"] = c.services
+			c.flags(r.env)
+			if code := r.run("\n"); code != identity.ExitOK || !strings.Contains(r.out.String(), "Nothing was changed.") {
+				t.Fatalf("Enter: exit %d\n%s", code, r.out)
+			}
+			out := r.out.String()
+			for _, rel := range []string{".tego/runs/" + rigRunOne + "/ledger", ".config/tego/agents/claude.yaml", ".local/bin/tego"} {
+				if !r.exists(rel) {
+					t.Errorf("Enter deleted %s", rel)
+				}
+			}
+			if !strings.Contains(out, c.question) || !strings.Contains(out, "Your records and contracts (deleted too, for good)") {
+				t.Errorf("the screen does not say that the records go:\n%s", out)
+			}
+			if strings.Contains(out, "Kept: your records") || c.services && strings.Contains(out, "if you say so") {
+				t.Errorf("the screen says that something stays which goes:\n%s", out)
+			}
+			if code := r.run("y\n"); code != identity.ExitOK || r.exists(".tego/runs") {
+				t.Errorf("a yes: exit %d, records there: %v\n%s", code, r.exists(".tego/runs"), r.out)
+			}
+		})
+	}
+}
+
+// TestUninstallEverythingAsksWhenNoRecordsAreLeft: with the records and contracts gone, --everything still asks before the
+// services and the made things go, names them, and Enter is a no.
+func TestUninstallEverythingAsksWhenNoRecordsAreLeft(t *testing.T) {
+	r := newRig(t)
+	r.units.present["tego-agent@retriever.service"] = true
+	for _, rel := range []string{".tego", ".config/tego/agents"} {
+		if err := os.RemoveAll(r.path(rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rigList(r, rigSample(r))
+	r.env.everything = true
+	if code := r.run("\n"); code != identity.ExitOK || !r.exists("tego-sample/package.json") || !r.exists(".local/bin/tego") || !r.units.present["tego-agent@retriever.service"] {
+		t.Fatalf("Enter removed something: exit %d\n%s", code, r.out)
+	}
+	if out := r.out.String(); !strings.Contains(out, "Remove everything listed above? [y/N]") || !strings.Contains(out, "Nothing was changed.") {
+		t.Errorf("the question:\n%s", out)
+	}
+	if code := r.run("y\n"); code != identity.ExitOK || r.exists("tego-sample") || r.exists(".local/bin/tego") {
+		t.Errorf("a yes: exit %d\n%s", code, r.out)
+	}
+}
+
+// TestUninstallTakesPythonsCopiesWithTheSample: the sample's page says to run its tests, and Python then keeps a compiled
+// copy of each file beside it. The sample went only with files of the person's own in it before, so it stayed after that.
+func TestUninstallTakesPythonsCopiesWithTheSample(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		extra string
+		stays bool
+	}{
+		{"compiled copies of Tego's files", "", false},
+		{"a file of another kind beside them", "tests/__pycache__/notes.txt", true},
+		{"the copy of a file Tego did not write", "tests/__pycache__/mine.cpython-312.pyc", true},
+		{"a second copy, as pytest names it", "tests/__pycache__/test_notes.cpython-312-pytest-8.3.4.pyc", false},
+		{"a file of one's own that ends as a copy does", "tests/__pycache__/test_notes.backup-2024.pyc", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			sample := createdThing{Kind: createdSample, Path: r.path("tego-sample"), MadeDir: true, Dirs: []string{"tests"},
+				Files: map[string]string{"tests/test_notes.py": sha256Hex([]byte("pass\n"))}}
+			write(t, r.path("tego-sample/tests/test_notes.py"), "pass\n")
+			write(t, r.path("tego-sample/tests/__pycache__/test_notes.cpython-312.pyc"), "compiled")
+			if c.extra != "" {
+				write(t, r.path("tego-sample/"+c.extra), "mine")
+			}
+			rigList(r, sample)
+			if code := r.run("y\n\n\n"); code != identity.ExitOK || r.exists("tego-sample") != c.stays {
+				t.Fatalf("exit %d, the sample is there: %v, want %v\n%s", code, r.exists("tego-sample"), c.stays, r.out)
+			}
+			if c.stays && !r.exists("tego-sample/"+c.extra) {
+				t.Errorf("a file of the person's is gone:\n%s", r.out)
+			}
+		})
 	}
 }

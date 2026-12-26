@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -29,10 +29,7 @@ func run(args []string) int {
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
 	if len(args) > 0 && args[0] == "uninstall" {
-		// The relay runs this program's file; stop it so the installer can remove it.
-		if rec := readRelayState(); rec != nil {
-			stopRelayProcess(*rec)
-		}
+		// The dashboard's relay is left running: the installer ends it, once the person has said yes.
 		return uninstall(args[1:])
 	}
 	if len(args) == 2 && args[0] == "dashboard" && args[1] == "--stop" {
@@ -44,11 +41,11 @@ func run(args []string) int {
 	}
 	switch {
 	case opensDashboard(args):
-		return openDashboard()
+		return openDashboard(interrupts)
 	case len(args) == 1 && args[0] == "setup":
 		// The guide's last step: open the dashboard it started, then the project shell. A browser failure is
 		// told in one line and does not keep the person out of their shell.
-		_ = openDashboard()
+		_ = openDashboard(interrupts)
 		fmt.Println(keepAttachedWords)
 		return linuxCommand([]string{"shell"}, interrupts)
 	}
@@ -83,7 +80,9 @@ func linuxCommand(args []string, interrupts <-chan os.Signal) int {
 		fmt.Fprintln(os.Stderr, mirroredWords())
 		return 125
 	}
-	return child(systemProgram("wsl.exe"), argv)
+	code = child(systemProgram("wsl.exe"), argv)
+	_ = left(interrupts) // a Ctrl-C while the Linux command ran was that command's, not the next wait's
+	return code
 }
 
 // child is a reviewed start: the Windows launcher never holds a fanotify group
@@ -139,4 +138,14 @@ func uninstall(args []string) int {
 	// the script half of its own modules (Get-FileHash is "not recognized"). Without the variable it builds its own.
 	_ = os.Unsetenv("PSModulePath")
 	return child(systemProgram(`WindowsPowerShell\v1.0\powershell.exe`), argv)
+}
+
+// left reports a Ctrl-C not yet taken: one key press also ends the wsl.exe child, and either can be seen first.
+func left(interrupts <-chan os.Signal) bool {
+	select {
+	case <-interrupts:
+		return true
+	default:
+		return false
+	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -42,8 +42,8 @@ const (
 )
 
 // Kinds lists the kinds the run page's Block now form offers, in that order. ParseKind accepts every kind of
-// AllKinds; the read and write kinds are placed by the Rules page's narrowings and `tego block`.
-var Kinds = []Kind{KindExec, KindNet, KindPath}
+// AllKinds.
+var Kinds = []Kind{KindExec, KindNet, KindPath, KindRead, KindWrite}
 
 // AllKinds lists every kind an overlay may hold, in the order they were added. A launcher built before a kind was
 // added reads an overlay holding it as invalid (its Normalize refuses the kind), so it keeps the blocks it last put in
@@ -106,12 +106,12 @@ type Entry struct {
 	// limit, and it refuses nothing before then. On a fence refusal (Fence) it is when a lift with a limit ends. Zero
 	// is a block in force now.
 	From time.Time `json:"from,omitzero"`
-	// Real is, on a path, read or write block written through a link, the path its value led to when the writer added
-	// it (RealPath): the supervisor matches a file action by where the task's lookup lands, so a block on
-	// ~/link/secret would otherwise never match /data/secret. The Set refuses both spellings under the value's rule.
-	// "" when the value is its own real path, or could not be resolved. An overlay that holds one is VersionReal, so
-	// a writer built before it refuses the file rather than drop the real path without notice, and it is written only
-	// to a run whose launcher reads it (TakesReal).
+	// Real is, on a path, read or write block or a folder of programs written through a link, the path its value led to
+	// when the writer added it (RealPath): the supervisor matches an action by where the task's lookup lands, so a
+	// block on ~/link/secret would otherwise never match /data/secret. The Set refuses both spellings under the value's
+	// rule. "" when the value is its own real path, or could not be resolved. An overlay that holds one is VersionReal
+	// (a folder of programs: VersionExecReal), so a writer built before it refuses the file rather than drop the real
+	// path without notice, and it is written only to a run whose launcher reads it (TakesReal, TakesExecReal).
 	Real string `json:"real,omitempty"`
 	// Match is how an exec block on an absolute program path (not a folder) matches the file its value leads to. ""
 	// (the default) matches that file by its identity, under every name it has: a block a person places by a path

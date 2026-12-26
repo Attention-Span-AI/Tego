@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A handful of trivial tests plus one that imports and exercises the installed dependency (Flask):
 the overhead workload wants pytest's own startup, collection and import cost (every module Flask's
 import chain opens), not a slow test body, so every test here is O(1) once the imports resolve."""

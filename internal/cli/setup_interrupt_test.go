@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"golang.org/x/sys/unix"
 )
@@ -29,40 +31,47 @@ type guidePTYRoute struct {
 	steps []guidePTYStep
 }
 
+// pickClaude takes Claude Code where it is installed but not signed in: the demonstration agent is first, and Claude Code
+// is the second item.
+var pickClaude = guidePTYStep{"Which agent do you want to supervise?", "\x1b[B\r"}
+
+// changeRow opens the list under c and takes the item n rows down: Project, Rules, Login, Agent, Don't start now, Nothing.
+func changeRow(n int) []guidePTYStep {
+	return []guidePTYStep{{startKeys, "c"}, {"What do you want to change?", strings.Repeat("\x1b[B", n) + "\r"}}
+}
+
 // These routes reach every question, including the alternate login and rules
 // paths. Every external action is a stand-in; the real guide owns the forms.
 func guidePTYRoutes() []guidePTYRoute {
-	agent := guidePTYStep{"Which agent do you want to supervise?", "\r"}
-	// With no login in the shell, Claude Code is installed but not signed in, so the demonstration agent is first and
-	// Claude Code is the second item.
-	claude := agent
-	claude.keys = "\x1b[B\r"
-	shellAgent := agent
-	shellAgent.keys = "\t/zzzz\r\x7f\x7f\x7f\x7fClaude\r"
-	project := guidePTYStep{"Which project should Claude Code work in?", "\x1b[B\r"}
-	rules := guidePTYStep{"Which rules should Claude Code follow?", "\r"}
+	const down = "\x1b[B"
+	screen := guidePTYStep{startKeys, "\r"}
+	login := func(keys string) guidePTYStep {
+		return guidePTYStep{"How do you want to log in to Claude Code?", keys}
+	}
+	rules := func(keys string) guidePTYStep {
+		return guidePTYStep{"Which rules should Claude Code follow?", keys}
+	}
+	const project, agent = "Which project should Claude Code work in?", "Which agent do you want to supervise?"
+	route := func(name string, parts ...[]guidePTYStep) guidePTYRoute {
+		return guidePTYRoute{name, slices.Concat(parts...)}
+	}
+	then := func(steps ...guidePTYStep) []guidePTYStep { return steps }
 	return []guidePTYRoute{
-		{"shell", []guidePTYStep{shellAgent, project, rules}},
-		{"login", []guidePTYStep{claude,
-			{"How do you want to log in to Claude Code?", "\x1b[B\r"},
-			{"Paste your Anthropic API key", "\r\x1b[200~test-token\x1b[201~\t\r"},
-			{"Save the login for later sessions?", "\x1b[B\r"},
-			{project.prompt, "\x1b[B\x1b[B\r"},
-			{"Path to the project", "~/missing\r\x15~/bot\r"},
-			{rules.prompt, "\x1b[B\x1b[B\r"},
-			{"Which rules?", "/no\r\r"},
-			{"Other hosts it may reach", "api.github.com\r"}}},
-		{"command", []guidePTYStep{{agent.prompt, "\x1b[B\x1b[B\r"}, {"What command starts it?", "claude\r"},
-			{"Which project should claude work in?", "\x1b[B\r"}, {"Which rules should claude follow?", "\r"}}},
-		{"install", []guidePTYStep{claude, {"Install Claude Code now?", "\r"}}},
-		{"saved", []guidePTYStep{agent, {"Use your saved Claude Code login?", "\r"}}},
-		{"secret", []guidePTYStep{claude, {"How do you want to log in to Claude Code?", "\x1b[B\r"},
-			{"Paste your Anthropic API key", "test-token\r/SECOND_SECRET"},
-			{"Save the login for later sessions?", "\x1b[B\r"}, project}},
-		{"subscription", []guidePTYStep{claude, {"How do you want to log in to Claude Code?", "\r"},
-			{"Paste the token Claude Code printed", "test-token\r"}}},
-		{"file", []guidePTYStep{agent, project, {rules.prompt, "\x1b[B\x1b[B\x1b[B\r"}, {"Path to the rules file", "~/own.yaml\r"}}},
-		{"replace", []guidePTYStep{agent, project, rules, {"Overwrite it?", "\r"}}},
+		route("shell", changeRow(3), then(guidePTYStep{agent, "\t/zzzz\r\x7f\x7f\x7f\x7fClaude\r"}), changeRow(0),
+			then(guidePTYStep{project, down + "\r"}, screen)),
+		route("login", then(pickClaude), changeRow(2),
+			then(login(down+"\r"), guidePTYStep{"Paste your Anthropic API key", "\r\x1b[200~test-token\x1b[201~\t\r"}), changeRow(0),
+			then(guidePTYStep{project, down + down + "\r"}, guidePTYStep{"Path to the project", "~/missing\r\x15~/bot\r"}), changeRow(1),
+			then(rules(down+down+"\r"), guidePTYStep{"Which rules?", "/no\r\r"}, guidePTYStep{"Other hosts it may reach", "api.github.com\r"}, screen)),
+		// Claude Code is ready and first; Codex and Pi follow, so another program is three items down.
+		route("command", changeRow(3), then(guidePTYStep{agent, down + down + down + "\r"}, guidePTYStep{"What command starts it?", "claude\r"}, screen)),
+		route("install", then(pickClaude, guidePTYStep{"Install Claude Code now?", "\r"})),
+		route("saved", changeRow(2), then(guidePTYStep{"Use your saved Claude Code login?", "\r"}, screen)),
+		route("secret", then(pickClaude), changeRow(2),
+			then(login(down+"\r"), guidePTYStep{"Paste your Anthropic API key", "test-token\r/SECOND_SECRET"}, screen)),
+		route("subscription", then(pickClaude, screen, login("\r"), guidePTYStep{"Paste the token Claude Code printed", "test-token\r"})),
+		route("file", changeRow(1), then(rules(down+down+down+"\r"), guidePTYStep{"Path to the rules file", "~/own.yaml\r"})),
+		route("replace", changeRow(1), then(rules("\r"), screen, guidePTYStep{"Overwrite it?", "\r"})),
 	}
 }
 
@@ -94,8 +103,7 @@ func TestGuideInterruptRestoresTerminal(t *testing.T) {
 	}
 	t.Run("typed-ahead/burst", func(t *testing.T) {
 		t.Parallel()
-		route := guidePTYRoutes()[0]
-		runGuidePTY(t, route, len(route.steps)-1, "burst", false)
+		runGuidePTY(t, guidePTYRoutes()[0], 3, "burst", false) // up to the next screen, which drops what was typed before it
 	})
 
 }
@@ -116,9 +124,13 @@ func (w *guidePTYOutput) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.next < len(w.steps) {
-		first := w.next == 0 && bytes.Contains(b, []byte(w.steps[0].prompt))
-		boundary := w.next > 0 && bytes.Contains(b, []byte(w.steps[w.next-1].prompt+"  "))
-		if first || boundary {
+		// An answered question is drawn once more with its answer; the start screen is not, and it drops what was typed
+		// before it.
+		boundary := w.steps[w.next].prompt
+		if w.next > 0 && w.steps[w.next-1].prompt != startKeys && boundary != startKeys {
+			boundary = w.steps[w.next-1].prompt + "  "
+		}
+		if bytes.Contains(b, []byte(boundary)) {
 			if _, err := fmt.Fprintf(w.File, "[before:%s]", w.steps[w.next].prompt); err != nil {
 				return 0, err
 			}
@@ -158,6 +170,7 @@ func guidePTYHelper(t *testing.T, routeName string) {
 	t.Setenv("TERM", term)
 	t.Setenv("NO_COLOR", "1")
 	noLogins(t)
+	t.Setenv(saveLoginVar, "0") // an interrupted guide is held to changing no file
 	fakeProgram(t, "claude")
 	if routeName != "login" && routeName != "subscription" && routeName != "secret" && routeName != "dumb" && !strings.HasPrefix(routeName, "handoff-") {
 		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-login")
@@ -189,9 +202,10 @@ func guidePTYHelper(t *testing.T, routeName string) {
 		}
 	}
 	if routeName == "replace" {
-		if code, out, errs := runGuide(t, "1\n2\n1\n"); code != identity.ExitOK {
+		if code, out, errs := runGuide(t, "\n"); code != identity.ExitOK {
 			t.Fatalf("initial rules: %d %s %s", code, out, errs)
 		}
+		editSavedRules(t, filepath.Base(f.Project))
 	}
 	if strings.HasPrefix(routeName, "child-") {
 		guideChildActions(routeName)
@@ -214,7 +228,7 @@ func guidePTYHelper(t *testing.T, routeName string) {
 	}
 	if routeName == "child-systemd-run" || routeName == "child-dashboard-poll" {
 		b, err := os.ReadFile(os.Getenv("TEGO_TEST_GUIDE_STOP_CALLS"))
-		if err != nil || strings.Count(string(b), "stop\n") < 2 {
+		if err != nil || !strings.Contains(string(b), "--user stop ") { // no unit ran before: the one stop is the cancelled start's
 			t.Errorf("cancelled dashboard unit was not stopped: %q %v", b, err)
 		}
 	}
@@ -353,7 +367,7 @@ func runGuidePTY(t *testing.T, route guidePTYRoute, target int, how string, ahea
 	go func() {
 		defer close(readDone)
 		b := make([]byte, 4096)
-		next := 0
+		next, pos := 0, 0
 		// xterm replies: synchronized output reset, Unicode core unsupported,
 		// Kitty keyboard flags zero. Scan accumulated output for split queries.
 		queries := []struct {
@@ -386,9 +400,11 @@ func runGuidePTY(t *testing.T, route guidePTYRoute, target int, how string, ahea
 					if ahead {
 						want = "[before:" + prompt + "]"
 					}
-					if !strings.Contains(current, want) {
+					i := strings.Index(current[pos:], want)
+					if i < 0 {
 						break
 					}
+					pos += i + len(want)
 					ready <- prompt
 					next++
 				}
@@ -539,16 +555,14 @@ func runGuidePTY(t *testing.T, route guidePTYRoute, target int, how string, ahea
 	if b, err := os.ReadFile(childPID); err == nil {
 		for _, value := range strings.Fields(string(b)) {
 			pid, _ := strconv.Atoi(value)
-			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			testutil.Eventually(t, func() bool {
 				b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-				if err != nil || strings.Contains(string(b), ") Z ") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("guide child %d survived interruption", pid)
-				}
-			}
+				return err != nil || strings.Contains(string(b), ") Z ")
+			}, fmt.Sprintf("guide child %d ends after the interruption", pid))
 		}
+	}
+	if strings.Contains(snapshot(), guideInstallerFoundATerminal) {
+		t.Fatalf("the installer the guide started has a terminal:\n%s", snapshot())
 	}
 	if strings.Contains(snapshot(), "SECOND_SECRET") || strings.Contains(snapshot(), "partial-secret") {
 		t.Fatalf("secret tail reached the screen:\n%s", snapshot())
@@ -586,7 +600,7 @@ func TestGuideSignalAfterRestore(t *testing.T) {
 	cases := []struct {
 		route  string
 		target int
-	}{{"shell", 0}, {"login", 2}, {"dumb", 0}, {"dumb", 2}, {"child-installer", 1}, {"child-systemd-run", 3}}
+	}{{"shell", 0}, {"shell", 1}, {"login", 4}, {"dumb", 0}, {"dumb", 4}, {"child-installer", 1}, {"child-systemd-run", 1}}
 	for _, c := range cases {
 		route := routes[c.route]
 		for _, first := range []string{"int", "term", "hup"} {

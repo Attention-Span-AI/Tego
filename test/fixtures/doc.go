@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package fixtures holds the recorded ledgers under test/fixtures/ledger and the test that replays them.
 // It has no code of its own: the binary never imports it. The frozen M0 fixture is the

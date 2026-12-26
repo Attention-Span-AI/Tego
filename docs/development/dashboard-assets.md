@@ -268,7 +268,7 @@ commit. `FINISH_CAPTURES=1` uses neutral host/login fixtures and task-local
 file-descriptor paths, and refuses a capture containing the real host/account
 identity. It does not edit screenshots. Each page closes after its checks; the
 CDP helper refuses a fifth open page. Browser diagnostic buffers are synchronized.
-These manual checks remain outside CI and the private gate (DASH-G16).
+These manual checks are run by hand only (DASH-G16).
 
 The integrated finishing matrices include fixtures for private layers and the
 private audit instrument, so their files stay out of the public cut. Public shell

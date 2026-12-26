@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package gaps
 
@@ -57,5 +57,21 @@ func TestSplitLiveChanges(t *testing.T) {
 	only := []Count{{What: record.GapEnforce, Why: record.GapRunPaused, Events: 1}}
 	if g, l := Split(only); g != nil || !reflect.DeepEqual(l, only) {
 		t.Errorf("Split(a pause) = %v, %v; want no gap and the pause", g, l)
+	}
+}
+
+// TestStandingAnswerGapsAreLiveChanges: the lines about answers kept across a restart are decisions about answers, never
+// a shortfall of the record; under another what they are unknown gaps, read as lost actions.
+func TestStandingAnswerGapsAreLiveChanges(t *testing.T) {
+	for _, why := range []string{record.GapStandingCarried, record.GapStandingNotCarried, record.GapStandingForgotten} {
+		if got := Classify(record.GapEnforce, why); got != Live {
+			t.Errorf("enforce/%s classifies as %v, want Live", why, got)
+		}
+		if got := Classify(record.GapRecord, why); got != Missed {
+			t.Errorf("record/%s classifies as %v, want Missed", why, got)
+		}
+		if _, ok := KindWords(why); !ok {
+			t.Errorf("%s has no words", why)
+		}
 	}
 }

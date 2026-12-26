@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command retriever-agent is the retriever as a capture workload: it talks to the Anthropic Messages API
 // through whatever ANTHROPIC_BASE_URL the run injected (the forwarder's loopback listener) and runs the tools each

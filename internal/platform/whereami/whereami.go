@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package whereami
 
@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/attention-span-ai/tego/internal/platform/peer"
+	"github.com/attention-span-ai/tego/internal/platform/wslmarks"
 	"github.com/attention-span-ai/tego/internal/runscope"
 )
 
@@ -30,7 +30,7 @@ type Facts struct {
 	// InitEnviron is process 1's environment, as /proc/1/environ holds it (NUL-separated), or the error that stopped
 	// the read: a process that may not read it learns nothing from it.
 	InitEnviron func() ([]byte, error)
-	// WSLMarks is how many of WSL's marks hold (peer.WSLMarks): any one makes this WSL.
+	// WSLMarks is how many of WSL's marks hold (wslmarks.Machine): any one makes this WSL.
 	WSLMarks func() int
 }
 
@@ -39,14 +39,19 @@ var Machine = Facts{
 	Present:     func(path string) bool { _, err := os.Lstat(path); return err == nil },
 	IsDir:       func(path string) bool { fi, err := os.Stat(path); return err == nil && fi.IsDir() },
 	InitEnviron: func() ([]byte, error) { return os.ReadFile("/proc/1/environ") },
-	WSLMarks:    peer.WSLMarks,
+	WSLMarks:    wslmarks.Machine,
 }
 
-// The marks of a container. Docker makes /.dockerenv in every container it starts, Podman /run/.containerenv, and a
-// container runtime that sets `container` in process 1's environment says so there (Podman, LXC, systemd-nspawn).
+// The marks of a container. Docker makes /.dockerenv in every container it starts, Podman /run/.containerenv, a
+// container runtime that sets `container` in process 1's environment says so there (Podman, LXC, systemd-nspawn), and a
+// Kubernetes pod has the service account's folder or the API server's address in process 1's environment.
 const (
-	dockerMark      = "/.dockerenv"
-	podmanMark      = "/run/.containerenv"
+	dockerMark = "/.dockerenv"
+	podmanMark = "/run/.containerenv"
+	// A Kubernetes pod under containerd or CRI-O carries neither file nor the container variable: the kubelet mounts the
+	// service account's folder (when the pod has one) and puts the API server's address in every container's environment.
+	kubernetesMark  = "/var/run/secrets/kubernetes.io"
+	kubernetesHost  = "KUBERNETES_SERVICE_HOST"
 	systemdBooted   = "/run/systemd/system"
 	initEnvVariable = "container"
 )
@@ -65,7 +70,7 @@ func Detect(f Facts) Kind {
 
 // containerMark reports whether one of the three positive marks holds.
 func containerMark(f Facts) bool {
-	if f.Present(dockerMark) || f.Present(podmanMark) {
+	if f.Present(dockerMark) || f.Present(podmanMark) || f.Present(kubernetesMark) {
 		return true
 	}
 	env, err := f.InitEnviron()
@@ -73,8 +78,10 @@ func containerMark(f Facts) bool {
 		return false
 	}
 	for _, kv := range bytes.Split(env, []byte{0}) {
-		if v, ok := bytes.CutPrefix(kv, []byte(initEnvVariable+"=")); ok && len(v) > 0 {
-			return true
+		for _, name := range []string{initEnvVariable, kubernetesHost} {
+			if v, ok := bytes.CutPrefix(kv, []byte(name+"=")); ok && len(v) > 0 {
+				return true
+			}
 		}
 	}
 	return false

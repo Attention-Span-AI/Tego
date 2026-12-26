@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package inforce
 
@@ -405,6 +405,25 @@ func TestHitsByRuleKey(t *testing.T) {
 	}
 }
 
+// TestHitsOfAListenRule: a bind and a listen the net.listen rule admitted count on that rule, under the name the
+// ledger line carries (agent.ListenRule.RuleName).
+func TestHitsOfAListenRule(t *testing.T) {
+	f := newFixture(t)
+	rt := f.compile(t, "version: 0\nname: web\ncommand: [\"git\"]\nnet:\n  listen: [\"tcp://127.0.0.1:8080\"]\n", nil)
+	v := Of(rt, backend.TierLandlock, "")
+	name := agent.ListenRule{Raw: "tcp://127.0.0.1:8080"}.RuleName()
+	v.CountEvents([]record.Event{{Rule: name}, {Rule: name}})
+	hits := 0
+	for _, r := range v.Rules() {
+		if r.RuleKey == name {
+			hits += r.Hits
+		}
+	}
+	if hits != 2 {
+		t.Errorf("hits of %s = %d, want 2: %+v", name, hits, v.Rules())
+	}
+}
+
 // TestDefaultHits: a line no rule named counts in Unmatched, and on the default of the group that decided it: an exec
 // line on the programs', a net line on the network's. A file line, whose kind does not say whether it read or changed,
 // and a refusal line count in Unmatched alone.
@@ -456,6 +475,7 @@ func TestWordsMatchesWebLabels(t *testing.T) {
 		"":                                   "",
 		"unmatched":                          "Not in contract",
 		"net.resolver":                       "DNS lookup",
+		"net.lookup-probe":                   "Address lookup, cannot send",
 		"held-unsupported":                   "Cannot hold",
 		"host-sockets":                       "Host socket",
 		"builtin.host_ipc":                   "Host IPC refused",
@@ -476,6 +496,8 @@ func TestWordsMatchesWebLabels(t *testing.T) {
 		"net[udp://1.1.1.1:53]":              "Host: 1.1.1.1:53",
 		"net[127.0.0.1:8803]":                "Host: 127.0.0.1:8803",
 		"net[unix:/var/run/nscd/socket]":     "Socket: /var/run/nscd/socket",
+		"models[api.anthropic.com:443]":      "Model, only through Tego: api.anthropic.com:443",
+		"models.port[api.anthropic.com:443]": "Port kept for the model: api.anthropic.com:443",
 		"fs.codex_home[/h/r/codex]":          "fs.codex_home[/h/r/codex]",
 		"something-new":                      "something-new",
 		"exec.deny[rm]":                      "Never-run program: rm",
@@ -659,7 +681,7 @@ func TestBuiltInDenyWrite(t *testing.T) {
 // its kinds beneath a write entry, and then says it plainly; read as text, where nothing can look, the rule is said
 // with that condition, so the two views never claim different protections for one file.
 func TestBuiltInDenyWriteAgrees(t *testing.T) {
-	const plain = "Can never change files that would run code outside the agent: git hooks, shell startup files and agent settings"
+	const plain = "Can never change files that would run code outside the agent: git hooks, shell startup files, agent settings and the user's systemd units"
 	f := newFixture(t)
 	for _, c := range []struct {
 		dir   string
@@ -1006,8 +1028,9 @@ func TestGateRows(t *testing.T) {
 // whatever its entries admit: every such run may open a UDP or local datagram socket, and a send that names no address
 // is continued undecided for a racing thread to address. That includes the runs whose table admits no datagram: TCP
 // alone with the resolver off, where a socket the run binds beneath a write entry (R11a) or the DNS broker's socket,
-// granted at launch, is admitted all the same. Not at a root tier, not in an observe run, not without a net: section
-// (Always on's host-sockets row says it there) and not read as text.
+// granted at launch, is admitted all the same. Not at a root tier, not in an observe run, not under net: {mode: open}
+// (Always on's host-sockets row says it there) and not read as text; a contract with no net: section has the default
+// one (ADR 0179) and the residual with it.
 func TestDatagramResidual(t *testing.T) {
 	const head = "version: 0\nname: d\ncommand: [\"bash\", \"agent.sh\"]\nexec:\n  allow: [bash]\n"
 	f := newFixture(t)
@@ -1027,7 +1050,8 @@ func TestDatagramResidual(t *testing.T) {
 		{"a root tier without a plane", "net:\n  allow: [\"127.0.0.1:1\"]\n", backend.TierCgroup, true, false},
 		{"the bpflsm tier", "net:\n  allow: [\"127.0.0.1:1\"]\n", backend.TierBPFLSM, false, false},
 		{"watched", "net:\n  allow: [\"127.0.0.1:1\"]\n", backend.TierObserve, false, false},
-		{"no net section", "", backend.TierLandlock, false, false},
+		{"net: {mode: open}", "net: {mode: open}\n", backend.TierLandlock, false, false},
+		{"no net section, the default one", "", backend.TierLandlock, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rt := f.compile(t, head+c.body, nil)
@@ -1084,8 +1108,11 @@ func TestOpenDefaults(t *testing.T) {
 		name, body string
 		open       []string
 	}{
-		{"nothing narrowed", "", []string{GroupPrograms, GroupNetwork, GroupEnv}},
-		{"host sockets", "host_sockets: true\nexec:\n  allow: [bash]\nenv:\n  pass: [PATH]\n", []string{GroupNetwork}},
+		// With no env.pass a run leaves out what looks like a credential (ADR 0067 D5), so the environment is no longer
+		// wide open; only a contract Tego generated passes every variable.
+		{"nothing narrowed", "net: {mode: open}\n", []string{GroupPrograms, GroupNetwork}},
+		{"no net: section, the default one (ADR 0179)", "", []string{GroupPrograms}},
+		{"host sockets", "host_sockets: true\nnet: {mode: open}\nexec:\n  allow: [bash]\nenv:\n  pass: [PATH]\n", []string{GroupNetwork}},
 		{"exec deny list", "exec:\n  deny: [\"git push\"]\nnet:\n  allow: []\nenv:\n  pass: [PATH]\n", []string{GroupPrograms}},
 		{"all narrowed", "exec:\n  allow: [bash]\nnet:\n  allow: [\"127.0.0.1:1\"]\nenv:\n  pass: [PATH]\n", nil},
 	} {

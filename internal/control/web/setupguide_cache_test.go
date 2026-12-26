@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -19,6 +19,7 @@ import (
 // A run_end can be visible before Close publishes its anchor. Once the anchor
 // arrives, the same ended-run snapshot must not retain that temporary unknown.
 func TestOverviewGuideRechecksAnAnchorThatArrives(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, wantState, wantRule string
 		corrupt                   bool
@@ -95,6 +96,7 @@ func TestOverviewGuideRechecksAnAnchorThatArrives(t *testing.T) {
 // Not retaining a new unknown must also discard an older key's known result:
 // returning to that key cannot restore facts whose anchor is still absent.
 func TestOverviewGuideDoesNotResurrectAnOlderKnownResult(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.HalfDone)
 	if err := guide.StoreCheck(f.Home, f.Probe); err != nil {
 		t.Fatal(err)

@@ -1,13 +1,15 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
 	"os/user"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 // env.set names new to the environment are appended in name order, so the agent's environ is the same on every run.
@@ -27,6 +29,36 @@ func TestBuildEnvSetReplacesEveryDuplicate(t *testing.T) {
 	rt := &agent.RuleTable{Set: map[string]string{"FOO": "b"}}
 	got := buildEnv(rt, []string{"FOO=a", "Z=1", "FOO=a"})
 	if want := []string{"FOO=b", "Z=1"}; !slices.Equal(got, want) {
+		t.Fatalf("environ %v, want %v", got, want)
+	}
+}
+
+// With no env.pass the agent inherits the launcher's environment less the names reserved to the runtime, as a pass
+// list is cut of them at compile time: TEGO_* names the launcher holds do not reach the agent, env.deny and env.set
+// work as before, and the runtime's own TEGO_* values come after buildEnv and are present.
+func TestBuildEnvInheritDropsRuntimeReservedNames(t *testing.T) {
+	rt := &agent.RuleTable{Deny: []string{"DROPPED"}, Set: map[string]string{"SET": "1"}}
+	environ := []string{"TEGO_ON_MAC=1", "TEGO_MAC_SHELL=/x", "KEPT=yes", "DROPPED=1", "TEGO", "TEGOX=ok", "TEGO_RUN_ID=r-outer"}
+	got := buildEnv(rt, environ)
+	if want := []string{"KEPT=yes", "TEGO", "TEGOX=ok", "SET=1"}; !slices.Equal(got, want) {
+		t.Fatalf("inherited environ %v, want %v", got, want)
+	}
+
+	final := identity.Env{RunID: "r-inner", Agent: "a", LedgerDir: "/l", Tier: "landlock"}.Apply(got)
+	if !slices.Contains(final, "TEGO_RUN_ID=r-inner") || !slices.Contains(final, "TEGO_TIER=landlock") {
+		t.Fatalf("the runtime's own names are missing from %v", final)
+	}
+	for _, kv := range final {
+		if strings.HasPrefix(kv, "TEGO_ON_MAC=") || strings.HasPrefix(kv, "TEGO_MAC_SHELL=") || kv == "TEGO_RUN_ID=r-outer" {
+			t.Fatalf("an inherited %q reached the agent: %v", kv, final)
+		}
+	}
+}
+
+// env.set is the contract's own choice and is kept whole (compile warns), as before.
+func TestBuildEnvInheritKeepsSetRuntimeNameForTheIdentityToOverwrite(t *testing.T) {
+	rt := &agent.RuleTable{Set: map[string]string{"TEGO_MINE": "1"}}
+	if got, want := buildEnv(rt, []string{"TEGO_ON_MAC=1"}), []string{"TEGO_MINE=1"}; !slices.Equal(got, want) {
 		t.Fatalf("environ %v, want %v", got, want)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package mcptool is the pure decision core of per-tool MCP rules (ADR 0126 §4): given a server's contract lists
 // (mcp[].tools allow / deny / ask) and the live switch a person put in force, it says whether one tools/call is

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -107,6 +107,9 @@ type Request struct {
 	Hold    string `json:"hold"`
 	PID     int    `json:"pid"`
 	TID     int    `json:"tid"`
+	// CoversCreate, on the removal of a regular file or its move to another name, says that a yes also covers one write of
+	// that name anew by the same process, which the question tells the person (record.CoversCreateWords).
+	CoversCreate bool `json:"covers_create,omitempty"`
 	// Alternates, set by the supervisor on a held file open, says whether a person's alternate (a file delivered in
 	// place of the target, ADR 0057) passes the open's checks: run before the answer is chosen, so a refused one
 	// leaves the request pending and the person is told why. Nil: the request takes no alternate (ErrNoAlternate).
@@ -159,9 +162,18 @@ type Decision struct {
 	// AlternateDev and AlternateIno are the alternate's identity (st_dev, st_ino), fixed when the person named it.
 	AlternateDev uint64 `json:"alternate_dev,omitempty"`
 	AlternateIno uint64 `json:"alternate_ino,omitempty"`
+	// RememberS is how long, in seconds, the answer this decision set stands in the agent's later runs (ask.remember), 0 when
+	// it stands for the run only; askproto.Decision.RememberS.
+	RememberS int64 `json:"remember_s,omitempty"`
 	// File is the alternate's descriptor, owned by whoever holds the Decision: Request's caller closes it
 	// (CloseAlternate). Never on the wire.
 	File *AlternateFile `json:"-"`
+	// StandingRun is the run a person gave the standing answer this decision was taken from in, when that is not this
+	// run (a carried answer, Options.Carried); the answer line records it. Never on the wire as a field of this type.
+	StandingRun string `json:"-"`
+	// CoversCreate is an approval whose question said that a yes also covers the create (Request.CoversCreate): the
+	// question of this request and, for a standing answer, the one the person answered. Never on the wire.
+	CoversCreate bool `json:"-"`
 }
 
 // CloseAlternate closes the decision's alternate descriptor, if any, and forgets it.
@@ -173,9 +185,14 @@ func (d *Decision) CloseAlternate() {
 }
 
 type Event struct {
+	// Kind is "ask", "answer" or "forget".
 	Kind     string
 	Request  Request
 	Decision Decision
+	// Forgotten and By are a "forget" event's: the standing answer a person takes back and who, written as an answer's
+	// by is. The answer is removed only once Emit has accepted the event.
+	Forgotten *record.StandingEntry
+	By        string
 }
 
 // OwnerOnlyAuthority is the fixed root binding and live system-source check.
@@ -208,11 +225,32 @@ type Options struct {
 	// TimeoutStands is ask.on_timeout: refuse_always. A held request that times out then leaves a standing refusal
 	// for its operation, rule and target, as a person's "deny --always" does (timeoutLocked).
 	TimeoutStands bool
+	// Run is this run's id, the run its standing answers are given in.
+	Run string
+	// Remember is ask.remember: how long a carried answer stands from the moment its request was first held. Zero keeps no
+	// answer past the run, and Carried must then be empty.
+	Remember time.Duration
+	// Carried are the standing answers of the agent's earlier runs this run starts with (internal/runtime/askcarry). Each
+	// is a person's answer to a request of a kind the broker remembers, not past its time; all of them are checked again
+	// here, and the broker refuses them whole under OwnerOnly, which keeps no answer.
+	Carried []record.StandingEntry
+	// Now is the clock a carried answer's time is read on; time.Now when nil.
+	Now func() time.Time
+	// mono is the monotonic clock a carried answer's time and a held request's deadline are read on; time.Now when nil.
+	// A test moves it apart from Now.
+	mono func() time.Time
+	// after starts the timer that ends a held request's wait: the channel fires once d has passed, stop ends the timer.
+	// time.NewTimer when nil. A test that needs the deadline to pass fires it itself, with mono moved to match, so no
+	// test depends on how fast the machine runs.
+	after func(d time.Duration) (fired <-chan time.Time, stop func() bool)
 }
 
 type pending struct {
-	req        Request
-	started    time.Time
+	req     Request
+	started time.Time
+	// at is when the request was first held on the broker's clock (Options.Now), the time a standing answer to it is
+	// bounded from; started is the monotonic reading the timeout is judged on.
+	at         time.Time
 	ready, won bool
 	choice     chan Decision
 	done       chan struct{}
@@ -236,11 +274,21 @@ type Broker struct {
 	pending map[string]*pending
 	server  *server
 	// standing holds the "always" answers of this run, by the exact operation, rule and target they were
-	// given for. It lives and dies with the broker: nothing is kept across runs.
+	// given for, and the answers an earlier run's person gave that this run was started with (Options.Carried). It
+	// lives and dies with the broker: what outlives the run is the summary the launcher writes at its end.
 	standing map[standingKey]standing
+	// timed says a standing answer has an end (a carried one), so a lookup purges what has run out.
+	timed bool
 	// inflight counts the standing answers between their ask line and their answer line. Like a held request each is
 	// an open ask in the ledger, whose reader refuses more than MaxPending at once, so they count against that cap.
 	inflight int
+	// uses counts, per key, the requests that took the standing answer and have not yet written their answer line and been
+	// handed their decision. A forget waits for them (usesDone) before it writes its own line, so no use of an answer
+	// follows the line that says it is gone.
+	uses     map[standingKey]int
+	usesDone *sync.Cond
+	// mono reads the monotonic clock; a variable so a test can move it apart from the wall clock.
+	mono func() time.Time
 }
 
 // standingKey is what a standing decision matches: the operation, the contract rule and the exact target (both
@@ -250,6 +298,22 @@ type standingKey struct{ op, rule, target, target2 string }
 
 type standing struct {
 	approved bool
+	// run is the run the person gave the answer in, at when its request was first held (never later than the answer),
+	// and until when a carried answer ends (zero: it stands for the run it was given in, as ever).
+	run   string
+	at    time.Time
+	until time.Time
+	// monoEnd is the same end on the monotonic clock, fixed when the answer came in: a wall clock stepped back keeps an answer
+	// past until, and this ends it when the time it was given has really passed.
+	monoEnd time.Time
+	// carried says the answer came in with Options.Carried: a use of it records the run it was given in.
+	carried bool
+	// forgetting says a person is taking the answer back and its forget line is being written: a request for the key is held
+	// for a person meanwhile, so no use of the answer follows the line that says it is gone.
+	forgetting bool
+	// covers says the question the person approved said that a yes covers the create too (Decision.CoversCreate): the same
+	// key can be asked about a link, whose question does not say so, and later about a file.
+	covers bool
 	// askID is the answer that set it; every later automatic decision names it in By.
 	askID string
 	// alternate is the file a standing alternate delivers to every later request for its key, by the path the
@@ -273,7 +337,10 @@ func (s standing) timedOut() bool { return s.reason == ReasonTimeout }
 // alternate, By naming the answer that set it. An alternate's decision carries its own duplicate of the standing
 // descriptor; one that cannot be made (the broker closed meanwhile) is refused, ask-unavailable.
 func (s standing) decision(id string) Decision {
-	d := Decision{AskID: id, Approved: s.approved, By: "standing:" + s.askID, Always: true, Alternate: s.alternate, AlternateDev: s.dev, AlternateIno: s.ino}
+	d := Decision{AskID: id, Approved: s.approved, By: "standing:" + s.askID, Always: true, Alternate: s.alternate, AlternateDev: s.dev, AlternateIno: s.ino, CoversCreate: s.covers}
+	if s.carried {
+		d.StandingRun = s.run
+	}
 	if !s.approved && s.alternate == "" {
 		d.Reason = ReasonDenied
 		if s.reason != "" {
@@ -294,7 +361,7 @@ func (s standing) decision(id string) Decision {
 // no alternate is delivered (its descriptor is closed), nothing stands.
 func refused(d Decision, reason string) Decision {
 	d.CloseAlternate()
-	d.Approved, d.Reason, d.Always, d.Alternate, d.AlternateDev, d.AlternateIno = false, reason, false, "", 0, 0
+	d.Approved, d.Reason, d.Always, d.Alternate, d.AlternateDev, d.AlternateIno, d.CoversCreate = false, reason, false, "", 0, 0, false
 	return d
 }
 
@@ -314,6 +381,19 @@ func standingKeyOf(r Request) (standingKey, bool) {
 		return standingKey{}, false
 	}
 	return standingKey{r.Op, r.Rule, r.Target, r.Target2}, true
+}
+
+// StandingKeyOK reports whether a standing answer could exist for an operation and its second target: the operations of the
+// holds standingKeyOf admits (a file open or read, a held mutation, a TCP connect or a UDP send), a second target only
+// on a mutation. A reader of an earlier run's answers refuses one this does not admit.
+func StandingKeyOK(op, target2 string) bool {
+	switch {
+	case op == "open" || op == OpRead || op == "connect" || op == "send":
+		return target2 == ""
+	case mutationOps[op]:
+		return true
+	}
+	return false
 }
 
 func New(runDir string, opts Options) (*Broker, error) {
@@ -337,7 +417,23 @@ func New(runDir string, opts Options) (*Broker, error) {
 	if opts.Timeout <= 0 || opts.MaxPending < 1 || opts.MaxPending > DefaultMaxPending {
 		return nil, fmt.Errorf("%w: invalid bounds", ErrUnavailable)
 	}
-	b := &Broker{opts: opts, pending: make(map[string]*pending), standing: make(map[standingKey]standing)}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	b := &Broker{opts: opts, pending: make(map[string]*pending), standing: make(map[standingKey]standing), uses: make(map[standingKey]int), mono: time.Now}
+	if opts.mono != nil {
+		b.mono = opts.mono
+	}
+	if opts.after == nil {
+		b.opts.after = func(d time.Duration) (<-chan time.Time, func() bool) {
+			t := time.NewTimer(d)
+			return t.C, t.Stop
+		}
+	}
+	b.usesDone = sync.NewCond(&b.mu)
+	if err := b.carry(opts.Carried); err != nil {
+		return nil, err
+	}
 	s, err := newServer(runDir, b)
 	if err != nil {
 		return nil, err
@@ -346,12 +442,57 @@ func New(runDir string, opts Options) (*Broker, error) {
 	return b, nil
 }
 
+// carry installs the answers an agent's earlier runs left, refusing the whole set at the first that a broker of this
+// run would not have kept: the same check askcarry made, made again at the place the answers take effect. No answer is
+// carried into a run that keeps none (OwnerOnly, or a Remember of zero), whatever the caller read.
+func (b *Broker) carry(entries []record.StandingEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	switch {
+	case b.opts.OwnerOnly != nil:
+		return fmt.Errorf("%w: a root-only approval run keeps no standing answer", ErrUnavailable)
+	case b.opts.Remember <= 0 || b.opts.Run == "":
+		return fmt.Errorf("%w: carried answers need ask.remember and a run", ErrUnavailable)
+	case len(entries) > MaxStanding:
+		return fmt.Errorf("%w: %d carried answers, more than %d", ErrUnavailable, len(entries), MaxStanding)
+	}
+	for i, e := range entries {
+		key := standingKey{e.Op, e.Rule, e.Target, e.Target2}
+		if _, dup := b.standing[key]; dup || record.ValidateStandingEntry(e) != nil || !StandingKeyOK(e.Op, e.Target2) {
+			return fmt.Errorf("%w: carried answer %d is not one a broker keeps", ErrUnavailable, i)
+		}
+		until := e.At.Add(b.opts.Remember)
+		b.standing[key] = standing{approved: e.Approved, askID: e.AskID, run: e.Run, at: e.At, until: until, monoEnd: b.mono().Add(until.Sub(b.opts.Now())), carried: true, covers: e.CoversCreate}
+	}
+	b.timed = true
+	return nil
+}
+
+// purgeLocked drops the carried answers whose time has run out; a request for such a key is held for a person again.
+// b.mu is held.
+func (b *Broker) purgeLocked() {
+	if !b.timed {
+		return
+	}
+	now, mono := b.opts.Now(), b.mono()
+	for k, s := range b.standing {
+		if !s.until.IsZero() && (!now.Before(s.until) || !mono.Before(s.monoEnd)) {
+			delete(b.standing, k)
+		}
+	}
+}
+
 // validRequest bounds a request and checks its hold: one of ask.hold's network holds, HoldOpen, which a
 // file open, and only a file open (op open, or read for an fs.ask_read hold), carries, or HoldMutation, which only a
-// mutation op carries, and only it may name a second target. Only a file open may take an alternate.
+// mutation op carries, and only it may name a second target. Only a file open may take an alternate. Only an unscored
+// removal or move may cover a create.
 func validRequest(r Request) bool {
 	fileOp := r.Op == "open" || r.Op == OpRead
 	if (r.Hold == HoldMutation) != mutationOps[r.Op] || (r.Target2 != "" && r.Hold != HoldMutation) || len(r.Target2) > 4096 || !utf8.ValidString(r.Target2) {
+		return false
+	}
+	if r.CoversCreate && (!record.FreesName(r.Op) || r.Score != nil) {
 		return false
 	}
 	return (r.Score == nil || *r.Score >= 0 && *r.Score <= 100) && len(r.GateRule) <= 1024 && utf8.ValidString(r.GateRule) && r.AskID == "" && r.PID > 0 && r.TID > 0 && len(r.Op) > 0 && len(r.Op) <= 64 && len(r.Target) > 0 && len(r.Target) <= 4096 && len(r.Rule) <= 1024 && utf8.ValidString(r.Op) && utf8.ValidString(r.Target) && utf8.ValidString(r.Rule) && (r.Hold == "connect" || r.Hold == "first_write" || r.Hold == "request" || r.Hold == HoldOpen || r.Hold == HoldMutation) && (r.Hold == HoldOpen) == fileOp && (r.Alternates == nil || r.Hold == HoldOpen)
@@ -391,18 +532,35 @@ func (b *Broker) Request(ctx context.Context, req Request) (Decision, error) {
 		req.LocalApprovalAuthority = "owner_only"
 	}
 	req.AskID = "q-" + hex.EncodeToString(id[:])
-	p := &pending{req: req, started: time.Now(), choice: make(chan Decision, 1), done: make(chan struct{})}
+	p := &pending{req: req, started: b.mono(), at: b.opts.Now(), choice: make(chan Decision, 1), done: make(chan struct{})}
 	b.mu.Lock()
 	if b.closed || len(b.pending)+b.inflight >= b.opts.MaxPending {
 		b.mu.Unlock()
 		return Decision{Reason: ReasonUnavailable}, ErrUnavailable
 	}
+	if req.CoversCreate {
+		// A person who already answered every write of this name with no, or with another file, is not asked to undo that
+		// here: the question is about the removal alone.
+		open, ok := b.standingLocked(Request{Op: "open", Hold: HoldOpen, Rule: req.Rule, Target: req.Target})
+		req.CoversCreate = !ok || open.approved || open.timedOut()
+		p.req = req
+	}
 	if s, ok := b.standingLocked(req); ok {
 		// Looked up under the lock that registers a held request, so an "always" answer either already stands
 		// here, or finds this request pending and answers it too: none is held past it.
 		b.inflight++
+		key, _ := standingKeyOf(req)
+		b.uses[key]++
 		b.mu.Unlock()
-		defer func() { b.mu.Lock(); b.inflight--; b.mu.Unlock() }()
+		defer func() {
+			b.mu.Lock()
+			b.inflight--
+			if b.uses[key]--; b.uses[key] <= 0 {
+				delete(b.uses, key)
+			}
+			b.usesDone.Broadcast()
+			b.mu.Unlock()
+		}()
 		return b.applyStanding(ctx, req, s)
 	}
 	b.pending[req.AskID] = p
@@ -418,8 +576,8 @@ func (b *Broker) Request(ctx context.Context, req Request) (Decision, error) {
 		b.chooseLocked(p, Decision{AskID: req.AskID, Reason: ReasonUnavailable, By: "shutdown"})
 	}
 	b.mu.Unlock()
-	timer := time.NewTimer(b.opts.Timeout)
-	defer timer.Stop()
+	deadline, stopDeadline := b.opts.after(b.opts.Timeout)
+	defer stopDeadline()
 	if !closed && b.opts.Pending != nil {
 		b.opts.Pending(req)
 	}
@@ -430,12 +588,13 @@ awaitAnswer:
 	case <-ctx.Done():
 		b.choose(p, cancelledDecision(req.AskID, ctx.Err()))
 		result = <-p.choice
-	case <-timer.C:
+	case <-deadline:
 		b.mu.Lock()
 		b.timeoutLocked(p)
 		b.mu.Unlock()
 		result = <-p.choice
 	}
+	result.CoversCreate = result.CoversCreate && req.CoversCreate // an "always" given to another request answers this one too
 	// A winning approval cannot resurrect work after its owner cancelled it.
 	b.mu.Lock()
 	closed = b.closed
@@ -470,7 +629,7 @@ awaitAnswer:
 			result.SystemCause = result.By
 		}
 	}
-	result.AfterS = time.Since(p.started).Seconds()
+	result.AfterS = b.mono().Sub(p.started).Seconds()
 	err := b.opts.Emit(Event{Kind: "answer", Request: req, Decision: result})
 	if b.opts.OwnerOnly != nil {
 		result, err = b.deliverLocal(ctx, p, result, errors.Join(err, authorityErr))
@@ -520,6 +679,9 @@ awaitAnswer:
 	// given.
 	if p.remember != nil {
 		result.Always = recordedAlways && b.installStanding(p, standFile)
+		if result.Always && p.remember.alternate == "" && !p.remember.timedOut() {
+			result.RememberS = int64(b.opts.Remember / time.Second)
+		}
 	}
 	_ = standFile.Close()
 	b.finish(p, result, err)
@@ -574,6 +736,7 @@ func (b *Broker) mayStandLocked(p *pending, timedOut bool) bool {
 // at installStanding then cannot fail for want of room, so no line says "always" for an answer that stood for
 // nothing. A key that already stands as the same kind is replaced and takes no new slot. b.mu is held.
 func (b *Broker) roomLocked(key standingKey, timedOut bool, except *pending) bool {
+	b.purgeLocked()
 	if s, had := b.standing[key]; had && s.timedOut() == timedOut {
 		return true
 	}
@@ -607,6 +770,7 @@ func (b *Broker) roomLocked(key standingKey, timedOut bool, except *pending) boo
 // file, the recorded answer's descriptor, until the broker closes.
 func (b *Broker) installStanding(p *pending, file *AlternateFile) bool {
 	s := *p.remember
+	s.run, s.at = b.opts.Run, p.at
 	if s.alternate != "" {
 		f, err := file.Dup()
 		if err != nil {
@@ -646,8 +810,9 @@ func (b *Broker) standingLocked(req Request) (standing, bool) {
 	if !ok || b.closed {
 		return standing{}, false
 	}
+	b.purgeLocked()
 	s, ok := b.standing[key]
-	return s, ok
+	return s, ok && !s.forgetting
 }
 
 // applyStanding answers req from a standing decision without holding it, and records it as the same ask and
@@ -659,10 +824,12 @@ func (b *Broker) applyStanding(ctx context.Context, req Request, s standing) (De
 	if !b.Available() {
 		return Decision{AskID: req.AskID, Reason: ReasonUnavailable, By: "shutdown"}, ErrUnavailable
 	}
+	req.CoversCreate = req.CoversCreate && s.covers // as the person was told when they answered
 	if err := b.opts.Emit(Event{Kind: "ask", Request: req}); err != nil {
 		return Decision{AskID: req.AskID, Reason: ReasonUnavailable}, err
 	}
 	d := s.decision(req.AskID)
+	d.CoversCreate = req.CoversCreate
 	if cause := ctx.Err(); cause != nil {
 		d = replaced(d, cancelledDecision(req.AskID, cause)) // the line records the cancellation, not a grant
 	}
@@ -689,7 +856,7 @@ func (b *Broker) deliverLocal(ctx context.Context, p *pending, result Decision, 
 		authorityErr = b.ownerAnswer(p.answerPeer, false, false)
 	}
 	cause := ctx.Err()
-	now := time.Now()
+	now := b.mono()
 	system := ""
 	switch {
 	case !now.Before(p.started.Add(b.opts.Timeout)):
@@ -816,7 +983,7 @@ func (b *Broker) answer(ctx context.Context, id string, approve, always bool, al
 			b.mu.Unlock()
 			return Decision{}, ErrNotPending
 		}
-		if !time.Now().Before(p.started.Add(b.opts.Timeout)) {
+		if !b.mono().Before(p.started.Add(b.opts.Timeout)) {
 			b.mu.Unlock()
 			return Decision{}, ErrNotPending
 		}
@@ -857,7 +1024,7 @@ func (b *Broker) answer(ctx context.Context, id string, approve, always bool, al
 		b.mu.Unlock()
 		return Decision{}, ErrNotPending
 	}
-	d := Decision{AskID: id, Approved: approve, By: fmt.Sprintf("uid:%d pid:%d", peer.UID, peer.PID)}
+	d := Decision{AskID: id, Approved: approve, By: fmt.Sprintf("uid:%d pid:%d", peer.UID, peer.PID), CoversCreate: approve && p.req.CoversCreate}
 	if b.opts.OwnerOnly != nil {
 		// Repeat after the final pending lookup; no failed authority consumes a choice.
 		snapshot, err := b.ownerSnapshot(peer, always, alternate != nil)
@@ -901,7 +1068,7 @@ func (b *Broker) answer(ctx context.Context, id string, approve, always bool, al
 		}
 		// Only the intent is kept here: the standing answer is installed by Request once this answer's line is in the
 		// ledger and was not replaced by a cancellation, a shutdown or a refusal (installStanding).
-		p.remember = &standing{approved: approve, askID: id, alternate: d.Alternate, dev: d.AlternateDev, ino: d.AlternateIno}
+		p.remember = &standing{approved: approve, askID: id, alternate: d.Alternate, dev: d.AlternateDev, ino: d.AlternateIno, covers: d.CoversCreate}
 		d.Always = true
 		d.By += " always"
 	}
@@ -1001,6 +1168,7 @@ func (b *Broker) shutdown() {
 	b.mu.Lock()
 	if !b.closed {
 		b.closed = true
+		b.usesDone.Broadcast() // a forget waiting for a use stops waiting
 		for _, p := range b.pending {
 			b.chooseLocked(p, Decision{AskID: p.req.AskID, Reason: ReasonUnavailable, By: "shutdown"})
 		}
@@ -1018,7 +1186,7 @@ func (b *Broker) shutdown() {
 // SocketName is relative to the run's ledger directory.
 const SocketName = askproto.SocketName
 
-// Summary is bounded for list replies, and marks each value it cut; Detail returns the full target and rule. Both
+// Summary is bounded for list replies (askproto.Cut), and marks each value it cut; Detail returns the full target and rule. Both
 // carry the target in its ledger form.
 type Summary struct {
 	Request
@@ -1043,28 +1211,14 @@ func (b *Broker) list() []Summary {
 			continue
 		}
 		s := Summary{Request: shown(p.req)}
-		if len(s.Target) > askproto.MaxSummaryTarget {
-			s.Target = utf8Prefix(s.Target, askproto.MaxSummaryTarget)
-			s.TargetTruncated = true
-		}
-		if len(s.Target2) > askproto.MaxSummaryTarget {
-			s.Target2 = utf8Prefix(s.Target2, askproto.MaxSummaryTarget)
-			s.TargetTruncated = true
-		}
-		if len(s.Rule) > askproto.MaxSummaryRule {
-			s.Rule = utf8Prefix(s.Rule, askproto.MaxSummaryRule)
-			s.RuleTruncated = true
-		}
+		var cut1, cut2 bool
+		s.Target, cut1 = askproto.Cut(s.Target, askproto.MaxSummaryTarget)
+		s.Target2, cut2 = askproto.Cut(s.Target2, askproto.MaxSummaryTarget)
+		s.TargetTruncated = cut1 || cut2
+		s.Rule, s.RuleTruncated = askproto.Cut(s.Rule, askproto.MaxSummaryRule)
 		items = append(items, s)
 	}
 	return items
-}
-
-func utf8Prefix(s string, n int) string {
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
-	}
-	return s[:n]
 }
 
 func (b *Broker) detail(id string) (Request, error) {

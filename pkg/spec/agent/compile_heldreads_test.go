@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -31,6 +31,7 @@ func nestedPaths(rt *RuleTable) []string {
 // a file a declared glob expanded to, a built-in entry and a .env file the scan found are nested when a write entry
 // covers them and not otherwise, and auto holds reads at tier landlock exactly when one is nested.
 func TestHeldReadsTriggerPerTargetKind(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	gcloud := filepath.Join(f.home, ".config", "gcloud")
 	if err := os.MkdirAll(gcloud, 0o700); err != nil {
@@ -82,6 +83,7 @@ func TestHeldReadsTriggerPerTargetKind(t *testing.T) {
 // TestHeldReadsValues holds the three values of fs.reads at each tier (ADR 0069 D1): held at every enforcing tier,
 // auto at tier landlock while a target is nested, direct never, and no records-only run.
 func TestHeldReadsValues(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		reads                   string
@@ -132,6 +134,7 @@ func TestHeldReadsValues(t *testing.T) {
 // TestHeldReadsNoNestedTargetHoldsNothing: auto with nothing nested reads direct, prints no reads line and needs no
 // deputy, so a contract that keeps its secrets outside its write entries pays nothing.
 func TestHeldReadsNoNestedTargetHoldsNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	rt, ds := f.compile(f.load(heldContract("  write: [\"out/\"]\n  deny_read: [\"secrets/key.pem\"]\n")))
 	if rt.ReadsHeld() || rt.NeedsOpenDeputy() || rt.ReadsWhy(backend.TierLandlock) != ReadsWhyNoneNested {
@@ -152,6 +155,7 @@ func TestHeldReadsNoNestedTargetHoldsNothing(t *testing.T) {
 // TestHeldReadsMergeOrder holds fs.reads' merge row (ADR 0065, ADR 0069 D1): held over auto over direct, direct
 // counting only from the top-level contract; a profile's direct is ignored with profile-cannot-loosen.
 func TestHeldReadsMergeOrder(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		profile, contract string
@@ -208,6 +212,7 @@ func TestHeldReadsSchema(t *testing.T) {
 // else (sudo reading the 0440 /etc/sudoers answered EACCES, a lower euid's open answered as the agent's). auto, which
 // holds reads only at tier landlock where io_uring stays ENOSYS and no_new_privs is mandatory, is not refused.
 func TestHeldReadsRefuseIOUringAndSetuid(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	path := filepath.Join(f.project, "agent.yaml")
 	const ioUring, setuid = "fs.reads: held requires io_uring disabled", "fs.reads: held requires setuid disabled"
@@ -274,6 +279,7 @@ func TestHeldReadsPrint(t *testing.T) {
 // keeps the expansion" beside a reads line that says a file a name rule covers is refused whenever it was made; a
 // table that holds nothing there says the expansion decides at tier landlock.
 func TestHeldReadsPrintTheNamesTheyApply(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		name, body string

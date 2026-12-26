@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt4-ordinary.sh — kill test 4 (ordinary work, 19 of 20 runs;
 # docs/FEATURES.md "R18 / kill test 4": "ordinary work (`pip install` + `pytest`, `npm install`,

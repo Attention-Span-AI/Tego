@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -16,6 +16,7 @@ import (
 // too; since it moved to ~/.tego, a ledger_root anywhere else let `fs.write: ["~"]` compile and hand
 // the agent chain.log.
 func TestWriteEntryContainingTheChainAnchor(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	m := *f.machine
 	m.LedgerRoot.Value = filepath.Join(f.root, "srv", "runs") // outside the home: the ledger root is not the guard

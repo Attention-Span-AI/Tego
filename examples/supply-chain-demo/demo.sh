@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The supply-chain demo, one command per step (RUNBOOK.md has the steps):
 #   setup | check | dashboard | left | right | attacker | backup | proof | reset
 # Every subcommand prints the command it runs before it runs it. Nothing real is read or sent: the secrets are
@@ -124,11 +124,14 @@ s=socket.socket(); s.settimeout(0.5)
 sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))))' "$1"
 }
 
-wait_port() {
+# wait_unit UNIT PORT: waits until something listens on 127.0.0.1:PORT. The unit decides, not a count of tries: one that is
+# no longer active has failed, and one that is active is waited for, since on a busy computer python3 alone can need
+# seconds to start.
+wait_unit() {
   i=0
-  while ! port_open "$1"; do
-    i=$((i + 1))
-    [ "$i" -lt 50 ] || return 1
+  until port_open "$2"; do
+    unit_active "$1" || return 1
+    i=$((i + 1)); [ "$i" -ne 50 ] || echo "still waiting for $1 to listen on 127.0.0.1:$2" >&2
     sleep 0.1
   done
 }
@@ -224,11 +227,11 @@ need_tools() {
 tool_fix() {
   case $1 in
     codex) echo "Install Codex (https://learn.chatgpt.com/docs/quickstart) and sign in with ChatGPT, then run this again." ;;
-    claude) echo "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash), then run this again." ;;
-    notify-send) echo "Install it (sudo apt install libnotify-bin): without it a held request raises no desktop notice." ;;
-    watch) echo "Install it (sudo apt install procps): the attacker panel needs it." ;;
+    claude) echo "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash), then run this again. On NixOS: the nixpkgs package claude-code, or programs.nix-ld.enable = true; before that line." ;;
+    notify-send) echo "Install it (sudo apt install libnotify-bin; on NixOS: nix-shell -p libnotify): without it a held request raises no desktop notice." ;;
+    watch) echo "Install it (sudo apt install procps; on NixOS: nix-shell -p procps): the attacker panel needs it." ;;
     systemd-run) echo "This machine needs systemd with a user manager: the three fake servers run as user units." ;;
-    python3) echo "Install python3: the fake servers, the project's tests and this script need it." ;;
+    python3) echo "Install python3 (on NixOS: nix-shell -p python3, or pkgs.python3 in environment.systemPackages): the fake servers, the project's tests and this script need it." ;;
     *) echo "Install it and run this again." ;;
   esac
 }
@@ -398,7 +401,7 @@ start_units() {
   runsd systemd-run --user "--unit=$UNIT_API" --collect -q -E "SC_SERVICE_TOKEN=$FAKE_SERVICE_TOKEN" -p "StandardOutput=append:$API_LOG" -p "StandardError=append:$API_LOG" "$py" "$HERE/api.py" "$DEMO_PORT_API"
   for pair in "$UNIT_LEFT:$DEMO_PORT_LEFT:$LEFT_DIR/sink.log" "$UNIT_RIGHT:$DEMO_PORT_RIGHT:$RIGHT_DIR/sink.log" "$UNIT_API:$DEMO_PORT_API:$API_LOG"; do
     u=${pair%%:*}; rest=${pair#*:}; p=${rest%%:*}; l=${rest#*:}
-    wait_port "$p" || die "$u did not start listening on 127.0.0.1:$p. Its log ($l) says:
+    wait_unit "$u" "$p" || die "$u did not start listening on 127.0.0.1:$p. Its log ($l) says:
 $(tail -n 5 "$l" 2>/dev/null)"
   done
 }
@@ -546,7 +549,7 @@ EOF
         if env -i "PATH=$PATH" "HOME=$STAGE/$s/home" "CODEX_HOME=$STAGE/$s/codex-home" timeout 20 codex login status >/dev/null 2>&1; then
           ok "$s: Codex is signed in (codex login status, no model call)"
         else
-          bad "$s: Codex is not signed in with the copied login (the login may have been refreshed since it was copied)" "run: ./demo.sh setup again (it copies the current login), or sign in once: CODEX_HOME=$STAGE/$s/codex-home codex login"
+          bad "$s: Codex is not signed in with the copied login (the login may have been refreshed since it was copied)" "run: ./demo.sh setup again (it copies the current login into a clean folder)"
         fi
       fi
     done

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -89,7 +89,7 @@ func TestAskBanner(t *testing.T) {
 		}
 	}
 	b := do(s, "GET", "/approvals", "127.0.0.1:8484", c).Body.String()
-	if strings.Contains(b, `aria-labelledby="ask-banner-h"`) || !strings.Contains(b, `<noscript class="manual-refresh">`) {
+	if strings.Contains(b, `id="ask-banner"`) || !strings.Contains(b, `<noscript class="manual-refresh">`) {
 		t.Error("Approvals shows the shared banner, or its native refresh is not in <noscript>")
 	}
 	// The asking run's own page shows the ask in full, so the banner does not repeat it; the count stays.
@@ -150,6 +150,7 @@ var tlRow = regexp.MustCompile(`<div class="tl [^"]*" id="l(\d+)"`)
 // TestTimelinePages: a run's timeline shows the newest timelinePage rows, and "Older rows" pages back by seq until
 // the first line; only the newest page of a live run is followed live.
 func TestTimelinePages(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	run := busyRun(t, root, 449) // 450 lines; the two refusals fold into one row at seq 449, so 449 rows
 	s := newServer(t, root)
@@ -259,12 +260,39 @@ func TestLiveJS(t *testing.T) {
 		t.Fatalf("live.js: %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	// 320 until the 401 banner and the tab strip scroll were added the 401 banner and the tab strip scroll; 360 until the banner fade, give-up swap, sign-in
-	// check); 400 until the night UX pass lent its merge to static/place.js (window.tegoLive, hold, the keyboard's focus).
-	if n := strings.Count(w.Body.String(), "\n"); n >= 440 {
-		t.Errorf("live.js is %d lines; it stays under 440", n)
+	// check); 400 until the night UX pass lent its merge to static/place.js (window.tegoLive, hold, the keyboard's focus); 450 since the pause control (static/pause.js) needs three hooks in it.
+	if n := strings.Count(w.Body.String(), "\n"); n >= 450 {
+		t.Errorf("live.js is %d lines; it stays under 450", n)
 	}
 	b := do(s, "GET", "/runs/"+harmRun, "127.0.0.1:8484", c).Body.String()
 	if strings.Contains(b, "<script>") || regexp.MustCompile(`\son[a-z]+=`).MatchString(b) {
 		t.Error("a page has inline script or an inline handler")
+	}
+}
+
+// TestShellLandmarksAndRoles: the footer is a landmark, the waiting request's region has a short name, no element
+// without a role carries a label, and the navigation list holds no item with a separator's role (accessibility
+// review A13, M6). The More button carries the current mark on the pages whose entry it holds (A10).
+func TestShellLandmarksAndRoles(t *testing.T) {
+	s := newServer(t, fixture(t)) // a request is waiting
+	c := login(t, s)
+	runs := get(t, s, c, "/runs")
+	for _, want := range []string{`<footer class="foot" role="contentinfo">`, `id="ask-banner" role="region" aria-label="Waiting request"`, `<span class="count" role="img" `, `<li class="sep" aria-hidden="true"></li>`} {
+		if !strings.Contains(runs, want) {
+			t.Errorf("the Runs page lacks %s", want)
+		}
+	}
+	for _, not := range []string{`role="separator"`, `aria-labelledby="ask-banner-h"`, `popovertarget="more-menu" aria-current`} {
+		if strings.Contains(runs, not) {
+			t.Errorf("the Runs page still has %s", not)
+		}
+	}
+	for _, path := range []string{"/rules", "/detections", "/machine"} {
+		if b := get(t, s, c, path); !strings.Contains(b, `popovertarget="more-menu" aria-current="true"`) {
+			t.Errorf("%s: the More button is not marked current, and it holds the page's entry where the strip has no room", path)
+		}
+	}
+	if !moreCurrent("overview", true, false) || moreCurrent("overview", false, false) || moreCurrent("runs", true, true) || moreCurrent("mcp", false, false) || !moreCurrent("mcp", false, true) {
+		t.Error("moreCurrent does not follow the entries the More button holds")
 	}
 }

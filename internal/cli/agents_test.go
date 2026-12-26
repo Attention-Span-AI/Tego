@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -114,7 +114,7 @@ func TestAgentsUsageErrors(t *testing.T) {
 		"a relative path":              {[]string{"--signature", "bin/claude"}, "absolute"},
 		"an empty rule":                {[]string{"--signature", ""}, "empty"},
 		"nothing left to look for":     {[]string{"--no-default-signatures"}, "no signatures"},
-		"every shipped rule removed":   {[]string{"--signature", "claude=", "--signature", "codex=", "--signature", "opencode=", "--signature", "gemini="}, "no signatures"},
+		"every shipped rule removed":   {[]string{"--signature", "claude=", "--signature", "codex=", "--signature", "opencode=", "--signature", "gemini=", "--signature", "pi="}, "no signatures"},
 		"an unknown flag":              {[]string{"--kill"}, "flag provided but not defined"},
 		"a bad name has no usage hint": {[]string{"--signature", "web=node .../["}, "syntax error"},
 	} {
@@ -169,7 +169,7 @@ func TestAgentsListsWhatRuns(t *testing.T) {
 	sandboxAgents(t, f.root, true)
 
 	code, out, errs := runAgentsCmd(t, "--json")
-	if code != identity.ExitOK || !strings.Contains(errs, "only observes") || !strings.Contains(errs, "claude, codex, opencode, gemini") {
+	if code != identity.ExitOK || !strings.Contains(errs, "only observes") || !strings.Contains(errs, "claude, codex, opencode, gemini, pi") {
 		t.Fatalf("code %d, stderr %q", code, errs)
 	}
 	got := map[int32]watcher.Sighting{}
@@ -359,7 +359,7 @@ func TestAgentsRefusalNamesACommandSudoFinds(t *testing.T) {
 	self := agentsSelf(t)
 	sandboxAgents(t, filepath.Join(t.TempDir(), "no-proc-here"), false)
 	_, _, errs := runAgentsCmd(t)
-	for _, want := range []string{"run it as sudo " + self + " agents;", "it looks for claude, codex, opencode, gemini",
+	for _, want := range []string{"run it as sudo " + self + " agents;", "it looks for claude, codex, opencode, gemini, pi",
 		"another agent: --signature <its program name>"} {
 		if !strings.Contains(errs, want) {
 			t.Errorf("the refusal lacks %q:\n%s", want, errs)
@@ -369,7 +369,7 @@ func TestAgentsRefusalNamesACommandSudoFinds(t *testing.T) {
 		t.Errorf("a refusal with no flags mentions flags:\n%s", errs)
 	}
 	_, _, errs = runAgentsCmd(t, "--signature", "worker=python3 .../worker.py")
-	if !strings.Contains(errs, "sudo "+self+" agents with the same flags") || !strings.Contains(errs, "gemini, worker (another agent") {
+	if !strings.Contains(errs, "sudo "+self+" agents with the same flags") || !strings.Contains(errs, "pi, worker (another agent") {
 		t.Errorf("a refusal with flags does not say to keep them, or does not name the added rule:\n%s", errs)
 	}
 }

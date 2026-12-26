@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
@@ -110,4 +111,61 @@ func sessionTreeSnapshot(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return found
+}
+
+// TestSessionNameComesBeforeADirectory: an agent knows its own session's name and can write its project, so a directory
+// of that name there never answers for the session's record. ./<name> still opens it, and a name no session has does with
+// a note of where the record came from.
+func TestSessionNameComesBeforeADirectory(t *testing.T) {
+	const realID = identity.RunID("r-519c2703-0dmw7w54wuixg-naw97n")
+	const otherID = identity.RunID("r-519c2703-0dmw7w54wuixg-naabcd")
+	root := gcRoot(t)
+	endedRunNamed(t, root, realID, "helper")
+	project := t.TempDir()
+	t.Chdir(project)
+	name := sessionName("helper", string(realID))
+	other := filepath.Join(t.TempDir(), "runs")
+	for _, planted := range []string{name, "helper-copy"} {
+		if err := os.CopyFS(filepath.Join(project, planted), os.DirFS(filepath.Join(other, endedRunNamed(t, other, otherID, "helper")))); err != nil {
+			t.Fatal(err)
+		}
+		other = filepath.Join(t.TempDir(), "runs")
+	}
+
+	code, out, errs := run(t, "session", "show", name)
+	if code != identity.ExitOK || !strings.HasPrefix(out, "Receipt for run "+string(realID)+" ") {
+		t.Errorf("session show %s: exit %d\nstdout %s\nstderr %s", name, code, out, errs)
+	}
+	if want := "note: " + name + " names the session of run " + string(realID) + "; ./" + name + " names the local directory"; !strings.Contains(errs, want) {
+		t.Errorf("stderr %q lacks %q", errs, want)
+	}
+	if code, out, errs := run(t, "session", "show", "./"+name); code != identity.ExitOK || !strings.HasPrefix(out, "Receipt for run "+string(otherID)+" ") {
+		t.Errorf("session show ./%s: exit %d\nstdout %s\nstderr %s", name, code, out, errs)
+	}
+	code, out, errs = run(t, "session", "show", "helper-copy")
+	if code != identity.ExitOK || !strings.HasPrefix(out, "Receipt for run "+string(otherID)+" ") || !strings.Contains(errs, "note: no session is named helper-copy; this is the directory ./helper-copy") {
+		t.Errorf("session show helper-copy: exit %d\nstdout %s\nstderr %s", code, out, errs)
+	}
+}
+
+// TestSessionNameNeedsNoReadableDirectory: a session's name is no path, so a command typed where the person may not
+// look (a service's account in somebody else's folder) finds the session all the same.
+func TestSessionNameNeedsNoReadableDirectory(t *testing.T) {
+	if testutil.RerunAsOrdinaryUser(t) {
+		return // root reads every directory
+	}
+	const id = identity.RunID("r-519c2703-0dmw7w54wuixg-naw97n")
+	endedRunNamed(t, gcRoot(t), id, "helper")
+	closed := filepath.Join(t.TempDir(), "closed")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(closed)
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) }) //nolint:gosec // G302: the test's own folder, to be removed after it
+	if code, out, errs := run(t, "session", "show", sessionName("helper", string(id))); code != identity.ExitOK || !strings.HasPrefix(out, "Receipt for run "+string(id)+" ") {
+		t.Errorf("exit %d\nstdout %s\nstderr %s", code, out, errs)
+	}
 }

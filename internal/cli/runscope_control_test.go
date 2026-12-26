@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,8 +19,26 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/runtime/launch"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"golang.org/x/sys/unix"
 )
+
+// scopeHelperBudget is how long a re-executed helper may wait for what it waits on (a signal, its parent's step): the
+// parent test's deadline, handed over as SCOPE_HELPER_BUDGET because a helper has no test to ask. The parent ends the
+// helper; the budget only keeps a helper whose parent is gone from waiting for ever. A helper started without one has
+// none and fails at once.
+func scopeHelperBudget() time.Duration {
+	d, err := time.ParseDuration(os.Getenv("SCOPE_HELPER_BUDGET"))
+	if err != nil {
+		return 0
+	}
+	return d
+}
+
+// scopeHelperBudgetEnv is the variable a parent test sets for scopeHelperBudget.
+func scopeHelperBudgetEnv(t testing.TB) string {
+	return "SCOPE_HELPER_BUDGET=" + testutil.TimeLeft(t).String()
+}
 
 // scopeControlCommand uses only test helpers, never a product run or a user manager.
 func scopeControlCommand(ctx context.Context, mode string) (int, bool) {
@@ -64,7 +82,7 @@ func scopeControlCommand(ctx context.Context, mode string) (int, bool) {
 		}
 		// fg continues the shared group at once. The child can run before its parent restores modes, so wait for
 		// that observable restoration instead of assuming an ordering between resumed processes.
-		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(scopeHelperBudget()); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			front, err := unix.IoctlGetInt(0, unix.TIOCGPGRP)
 			now, e := unix.IoctlGetTermios(0, unix.TCGETS)
 			if err == nil && e == nil && front == unix.Getpgrp() && now.Lflag&unix.ICANON == 0 {
@@ -100,24 +118,21 @@ func scopePTY(t *testing.T) (*os.File, *os.File) {
 
 func scopeWaitFile(t *testing.T, path string) []byte {
 	t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if b, err := os.ReadFile(path); err == nil {
-			return b
-		}
-	}
-	t.Fatalf("no helper acknowledgement at %s", path)
-	return nil
+	var b []byte
+	testutil.Eventually(t, func() bool {
+		var err error
+		b, err = os.ReadFile(path)
+		return err == nil
+	}, "the helper's acknowledgement at "+path)
+	return b
 }
 
 func scopeWaitStopped(t *testing.T, pid int) {
 	t.Helper()
-	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	testutil.Eventually(t, func() bool {
 		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err == nil && strings.HasPrefix(string(b[strings.LastIndexByte(string(b), ')')+1:]), " T ") {
-			return
-		}
-	}
-	t.Fatalf("pid %d did not stop with its child", pid)
+		return err == nil && strings.HasPrefix(string(b[strings.LastIndexByte(string(b), ')')+1:]), " T ")
+	}, fmt.Sprintf("pid %d stops with its child", pid))
 }
 
 // The launcher stops itself after putting the terminal raw. The proxy must follow that stop and, when only
@@ -137,7 +152,7 @@ while [ ! -e "$2/continue" ]; do sleep 0.01; done
 fg
 exit "$?"`, "bash", os.Args[0], dir)
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "TEGO_SCOPE_TEST_HELPER=proxy-"+mode, "SCOPE_EXPECT_CWD="+dir)
+			cmd.Env = append(os.Environ(), "TEGO_SCOPE_TEST_HELPER=proxy-"+mode, "SCOPE_EXPECT_CWD="+dir, scopeHelperBudgetEnv(t))
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 			if err := cmd.Start(); err != nil {
@@ -171,7 +186,7 @@ exit "$?"`, "bash", os.Args[0], dir)
 				if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 37 {
 					t.Fatalf("resume: %v", err)
 				}
-			case <-time.After(4 * time.Second):
+			case <-time.After(testutil.TimeLeft(t)):
 				t.Fatal("proxy did not resume/reap launcher")
 			}
 		})
@@ -214,9 +229,7 @@ func TestScopeSignalsUseTheControllingTerminal(t *testing.T) {
 func TestScopeReraiseIgnoredDefaultsReturnsStatus(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGURG, syscall.SIGCHLD} {
 		t.Run(sig.String(), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd := exec.CommandContext(testutil.Context(t), os.Args[0])
 			cmd.Env = append(os.Environ(), fmt.Sprintf("TEGO_SCOPE_TEST_HELPER=reraise-%d", sig))
 			err := cmd.Run()
 			ee, ok := err.(*exec.ExitError)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -317,6 +317,14 @@ type Row struct {
 	// one of Argv1Endings (uutils: "[", relpath). With those, they gate a file of more than one link as a multicall
 	// image (multicall.go, linkName).
 	LinkNames []string
+	// Argv1Names are walked names, ending with none of Argv1Endings, under which the dispatcher also runs the applet
+	// argv[1] names: uutils 0.2.2 runs argv[1]'s tool under any name that is no tool of its build, and Ubuntu 25.10
+	// links its file as relpath, which that build has no tool for (measured 2026-12-10: relpath echo hi printed hi).
+	Argv1Names []string
+	// Keys are the utility names (keys of the build's own table) of every uutils build read: Ubuntu 25.10's 0.2.2,
+	// 0.10.0, 0.12.0, 0.13.0 and main. The uutils readings (uutils.go) resolve a program name to one of them; a name
+	// outside Keys is unresolved there and read as every ruled tool. Applets is a subset of it.
+	Keys []string
 	// Interp is set for an interpreter row (python, node, sh, perl, ruby).
 	Interp *InterpSpec
 	// Autocorrect turns on the git help_unknown_cmd port for the first subcommand word.
@@ -366,6 +374,9 @@ type InterpSpec struct {
 	// one, not negated, is read for its script: node's -i and --build-snapshot, with which `node -i -e x app.js` runs
 	// app.js and leaves the code unrun (probed on 20.19.4). Node reads them after the code too, up to the script.
 	CodeUnless []string
+	// CheckOnly are options under which the interpreter reads its script and does not run it: node's --check, sh's -n.
+	// Only ScriptWords reads them; a deny entry matches such an exec as one that runs the script.
+	CheckOnly []string
 	// Preload are options whose value is a module the interpreter runs in the same process before its script or code,
 	// with the script's arguments: node's -r and --import, so `node -r ./npm-cli.js app.js publish` runs npm publish
 	// (probed on 20.19.4), and node's --test-reporter, whose module node imports in the same process when a test runs.
@@ -430,6 +441,17 @@ func (rs *Rows) dispatcherNamed(name string) *Row {
 	for _, r := range rs.All() {
 		if r.Argv0Prefix && strings.HasPrefix(name, r.Tool) {
 			return r
+		}
+	}
+	return nil
+}
+
+// MulticallApplets are the names of the programs the multi-call row holds (the coreutils row's Applets): the core
+// tools. It is the list the multicall readings use (Index.initMulticall), nil when no row lists applets.
+func (rs *Rows) MulticallApplets() []string {
+	for _, r := range rs.All() {
+		if len(r.Applets) > 0 {
+			return r.Applets
 		}
 	}
 	return nil

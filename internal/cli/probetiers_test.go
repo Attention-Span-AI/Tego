@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -55,7 +55,7 @@ func autoTiersAre(t *testing.T, s doctor.AutoSet) {
 	prev := autoSet
 	autoSet = func() doctor.AutoSet {
 		return doctor.AutoSet{Tiers: slices.Clone(s.Tiers), NeedRoot: slices.Clone(s.NeedRoot),
-			NeedBPFLSM: slices.Clone(s.NeedBPFLSM), NeedPIDNamespace: slices.Clone(s.NeedPIDNamespace)}
+			NeedBPFLSM: slices.Clone(s.NeedBPFLSM), NeedPIDNamespace: slices.Clone(s.NeedPIDNamespace), ProbeFailed: slices.Clone(s.ProbeFailed)}
 	}
 	t.Cleanup(func() { autoSet = prev })
 }

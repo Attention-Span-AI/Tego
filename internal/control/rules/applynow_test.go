@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +17,8 @@ import (
 // placed and offers nothing; a second Apply now is refused. A change of another rules file, one undone since, a
 // removal a later change took back and an addition a later change took back offer nothing.
 func TestApplyNowLater(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	f.live[runA2] = true
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
@@ -74,6 +77,9 @@ func TestApplyNowLater(t *testing.T) {
 	// A later change that takes an addition back: the run's live block would refuse what the file allows now, so
 	// Apply now offers nothing (deny_read added, then removed again).
 	f.held = true
+	if err := os.MkdirAll(filepath.Join(f.proj, "vault"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	c = f.ref(t, f.contract)
 	d, err := f.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"add", "fs.deny_read", "./vault/"}}})
 	if err != nil {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -599,8 +599,8 @@ func TestTheLearnStepNeverNamesAHostASecretMayHaveGoneTo(t *testing.T) {
 	hintsAt(t, false, "on")
 	sum := &endSummary{root: root, machine: hintMachine(t)}
 	plain := "tego rules learn " + short + " --save myagent"
-	if _, command := watchNext(t.Context(), os.Stderr, tegoruntime.Result{RunID: id}, sum, "", project); command != plain {
-		t.Errorf("watch: %q, want %q", command, plain)
+	if text, command := watchNext(t.Context(), os.Stderr, tegoruntime.Result{RunID: id}, sum, "", project); command != plain || strings.Contains(text, "--allow-host") {
+		t.Errorf("watch: %q %q, want %q", text, command, plain)
 	}
 	if guide.SuggestHosts(t.Context(), filepath.Join(root, id)) {
 		t.Error("the guide's learn step would name --allow-host")
@@ -617,9 +617,9 @@ func TestTheLearnStepNeverNamesAHostASecretMayHaveGoneTo(t *testing.T) {
 	}
 	// A run that reached addresses and read no secret: the three name --allow-host alike.
 	clean := u2404Run(t, root, project)
-	if _, command := watchNext(t.Context(), os.Stderr, tegoruntime.Result{RunID: clean}, sum, "", project); !strings.HasSuffix(command, " --allow-host <host>") ||
-		!guide.SuggestHosts(t.Context(), filepath.Join(root, clean)) {
-		t.Errorf("a run with no leak: watch %q, guide %v", command, guide.SuggestHosts(t.Context(), filepath.Join(root, clean)))
+	if text, command := watchNext(t.Context(), os.Stderr, tegoruntime.Result{RunID: clean}, sum, "", project); text != watchNameHint ||
+		command != "tego rules learn "+shortOf(clean)+" --save myagent" || !guide.SuggestHosts(t.Context(), filepath.Join(root, clean)) {
+		t.Errorf("a run with no leak: watch %q %q, guide %v", text, command, guide.SuggestHosts(t.Context(), filepath.Join(root, clean)))
 	}
 }
 
@@ -693,9 +693,9 @@ func TestLearnsWarningForAWithheldHostNamesOnlyWhatWorks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ledger.EventsFile), buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := run(t, "rule", dir, "1", "--allow")
+	code, out, errs := run(t, "rule", dir, "1", "--allow", "--yes")
 	if code != identity.ExitOK {
-		t.Fatalf("tego rule <run> 1 --allow: exit %d\n%s%s", code, out, errs)
+		t.Fatalf("tego rule <run> 1 --allow --yes: exit %d\n%s%s", code, out, errs)
 	}
 	updated, _, loadErr := agent.Load(saved, nil)
 	if loadErr != nil {

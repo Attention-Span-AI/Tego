@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -373,9 +373,11 @@ func (f *fixture) profiles() ProfileSource {
 func (f *fixture) opts(extra ...CompileOption) []CompileOption {
 	// The host-socket probe (R19) is rooted in the fixture, where no daemon socket exists unless a test
 	// makes one, and the machine is not WSL unless a test says so (withWSLFacts), so no fixture's diagnostics depend
-	// on what runs on the machine the tests run on.
+	// on what runs on the machine the tests run on. Nor on how fast it is: the scans' guard is out of reach
+	// (countsDecide), so what a fixture's compile covers is its count budgets' to decide and a plant that takes a
+	// starved machine a minute is not refused; a test of the guard passes guardOver, which comes after and wins.
 	base := []CompileOption{WithResolver(f.resolver), WithPATH(f.bin), WithCwd(f.project), WithHome(f.home), WithClock(func() time.Time { return time.Unix(1_700_000_000, 0) }),
-		withHostSocketProbe(f.root, 4242), withInstallDirs(filepath.Join(f.home, ".local", "bin")), withWSLFacts(false)}
+		withHostSocketProbe(f.root, 4242), withInstallDirs(filepath.Join(f.home, ".local", "bin")), withWSLFacts(false), countsDecide}
 	return append(base, extra...)
 }
 
@@ -590,7 +592,28 @@ func TestCompileFSDefaults(t *testing.T) {
 	}
 }
 
+// TestAFolderTheRunMakesForAProgramIsNoRedundantEntry: the run makes a missing folder an fs.write entry names. The ones in
+// the project's .tego hold what variables of the same rules point at (TMPDIR), and cargo stops at a target it has to make
+// itself, so "remove the narrower entry" was wrong advice, given for the rules the setup writes.
+func TestAFolderTheRunMakesForAProgramIsNoRedundantEntry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mkdirs(t, filepath.Join(f.project, "work/.tego/tmp"), filepath.Join(f.project, "work/target"), filepath.Join(f.project, "work/src"))
+	c := f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [\"./\", \"./.tego/tmp/\", \"./target/\", \"./src/\"]\n")
+	_, ds := f.compile(c, WithCwd(filepath.Join(f.project, "work")))
+	var named []string
+	for _, d := range ds {
+		if d.Code == CodeRedundantRule {
+			named = append(named, d.Message)
+		}
+	}
+	if len(named) != 1 || !strings.Contains(named[0], "/work/src is already covered by entry 1") {
+		t.Errorf("want the entry src/ alone, got %q", named)
+	}
+}
+
 func TestCompilePathRules(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if err := os.Chmod(filepath.Join(f.project, "config"), 0o555); err != nil {
 		t.Fatal(err)
@@ -659,6 +682,7 @@ func TestCompilePathRules(t *testing.T) {
 
 // A same-named directory earlier on PATH is skipped, and a truncated ELF warns malformed-elf.
 func TestCompileExecResolution(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	shadow := filepath.Join(f.root, "shadow")
 	if err := os.MkdirAll(filepath.Join(shadow, "python"), 0o755); err != nil { // a directory named python earlier on PATH (E12)
@@ -743,6 +767,7 @@ func TestCompileExecResolution(t *testing.T) {
 // none of these scripts can start: compile names that instead of granting /bin/env or python as if it
 // could, and an exec.allow script's check warns that the interpreter it needs is covered by nothing.
 func TestCompileShebangAsKernelReadsIt(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	env := filepath.Join(f.bin, "env")
 	f.file(filepath.Join(f.bin, "crlf-name.sh"), "#!"+env+"\r\npython\r\n", 0o755)
@@ -927,6 +952,7 @@ func TestWriteEntryThatIsALinkToNothing(t *testing.T) {
 // limit below what it takes never reaches the agent. pids 5 died with a Go stack dump on the user's terminal, memory
 // 4 MiB with "child died before the fd handoff", and memory_high 1 MiB never started at all.
 func TestLimitsBelowARunsStart(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		name, limits string
@@ -957,6 +983,7 @@ func TestLimitsBelowARunsStart(t *testing.T) {
 // limit-above-machine fix said "lower limits.pids to 3", a value the floor refuses. The ceiling stays enforced as
 // written (E12), so this is a warning naming the ceiling's line.
 func TestCeilingsBelowARunsStart(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	etc := config.Provenance{File: "/etc/tego/config.yaml", Line: 4, Layer: config.LayerEtc}
 	for _, tc := range []struct {
@@ -1050,6 +1077,7 @@ func TestCompileLimitsCeilings(t *testing.T) {
 
 // Auto/"" resolve to the highest ceiling value.
 func TestCompileTierAndCapture(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	tests := []struct {
 		name        string
@@ -1144,7 +1172,8 @@ func TestSharedWritableExecAndKernelFSWriteWarn(t *testing.T) {
 // TestEnvScanCoversTheProjectRoot: the built-in .env scan was rooted at the working
 // directory, so a run started from a subdirectory of the project left the project root's .env readable.
 // The scan starts at the contract's directory as well, and still covers the working directory when that
-// lies elsewhere.
+// lies elsewhere, spelled through a symlink too (a shell's working folder keeps the link it was entered by), which a
+// listing that follows no final link would read as no folder.
 func TestEnvScanCoversTheProjectRoot(t *testing.T) {
 	f := newFixture(t)
 	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\n")
@@ -1155,12 +1184,15 @@ func TestEnvScanCoversTheProjectRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.file(filepath.Join(elsewhere, ".env"), "SECRET=3", 0o600)
+	linked := filepath.Join(f.root, "linked")
+	mustSymlink(t, elsewhere, linked)
 	for _, tc := range []struct {
 		cwd  string
 		want []string
 	}{
 		{sub, []string{filepath.Join(f.project, ".env"), filepath.Join(sub, ".env.local")}},
 		{elsewhere, []string{filepath.Join(f.project, ".env"), filepath.Join(elsewhere, ".env")}},
+		{linked, []string{filepath.Join(f.project, ".env"), filepath.Join(elsewhere, ".env")}},
 	} {
 		rt, _ := f.compile(c, WithCwd(tc.cwd))
 		for _, p := range tc.want {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sys
 
@@ -136,6 +136,14 @@ func SeccompSetFilterNewListener(prog []bpf.RawInstruction) (int, error) {
 		return -1, fmt.Errorf("seccomp(SET_MODE_FILTER, NEW_LISTENER, %d insns): %w", len(prog), errno)
 	}
 	return fd, nil
+}
+
+// SeccompWaitKillable reports whether SeccompSetFilterNewListener's listener has SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV: it
+// makes the same first call without a program. A kernel that knows the flag goes on to read the program and answers
+// EFAULT, one that does not answers EINVAL, and neither installs anything.
+func SeccompWaitKillable() bool {
+	_, errno := seccompSetFilter(unix.SECCOMP_FILTER_FLAG_NEW_LISTENER|unix.SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, nil)
+	return errno == unix.EFAULT
 }
 
 // SeccompNewListenerFD is SeccompSetFilterNewListener born a strict owner: a listener is strict wherever it

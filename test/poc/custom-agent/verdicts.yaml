@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The contract's own test, before any run: `tego compile <contract> --test verdicts.yaml`, from the agent's workspace
 # (the contract's entries are relative and resolve against the working directory). One row per hypothetical action and

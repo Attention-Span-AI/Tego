@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command noop is the overhead benchmark's second control (docs/BENCHMARKS.md): it does nothing at
 // all past process start. Where test/workloads/build/cpu isolates "no syscalls of interest" on a

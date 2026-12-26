@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -17,7 +18,16 @@ const directionHead = "version: 0\nname: tester\ncommand: [sh]\ntier: landlock\n
 func realFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
+	f.useRealCompiler(t)
+	return f
+}
+
+// useRealCompiler replaces the fixture's test compiler with the real one, and makes the folders its entries name. The facts of
+// its answers have the test's time left.
+func (f *fixture) useRealCompiler(t *testing.T) {
+	t.Helper()
 	f.s.Compile = nil
+	f.s.factsWithin = testutil.TimeLeft(t)
 	f.s.Machine = config.Builtin()
 	f.s.Machine.Home = f.s.Home
 	f.s.PATH = "/usr/bin:/bin"
@@ -33,7 +43,6 @@ func realFixture(t *testing.T) *fixture {
 	for _, p := range []string{"a.pem", "a/x/f", "a/y/f", "b/x/f"} {
 		writeFile(t, filepath.Join(f.proj, p), "x")
 	}
-	return f
 }
 
 func (f *fixture) plan(t *testing.T, body string, edits ...Edit) *ChangePlan {
@@ -51,6 +60,7 @@ func (f *fixture) plan(t *testing.T, body string, edits ...Edit) *ChangePlan {
 // refusal "mixed" when a compiled family it cannot read changes, asks to confirm a no-op as a widening, and words a
 // pattern as "May read ./*.pem, May read ./*.pem".
 func TestPlannedDirectionComesFromTheCompiledComparison(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		edits      []Edit
@@ -100,6 +110,7 @@ func TestPlannedDirectionComesFromTheCompiledComparison(t *testing.T) {
 // A pattern is worded as what it does, and no more: the compiler expands it over the files there when the agent
 // starts, so a match made later is allowed (checked against the decision engine in TestAGlobSentenceIsTrueOfALaterFile).
 func TestPatternEntriesAreWordedByTheirEffect(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	p := f.plan(t, "fs:\n  write: [./out/]\n", Edit{"add", "fs.deny_read", "./*.pem"})
 	const limit = " that exist when the agent starts (a file created later is not covered)"
@@ -116,16 +127,18 @@ func TestPatternEntriesAreWordedByTheirEffect(t *testing.T) {
 	}
 }
 
-// An exec.allow entry with words is a command rule: its sentence is not "No change" while program arguments changed
-// and cannot be ordered, and it agrees with the overall direction.
+// An exec.allow entry with words is a command rule: its sentence is not "No change" while program arguments changed,
+// and it agrees with the overall direction. Beside the bare cat the entry is the file's first command rule, which the
+// comparison orders as narrowing (TestThePreviewNamesEveryFamilyTheChangeMoves).
 func TestACommandEntrySentenceAgreesWithTheOverallDirection(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	p := f.plan(t, "", Edit{"add", "exec.allow", "cat status"})
-	if p.Err != "" || p.Direction != "mixed" || !p.NeedsAck {
+	if p.Err != "" || p.Direction != "narrows" || p.NeedsAck {
 		t.Fatalf("%+v", p)
 	}
 	for _, s := range p.Sentences {
-		if strings.Contains(s.After, "No change") || s.Direction != "mixed" {
+		if strings.Contains(s.After, "No change") || s.Direction != "narrows" {
 			t.Fatalf("the sentence disagrees with the overall direction: %+v", s)
 		}
 	}
@@ -134,6 +147,7 @@ func TestACommandEntrySentenceAgreesWithTheOverallDirection(t *testing.T) {
 // A rule in a profile the contract extends still holds when the contract's own copy goes: the compiled tables are
 // the same, so the change is said to be none, not "Cannot change ./out/".
 func TestRemovingAnEntryAProfileAlsoGrantsChangesNothing(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	profiles := filepath.Join(f.dir, "profiles")
 	if err := os.MkdirAll(profiles, 0o700); err != nil {
@@ -154,6 +168,7 @@ func TestRemovingAnEntryAProfileAlsoGrantsChangesNothing(t *testing.T) {
 }
 
 func TestNoComparisonProposesNothing(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
 	f.s.Machine = nil // no machine config: nothing can be compiled
 	writeFile(t, f.contract, directionHead+"fs:\n  write: [./out/]\n")

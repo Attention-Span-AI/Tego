@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Standards-only: every feature is in the allow list of TestAgentsCSSFeaturesAreBaseline with the Firefox and Safari version that
    first has it; overflow-wrap: anywhere keeps a break-word line before it for Safari older than 15.4. */
 /* The Agents page (templates/agents.tmpl): a list of rows that are each one link to the detail, and the detail. Tokens and
@@ -21,6 +21,7 @@
 .ag-nm { grid-area: nm; min-width: 0; font-weight: var(--weight-semibold); font-size: var(--text-lg); overflow-wrap: break-word; overflow-wrap: anywhere; }
 .ag-stage { grid-area: stage; justify-self: end; max-width: 100%; }
 .ag-when { grid-area: when; justify-self: end; white-space: nowrap; font-size: var(--text-sm); }
+.ag-sub { display: none; grid-area: sub; min-width: 0; font-size: var(--text-sm); overflow-wrap: break-word; overflow-wrap: anywhere; }
 .ag-id { grid-area: id; min-width: 0; color: var(--c-text2); font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: break-word; overflow-wrap: anywhere; }
 .ag-ref { grid-area: ref; color: var(--c-text2); font-size: var(--text-sm); }
 .ag-strip { grid-area: strip; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-1) 0 0; padding: 0; list-style: none; color: var(--c-text2); font-size: var(--text-sm); }
@@ -49,7 +50,8 @@
 @media screen and (max-width: 600px) {
   .ag-fold > summary { display: flex; align-items: center; min-height: var(--target); padding: 0 var(--space-4); border: var(--line) solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-surface); font-weight: var(--weight-semibold); cursor: pointer; }
   .ag-fold[open] > summary { margin-bottom: var(--space-3); }
-  .ag-link { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm when" "stage stage" "ref ref" "note note"; padding: var(--space-3) var(--space-4); min-height: 64px; }
+  .ag-link { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm when" "sub sub" "stage stage" "ref ref" "note note"; padding: var(--space-3) var(--space-4); min-height: 64px; }
+  .ag-sub { display: block; }
   .ag-stage { justify-self: start; }
   .ag-when { white-space: normal; text-align: right; }
   /* the list answers the first question; the scan that produced it and the limits follow */

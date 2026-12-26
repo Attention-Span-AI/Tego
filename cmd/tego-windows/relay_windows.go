@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -57,40 +55,12 @@ func tegoFolder() (string, error) {
 	return filepath.Join(d, "Tego"), nil
 }
 
-// relayLog is the relay's own log, %LOCALAPPDATA%\Tego\relay.log, emptied when it grows past 1 MiB.
-type relayLog struct {
-	mu sync.Mutex
-	f  *os.File
-}
-
 func openRelayLog() *relayLog {
 	dir, err := tegoFolder()
 	if err != nil {
 		return &relayLog{}
 	}
-	p := filepath.Join(dir, "relay.log")
-	if fi, err := os.Stat(p); err == nil && fi.Size() > 1<<20 {
-		_ = os.Remove(p)
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return &relayLog{}
-	}
-	return &relayLog{f: f}
-}
-
-func (l *relayLog) printf(format string, args ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.f != nil {
-		_, _ = fmt.Fprintf(l.f, "%s pid %d: %s\n", time.Now().UTC().Format(time.RFC3339), os.Getpid(), fmt.Sprintf(format, args...))
-	}
-}
-
-// Write takes the Linux end's standard error into the log, line by line as it comes.
-func (l *relayLog) Write(p []byte) (int, error) {
-	l.printf("linux: %s", oneLine(string(p)))
-	return len(p), nil
+	return newRelayLog(filepath.Join(dir, "relay.log"))
 }
 
 // relayStatus is the one line the relay hands its starter on its standard output before closing it: "READY" or
@@ -143,10 +113,11 @@ func relayMain(args []string) int {
 			<-exited
 		}
 	}
-	// A cold distribution starts systemd, the user manager and the scope first; never wait without bound.
-	timer := time.AfterFunc(120*time.Second, func() { _ = cmd.Process.Kill() })
+	// A cold distribution starts systemd, the user manager and the scope first, in whatever time it needs; the wait ends
+	// with the wsl.exe child, or with the command that started this relay.
+	ready := whileStarterWaits(os.Stdin, func() { _ = cmd.Process.Kill() })
 	sess, err := relaymux.Start(out, in, relaymux.Options{Opener: true})
-	timer.Stop()
+	ready()
 	if err != nil {
 		stop()
 		relayStatus(status, "FAIL "+relayFailedWords("Tego's Linux did not answer: "+err.Error()+"; details: "+filepath.Join("%LOCALAPPDATA%", "Tego", "relay.log")))
@@ -248,19 +219,34 @@ func processImage(pid uint32) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-// readProcess is what Windows says about pid: creation time, program and user; open is false when any of it could
-// not be read.
+// readProcess is what Windows says about pid: creation time, program and user. open is false when not all of it
+// could be read; gone is true when there is no such process.
 func readProcess(pid uint32) processFacts {
+	if processEnded(pid) {
+		return processFacts{gone: true}
+	}
 	start, err := creationTime(pid)
 	if err != nil {
-		return processFacts{}
+		// Windows answers "invalid parameter" for a number no process has.
+		return processFacts{gone: errors.Is(err, windows.ERROR_INVALID_PARAMETER)}
 	}
 	exe := processImage(pid)
 	sid, err := winpeer.ProcessUser(pid)
 	if exe == "" || err != nil {
-		return processFacts{}
+		return processFacts{start: start}
 	}
 	return processFacts{open: true, start: start, exe: exe, sid: sid}
+}
+
+// processEnded reports a process that has ended and keeps its number because something still holds it.
+func processEnded(pid uint32) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var code uint32
+	return windows.GetExitCodeProcess(h, &code) == nil && code != uint32(windows.STATUS_PENDING)
 }
 
 func relayStatePath() (string, error) {

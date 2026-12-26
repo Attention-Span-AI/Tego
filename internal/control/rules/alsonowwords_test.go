@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -64,7 +64,7 @@ func TestBlockOfCommandWords(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			k, v, why := blockOf(rule.Change{Remove: c.remove, Key: c.key, Entry: c.entry}, "/p/proj", "/h", c.rest)
+			k, v, why := blockOf(rule.Change{Remove: c.remove, Key: c.key, Entry: c.entry}, "/p/proj", "/h", c.rest, allAllowed)
 			if strings.HasPrefix(c.want, "!") {
 				if k != "" || !strings.Contains(why, c.want[1:]) {
 					t.Fatalf("%s:%s (%q), want no block, a reason with %q", k, v, why, c.want[1:])
@@ -89,7 +89,7 @@ func TestNowOptionsCommandWordsNeedTheLaunchersMark(t *testing.T) {
 	words := []rule.Change{{Remove: true, Key: "exec.allow", Entry: "git push"}}
 	program := []rule.Change{{Remove: true, Key: "exec.allow", Entry: "curl"}}
 	rest := map[string][]string{"exec.allow": {"git status"}}
-	opts := s.nowOptions(context.Background(), []string{"r-new", "r-old"}, words, "/p", rest)
+	opts := s.nowOptions(context.Background(), []string{"r-new", "r-old"}, words, "/p", rest, nil)
 	if len(opts) != 2 {
 		t.Fatalf("options %+v", opts)
 	}
@@ -105,7 +105,7 @@ func TestNowOptionsCommandWordsNeedTheLaunchersMark(t *testing.T) {
 			}
 		}
 	}
-	for _, o := range s.nowOptions(context.Background(), []string{"r-old"}, program, "/p", rest) {
+	for _, o := range s.nowOptions(context.Background(), []string{"r-old"}, program, "/p", rest, nil) {
 		if !o.OK || o.Block != "exec:curl" {
 			t.Errorf("a program's block on an older launcher: %+v", o)
 		}
@@ -173,7 +173,7 @@ func TestNowOptionsCommandWordsHoldBackForTheRunsCommand(t *testing.T) {
 	}
 	words := []rule.Change{{Remove: true, Key: "exec.allow", Entry: "git push"}}
 	rest := map[string][]string{"exec.allow": {"git status"}, implicitKey: nil}
-	for _, o := range s.nowOptions(context.Background(), []string{"r-git", "r-plain"}, words, "/p", rest) {
+	for _, o := range s.nowOptions(context.Background(), []string{"r-git", "r-plain"}, words, "/p", rest, nil) {
 		switch o.Run {
 		case "r-git":
 			if o.OK || o.Block != "" || !strings.Contains(o.Why, "own command") {

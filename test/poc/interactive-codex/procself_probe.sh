@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # procself_probe.sh <path of tego> — run.sh, L2: started under a contract whose only exec.allow entry is "/proc/self/exe",
 # the entry `tego learn` proposed from a Codex session (Codex starts itself by that name). It says whether the agent can

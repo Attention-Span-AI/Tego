@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"runtime"
@@ -11,9 +12,15 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/testutil"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
+
+// The tests describe a source tree with every tier, whichever edition they run in.
+func init() {
+	backend.RebuildAdvice = cmp.Or(backend.RebuildAdvice, "use a tego built with the BPF objects")
+}
 
 // readFile reads a file or fails the test.
 func readFile(t *testing.T, path string) []byte {
@@ -92,14 +99,22 @@ func TestMain(m *testing.M) {
 	watchHelper()               // the binary started as a watching agent (watch_helper_test.go): never returns
 	runtimeDirHolderHelper()    // the binary started as a launcher that holds a runtime directory: never returns
 	harnessHookHelper()         // the binary started as a run's granted harness hook: never returns
+	ownHTTPHelper()             // the binary started as an agent with a server of its own: never returns
+	placesPlaneHelper()         // the binary started as the places scene's plane-alone agent: never returns
 	parent, err := os.MkdirTemp("", "tego-runtime-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
 		os.Exit(1)
 	}
-	if err := os.Setenv("TMPDIR", parent); err != nil {
-		fmt.Fprintf(os.Stderr, "set TMPDIR: %v\n", err)
-		os.Exit(1)
+	// t.TempDir makes its folders under GOTMPDIR when that is set (Go 1.26 on), so both point at the parent: with
+	// GOTMPDIR left at a shared folder every test's folder landed directly in it, beside every other job's, and every
+	// run a test starts listed and granted all of those (the built-in deny_read rows name tego's own folder, which
+	// testutil.TegoEnv puts beneath the test's).
+	for _, name := range []string{"TMPDIR", "GOTMPDIR"} {
+		if err := os.Setenv(name, parent); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", name, err)
+			os.Exit(1)
+		}
 	}
 	// A run keeps its CODEX_HOME in $XDG_RUNTIME_DIR/tego/<run id> and sweeps the directories its parent holds of
 	// runs whose launcher is gone: under the developer's /run/user/<uid> the unit tests' runs made that parent and

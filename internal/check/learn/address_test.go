@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -58,7 +58,7 @@ func TestLearnedAddressesSayTheyMayBreak(t *testing.T) {
 	p := u2404Watch(t).propose(Options{})
 	c := p.Contract()
 	want := []string{"tcp://104.20.23.154:443", "udp://104.20.23.154:443", "udp://172.66.147.243:443",
-		"udp://[2606:4700:10::6814:179a]:443", "udp://[2606:4700:10::ac42:93f3]:443", "unix:/var/run/nscd/socket"}
+		"udp://[2606:4700:10::6814:179a]:443", "udp://[2606:4700:10::ac42:93f3]:443"}
 	if got := entries(c, "net"); !slices.Equal(got, want) {
 		t.Fatalf("net.allow = %q, want %q (the guest's own proposal)\n%s", got, want, c)
 	}
@@ -116,13 +116,17 @@ func TestLearnedNamesFromTheRecord(t *testing.T) {
 
 // lineOf is the first line of c that contains s.
 func lineOf(c, s string) string {
-	for _, l := range strings.Split(c, "\n") {
+	for _, l := range strings.Split(unwrapComments(c), "\n") {
 		if strings.Contains(l, s) {
 			return l
 		}
 	}
 	return ""
 }
+
+// unwrapComments joins an entry's comment that render.go broke over several lines back into one, so a test reads the
+// entry's whole comment as one line.
+func unwrapComments(c string) string { return strings.ReplaceAll(c, "\n      # ", " ") }
 
 // TestNamedEntrySaysWhatItAllows: the header said the proposal allows what the run did and no more, but an entry by
 // host name allows every address the name resolves to when a run starts and on each refresh, not only the ones this run
@@ -184,7 +188,7 @@ func TestTheMachinesResolverIsNotAnAddressToName(t *testing.T) {
 	pypi := HostAnswer{Host: "pypi.org", Addrs: addrs("151.101.192.223", "151.101.0.223", "151.101.128.223", "151.101.64.223")}
 	p := alma98Watch(t).propose(Options{Hosts: []HostAnswer{pypi}})
 	c := p.Contract()
-	want := []string{"tcp://pypi.org:443", "udp://pypi.org:443", "unix:/var/run/nscd/socket"}
+	want := []string{"tcp://pypi.org:443", "udp://pypi.org:443"}
 	if got := entries(c, "net"); !slices.Equal(got, want) {
 		t.Fatalf("net.allow = %q, want %q (the guest's proposal without the machine's resolver)\n%s", got, want, c)
 	}
@@ -226,9 +230,9 @@ func resolverComment(entry string) string {
 	return "  # left out: " + entry + ", the machine's resolver when this run was recorded; tego allows the run's resolver itself, so it needs no entry\n"
 }
 
-// TestTheMachinesResolverIsKeptWhenNoOtherAddressIs: Landlock grants port 53 only beside a TCP or UDP entry,
-// so with none an addressed UDP lookup, which the supervisor continues into the run's own
-// domain, may be refused from ABI 10 while the decision allows it as net.resolver (TCP and
+// TestTheMachinesResolverIsKeptWhenNoOtherAddressIs: a Tego from before 2026-12-24 has Landlock grant port 53 only
+// beside a TCP or UDP entry, so there with none an addressed UDP lookup, which the supervisor continues into the run's
+// own domain, may be refused from ABI 10 while the decision allows it as net.resolver (TCP and
 // connected UDP lookups are made by the supervisor, outside the domain, at every ABI: keepResolvers). Then the
 // resolver stays the address it is, with a note that says why, and is still nothing to name; any other TCP or UDP
 // entry, a name entry included, and it is left out.
@@ -247,7 +251,7 @@ func TestTheMachinesResolverIsKeptWhenNoOtherAddressIs(t *testing.T) {
 		{"a lookup through nscd", func(r *run) {
 			r.netLine(r.t0, "unix", "unix:/var/run/nscd/socket", "unmatched", "", record.VerdictObserved)
 			lookup(r)
-		}, []string{kept, "unix:/var/run/nscd/socket"}, false},
+		}, []string{kept}, false}, // the socket stays out of a learned contract (ADR 0174 D13)
 		{"a lookup and a send the leak rule withheld", func(r *run) {
 			lookup(r)
 			r.read(keyFile)
@@ -271,6 +275,7 @@ func TestTheMachinesResolverIsKeptWhenNoOtherAddressIs(t *testing.T) {
 				t.Fatalf("net.allow = %q, want %q\n%s", got, tc.want, c)
 			}
 			load(t, c)
+			c = unwrapComments(c)
 			if got := strings.Contains(c, resolverComment(kept)); got != tc.left {
 				t.Errorf("the left-out comment is there: %v, want %v\n%s", got, tc.left, c)
 			}
@@ -332,8 +337,8 @@ func TestNetResolverOffPort53IsAConnect(t *testing.T) {
 
 // TestTheKeptResolversNoteClaimsOnlyWhatHolds: the note and the summary line of a kept resolver say only what holds.
 // An allowed TCP lookup is made by the supervisor outside the run's Landlock domain, so no ABI refuses it (guests at
-// ABI 4 and 6 looked names up over TCP with an empty net.allow); what Landlock may refuse is an addressed UDP lookup
-// from ABI 10 (Linux 7.2).
+// ABI 4 and 6 looked names up over TCP with an empty net.allow); what Landlock may refuse, under an older Tego's rules,
+// is an addressed UDP lookup from ABI 10 (Linux 7.2).
 func TestTheKeptResolversNoteClaimsOnlyWhatHolds(t *testing.T) {
 	r := newRun(t, ws)
 	r.netLine(r.t0, "udp", "10.0.2.3:53", "net.resolver", "10.0.2.3", record.VerdictObserved)
@@ -345,7 +350,7 @@ func TestTheKeptResolversNoteClaimsOnlyWhatHolds(t *testing.T) {
 			t.Errorf("a kept resolver's text claims Landlock refuses what no guest refused:\n%s", s)
 		}
 	}
-	if !strings.Contains(p.Contract(), resolverKeptNote) || !strings.Contains(resolverKeptNote, "may refuse") ||
+	if !strings.Contains(unwrapComments(p.Contract()), resolverKeptNote) || !strings.Contains(resolverKeptNote, "older Tego may refuse") ||
 		!strings.Contains(resolverKeptNote, "UDP from Linux 7.2") {
 		t.Errorf("the kept resolver's note is not the UDP, Linux 7.2, may note:\n%s", p.Contract())
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -125,11 +126,14 @@ func (e *scopeNotOutside) Error() string {
 
 // scopeInitCgroup is a fact, never a distribution-name or environment heuristic: pid 1's cgroup file names exactly
 // /init.scope (runscope.Unified, as the rule's own read of it does). Older namespace layouts that hide the system
-// manager cannot establish the entry precondition.
+// manager cannot establish the entry precondition. The one exception is a /proc mounted hidepid in the machine's first
+// cgroup namespace (hiddenByHidepid): there pid 1's file is hidden from an ordinary user whatever the manager is, and the
+// rule asks nothing of pid 1 in that namespace either.
 var scopeInitCgroup = func() bool {
 	b, err := os.ReadFile("/proc/1/cgroup")
 	if err != nil {
-		return false
+		// A /proc that hides other users' processes (hidepid) hides pid 1's file too: that says nothing about the manager.
+		return hiddenByHidepid(err, procMountInfo(), ownCgroupNS())
 	}
 	cg, err := runscope.Unified(b)
 	return err == nil && cg == runscope.InitScope
@@ -195,6 +199,16 @@ func rehearseUserScope(ctx context.Context, stderr io.Writer) context.Context {
 	return doctor.WithUserScopePlacement(ctx)
 }
 
+// releaseScopeSignals lets go of the scope's signal subscription. A real scope's run ends the process after this, so the
+// exit hold is taken first; a rehearsal returns and the command goes on (tego doctor, tego setup), where holding INT
+// and QUIT to the end would swallow the second interrupt that ends a command stuck in a wait.
+func releaseScopeSignals(rehearse bool, stop func()) {
+	if !rehearse {
+		holdSignalsForExit()
+	}
+	stop()
+}
+
 // scopeName is the command as a message names it: machine check and machine test are two words, every other
 // command one.
 func scopeName(argv []string) string {
@@ -246,7 +260,7 @@ func executeUserScope(ctx context.Context, p scopePlan, stderr io.Writer) (int, 
 	job := tegoruntime.NewJobControl(tegoruntime.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr})
 	defer job.Close()
 	sigs, stop := launch.Notify()
-	defer stop()
+	defer releaseScopeSignals(p.Request.Rehearse, stop)
 	if _, err = proc.Start(cmd); err != nil {
 		return 0, err
 	}
@@ -608,7 +622,8 @@ func scopeCommand(argv []string, rehearse bool) bool {
 		return len(argv) >= 3 && ((rehearse && argv[2] == "check") || (!rehearse && argv[2] == "test"))
 	}
 	if rehearse {
-		return argv[1] == "doctor" || argv[1] == "setup"
+		// run is here for tego run claude, whose start screen checks the machine as tego claude's does.
+		return slices.Contains([]string{"doctor", "setup", "run"}, argv[1]) || slices.ContainsFunc(guideAgents, func(a guideAgent) bool { return a.isNamed(argv[1]) })
 	}
 	return argv[1] == "run" || argv[1] == "watch" || argv[1] == "test"
 }

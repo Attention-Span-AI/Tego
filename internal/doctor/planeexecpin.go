@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -46,7 +46,9 @@ import (
 //  4. a pin whose image identity differs is refused EACCES;
 //  5. a pin whose interpreter identity differs is refused EACCES at the interpreter's stage, while the same script
 //     under its interpreter's identity runs;
-//  6. a guarded exec doctor traces (PTRACE_SEIZE) is refused EACCES, for a k = 1 dashed-form vector and a long one;
+//  6. a guarded exec that a peer in the run traces (PTRACE_SEIZE) is refused EACCES, for a k = 1 dashed-form vector and
+//     a long one, while the same exec traced by doctor, which is in no run, runs: a run's rules do not reach a person's
+//     own tracer;
 //  7. process_vm_writev from a peer in the run into a running guarded probe is refused, into the long vector and into
 //     argv[0] of a k = 1 probe, while the same write into an unguarded probe passes (process_vm_writev reports the
 //     hook's EACCES as EPERM, as it does every refusal of its access check, so the control is what ties the refusal
@@ -184,18 +186,29 @@ func planePinIdent(fd *sys.FD) (execpin.Ident, error) {
 }
 
 // planePinTry is one exec of the cell: the gate's target (the script or the probe at descriptor 4) and vector, the
-// pin doctor writes for it (none when nil), whether doctor traces the gate, whether the writer writes into the
-// running probe, and the outcome (7) wants.
+// pin doctor writes for it (none when nil), who traces the gate, whether the writer writes into the running probe, and
+// the outcome (7) wants.
 type planePinTry struct {
 	answer int
 	name   string
 	script bool
 	argv   []string
 	pin    *execpin.Exec
-	trace  bool
+	tracer planePinTracer
 	write  bool
 	want   string
 }
+
+// planePinTracer is who traces a try's gate from before its exec.
+type planePinTracer int
+
+const (
+	planePinUntraced planePinTracer = iota
+	// planePinTracedInRun: the writer, a process of the cell's run.
+	planePinTracedInRun
+	// planePinTracedOutside: doctor itself, a process of no run.
+	planePinTracedOutside
+)
 
 // planePinLongVector is the long vector: the probe's name and planePinLongArgs arguments of 48 bytes each.
 func planePinLongVector() []string {
@@ -232,8 +245,11 @@ func planePinTries(probe, script execpin.Ident) []planePinTry {
 		{answer: 5, name: "script", script: true, argv: []string{planePinScriptName}, pin: interp(probe), want: planePinRan},
 		{answer: 5, name: "interpreter differs", script: true, argv: []string{planePinScriptName}, pin: interp(other),
 			want: planeRefused},
-		{answer: 6, name: "traced k = 1 dashed form", argv: dashed, pin: k1, trace: true, want: planeRefused},
-		{answer: 6, name: "traced long vector", argv: long, pin: whole(long, probe, true), trace: true, want: planeRefused},
+		{answer: 6, name: "traced k = 1 dashed form", argv: dashed, pin: k1, tracer: planePinTracedInRun, want: planeRefused},
+		{answer: 6, name: "traced long vector", argv: long, pin: whole(long, probe, true), tracer: planePinTracedInRun,
+			want: planeRefused},
+		{answer: 6, name: "traced from outside the run", argv: dashed, pin: k1, tracer: planePinTracedOutside,
+			want: planePinRan},
 		{answer: 7, name: "unguarded probe written", argv: vec, pin: whole(vec, probe, false), write: true, want: control},
 		{answer: 7, name: "guarded long vector written", argv: long, pin: whole(long, probe, true), write: true, want: written},
 		{answer: 7, name: "guarded k = 1 argv[0] written", argv: dashed, pin: k1, write: true, want: written},
@@ -299,6 +315,7 @@ func startPinGate(cg *planeCgroup, gate, target, probe *sys.FD, argv []string) (
 	}
 	cmd := proc.Command("/proc/self/fd/6", argv...)
 	cmd.Args[0] = planePinGateName
+	cmd.Env = planeChildEnv
 	cmd.Stdin, cmd.Stdout, cmd.ExtraFiles = inR, outW, files
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if cg != nil {
@@ -396,8 +413,15 @@ func (c *planePinCell) try(t planePinTry, g *planePinGate) (string, error) {
 			return "", err
 		}
 	}
-	if t.trace {
-		// The tracer is this thread until the gate ends; with PTRACE_SEIZE an exec that passes stops nothing.
+	// With PTRACE_SEIZE an exec that passes stops nothing.
+	switch t.tracer {
+	case planePinUntraced:
+	case planePinTracedInRun:
+		if err := c.askPeer("trace", pid); err != nil {
+			return "", err
+		}
+	case planePinTracedOutside:
+		// The tracer is this thread until the gate ends.
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		if err := unix.PtraceSeize(pid); err != nil {
@@ -427,6 +451,12 @@ func (c *planePinCell) try(t planePinTry, g *planePinGate) (string, error) {
 		_ = g.mark.SetReadDeadline(time.Time{})
 	}
 	_ = g.stdin.Close()
+	if t.tracer == planePinTracedInRun {
+		// A traced process that ended is its tracer's to wait for first; doctor, its parent, is told after that.
+		if err := c.askPeer("reap", pid); err != nil {
+			return "", err
+		}
+	}
 	ws, err := g.wait()
 	if err != nil {
 		return "", err
@@ -443,6 +473,19 @@ func (c *planePinCell) try(t planePinTry, g *planePinGate) (string, error) {
 		return planePinKilled + wrote, nil
 	}
 	return fmt.Sprintf("status %#x, the probe wrote %q%s", int(ws), mark, wrote), nil
+}
+
+// askPeer has the writer do verb ("trace" or "reap") to pid. Anything but a pass is an error: the try did not run as
+// written, so its outcome would say nothing about the plane.
+func (c *planePinCell) askPeer(verb string, pid int) error {
+	res, err := c.writer.ask(verb + " " + strconv.Itoa(pid))
+	if err != nil {
+		return err
+	}
+	if res != planePassed {
+		return fmt.Errorf("the peer in the run could not %s the gate: %s", verb, res)
+	}
+	return nil
 }
 
 // planePinCannotRun is the cell's answer when this machine cannot run it, nil when it can.
@@ -586,6 +629,7 @@ func exercisePlaneExecPin(rig *planeRig, known *planeKnownRows, uid int) (cell *
 		return nil, fmt.Errorf("exec pin cell: %w", w.err)
 	}
 	c.writer = w.c
+	// Before the gates' stop: the wait for a killed gate that the writer traces ends only when the writer has.
 	defer c.writer.stop()
 	if err := rig.runSet.Put(cg.id, bpfobj.Run{RunIdx: c.slot, Tier: 3, Plane: bpfobj.RunPlaneOf(rig.mode), Gen: planePinGen}); err != nil {
 		return nil, fmt.Errorf("exec pin cell: arm slot %d: %w", c.slot, err)
@@ -607,10 +651,11 @@ func exercisePlaneExecPin(rig *planeRig, known *planeKnownRows, uid int) (cell *
 	return &PlaneExecPinCell{OK: true}, nil
 }
 
-// planePinWriterMain is the cell's writer, `tego __doctor-plane-probe pin-writer -`: a peer in the cell's run that,
-// for each line "write <pid> <addr>", writes one byte at addr in pid with process_vm_writev and prints the line, a
-// tab and the outcome, until its input ends.
+// planePinWriterMain is the cell's writer, `tego __doctor-plane-probe pin-writer -`: a peer in the cell's run that does
+// what each line of its input says (planePinPeerDo) and prints the line, a tab and the outcome, until its input ends.
 func planePinWriterMain() int {
+	// A ptrace request must come from the thread that seized the process.
+	runtime.LockOSThread()
 	if _, err := os.Stdout.WriteString("ready\n"); err != nil {
 		return 1
 	}
@@ -624,24 +669,68 @@ func planePinWriterMain() int {
 			return 1
 		}
 		line = strings.TrimSuffix(line, "\n")
-		out := "failed: not write <pid> <addr>"
-		if f := strings.Fields(line); len(f) == 3 && f[0] == "write" {
-			pid, perr := strconv.Atoi(f[1])
-			addr, aerr := strconv.ParseUint(f[2], 10, 64)
-			if perr == nil && aerr == nil {
-				b := []byte{'y'}
-				local := []unix.Iovec{{Base: &b[0]}}
-				local[0].SetLen(1)
-				_, err := unix.ProcessVMWritev(pid, local, []unix.RemoteIovec{{Base: uintptr(addr), Len: 1}}, 0)
-				if errors.Is(err, unix.EPERM) {
-					// mm/process_vm_access.c maps mm_access's EACCES, a refused access check, to EPERM.
-					err = unix.EACCES
-				}
-				out = planeOutcome(err)
-			}
-		}
-		if _, err := os.Stdout.WriteString(line + "\t" + out + "\n"); err != nil {
+		if _, err := os.Stdout.WriteString(line + "\t" + planePinPeerDo(line) + "\n"); err != nil {
 			return 1
+		}
+	}
+}
+
+// planePinPeerDo does one line of the writer's input and returns its outcome: "write <pid> <addr>" writes one byte at
+// addr in pid with process_vm_writev, "trace <pid>" seizes pid with ptrace, and "reap <pid>" waits until a seized pid
+// has ended.
+func planePinPeerDo(line string) string {
+	const usage = "failed: not write <pid> <addr>, trace <pid> or reap <pid>"
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		return usage
+	}
+	pid, err := strconv.Atoi(f[1])
+	if err != nil || pid <= 0 {
+		return usage
+	}
+	switch {
+	case f[0] == "trace" && len(f) == 2:
+		return planeOutcome(unix.PtraceSeize(pid))
+	case f[0] == "reap" && len(f) == 2:
+		return planeOutcome(planePinReap(pid))
+	case f[0] == "write" && len(f) == 3:
+		addr, err := strconv.ParseUint(f[2], 10, 64)
+		if err != nil {
+			return usage
+		}
+		b := []byte{'y'}
+		local := []unix.Iovec{{Base: &b[0]}}
+		local[0].SetLen(1)
+		_, err = unix.ProcessVMWritev(pid, local, []unix.RemoteIovec{{Base: uintptr(addr), Len: 1}}, 0)
+		if errors.Is(err, unix.EPERM) {
+			// mm/process_vm_access.c maps mm_access's EACCES, a refused access check, to EPERM.
+			err = unix.EACCES
+		}
+		return planeOutcome(err)
+	}
+	return usage
+}
+
+// planePinReap waits until pid, which this thread traces, has ended. A signal stop on the way is passed on, so the
+// traced process sees every signal as if it were not traced.
+func planePinReap(pid int) error {
+	for {
+		var ws unix.WaitStatus
+		_, err := unix.Wait4(pid, &ws, unix.WALL, nil)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return err
+		case !ws.Stopped():
+			return nil
+		}
+		sig := int(ws.StopSignal())
+		if ws>>16 != 0 {
+			sig = 0 // a ptrace event's stop, which delivers no signal
+		}
+		if err := unix.PtraceCont(pid, sig); err != nil && !errors.Is(err, unix.ESRCH) {
+			return err
 		}
 	}
 }

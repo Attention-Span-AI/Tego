@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — the offline interactive Codex session under an enforcing tego contract (README.md). It builds an isolated
 # tego, starts the local model stand-in, lays out a workspace, and runs
@@ -241,7 +241,7 @@ TOML
 	dns-system) # the machine's resolver is reachable again: the names resolve, and the connections are what is refused
 		sed -i 's#^    mode: "off"#    mode: "system"#' "$root/contract/agent.yaml" ;;
 	net-allowed) # the connection the model asks for is allowed
-		sed -i 's#^  allow: \["unix:/var/run/nscd/socket"\]#  allow: ["unix:/var/run/nscd/socket", "tcp://127.0.0.1:9"]#' "$root/contract/agent.yaml" ;;
+		sed -i 's#^  allow: \[\]#  allow: ["tcp://127.0.0.1:9"]#' "$root/contract/agent.yaml" ;;
 	"") ;;
 	*) echo "run.sh: unknown MUTATE=$MUTATE" >&2; exit 2 ;;
 	esac
@@ -353,7 +353,7 @@ fs:
 exec:
   allow: ["bash", "cat"]
 net:
-  allow: ["tcp://127.0.0.1:$(cat "$root/stub/stub.port")", "unix:/var/run/nscd/socket"]
+  allow: ["tcp://127.0.0.1:$(cat "$root/stub/stub.port")"]
   dns:
     mode: "off"
 env:
@@ -599,7 +599,7 @@ ROWS
 	check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "codex-real-direct.yaml allows api.openai.com:443 and refuses chatgpt.com and raw.githubusercontent.com"
 	# controls: the same rows against a contract with one rule changed must fail
 	sed 's#^    - "tcp://api.openai.com:443"#    - "tcp://api.openai.com:443"\n    - "tcp://chatgpt.com:443"#' "$root/contract/codex-real-direct.yaml" >"$root/contract/codex-real-direct-mutated.yaml"
-	sed 's#^  allow: \["unix:/var/run/nscd/socket"\]#  allow: ["unix:/var/run/nscd/socket", "tcp://api.openai.com:443"]#; s#^capture: forwarder#capture: "off"#' \
+	sed 's#^  allow: \[\]#  allow: ["tcp://api.openai.com:443"]#; s#^capture: forwarder#capture: "off"#' \
 		"$root/contract/codex-real-forwarder.yaml" >"$root/contract/codex-real-forwarder-mutated.yaml"
 	chmod 644 "$root/contract/codex-real-direct-mutated.yaml" "$root/contract/codex-real-forwarder-mutated.yaml"
 	out=$(rule_table codex-real-direct-mutated rows-direct)

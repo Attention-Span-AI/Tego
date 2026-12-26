@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -68,7 +68,7 @@ func (fs *FS) Privileged() bool { return fs.privileged }
 // scope's O_RDONLY|O_DIRECTORY|O_CLOEXEC fd and cgroup id are filled in; on any failure after the
 // mkdir the scope is removed again so nothing half-made survives (case 33).
 func (fs *FS) Create(agent, runID string) (Cgroup, error) {
-	return fs.create(agent, runID, func(id string) string { return identity.RunScope(identity.RunID(id)) })
+	return fs.create(agent, runID, func(id string) string { return identity.RunScope(identity.RunID(id)) }, true)
 }
 
 // CreateScope is Create with the scope named scope instead of run-<id>.scope: an adoption's
@@ -80,11 +80,13 @@ func (fs *FS) CreateScope(agent, runID, scope string) (Cgroup, error) {
 		!strings.HasSuffix(scope, ".scope") || strings.HasPrefix(scope, "run-") {
 		return Cgroup{}, fmt.Errorf("%w: scope %q", ErrBadName, scope)
 	}
-	return fs.create(agent, runID, func(string) string { return scope })
+	return fs.create(agent, runID, func(string) string { return scope }, false)
 }
 
-// create makes the slices and the scope leaf(runID) names under them (Create).
-func (fs *FS) create(agent, runID string, leaf func(runID string) string) (Cgroup, error) {
+// create makes the slices and the scope leaf(runID) names under them (Create), and the scope's two leaves when
+// leaves is set. The scope's own subtree_control is never written: it holds no controller, so a leaf is an ordinary
+// cgroup and the kernel's rule against a process in a cgroup that delegates controllers never applies.
+func (fs *FS) create(agent, runID string, leaf func(runID string) string, leaves bool) (Cgroup, error) {
 	aid, err := identity.ParseAgentID(agent)
 	if err != nil {
 		return Cgroup{}, fmt.Errorf("%w: %v", ErrBadName, err)
@@ -127,7 +129,50 @@ func (fs *FS) create(agent, runID string, leaf func(runID string) string) (Cgrou
 		return Cgroup{}, err
 	}
 	c.enableRefused = refused
+	if leaves {
+		if err := fs.makeLeaves(&c); err != nil {
+			_ = c.Close()
+			_ = unix.Rmdir(path)
+			return Cgroup{}, err
+		}
+	}
 	return c, nil
+}
+
+// makeLeaves makes and opens the scope's agent and deputy leaves, in c. A failure removes the leaves it made and
+// leaves the scope to the caller.
+func (fs *FS) makeLeaves(c *Cgroup) error {
+	var made []string
+	undo := func() {
+		for _, leaf := range []*Cgroup{c.Agent, c.Deputy} {
+			if leaf != nil {
+				_ = leaf.Close()
+			}
+		}
+		c.Agent, c.Deputy = nil, nil
+		for _, p := range made {
+			_ = unix.Rmdir(p)
+		}
+	}
+	for _, name := range []string{identity.AgentLeaf, identity.DeputyLeaf} {
+		p := filepath.Join(c.Path, name)
+		if err := unix.Mkdir(p, 0o755); err != nil {
+			undo()
+			return fmt.Errorf("mkdir(%s): %w", p, err)
+		}
+		made = append(made, p)
+		l, err := fs.open(p)
+		if err != nil {
+			undo()
+			return err
+		}
+		if name == identity.AgentLeaf {
+			c.Agent = &l
+		} else {
+			c.Deputy = &l
+		}
+	}
+	return nil
 }
 
 // open fills a Cgroup for an existing scope directory: fd, id and controllers.

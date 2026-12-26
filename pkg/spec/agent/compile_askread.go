@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -68,11 +68,11 @@ func (k *compiler) spellings(list, paths []string) []string {
 			continue
 		}
 		p = k.asWalked(p) // a relative one against the working directory, as r10Target takes it
-		written, ok := WalkedPath(p)
+		written, ok := k.walked(p)
 		if !ok {
 			written = "" // no spelling of its own: resolve's, if any, names it
 		}
-		placed := walkTarget(p).place // p as given when no walk places it
+		placed := k.walkTarget(p).place // p as given when no walk places it
 		for _, sp := range []string{written, placed} {
 			if sp != "" && sp != "/" && filepath.IsAbs(sp) && !slices.Contains(list, sp) {
 				list = append(list, sp)
@@ -137,7 +137,7 @@ func (k *compiler) fsAskRead() {
 			continue
 		}
 		if _, err := os.Stat(p); err != nil {
-			k.ds.errorf(pos, CodePathMissing, "fs.ask_read %q: %s does not exist", raw, p).
+			k.pathMissing(pos, "fs.ask_read %q: %s does not exist", raw, p).
 				fix("create it or remove the entry; a held read names a file that is there")
 			continue
 		}
@@ -286,6 +286,6 @@ func (k *compiler) askReadEnforced() {
 }
 
 // IsBuiltInEnvName reports whether a file's base name is one the built-in .env list protects (`.env`, and `.env.*`
-// but its example files): the supervisor refuses such a file as a person's alternate whatever its directory
+// but its example and template files): the supervisor refuses such a file as a person's alternate whatever its directory
 // (ADR 0057 D2), so a mistyped `.env.example` never hands the agent the secret.
 func IsBuiltInEnvName(name string) bool { return isEnvFile(name) }

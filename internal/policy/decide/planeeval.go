@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -59,7 +59,21 @@ func (p *PlaneEvaluator) NameEntries() int {
 }
 
 // Evaluate is the verdict the plane gives a in the bpflsm column, with Evaluate's contract for a malformed action.
+// The symlink, link and rename hooks then ask the rows' git directory flag last, of what everything else allowed
+// (gitDirLinked's question on PlaneRows.GitDirAt).
 func (p *PlaneEvaluator) Evaluate(a agent.Action, env Env) agent.EvalResult {
+	r := p.evaluate(a, env)
+	if r.Verdict != agent.VerdictAllow || p.rows == nil {
+		return r
+	}
+	if refused, kind := gitDirLinkAsked(a, p.rows.GitDirAt, canonicalOf(p.rt)); refused {
+		return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.GitDirLinkRule, Reason: agent.FSReason(kind)}
+	}
+	return r
+}
+
+// evaluate is Evaluate before the git directories' question.
+func (p *PlaneEvaluator) evaluate(a agent.Action, env Env) agent.EvalResult {
 	if p.rt == nil {
 		return invalidAction()
 	}
@@ -72,13 +86,19 @@ func (p *PlaneEvaluator) Evaluate(a agent.Action, env Env) agent.EvalResult {
 			return p.unbuildable(a.Kind)
 		}
 		if a.Kind == agent.ActionFSDelete {
-			return p.delete(canonicalEnd(p.rt, cleanPath(a.Path)), objectOf(a) == objDir)
+			end := canonicalEnd(p.rt, cleanPath(a.Path))
+			return p.held(p.delete(end, objectOf(a) == objDir), a.Kind, end)
 		}
 		path := Canonical(p.rt, cleanPath(a.Path))
+		made := path
 		if a.Kind == agent.ActionFSMkdir {
-			path = p.madeAt(path)
+			made = p.madeAt(path)
 		}
-		return p.fsObject(a.Kind, path, objectOf(a) == objDir)
+		r := p.fsObject(a.Kind, made, objectOf(a) == objDir)
+		if a.Kind == agent.ActionFSRead {
+			return r
+		}
+		return p.held(r, a.Kind, path)
 	case agent.ActionFSRename:
 		if a.Path == "" || a.DestPath == "" {
 			return invalidAction()
@@ -86,7 +106,8 @@ func (p *PlaneEvaluator) Evaluate(a agent.Action, env Env) agent.EvalResult {
 		if p.err != nil {
 			return p.unbuildable(a.Kind)
 		}
-		return p.rename(canonicalEnd(p.rt, cleanPath(a.Path)), canonicalEnd(p.rt, cleanPath(a.DestPath)), a.Dir)
+		src, dst := canonicalEnd(p.rt, cleanPath(a.Path)), canonicalEnd(p.rt, cleanPath(a.DestPath))
+		return p.held(p.rename(src, dst, a.Dir), a.Kind, src, dst)
 	case agent.ActionExec:
 		if a.Path == "" && (len(a.Argv) == 0 || a.Argv[0] == "") {
 			return invalidAction()
@@ -113,7 +134,8 @@ func (p *PlaneEvaluator) Evaluate(a agent.Action, env Env) agent.EvalResult {
 		if p.err != nil {
 			return p.unbuildable(a.Kind)
 		}
-		return p.link(canonicalEnd(p.rt, cleanPath(a.Path)), canonicalEnd(p.rt, cleanPath(a.DestPath)))
+		src, dst := canonicalEnd(p.rt, cleanPath(a.Path)), canonicalEnd(p.rt, cleanPath(a.DestPath))
+		return p.held(p.link(src, dst), a.Kind, src, dst)
 	case agent.ActionFSAttr:
 		if a.Path == "" {
 			return invalidAction()
@@ -129,6 +151,19 @@ func (p *PlaneEvaluator) Evaluate(a agent.Action, env Env) agent.EvalResult {
 		return Evaluate(p.rt, a, backend.TierBPFLSM)
 	}
 	return EvaluateIn(p.rt, a, backend.TierBPFLSM, env)
+}
+
+// held is r, or the refusal of a name the deny_write set holds in its folder at or above one of ends (PlaneRows.HeldAt),
+// which the kernel asks last in each modifying hook and which then decides whatever the walk answered: the hook's own
+// reason, and the rule of the target the name is on the way to.
+func (p *PlaneEvaluator) held(r agent.EvalResult, kind agent.ActionKind, ends ...string) agent.EvalResult {
+	for _, end := range ends {
+		if row, ok := p.rows.HeldAt(end); ok {
+			name, reason := PlaneRefusal(p.rt, PlaneVerdict{Row: row, Rule: p.rows.FS[row].Modify, Named: p.rows.FS[row].Named}, kind)
+			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: name, Reason: reason}
+		}
+	}
+	return r
 }
 
 func (p *PlaneEvaluator) unbuildable(k agent.ActionKind) agent.EvalResult {
@@ -328,7 +363,7 @@ func (p *PlaneEvaluator) exec(a agent.Action) agent.EvalResult {
 		rule, ok := p.match(stage)
 		switch {
 		case !ok:
-			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: agent.UnmatchedRule, Reason: record.ReasonExecNotAllowed}
+			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: unmatchedExecRule(p.rt, stage), Reason: record.ReasonExecNotAllowed}
 		case p.rt.Exec[rule].Verdict != agent.VerdictAllow:
 			return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: p.rt.Exec[rule].RuleName(), Reason: record.ReasonExecNotAllowed}
 		}

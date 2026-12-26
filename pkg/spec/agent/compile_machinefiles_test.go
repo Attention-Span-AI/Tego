@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -58,6 +58,7 @@ func TestMovedPriceTableAndProfilesAreTegosOwn(t *testing.T) {
 // `tego run <name>` would run what it wrote. An entry beside them in the registry directory, which holds neither, is
 // not.
 func TestTheUserRegistryIsTegosOwnToWrite(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	registry := filepath.Join(f.root, "dotconfig", "tego")
 	for _, d := range []string{filepath.Join(registry, "agents", "sub"), filepath.Join(registry, "cache")} {
@@ -114,6 +115,7 @@ func TestTheUserRegistryIsTegosOwnToWrite(t *testing.T) {
 // chain counts too, the price table, the profiles directory and the chain anchor alike, and an entry beside the link
 // is still compiled.
 func TestAWriteOverALinkOnTheWayToTegosOwnIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	home := filepath.Join(f.root, "home")
 	stow := filepath.Join(f.root, "stow", "tego")
@@ -172,6 +174,7 @@ func TestAWriteOverALinkOnTheWayToTegosOwnIsRefused(t *testing.T) {
 // l2/real.yaml with fs.write [l1] compiled, and the agent could repoint l1/x.yaml at a contract it wrote; fs.write
 // [./agent.yaml] compiled, and the agent could rewrite the contract in place.
 func TestNoWriteEntryReachesANameOfTheContractFile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	l1, l2, beside := filepath.Join(f.root, "l1"), filepath.Join(f.root, "l2"), filepath.Join(f.root, "beside")
 	for _, d := range []string{l1, l2, beside} {
@@ -224,6 +227,7 @@ func TestNoWriteEntryReachesANameOfTheContractFile(t *testing.T) {
 // entry may reach it by any name (ADR 0059): $TEGO_CONFIG names a file anywhere, and ~/.tego/config.yaml may be a
 // link into a dotfiles tree.
 func TestTheMachineConfigsLayersAreR10Targets(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	envDir, dot, beside := filepath.Join(f.root, "envcfg"), filepath.Join(f.root, "dot"), filepath.Join(f.root, "beside")
 	for _, d := range []string{envDir, dot, beside} {

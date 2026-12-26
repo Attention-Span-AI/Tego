@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt7-two-agents.sh — kill test 7 (two agents: Claude Agent SDK via forwarder, a
 # system-Python agent via uprobes; docs/FEATURES.md "Kill test 7": "two

@@ -1,5 +1,7 @@
 load:
 compile:
+warning: $STARTER/landlock-unix/agent.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
+  fix: add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config
 table:
 {
  "ExecCommands": null,
@@ -69,6 +71,16 @@ table:
     "At": "$HOME/.gemini",
     "Path": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Resolved": "$HOME/.gemini/mcp-oauth-tokens.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/auth.json",
+    "Resolved": "$HOME/.pi/agent/auth.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/mcp-auth.json",
+    "Resolved": "$HOME/.pi/agent/mcp-auth.json"
    },
    {
     "At": "$HOME/.copilot",
@@ -222,8 +234,28 @@ table:
    },
    {
     "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops/age",
+    "Resolved": "$HOME/.config/sops/age"
+   },
+   {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops-nix/secrets",
+    "Resolved": "$HOME/.config/sops-nix/secrets"
+   },
+   {
+    "At": "$HOME/.config",
     "Path": "$HOME/.config/tego/agent.env",
     "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-chatgpt",
+    "Resolved": "$HOME/.local/share/tego/codex-chatgpt"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-api-key",
+    "Resolved": "$HOME/.local/share/tego/codex-api-key"
    },
    {
     "At": "$HOME/.mozilla",
@@ -324,6 +356,7 @@ table:
   "AskConfig": null,
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -527,6 +560,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -691,6 +725,14 @@ table:
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
    },
    {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+   },
+   {
     "Pattern": "$HOME/.copilot/config.json",
     "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
    },
@@ -815,8 +857,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1406,6 +1464,8 @@ table:
    "PATH",
    "HOME"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "python3",
@@ -1986,6 +2046,14 @@ table:
      "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
     },
     {
+     "Pattern": "$HOME/.pi/agent/auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+    },
+    {
+     "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+    },
+    {
      "Pattern": "$HOME/.copilot/config.json",
      "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
     },
@@ -2110,8 +2178,24 @@ table:
      "Rule": "fs.deny_read[$HOME/.oci]"
     },
     {
+     "Pattern": "$HOME/.config/sops/age",
+     "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+    },
+    {
+     "Pattern": "$HOME/.config/sops-nix/secrets",
+     "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+    },
+    {
      "Pattern": "$HOME/.config/tego/agent.env",
      "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-api-key",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

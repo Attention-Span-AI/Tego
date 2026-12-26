@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package launch
 
@@ -115,6 +115,8 @@ type stage struct {
 	// devNull is /dev/null, opened before landlock_restrict_self for the open deputy's standard streams, when the
 	// spec asks for a deputy (spawnDeputy).
 	devNull *os.File
+	// deputyUp is whether spawnDeputy started the open deputy, which scopeSignals then keeps apart from the agent.
+	deputyUp bool
 }
 
 func (s *stage) run() int {
@@ -207,6 +209,9 @@ func (s *stage) unprivilegedOrder() error {
 		return err
 	}
 	s.spawnDeputy() // in the run's domain and cgroup, before the listener filter (ADR 0041 D2)
+	if err := s.scopeSignals(); err != nil {
+		return err
+	}
 	return s.applySeccomp()
 }
 
@@ -228,6 +233,9 @@ func (s *stage) privilegedOrder() error {
 		return err
 	}
 	s.spawnDeputy() // exec'd with the agent's credentials, in the run's domain and cgroup, before the filter (ADR 0041 D2)
+	if err := s.scopeSignals(); err != nil {
+		return err
+	}
 	if err := s.applySeccomp(); err != nil {
 		return err
 	}
@@ -317,6 +325,91 @@ func (s *stage) applyLandlock() error {
 	}
 	if err := unix.Close(s.spec.RulesetFD); err != nil {
 		return fail(StepLandlock, fmt.Errorf("close ruleset fd %d: %w", s.spec.RulesetFD, err))
+	}
+	return nil
+}
+
+// minSignalScopeABI is the first Landlock ABI with LANDLOCK_SCOPE_SIGNAL (Linux 6.12).
+const minSignalScopeABI = 6
+
+// landlockABI reads the kernel's Landlock ABI; a variable so a test can make the read fail.
+var landlockABI = sys.LandlockABI
+
+// needsSignalScope is whether the stage stacks the signal-scope layer: an open deputy was started, and the kernel scopes
+// signals (ABI 6 and later). Below ABI 6 the supervisor decides the agent's signals, and the deputy's leaf is outside the run
+// for it.
+func needsSignalScope(deputyUp bool, abi int) bool { return deputyUp && abi >= minSignalScopeABI }
+
+// signalScopeAttr is the layer's ruleset: it scopes signals and handles one file right, reparenting. Landlock denies
+// reparenting (a rename or a link of a file into another directory, an exchange) in every layer that does not allow it by
+// a rule, whether or not the layer lists it as handled, so a layer that handled nothing would take every such call away from
+// the agent whatever the run's own ruleset allows. Handling reparenting here and allowing it beneath the root directory
+// (signalScopeRule) makes the layer take nothing away: the run's own ruleset decides, as before.
+func signalScopeAttr() sys.LandlockRulesetAttr {
+	return sys.LandlockRulesetAttr{Handled_access_fs: unix.LANDLOCK_ACCESS_FS_REFER, Scoped: unix.LANDLOCK_SCOPE_SIGNAL}
+}
+
+// signalScopeRule is the layer's one rule: reparenting allowed beneath the root directory.
+const signalScopeRule = uint64(unix.LANDLOCK_ACCESS_FS_REFER)
+
+// signalScopeRuleset builds the layer: the ruleset of signalScopeAttr and its one rule on an O_PATH open of "/", which
+// Landlock needs no right for.
+func signalScopeRuleset() (*sys.FD, error) {
+	attr := signalScopeAttr()
+	rs, err := sys.LandlockCreateRulesetFD(&attr)
+	if err != nil {
+		return nil, err
+	}
+	root, err := sys.Own(unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0))
+	if err != nil {
+		return nil, errors.Join(err, rs.Close())
+	}
+	err = rs.AddLandlockPath(root, signalScopeRule)
+	if err = errors.Join(err, root.Close()); err != nil {
+		return nil, errors.Join(err, rs.Close())
+	}
+	return rs, nil
+}
+
+// scopeSignals keeps the open deputy apart from the agent's signals where the kernel scopes them (ADR 0041 D2, ADR 0161). A
+// task may signal only the tasks of its own Landlock domain and of domains nested beneath it, and the deputy was started in
+// the run's domain, which is the agent's. So after the deputy exists and before the listener filter, the stage restricts
+// itself once more with the layer of signalScopeRuleset: the agent's domain is then nested beneath the deputy's, and the
+// kernel refuses the agent's signals to it (the kill family, a file owner's SIGIO and a ptrace attach), while the deputy
+// opens under exactly the file rules it has and the agent under the run's own, which the layer does not change. A Landlock
+// layer is never taken off, so the agent cannot undo it. Every failure refuses the run at the landlock step.
+func (s *stage) scopeSignals() error {
+	if !s.deputyUp {
+		return nil
+	}
+	abi, err := landlockABI()
+	if err != nil {
+		// The launcher left the signal arm out of the filter when it read ABI 6 or later. A stage that cannot read the ABI
+		// cannot tell whether the kernel's scope takes the arm's place: the run is refused, never started with neither.
+		return fail(StepLandlock, fmt.Errorf("signal scope: landlock abi: %w", err))
+	}
+	if !needsSignalScope(s.deputyUp, abi) {
+		return nil
+	}
+	if err := stackSignalScope(s.spec.LandlockFlags); err != nil {
+		return fail(StepLandlock, err)
+	}
+	return nil
+}
+
+// stackSignalScope makes the layer of signalScopeRuleset and restricts the calling thread with it: the call scopeSignals makes,
+// and the one the layer's own test makes in its child.
+func stackSignalScope(flags uint32) error {
+	rs, err := signalScopeRuleset()
+	if err != nil {
+		return fmt.Errorf("signal scope ruleset: %w", err)
+	}
+	err = rs.RestrictLandlock(flags)
+	if closeErr := rs.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("signal scope layer: %w", err)
 	}
 	return nil
 }

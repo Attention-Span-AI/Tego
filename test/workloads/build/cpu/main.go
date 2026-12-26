@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command cpu is the overhead benchmark's control workload (docs/BENCHMARKS.md): a fixed amount of
 // SHA-256 chaining and nothing else. It opens no file beyond the FDs the runtime hands it, execs

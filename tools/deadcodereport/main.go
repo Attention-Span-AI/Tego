@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command deadcodereport formats the raw, configuration-specific deadcode report and applies the
 // classification ratchet (ADR 0029 (4)): every function deadcode finds unreachable
@@ -35,12 +35,12 @@ type pkg struct {
 	Funcs []function
 }
 
-// profiles are the analyzed builds of ./cmd/tego: the four production tag sets (plain, integration,
-// tegobpf, both) on both Linux architectures. scripts/deadcode-report.sh writes one raw result per
+// profiles are the analyzed builds of ./cmd/tego: the two production tag sets (plain, integration)
+// on both Linux architectures. scripts/deadcode-report.sh writes one raw result per
 // profile.
 var profiles = [...]string{
-	"linux-amd64-plain", "linux-amd64-integration", "linux-amd64-tegobpf", "linux-amd64-integration-tegobpf",
-	"linux-arm64-plain", "linux-arm64-integration", "linux-arm64-tegobpf", "linux-arm64-integration-tegobpf",
+	"linux-amd64-plain", "linux-amd64-integration",
+	"linux-arm64-plain", "linux-arm64-integration",
 }
 
 // classes are the reasons an unreachable function may stay in production code.

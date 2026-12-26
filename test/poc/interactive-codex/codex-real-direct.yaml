@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Codex with a REAL OpenAI API key, connecting to api.openai.com itself. NOT RUN. This is the variant for when the forwarder
 # cannot be used (no XDG_RUNTIME_DIR: an ssh session without a login manager, a container, cron: the launcher refuses a

@@ -1,12 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
-import (
-	"strings"
-
-	"github.com/attention-span-ai/tego/internal/control/ledgerview"
-)
+import "strings"
 
 // waitingState derives every representation of the actionable waiting count.
 // A read failure can hide more requests, but cannot erase requests already known.
@@ -114,22 +110,46 @@ func (p page) PhoneWaitingInContent() bool {
 	return false
 }
 
-// WaitingShownAbove reports whether the one request this page is about is already the banner at the top of it, so the
-// page says "1 request needs you" and nothing more: a request is shown once per page, in full at the top, and
-// elsewhere by a short reference. A page whose list may be incomplete, or that has several requests waiting, keeps its
-// own line.
+// WaitingShownAbove reports whether the banner at the top of the page already shows what waits, so the page says how
+// many requests need the person once, in its heading, and no line under it repeats that with a link of its own. On the
+// Overview the banner lists the first requests and links to all of them. On a run's page it is the run's one request:
+// a run with several waiting keeps its own line. So does a page whose list may be incomplete.
 func (p page) WaitingShownAbove() bool {
-	var pending []ledgerview.Ask
-	var source attentionSource
+	if p.Nav == "approvals" || len(p.Asks) == 0 {
+		return false
+	}
 	switch d := p.Data.(type) {
 	case overviewData:
-		pending, source = d.Pending, d.AttentionSource
+		return len(d.Pending) > 0 && d.AttentionSource.PendingReason == ""
 	case runData:
-		if d.Run != nil && d.Run.Live {
-			pending = d.Run.Pending
+		if d.Run == nil || !d.Run.Live || len(d.Run.Pending) != 1 || d.AttentionSource.PendingReason != "" {
+			return false
 		}
-		source = d.AttentionSource
+		return p.Asks[0].Run == d.Run.Pending[0].Run && p.Asks[0].AskID == d.Run.Pending[0].AskID
 	}
-	return p.Nav != "approvals" && len(p.Asks) > 0 && len(pending) == 1 && source.PendingReason == "" &&
-		p.Asks[0].Run == pending[0].Run && p.Asks[0].AskID == pending[0].AskID
+	return false
+}
+
+// RunAttention is the run page's attention without the request the banner above already offers: a run with one waiting
+// request that is the banner's has no "1 request needs you" card of its own, since the banner is that request.
+func (p page) RunAttention() attentionState {
+	d, ok := p.Data.(runData)
+	if !ok {
+		return attentionState{}
+	}
+	a := d.Attention()
+	if !p.WaitingShownAbove() {
+		return a
+	}
+	items := a.Items[:0:0]
+	for _, it := range a.Items {
+		if it.Kind != "waiting" {
+			items = append(items, it)
+		}
+	}
+	a.Items, a.Headline = items, "Nothing needs you"
+	if len(items) > 0 {
+		a.Headline = items[0].Headline
+	}
+	return a
 }

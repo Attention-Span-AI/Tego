@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Visible, deterministic samples. The fake CLI models comparison, never runs Tego.
 set -euo pipefail
 A="$(cd "$(dirname "$0")/.." && pwd)"

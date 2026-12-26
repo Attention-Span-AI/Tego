@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -25,8 +25,11 @@ func processCPU(t testing.TB) time.Duration {
 
 // bestInterleaved runs rounds rounds of a and b, one sample of each a round, the one that goes first alternating, and
 // returns each one's smallest sample. Each function times its own sample and returns it, so what it checks of its
-// result stays out of the figure.
-func bestInterleaved(rounds int, a, b func() time.Duration) (time.Duration, time.Duration) {
+// result stays out of the figure. It is for a test that runs alone: a figure of the process (processCPU) holds the work
+// of every test that runs beside it, and Setenv refuses a test that called t.Parallel.
+func bestInterleaved(t *testing.T, rounds int, a, b func() time.Duration) (time.Duration, time.Duration) {
+	t.Helper()
+	t.Setenv("TEGO_TEST_MEASURES_ITS_PROCESS", "1")
 	fns := [2]func() time.Duration{a, b}
 	best := [2]time.Duration{1 << 62, 1 << 62}
 	for r := range rounds {

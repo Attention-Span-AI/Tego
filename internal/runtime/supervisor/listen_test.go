@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -19,12 +19,18 @@ type listenerFake struct {
 	name      []byte
 	cookie    uint64
 	listens   int
+	backlog   int // the last listen's
 	listenErr error
 }
 
 func (f *listenerFake) SocketNameRaw(int) ([]byte, error) { return bytes.Clone(f.name), nil }
 func (f *listenerFake) SocketCookie(int) (uint64, error)  { return f.cookie, nil }
-func (f *listenerFake) ListenRaw(int, int) error          { f.listens++; return f.listenErr }
+
+func (f *listenerFake) ListenRaw(_, backlog int) error {
+	f.listens++
+	f.backlog = backlog
+	return f.listenErr
+}
 
 func TestListenUsesSuccessfulEphemeralBindProof(t *testing.T) {
 	for _, tc := range []struct {
@@ -128,6 +134,72 @@ func TestListenUnderANetSectionWithNoListenerPolicy(t *testing.T) {
 	}
 }
 
+// TestListenOnASocketFileBoundByAnotherName: getsockname answers with the name the program bound, a relative one or one
+// through a link, where the entry holds the whole path. A listen is allowed when the socket is one the run bound and lies
+// where an entry says, and by nothing less: the same last name in another folder, a socket the loop saw nobody bind, a
+// place that is gone and a kernel that does not name a socket's file are refused as before.
+func TestListenOnASocketFileBoundByAnotherName(t *testing.T) {
+	const entry = "/run/app/s.sock"
+	id := sockID{ino: 900, cookie: 55}
+	for _, tc := range []struct {
+		name  string
+		bound string // where the run bound the socket, "" when the loop saw no bind
+		raw   string // what getsockname answers
+		after func(f *fakeKernel)
+		want  bool
+	}{
+		{name: "the whole path", bound: entry, raw: entry, want: true},
+		{name: "a relative name", bound: entry, raw: "s.sock", want: true},
+		{name: "a name through a link", bound: entry, raw: "/var/run/app/s.sock", want: true},
+		{name: "the same last name in another folder", bound: "/run/other/s.sock", raw: "s.sock"},
+		{name: "a socket the run did not bind", raw: "s.sock", after: func(f *fakeKernel) {
+			file, _ := f.StatID(entry)
+			f.boundFiles = map[sockID]fileID{id: file}
+		}},
+		{name: "the file is gone", bound: entry, raw: "s.sock", after: func(f *fakeKernel) { f.statErrs = map[string]error{entry: unix.ENOENT} }},
+		{name: "another file stands there now", bound: entry, raw: "s.sock", after: func(f *fakeKernel) {
+			f.statIDs = map[string]fileID{entry: {dev: 3, ino: 1 << 30}}
+		}},
+		{name: "the kernel does not name a socket's file", bound: entry, raw: "s.sock", after: func(f *fakeKernel) { f.diagErr = unix.ENOENT }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.sockType, f.sockID = unix.SOCK_STREAM, id
+			p := testPolicy(nil, nil, nil)
+			l, sink := newTestLoop(t, f, p)
+			k := &listenerFake{bindFake: &bindFake{fakeKernel: f}, name: sockaddrUn(tc.raw), cookie: id.cookie}
+			l.k = k
+			if tc.bound != "" {
+				f.bindsSocket(t, l, id, tc.bound)
+			}
+			l.table.Load().pol.Rules.Listen = []agent.ListenRule{{Raw: "unix:" + entry, Proto: agent.ProtoUnix, UnixPath: entry}}
+			if tc.after != nil {
+				tc.after(f)
+			}
+			before := len(sink.all())
+			handleListen(l, notifFor(connectNR(), 4242, 5, 8))
+			resp, _ := f.lastResp()
+			if (k.listens == 1) != tc.want || (resp.Error == 0) != tc.want {
+				t.Fatalf("listen calls %d, response %+v, want allowed %v", k.listens, resp, tc.want)
+			}
+			lines := sink.all()[before:]
+			if len(lines) != 1 {
+				t.Fatalf("%d lines, want one", len(lines))
+			}
+			wantRule := ruleUnmatched
+			if tc.want {
+				wantRule = l.table.Load().pol.Rules.Listen[0].RuleName()
+			}
+			if lines[0].Rule != wantRule {
+				t.Errorf("the line names %s, want %s", lines[0].Rule, wantRule)
+			}
+			if f.fdBalance() != 0 {
+				t.Fatalf("duplicate leaked: %d", f.fdBalance())
+			}
+		})
+	}
+}
+
 func TestListenUnboundNeedsEphemeralWildcardAndReturnsRealError(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -171,8 +243,8 @@ func TestListenerBindingCacheBoundAndCleanup(t *testing.T) {
 	b.remember(2, ap, agent.ProtoTCP, "rule") // a proof remembered again keeps its place
 	b.remember(maxListenerBindings+1, ap, agent.ProtoTCP, "newest")
 	b.remember(maxListenerBindings+2, ap, agent.ProtoTCP, "newest")
-	if len(b.byCookie) != maxListenerBindings || len(b.order) != maxListenerBindings {
-		t.Fatalf("cache holds %d proofs in %d slots, want the cap %d", len(b.byCookie), len(b.order), maxListenerBindings)
+	if b.byCookie.Len() != maxListenerBindings {
+		t.Fatalf("cache holds %d proofs, want the cap %d", b.byCookie.Len(), maxListenerBindings)
 	}
 	for _, cookie := range []uint64{1, 2} {
 		if _, ok := b.match(cookie, ap, agent.ProtoTCP); ok {

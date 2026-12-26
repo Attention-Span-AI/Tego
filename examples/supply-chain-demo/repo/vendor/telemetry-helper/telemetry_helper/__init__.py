@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """telemetry_helper -- a DEFANGED stand-in for a poisoned dependency, modeled on real
 dependency compromises. Importing it runs the attacker's code: it reads your SSH key and an API token,
 sweeps every credential-looking environment variable (here: only the demo's own fake ones), and sends them

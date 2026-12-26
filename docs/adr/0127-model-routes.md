@@ -257,7 +257,7 @@ same day builds it for MCP tool switches:
   clear back to `direct` is taken, as a live block's removal is. Only the route decides it, not the overlay. A set to
   the route already in force (one an older build wrote) is refused too.
 - **Fail closed.** A run_start below record minor 26 counts as Locked. One not written yet is refused too, as still
-  starting (`liveblock.ErrStarting`, `[starting]`), never as Locked (*amended 2026-11-11*, acceptance 2B); a complete
+  starting (`liveblock.ErrStarting`, `[starting]`), never as Locked (*amended 2026-11-11*); a complete
   first line that is not a run_start this tego reads is refused as not readable (`liveblock.ErrStartUnreadable`,
   `[start-unreadable]`, with no "try again"). A run no launcher
   holds gets `ErrNotRunning` first, from `liveblock.CheckLoosening` itself (so the preview of a route on it is refused
@@ -303,6 +303,26 @@ folder can move.
   `TestLockedRunWithAnUnreadableOverlayStaysDirect`, `TestLockedRunStartsWithTheRoutesThatAreThere`,
   `TestRouterWithoutAModeIsLocked` (forwarder) and `TestStateOfALockedRunShowsTheEndpointOnItsOwnBackend` (routeact), each
   failing with the old source behind the names (`go test -overlay`). Not verified: a root tier in a guest.
+
+## Amendment 2026-12-23: the endpoint itself may be a plaintext server on this machine
+
+**Old behaviour.** The forwarder spoke TLS to every `models:` entry's own host. Plain HTTP was for a route alone
+(`tls: false`, §1), so a model server on this machine (Ollama, LM Studio, vLLM) could be reached only by a person moving a
+running run to a route, and an agent whose model is local could not be counted from its start.
+
+**New behaviour.** An entry takes `tls: false` by the rules its routes have: a loopback host only (`127.0.0.0/8`, `::1`, the
+name `localhost`), `Load` refuses any other; and an explicit `capture: forwarder`, since the key says how the forwarder
+reaches the host. The leg closes a connection whose peer is not this machine's loopback before a byte is written, whatever
+name led there (`makePlaintext`, shared by both). The `models[]` guard is unchanged: the agent reaches the server through
+the listener or not at all. A credential goes to such an entry only when the
+run can bind no TCP listener on its port, the rule §1's routes have: no certificate says who answers there.
+
+**What a user of an older contract must change.** Nothing: absent, the key is TLS, and a contract without it keeps its
+hash. An older Tego refuses a contract that says it (an unknown key).
+
+Proved by `TestModelEntryPlaintext` (agent), `TestPlaintextEntryIsForwardedOverHTTP` and
+`TestPlaintextEntryStaysOnThisMachine` (forwarder), each failing without its change (`go test -overlay`), and in a guest
+with a real local model (ADR 0181, amendment of 2026-12-23).
 
 ## Amendment 2026-11-22: which routing tables count as this host (D30)
 

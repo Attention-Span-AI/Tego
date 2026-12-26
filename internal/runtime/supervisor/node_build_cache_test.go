@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -170,13 +170,13 @@ func TestNodeBuildCacheConcurrentAndBounded(t *testing.T) {
 		k.id.ino = uint64(i + 10)
 		_, _ = c.get(k, func() ([sha256.Size]byte, bool) { return want, true })
 	}
-	if len(c.entries) != maxNodeBuilds || len(c.order) != maxNodeBuilds || c.entries[key] != nil {
+	if _, held := c.entries.Get(key); c.entries.Len() != maxNodeBuilds || held {
 		t.Fatal("executable churn escaped the cache bound or FIFO eviction")
 	}
 	bad := nodeBuildKey{}
 	for range 2 {
 		_, ok := c.get(bad, func() ([sha256.Size]byte, bool) { calls.Add(1); return want, false })
-		if ok || c.entries[bad] != nil {
+		if _, held := c.entries.Get(bad); ok || held {
 			t.Fatal("failed/unstable hash was retained")
 		}
 	}
@@ -202,7 +202,8 @@ func TestNodeBuildNoRulesDoesNotHash(t *testing.T) {
 	contains := func() bool {
 		nodeBuilds.mu.Lock()
 		defer nodeBuilds.mu.Unlock()
-		return nodeBuilds.entries[nodeKey(st)] != nil
+		_, held := nodeBuilds.entries.Get(nodeKey(st))
+		return held
 	}
 	if contains() {
 		t.Fatal("no-rule exec hashed Node")

@@ -71,3 +71,11 @@ it, checked by enforce/cgroup's `TestNetPrecedenceMatchesEvaluate`. A compiled P
 with `RootDecide` and `RootExecMatch`) are test oracles in decide's `rootoracle_test.go`; the binary builds the root
 model's rows through `CompilePlane` (`rowIndex.rows`, `PlaneRows.RootRows`) and walks them with `RootIndex.Walk`, as
 before. No verdict changed.
+
+*Amended 2026-12-24 (the network rows at check):* `tego rules check` reports the network and socket rows as it reports
+the plane's: `enforce.NetRowDiagnostics` builds the rows with the function a start uses (`cgroup.BuildRuleMaps`,
+`TestNetRowDiagnosticsAnswersAsTheStart`). Before, a contract over a map passed the check with status 0 and the start was
+refused. Now the check of a contract compiled for tier cgroup or bpflsm ends with status 1 and names the count, the
+limit and the list to shorten. No start changed. Near the limit the two can still differ, because a start looks each name
+up again, takes out a name's address that is this host's own, and adds the rows of the run's own listeners and folders: it
+is the start that decides. To mend a contract that fails the check, shorten the list it names, or run it at tier landlock.

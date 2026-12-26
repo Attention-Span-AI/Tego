@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agentdiff
 
@@ -29,6 +29,16 @@ func bound[T ~uint64 | ~int64 | ~int | ~float64](name string, a, b *T, added, re
 	if *b < *a {
 		*removed = append(*removed, name)
 	}
+}
+
+// kept is ask.remember as a person reads it: with no time set, an always answer stands for its run.
+type kept agent.Duration
+
+func (k kept) String() string {
+	if k == 0 {
+		return "the run"
+	}
+	return agent.Duration(k).String()
 }
 
 func netLimits(a, b *agent.RuleTable) Result {
@@ -105,6 +115,10 @@ func askConfig(a, b *agent.RuleTable) Result {
 		yt = 5 * 60 * 1e9
 	}
 	bound("Approval response time", &xt, &yt, &added, &removed)
+	// Zero keeps a person's answers for their run only; a time keeps them for the agent's later runs, where they allow
+	// without asking, so a longer time is a wider contract.
+	xr, yr := kept(x.Remember), kept(y.Remember)
+	bound("How long a person's always answers stand", &xr, &yr, &added, &removed)
 	if x.OnTimeout != y.OnTimeout {
 		if y.OnTimeout == agent.AskOnTimeoutRefuse {
 			added = append(added, "Retry an approval request after its timeout instead of keeping a standing refusal")

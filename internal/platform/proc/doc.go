@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package proc reads /proc: the process cache the kernel record enriches its events from (exec id,
 // parent, binary, argv, cwd, comm), the cgroup a pid belongs to, and the libraries a process has

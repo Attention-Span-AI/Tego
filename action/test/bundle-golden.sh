@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # bundle-golden.sh: run collect.sh alone, against the sample governed run, and print the sha256 of every file it leaves in
 # the evidence folder (the bundle's own files: the joined record, the receipt, the chain check, the anchor line, the

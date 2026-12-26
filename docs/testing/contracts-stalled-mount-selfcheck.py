@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Host-safe negative controls for the guest driver's evidence assertions.
 
 Imports the driver without running it. Never starts a product binary or a guest.

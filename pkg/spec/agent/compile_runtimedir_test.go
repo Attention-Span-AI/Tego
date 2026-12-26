@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -16,6 +16,7 @@ import (
 // or ask entry at, over or inside tego's runtime parent is a contradiction. An entry beside it under
 // XDG_RUNTIME_DIR is not.
 func TestCompileRefusesWritesOverTegosRuntimeDir(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	xdg := filepath.Join(f.root, "xdg")
 	parent := filepath.Join(xdg, RuntimeDirName)

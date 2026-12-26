@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # report.py — reads one run's ledger back and says what it proves (run.sh calls it). It trusts nothing the driver
 # printed: every claim README.md makes about a run is a check here against ledger events.

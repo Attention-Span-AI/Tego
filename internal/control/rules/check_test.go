@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -18,9 +18,9 @@ import (
 )
 
 // TestCompileParity: the dashboard compiles a contract as tego compiles a run of it, over the six cases that broke
-// rule writes from the dashboard: a contract that extends a profile (F2), a tier-auto
-// contract with fs.ask_read compiled at the run's tier (F3), a program named by its basename that only the run's
-// exec directories hold (F17), a pinned tier, an entry the compiler refuses, and a write entry over the chain anchor
+// rule writes from the dashboard: a contract that extends a profile, a tier-auto
+// contract with fs.ask_read compiled at the run's tier, a program named by its basename that only the run's
+// exec directories hold, a pinned tier, an entry the compiler refuses, and a write entry over the chain anchor
 // (R10, the anchor the service is given); and a write entry over tego's runtime parent under XDG_RUNTIME_DIR (R10a,
 // the runtime directories the launcher checks).
 func TestCompileParity(t *testing.T) {
@@ -58,7 +58,7 @@ func TestCompileParity(t *testing.T) {
 		{"extends a profile", head + "extends: base/mini\nexec:\n  allow: [sh]\n", CheckContext{Tier: "landlock"}, true, ""},
 		{"auto with ask_read at the run's tier", head + "tier: auto\nexec:\n  allow: [sh]\nfs:\n  ask_read: [\"./docs/\"]\n",
 			CheckContext{Tier: "landlock"}, true, ""},
-		{"auto with ask_read and no run tier (F3 as it was)", head + "tier: auto\nexec:\n  allow: [sh]\nfs:\n  ask_read: [\"./docs/\"]\n",
+		{"auto with ask_read and no run tier (as it was)", head + "tier: auto\nexec:\n  allow: [sh]\nfs:\n  ask_read: [\"./docs/\"]\n",
 			CheckContext{}, false, "ask_read"},
 		{"basename on the run's exec dirs", head + "exec:\n  allow: [sh, mytool]\n", CheckContext{Tier: "landlock", ExecDirs: bin}, true, ""},
 		{"basename on no PATH", head + "exec:\n  allow: [sh, mytool]\n", CheckContext{Tier: "landlock"}, false, "mytool"},
@@ -80,7 +80,7 @@ func TestCompileParity(t *testing.T) {
 			}
 		})
 	}
-	// F2 as it was: the profile is not found without the machine's profile sources.
+	// As it was: the profile is not found without the machine's profile sources.
 	if _, _, err := agent.LoadBytes(contract, []byte(cases[0].text), &agent.ProfileChain{}); err == nil {
 		t.Error("an empty profile chain resolved base/mini: the extends case proves nothing")
 	}

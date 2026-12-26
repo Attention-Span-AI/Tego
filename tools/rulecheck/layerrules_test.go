@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -412,7 +412,7 @@ var layerRuleSpecs = []layerRuleSpec{
 	{name: "reason-spec-is-leaf", dir: "pkg/spec/reason", strict: []string{"$gostd", mod + "pkg/spec/record"}},
 	{name: "harness-spec-is-leaf", dir: "pkg/spec/harness", strict: []string{"$gostd"}},
 	{name: "receipt-spec-is-a-leaf", dir: "pkg/spec/receipt", strict: []string{"$gostd", mod + "pkg/spec/record"}},
-	{name: "claudecode-imports", dir: "internal/adapters/claudecode", strict: []string{"$gostd", "golang.org/x/sys/unix", mod + "pkg/spec/reason", mod + "pkg/spec/harness"}},
+	{name: "claudecode-imports", dir: "internal/adapters/claudecode", strict: []string{"$gostd", "golang.org/x/sys/unix", mod + "internal/platform/beneath", mod + "internal/platform/sys", mod + "pkg/spec/reason", mod + "pkg/spec/harness"}},
 	{name: "adapters-never-import-engine", dir: "internal/adapters/openaicodex", deny: []string{
 		mod + "internal/runtime", mod + "internal/ledger", mod + "internal/check", mod + "internal/serve", mod + "internal/cli",
 		mod + "internal/bpf", mod + "internal/policy/decide", "github.com/cilium/ebpf"}},

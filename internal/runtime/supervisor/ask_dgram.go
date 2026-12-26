@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -60,16 +60,12 @@ func askInetTarget(d dest, proto string) string {
 // and a live block naming the destination (its address or the scope's host) refuses each datagram and drops the approval. A denial, a timeout or a broker that cannot answer refuses with that
 // reason and sends nothing.
 func (l *Loop) askDatagram(n *notif, c *compiled, t *target, d dest, raw []byte, control bool, prepare func() (sendArgs, bool)) bool {
-	if len(c.pol.Rules.NetAsk) == 0 || !d.isInet() || !d.ok || t.dec.rule != ruleUnmatched || l.askResolver == nil ||
+	if !d.isInet() || !d.ok || t.dec.rule != ruleUnmatched ||
 		t.sockType != unix.SOCK_DGRAM || t.sockProto != unix.IPPROTO_UDP || t.proto != protoUDP {
 		return false
 	}
-	m := l.askResolver.Match(d.ap, protoUDP)
-	if m == nil {
-		return false
-	}
-	admitted := c.admitResolved(d.ap, protoUDP, m)
-	if !admitted.allowed {
+	m, admitted, ok := l.netAskScope(c, d.ap, protoUDP)
+	if !ok {
 		return false
 	}
 	// A live block naming the destination's address or the scope's declared host refuses it before anyone is asked,
@@ -130,7 +126,8 @@ func (l *Loop) askDatagram(n *notif, c *compiled, t *target, d dest, raw []byte,
 	if g != nil {
 		key.scored = *g
 	}
-	if !l.dgramWasApproved(key) {
+	askedBefore, approved := l.dgramApprovedBy(key)
+	if !approved {
 		req := ask.Request{Op: "send", Target: askInetTarget(d, protoUDP), Rule: m.Rule, Hold: string(agent.AskHoldConnect), PID: l.tgidOf(n.pid), TID: n.pid}
 		if g != nil {
 			req.Score, req.GateRule = &g.Score, g.Rule
@@ -148,7 +145,7 @@ func (l *Loop) askDatagram(n *notif, c *compiled, t *target, d dest, raw []byte,
 			l.refuseAskConnect(n, d, t.proto, m.Rule, m.Host, askReason(decision, err), g)
 			return true
 		}
-		l.rememberDgram(key)
+		l.rememberDgram(key, n.askID)
 	}
 	if !l.valid(n) {
 		return true
@@ -159,6 +156,11 @@ func (l *Loop) askDatagram(n *notif, c *compiled, t *target, d dest, raw []byte,
 	if l.refuseLiveInet(n, d, t.proto, m.Host) {
 		l.forgetDgram(key)
 		return true
+	}
+	if approved {
+		// The datagram goes on an answer given earlier, so its line names that ask (ask_id, record revision 43): the one
+		// whose answer is reused, by the socket's own approval, not the last question this thread was asked.
+		n.askID = askedBefore
 	}
 	var revoke Revoke
 	if l.grantDatagram != nil {
@@ -256,12 +258,13 @@ func (l *Loop) withdraw(revoke Revoke) {
 	}
 }
 
-// dgramWasApproved reports whether a person approved key's destination for key's socket under key's scope.
-func (l *Loop) dgramWasApproved(key dgramApproval) bool {
+// dgramApprovedBy reports whether a person approved key's destination for key's socket under key's scope, and the id of
+// the ask that person answered (empty when the broker gave none).
+func (l *Loop) dgramApprovedBy(key dgramApproval) (string, bool) {
 	l.dgramMu.Lock()
 	defer l.dgramMu.Unlock()
-	_, ok := l.dgramApproved[key]
-	return ok
+	id, ok := l.dgramApproved[key]
+	return id, ok
 }
 
 // forgetDgram drops a person's approval of key, if one is kept.
@@ -288,14 +291,15 @@ func (l *Loop) forgetDgramDst(t *target, dst netip.AddrPort) {
 	}
 }
 
-// rememberDgram keeps a person's approval of key, unless maxDgramApprovals are kept already.
-func (l *Loop) rememberDgram(key dgramApproval) {
+// rememberDgram keeps a person's approval of key, with the id of the ask they answered, unless maxDgramApprovals are kept
+// already. An approval already kept stays as it was, so every later datagram names the one ask.
+func (l *Loop) rememberDgram(key dgramApproval, askID string) {
 	l.dgramMu.Lock()
 	defer l.dgramMu.Unlock()
 	if l.dgramApproved == nil {
-		l.dgramApproved = make(map[dgramApproval]struct{})
+		l.dgramApproved = make(map[dgramApproval]string)
 	}
-	if len(l.dgramApproved) < maxDgramApprovals {
-		l.dgramApproved[key] = struct{}{}
+	if _, kept := l.dgramApproved[key]; !kept && len(l.dgramApproved) < maxDgramApprovals {
+		l.dgramApproved[key] = askID
 	}
 }

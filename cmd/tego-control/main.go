@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command tego-control is the control binary: the control service, its children and the nouns tego hands to
 // it. tego reaches it only through its verified handoff (internal/handoff), which runs a sealed copy

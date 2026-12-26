@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -106,7 +106,7 @@ function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {
   vm.runInContext(source,context,{filename:'builder.js'});
   const preview=handlers.change();
   if(delayed==='body'){pending[0].headers.resolve({ok:true,text(){return pending[0].body.promise;}});await Promise.resolve();}
-  handlers.input();assert.equal(button.disabled,true,'input must disable the earlier Save');
+  handlers.input({target:{name:"yaml"}});assert.equal(button.disabled,true,'input must disable the earlier Save');
   pending[0].headers.resolve({ok:true,text(){return pending[0].body.promise;}});
   pending[0].body.resolve('<main>old preview</main>');await preview;
   assert.equal(replacements,0,delayed+': an older preview must never install an enabled Save');

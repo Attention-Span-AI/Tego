@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,52 @@ func TestRestoredModesAreANoteNotALostAction(t *testing.T) {
 		line{kind: record.KindGap, at: 9 * time.Second, payload: record.GapPayload{What: record.GapRecord, Why: "channel-full"}})
 	if got := coverageFields(compute(t, lines, Options{}))["record"]; got != gaps.MissedWords(1, 0) {
 		t.Errorf("record = %q, want the one lost-action line", got)
+	}
+}
+
+// TestNoReasonFileIsANoteNotALostAction: every run of a root launcher writes gap record/reason-unavailable (its agent got
+// no reason file), and no action of such a run went unrecorded. The receipt names it in a note, keeps its counts whole
+// and its coverage as the rest of the record leaves it; read as a lost action it said "counts are a minimum" of every
+// root-level run (and set the dev-shell line that follows the receipt's reading: TestReasonUnavailableDevShell).
+func TestNoReasonFileIsANoteNotALostAction(t *testing.T) {
+	noReason := line{kind: record.KindGap, at: 8 * time.Second, payload: record.GapPayload{What: record.GapRecord, Why: "reason-unavailable"}}
+	lines := pausedAndBlockedRun(noReason)
+	lines[0] = start("forwarder", true)
+	rc := compute(t, lines, Options{})
+	if !rc.Coverage.Complete {
+		t.Errorf("a run with no reason file makes the receipt partial: %+v", rc.Coverage)
+	}
+	if len(rc.Coverage.Gaps) != 0 {
+		t.Errorf("coverage gaps %+v for a run that lost nothing", rc.Coverage.Gaps)
+	}
+	want := gaps.ReasonUnavailableWords(1)
+	if len(rc.Notes) != 1 || rc.Notes[0] != want {
+		t.Errorf("notes = %q, want [%q]", rc.Notes, want)
+	}
+	if rc.ReasonUnavailableNote() != want {
+		t.Errorf("ReasonUnavailableNote = %q, want %q", rc.ReasonUnavailableNote(), want)
+	}
+	var text bytes.Buffer
+	if err := rc.Text(&text); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "\nNote: the agent was not given the reasons for its refusals") ||
+		strings.Contains(text.String(), "counts are a minimum") {
+		t.Errorf("the text does not name the missing reason file, or calls it a lost action:\n%s", text.String())
+	}
+	// Beside a gap that did lose actions: that gap alone is the coverage's record entry, with its words and count as
+	// before, and the note stays; the dev-shell reading follows the real loss.
+	lines = pausedAndBlockedRun(noReason,
+		line{kind: record.KindGap, at: 9 * time.Second, payload: record.GapPayload{What: record.GapRecord, Why: "channel-full", Count: 4}})
+	rc = compute(t, lines, Options{})
+	if got := coverageFields(rc)["record"]; got != gaps.MissedWords(1, 4) {
+		t.Errorf("record = %q, want %q", got, gaps.MissedWords(1, 4))
+	}
+	if rc.GapKinds[CodeMissedActions] != gaps.KindsWords([]gaps.KindCount{{Why: "channel-full", N: 1}}) {
+		t.Errorf("the kinds of the lost actions name %q", rc.GapKinds[CodeMissedActions])
+	}
+	if len(rc.Notes) != 1 || rc.Notes[0] != want {
+		t.Errorf("notes = %q, want the missing-reason note beside the loss", rc.Notes)
 	}
 }
 
@@ -288,5 +335,153 @@ func TestUnreadableModelRoutesAreNotAMissedAction(t *testing.T) {
 	}
 	if strings.Contains(got, "missed") {
 		t.Errorf("coverage %q says missed", got)
+	}
+}
+
+// TestGapKindsAreNotInTheReceiptJSON: the kinds are display only, so the JSON is the same bytes with or without them.
+func TestGapKindsAreNotInTheReceiptJSON(t *testing.T) {
+	h2 := line{kind: record.KindGap, at: 8 * time.Second, payload: record.GapPayload{What: record.GapCapture, Why: "h2"}}
+	lines := pausedAndBlockedRun(h2, line{kind: record.KindGap, at: 9 * time.Second, payload: record.GapPayload{What: record.GapRecord, Why: "channel-full", Count: 4}})
+	lines[0] = start("forwarder", true)
+	rc := compute(t, lines, Options{})
+	if rc.GapKinds[CodeMissedActions] == "" {
+		t.Fatal("the fixture has no kinds to leave out")
+	}
+	with, err := json.Marshal(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := rc.GapKinds
+	rc.GapKinds = nil
+	without, err := json.Marshal(rc)
+	rc.GapKinds = kinds
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(with, without) || bytes.Contains(with, []byte("pipeline fell behind")) {
+		t.Errorf("the kinds change the receipt's JSON:\n%s\n%s", with, without)
+	}
+}
+
+// TestTheClosingLineSaysWhatKindOfGap: "1 gap in the record" alone left a person to read the record. The receipt keeps, for
+// the coverage lines of lost actions and of model traffic tego could not read, each kind of gap in words from the gap's
+// own reason, which the run's closing line and the text receipt say; the JSON's sentence stays as the releases wrote it.
+func TestTheClosingLineSaysWhatKindOfGap(t *testing.T) {
+	h2 := line{kind: record.KindGap, at: 8 * time.Second, payload: record.GapPayload{What: record.GapCapture, Why: "h2"}}
+	lines := pausedAndBlockedRun(h2, h2,
+		line{kind: record.KindGap, at: 9 * time.Second, payload: record.GapPayload{What: record.GapRecord, Why: "channel-full", Count: 4}})
+	lines[0] = start("forwarder", true)
+	rc := compute(t, lines, Options{})
+	for code, want := range map[string]string{
+		CodeCaptureGap:    "an HTTP/2 exchange that capture cannot read (h2, 2 times)",
+		CodeMissedActions: "events lost, the pipeline fell behind (channel-full)",
+	} {
+		if got := rc.GapKinds[code]; got != want {
+			t.Errorf("GapKinds[%s] = %q, want %q", code, got, want)
+		}
+	}
+	if rc.GapKinds[CodeNoRunEnd] != "" {
+		t.Error("a code that counts no gap lines has kinds")
+	}
+	var text bytes.Buffer
+	if err := rc.Text(&text); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		gaps.MissedWords(1, 4) + ": events lost, the pipeline fell behind (channel-full).",
+		gaps.CaptureWords(2) + ": an HTTP/2 exchange that capture cannot read (h2, 2 times).",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("the text receipt lacks %q:\n%s", want, text.String())
+		}
+	}
+	// The JSON sentence is unchanged.
+	if got := coverageFields(rc)["record"]; got != gaps.MissedWords(1, 4) {
+		t.Errorf("the JSON's coverage sentence changed: %q", got)
+	}
+}
+
+// TestStandingAnswerGapsAreNoLostAction: the three lines a run writes about the answers it kept across a restart, the
+// ones it did not, and one a person took back say what was decided, not what went unrecorded. Read as lost actions
+// they would put "tego knows it missed some actions" on every run whose contract asks to keep answers.
+func TestStandingAnswerGapsAreNoLostAction(t *testing.T) {
+	for _, g := range []record.GapPayload{
+		{What: record.GapEnforce, Why: record.GapStandingCarried},
+		{What: record.GapEnforce, Why: record.GapStandingNotCarried},
+		{What: record.GapEnforce, Why: record.GapStandingForgotten},
+	} {
+		lines := pausedAndBlockedRun(line{kind: record.KindGap, at: 8 * time.Second, payload: g})
+		lines[0] = start("forwarder", true)
+		rc := compute(t, lines, Options{})
+		if got, ok := coverageFields(rc)["record"]; ok {
+			t.Errorf("%s reads as a lost action: %q", g.Why, got)
+		}
+		if !rc.Coverage.Complete {
+			t.Errorf("a run with a %s line is not complete: %+v", g.Why, rc.Coverage)
+		}
+	}
+}
+
+// TestAReceiptNamesTheRunAStandingAnswerWasGivenIn: a use of an answer carried from the agent's earlier run says which run,
+// and the run says how many it started with and where from; a run that started with none has neither key.
+func TestAReceiptNamesTheRunAStandingAnswerWasGivenIn(t *testing.T) {
+	const from = "r-0123abcd-0123456789abc-abc123"
+	lines := []line{
+		start("forwarder", true),
+		{kind: record.KindGap, at: time.Second, payload: record.GapPayload{What: record.GapEnforce, Why: record.GapStandingCarried,
+			Standing: &record.StandingChange{Run: from, Head: strings.Repeat("d", 64), Count: 2}}},
+		{kind: record.KindAsk, at: 2 * time.Second, payload: map[string]any{"ask_id": "q-1", "op": "read", "target": "/data/f"}},
+		{kind: record.KindAnswer, at: 2 * time.Second, payload: map[string]any{"ask_id": "q-1", "by": "standing:q-0", "approved": true, "standing_run": from}},
+		end(10*time.Second, 0),
+	}
+	rc := compute(t, lines, Options{})
+	if rc.Asks.Carried == nil || rc.Asks.Carried.Count != 2 || rc.Asks.Carried.FromRun != from {
+		t.Fatalf("carried = %+v", rc.Asks.Carried)
+	}
+	if len(rc.Asks.List) != 1 || rc.Asks.List[0].StandingRun != from {
+		t.Fatalf("asks = %+v, want the use to name %s", rc.Asks.List, from)
+	}
+	var text strings.Builder
+	if err := rc.Text(&text); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rc.Summary(), "asked you 0 times") || !strings.Contains(text.String(), "  1 of them took an answer given for always, so nobody was asked again.\n") {
+		t.Errorf("an answer given for always counts as a question: %s\n%s", rc.Summary(), text.String())
+	}
+	b, err := json.Marshal(compute(t, []line{start("forwarder", true), end(10*time.Second, 0)}, Options{}))
+	if err != nil || bytes.Contains(b, []byte("carried")) || bytes.Contains(b, []byte("standing_run")) {
+		t.Fatalf("a run that started with none names carried answers: %v %s", err, b)
+	}
+}
+
+// TestAReceiptSaysWhatAYesCovered: a receipt lists the question about a removal with what a yes to it covers, and its text
+// says so under a yes alone.
+func TestAReceiptSaysWhatAYesCovered(t *testing.T) {
+	asked := func(id string, covers bool) line {
+		p := map[string]any{"ask_id": id, "hold": "mutation", "op": record.FSUnlink, "target": "/p/" + id}
+		if covers {
+			p["covers_create"] = true
+		}
+		return line{kind: record.KindAsk, at: time.Second, payload: p}
+	}
+	answered := func(id, no string) line {
+		return line{kind: record.KindAnswer, at: 2 * time.Second, payload: map[string]any{"ask_id": id, "by": "uid:1000 pid:9", "approved": no == "", "answer_reason": no}}
+	}
+	rc := compute(t, []line{start("forwarder", true),
+		asked("q-1", true), answered("q-1", ""),
+		asked("q-2", true), answered("q-2", "ask-denied"),
+		asked("q-3", false), answered("q-3", ""),
+		end(10*time.Second, 0)}, Options{})
+	if l := rc.Asks.List; len(l) != 3 || !l[0].CoversCreate || !l[1].CoversCreate || l[2].CoversCreate {
+		t.Fatalf("asks = %+v", l)
+	}
+	var b bytes.Buffer
+	if err := rc.Text(&b); err != nil {
+		t.Fatal(err)
+	}
+	sentence := record.CoversCreateWords(record.FSUnlink, true)
+	before, after, _ := strings.Cut(b.String(), sentence)
+	if after == "" || strings.Contains(after, sentence) || !strings.Contains(before, "q-1") || strings.Contains(before, "q-2") {
+		t.Fatalf("the text should say %q once, under q-1:\n%s", sentence, b.String())
 	}
 }

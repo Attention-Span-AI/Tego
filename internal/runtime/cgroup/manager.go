@@ -1,12 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 // Limits are the cgroup v2 controller values written for a run. A zero value leaves the file
@@ -41,6 +45,11 @@ type Cgroup struct {
 	// enableRefused is each controller a slice above the scope refused to enable at Create, with the
 	// refusal, which SetLimits' missing-controller error carries (case 31). Nil when none was.
 	enableRefused map[string]error
+	// Agent and Deputy are the two leaves of a launched run's scope (ADR 0161): Agent holds the agent and everything
+	// it starts, Deputy the open deputy alone, so a freeze of Agent never stops the helper that answers the agent's
+	// held opens. The scope itself holds no process. Nil on an adopted scope (ADR 0055), which stays one flat
+	// cgroup, and on a Cgroup built by hand.
+	Agent, Deputy *Cgroup
 	// dir is the scope's directory descriptor (ADR 0023): one owner shared by every copy of the value
 	// Create returned, because the descriptor belongs to the value and not to any one copy of it: Remove
 	// takes a Cgroup by value, and the launcher's signal killer and the limits watcher each keep their own
@@ -60,10 +69,57 @@ type Cgroup struct {
 // descriptor number under the kernel's lowest-free-fd rule. A Close while the number is lent (Dir, a
 // control-file open) is deferred to the lease's end.
 func (c *Cgroup) Close() error {
-	if err := c.dir.Close(); err != nil {
-		return fmt.Errorf("close(%s): %w", c.Path, err)
+	var errs []error
+	for _, leaf := range []*Cgroup{c.Agent, c.Deputy} {
+		if leaf != nil {
+			errs = append(errs, leaf.Close())
+		}
 	}
-	return nil
+	if err := c.dir.Close(); err != nil {
+		errs = append(errs, fmt.Errorf("close(%s): %w", c.Path, err))
+	}
+	return errors.Join(errs...)
+}
+
+// AgentTree is the cgroup that holds the agent and everything it starts: the Agent leaf of a launched run, the
+// scope itself where there are no leaves. It is what a pause freezes, what the agent's stage is cloned into and what
+// every reader of the agent's processes reads; the scope's own files (limits, cgroup.kill, whether anything is
+// still populated) cover both leaves.
+func (c Cgroup) AgentTree() Cgroup {
+	if c.Agent != nil {
+		return *c.Agent
+	}
+	return c
+}
+
+// WithLeaves is c with its two leaves filled in by path when both directories exist beneath it: a scope found again by
+// its path or its id (the sweep, tego status, tego stop) is a Cgroup with no leaves, and the launcher's own is not. A
+// scope of an adoption, or one a Tego before the split made, has no leaves and is returned as it is. The leaves carry
+// no descriptor and no id.
+func (c Cgroup) WithLeaves() Cgroup {
+	if c.Agent != nil || c.Path == "" {
+		return c
+	}
+	agent, deputy := filepath.Join(c.Path, identity.AgentLeaf), filepath.Join(c.Path, identity.DeputyLeaf)
+	for _, p := range []string{agent, deputy} {
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			return c
+		}
+	}
+	c.Agent, c.Deputy = &Cgroup{Path: agent}, &Cgroup{Path: deputy}
+	return c
+}
+
+// LeafIDs are the cgroup ids of the two leaves, none for a scope without them or for a leaf whose id is unknown. The
+// kernel stamps a task's own cgroup id on the lines it writes, so the record maps these back to the scope's id.
+func (c Cgroup) LeafIDs() []uint64 {
+	var ids []uint64
+	for _, leaf := range []*Cgroup{c.Agent, c.Deputy} {
+		if leaf != nil && leaf.ID != 0 {
+			ids = append(ids, leaf.ID)
+		}
+	}
+	return ids
 }
 
 // Dir lends the scope's directory descriptor for clone3's CLONE_INTO_CGROUP (sys.CloneIntoCgroup borrows

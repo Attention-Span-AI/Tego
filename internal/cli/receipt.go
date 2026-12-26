@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -58,7 +58,7 @@ func cmdReceipt() Command {
 			fs.BoolVar(&verbose, "verbose", false, "the full layout: every section, with the ones that say nothing happened and the record's checks spelled out (the default folds them into a summary)")
 			fs.BoolVar(&last, "last", false, "the newest run under the ledger root (the same as giving no run)")
 			fs.StringVar(&check, "check", "", "compare this bound receipt (from receipt --json) with the run folder given, from the two files alone (exit 1 when they differ, 125 when it cannot check)")
-			fs.BoolVar(&requireEnded, "require-ended", false, "require run_end, confirmed teardown and complete recorded coverage with --check")
+			fs.BoolVar(&requireEnded, "require-ended", false, "require run_end, confirmed teardown and a whole record with --check")
 			fs.StringVar(&statusFile, "status-file", "", "launcher status file for --check --require-ended (default run-status.json beside the record or run folder)")
 			fs.StringVar(&verifyCI, "verify-ci", "", "check retained CI evidence and signatures against independent expectations")
 			fs.StringVar(&expect, "expect", "", "independent tego.ci-expect/1 JSON")

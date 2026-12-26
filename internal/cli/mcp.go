@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -77,7 +77,7 @@ func cmdMCP() Command {
 			switch sub := fs.Arg(0); sub {
 			case "relay":
 				sh := &relayShim{server: server, argv: args, in: os.Stdin, out: os.Stdout, stderr: stderr,
-					env: os.Getenv, start: startRelayedServer}
+					env: os.Getenv, start: startOwnServer}
 				return sh.run(ctx)
 			case "tools":
 				if len(args) != 1 {
@@ -111,7 +111,12 @@ func mcpRelayFor(rt *agent.RuleTable, log *slog.Logger, cmd string, stderr io.Wr
 	if len(servers) == 0 {
 		return nil, identity.ExitOK
 	}
-	s, err := mcprelay.New(mcprelay.Options{Servers: servers, Logger: log, Adjustable: rt.Adjustable()})
+	for i := range servers {
+		servers[i].Program = rt.MCPServerProgram(servers[i].Name)
+	}
+	// New pins each stdio server's program here, as the run starts, after compile's checks of its command hold again
+	// with the file it pins (ADR 0126, amendment 2026-12-22 (8)).
+	s, err := mcprelay.New(mcprelay.Options{Servers: servers, Logger: log, Adjustable: rt.Adjustable(), CheckProgram: rt.RelayProgramCheck})
 	if err != nil {
 		message(stderr, "", 0, 0, cmd+": MCP relay: "+err.Error(), codeRun)
 		return nil, identity.ExitLauncher
@@ -146,7 +151,7 @@ func mcpRunContract(dir string) (*agent.Contract, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, _, err := agent.LoadBytes(path, data, sealedSources())
+	c, _, err := agent.LoadRecordedBytes(path, data, sealedSources())
 	if err != nil {
 		return nil, err
 	}
@@ -494,9 +499,8 @@ func (s *mcpSwitchCall) confirmLoosening(from mcptool.Result, to string) (confir
 		return false, identity.ExitFinding, true
 	}
 	if !s.yes {
-		fmt.Fprintf(s.stdout, "This loosens %s %s in run %s: %s (by %s) becomes %s for the rest of the run.\nGo ahead? [y/N] ",
-			s.server, record.Printable(s.tool), s.run, from.Decision, from.Rule, to)
-		if !answeredYes(mcpStdin) {
+		if !askedYes(mcpStdin, s.stdout, fmt.Sprintf("This loosens %s %s in run %s: %s (by %s) becomes %s for the rest of the run.\nGo ahead? [y/N] ",
+			s.server, record.Printable(s.tool), s.run, from.Decision, from.Rule, to)) {
 			fmt.Fprintln(s.stdout, "Nothing changed.")
 			return false, identity.ExitFinding, true
 		}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -23,6 +23,19 @@ const StartAllowance = contracts.StartTimeout
 // kernel's counters for it say it was starved of a CPU (contracts.Watch), until the cap.
 const Cap = 20 * time.Second * raceScale
 
+// budget and budgetCap are Budget and Cap for every check this process starts, variables so a test can lengthen them
+// (StretchBudget).
+var budget, budgetCap time.Duration = Budget, Cap
+
+// StretchBudget makes the compile budget of every check d, and the cap no less, until the returned function is called:
+// a hook for the tests of the packages above this one, which hold what a check answers and not how fast the machine
+// compiles. It is not called outside tests. Call it while no check is running.
+func StretchBudget(d time.Duration) (restore func()) {
+	prevBudget, prevCap := budget, budgetCap
+	budget, budgetCap = d, max(budgetCap, d)
+	return func() { budget, budgetCap = prevBudget, prevCap }
+}
+
 type budgetKey struct{}
 type compileBudget struct {
 	gate chan struct{}
@@ -40,7 +53,7 @@ func WithBudget(ctx context.Context) context.Context {
 	if ctx.Value(budgetKey{}) != nil {
 		return ctx
 	}
-	b := &compileBudget{gate: make(chan struct{}, 1), start: StartAllowance, remaining: Budget, extra: Cap - Budget}
+	b := &compileBudget{gate: make(chan struct{}, 1), start: StartAllowance, remaining: budget, extra: budgetCap - budget}
 	b.gate <- struct{}{}
 	return context.WithValue(ctx, budgetKey{}, b)
 }
@@ -60,7 +73,7 @@ type compilation struct {
 func beginCompilation(parent context.Context) (*compilation, error) {
 	b, ok := parent.Value(budgetKey{}).(*compileBudget)
 	if !ok {
-		return &compilation{parent: parent, startLeft: StartAllowance, runLeft: Budget, extra: Cap - Budget}, nil
+		return &compilation{parent: parent, startLeft: StartAllowance, runLeft: budget, extra: budgetCap - budget}, nil
 	}
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -96,7 +109,7 @@ func (c *compilation) startRun() time.Duration {
 // grant gives a child that ran out of its budget while it was starved another step of Budget, as much as the cap
 // still allows, and says how much (0 at the cap).
 func (c *compilation) grant() time.Duration {
-	step := min(Budget, c.extra)
+	step := min(budget, c.extra)
 	if step <= 0 {
 		return 0
 	}

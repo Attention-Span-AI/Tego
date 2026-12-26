@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # precommit.sh — `make precommit` and .githooks/pre-commit: CI's build-test job, run here before a commit, so a
 # commit that job would fail is not made.
 #
-# The steps, in build-test's order: gofmt over the Go files git tracks or would add; go vet untagged, with
-# -tags integration, with -tags tegobpf, and with both as CI vets them; golangci-lint with .golangci.yml, then
+# The steps, in build-test's order: gofmt over the Go files git tracks or would add; go vet untagged and with
+# -tags integration as CI vets them, then for Windows and macOS (scripts/vet-platforms.sh); golangci-lint with .golangci.yml, then
 # again with its build-tags line emptied and unused off (the files the tags leave out, as CI's second lint run);
 # the SPDX check; shellcheck over the tracked scripts when it is installed; scripts/check-skiplists.sh;
 # scripts/check-exits.sh; scripts/check-fd.sh (ADR 0023's descriptor rules and
 # ratchet, with the total held to the merge base with main when there is one); tools/rulecheck (ADR 0030: rule IDs unique in each
 # spec, no dangling reference; then its -strict count, report only); tools/isocheck (no test harness can write the
 # invoking user's ~/.tego or ~/.bash_history); the unit
-# tests and the unprivileged integration tests, each as JSON through scripts/skipgate.sh with its list. go test's
+# tests and the unprivileged integration tests, each as JSON through scripts/skipgate.sh with its list; the integration pass
+# has the packages whose tests the tag changes (scripts/tag-twins.py), where CI's step has all of them. go test's
 # own exit status is checked beside the gate's, since skipgate.sh judges skips and exits 0 over a failed test.
 # Every go test step, in either mode, runs with -count=1 (gated-test.sh adds it too): go test's cache rechecks only
 # the files the test process itself opens, so a test whose verdict comes from a go build, go list or a built binary it
@@ -24,8 +25,6 @@
 # reported NOT RUN with the reason, and the gate ends with exit 3 and a verdict that names it, never "every step passed".
 # TEGO_PRECOMMIT_CHROME=smoke (the default) leaves out the eleven matrix tests that take most of the time, full runs all
 # (scripts/chrome-tests.sh, which CI's chrome-tests job runs too).
-# bpf-objects (scripts/check-bpf-objects.sh: `make gen` in a clean copy must reproduce internal/bpf) runs only when
-# bpf/ or internal/bpf/ differs from origin/main or has uncommitted changes, or when TEGO_PRECOMMIT_BPF=1.
 # Then the script self-tests build-test runs (install, coverage, bench-gate, timing-budgets, skipgate, release and
 # the harness tests, and precommit_test.sh, which holds this list to ci.yml's), and actionlint when it is installed.
 # Where tools/oss/export.py exists, the export's self-tests, and tools/oss/public_build.py: the public tree cut from
@@ -37,12 +36,18 @@
 # an idle machine (`make budgets`, scripts/timing-budgets.sh; CI's bench-gate job), and the gated tests hold them to
 # their unit-gate ceilings.
 # The tests run in this user's systemd user manager (scripts/in-user-manager.sh), as CI's do.
+# Every step that runs tests (the unit, tegotesthooks, integration and browser tests, the script and export self-tests, the public cut
+# tree, the private layer's) runs under tools/leftover: a process a test started that is still there when the step's command has ended
+# fails the step, is named with its command line and is ended.
 #
 # Every step runs, and the script reports each one's result (with its duration) and fails if any failed.
 #
-# Steps run concurrently (scripts/precommit-runner.sh), in three phases: the static checks (the lint job, the
-# longest, started first), then the unit tests followed in the same job by the tegotesthooks tests (go test -p sized
-# to the job budget), then the integration tests alone. At most TEGO_PRECOMMIT_JOBS jobs run at once; the default is
+# Steps run concurrently (scripts/precommit-runner.sh). The static checks come first and everything that runs tests waits
+# for them: the lint job, the longest, starts first. Then all the test jobs side by side (go test -p sized to the job
+# budget), the longest first: the integration tests, the browser tests, the unit tests, the public cut tree, the tegotesthooks
+# tests; then the script self-tests. Until 2026-12-23 the self-tests ran in the
+# lint job and the unit tests had a phase to themselves, so one job ran alone for 32 of the gate's 66 minutes (a gate of
+# three jobs). At most TEGO_PRECOMMIT_JOBS jobs run at once; the default is
 # min(nproc/2, memory/2 GB, idle cores/2) and never below 1, idle cores being the CPUs less the one-minute load
 # average (a gate started on a busy machine took cores from the work already there), the memory being the lower of
 # MemAvailable and what each of this process's cgroups has left (memory.max less memory.current without its inactive page cache: the gate's slice is
@@ -53,16 +58,17 @@
 # merge to main runs. With TEGO_PRECOMMIT_SINCE=<rev> (`make precommit-affected BASE=<rev>`), the change-scoped
 # check for in-between runs: tools/affected compares the tree with the merge base of HEAD and <rev> and prints what
 # it selects and why; a global input (go.mod, the gate's scripts and lists, tools/, internal/testutil/, ...) runs
-# the full gate; Markdown alone runs the docs gate (rulecheck, check-spdx, the tests that read Markdown); anything
-# else runs gofmt, the vets and lints over the affected packages, check-spdx, check-licenses, check-skiplists,
-# check-exits, check-fd, rulecheck, isocheck, shellcheck over the changed scripts and the selected tests through the
-# same skip lists. It is never a replacement for the full gate. The verdict line says which mode passed: only the
-# full gate prints "precommit: every step passed"; `make precommit` and the commit hook clear TEGO_PRECOMMIT_SINCE.
+# the full gate; Markdown and page entries (changes/, docs/**.frag) alone run the docs gate (rulecheck, check-spdx,
+# the tests that read Markdown); anything else runs gofmt, the vets and lints over the affected packages, check-spdx,
+# check-licenses, check-skiplists, check-exits, check-fd, rulecheck, isocheck, shellcheck over the changed scripts and
+# the selected tests through the same skip lists. It is never a replacement for the full gate. The verdict line says
+# which mode passed: only the full gate prints "precommit: every step passed"; `make precommit` and the commit hook
+# clear TEGO_PRECOMMIT_SINCE.
 #
 # Usage: scripts/precommit.sh   (from anywhere in the checkout; enable the hook with
 #   `git config core.hooksPath .githooks`)
 # Environment: TEGO_PRECOMMIT_JOBS (jobs at once), TEGO_PRECOMMIT_SINCE (the scoped mode's base revision),
-#   TEGO_PRECOMMIT_BPF=1 (force the bpf-objects step), GO (go), GOLANGCI_LINT (golangci-lint), SHELLCHECK
+#   GO (go), GOLANGCI_LINT (golangci-lint), SHELLCHECK
 #   (shellcheck), ACTIONLINT (actionlint).
 #   TEGO_PRECOMMIT_CHROME (smoke, full or 0), TEGO_CHROME (the browser), TEGO_CHROME_TIMEOUT (the chrome step's alarm),
 #   TEGO_PRECOMMIT_OSSCUT_TIMEOUT (the public cut-tree step's overall alarm, seconds).
@@ -137,13 +143,17 @@ case "$PC_JOBS" in '' | *[!0-9]* | 0)
 	exit 2
 	;;
 esac
-# go test -p for the test passes: the job budget (the tegotesthooks pass runs after the unit pass, in its job, so the
-# timing tests do not share the machine with it). JOBS=1 leaves go test's own default.
+# go test -p for the test passes: the job budget. JOBS=1 leaves go test's own default.
 test_p=()
 [ "$PC_JOBS" -le 1 ] || test_p=(-p "$PC_JOBS")
-# The lint job (both golangci-lint runs and the script self-tests, about 4 min) starts before the vets.
+# The longest jobs start first: both golangci-lint runs (about 7 min) before the vets, and the integration tests, the
+# browser tests and the unit tests (27, 21 and 21 min on 2026-12-23) before the cut tree and the script self-tests.
 # shellcheck disable=SC2034 # read by the sourced runner
-PC_FIRST=lint
+PC_FIRST="lint integration chrome unit osscut hooks"
+
+# leaves_nothing COMMAND...: COMMAND under tools/leftover, which fails it when a process it started is still there after it has ended, names that
+# process and ends it. Every step that runs tests runs its command through this.
+leaves_nothing() { "$tmp/leftover" "$@"; }
 
 gofmt_clean() { ./scripts/gofmt-clean.sh; }
 govet() {
@@ -163,11 +173,11 @@ check_paths() { python3 -I ./scripts/check-paths.py; }
 check_licenses() { GO="$GO" ./scripts/check-licenses.sh; }
 check_skiplists() { ./scripts/check-skiplists.sh; }
 check_exits() { GO="$GO" ./scripts/check-exits.sh; }
+vet_platforms() { GO="$GO" ./scripts/vet-platforms.sh; }
 rulecheck() { "$GO" run ./tools/rulecheck; }
 # Report only, never a failure: the rules no Test/Fuzz doc comment or t.Run name cites (rulecheck -strict).
 rulecheck_strict() { "$GO" run ./tools/rulecheck -strict 2>&1 | sed -n 's/^rulecheck: strict: //p'; }
 isocheck() { "$GO" run ./tools/isocheck; }
-bpf_objects() { ./scripts/check-bpf-objects.sh --worktree; }
 # deadcode_ratchet: CI's deadcode-report job (ADR 0029 (4)): production reachability under the four tag sets on both
 # architectures, and the ratchet: a function nothing classified in tools/deadcode-allow.txt, a stale classification or an
 # analysis that could not run fails. The output directory must be new, so it is under the gate's own temporary one.
@@ -179,38 +189,64 @@ actionlint_run() { "$ACTIONLINT"; }
 # default is 1) and under an overall alarm, TEGO_PRECOMMIT_OSSCUT_TIMEOUT seconds (default 2700: 45 minutes, a ceiling
 # until a full run is measured): on expiry the processes it started are killed and the step fails with a message that
 # names the alarm, instead of holding the gate open.
-oss_cut_test() { GO="$GO" ./scripts/oss-cut-test.sh --discard-tree --jobs "$PC_JOBS" --timeout "${TEGO_PRECOMMIT_OSSCUT_TIMEOUT:-2700}"; }
+oss_cut_test() { GO="$GO" leaves_nothing ./scripts/oss-cut-test.sh --discard-tree --jobs "$PC_JOBS" --timeout "${TEGO_PRECOMMIT_OSSCUT_TIMEOUT:-2700}"; }
 # script_tests: the shell self-tests build-test runs (make release-test, install-test, skipgate-test, coverage-test,
-# bench-gate-test, budgets-test and harness-test, and the vm helpers' own).
+# bench-gate-test, budgets-test and harness-test), up to PC_JOBS of them side by side: each works in a
+# temporary folder of its own and has its own leftover. The eight longest come first (456 to 88 s of 2557 in all, measured
+# on 2026-12-24 with four at once). One that left no mark of its pass failed, whatever ended it.
 script_tests() {
-	local t st=0
+	local t i=0 st=0 dir="$tmp/script-tests"
+	local -a all=(
+		scripts/install_test.sh scripts/install_mac_test.sh test/e2e/kt5_test.sh test/e2e/overhead/run_test.sh test/e2e/lib_test.sh scripts/regen_test.sh scripts/guide-pdfs_test.sh
+		scripts/install_windows_test.sh scripts/bench-gate_test.sh scripts/timing-budgets_test.sh scripts/gate-cost_test.sh scripts/check-spdx_test.sh scripts/check-paths_test.sh
+		scripts/check-licenses_test.sh scripts/scrub-capture_test.sh scripts/fuzz-corpus_test.sh scripts/fuzz-targets_test.sh scripts/vet-platforms_test.sh scripts/tag-twins_test.sh
+		scripts/deadcode-report_test.sh scripts/skipgate_test.sh scripts/flaky_test.sh scripts/keep-test-capture_test.sh scripts/demo-credentials_test.sh scripts/demo-reset_test.sh
+		scripts/cleanup-guards_test.sh scripts/ready_test.sh scripts/release_test.sh scripts/check-control-pin_test.sh
+		scripts/check-release-tags_test.sh scripts/tree-files_test.sh scripts/precommit_test.sh scripts/fd-churn_test.sh
+		scripts/check-fd_test.sh scripts/check-edgelint_test.sh test/e2e/pydeps_test.sh
+		test/e2e/kt4_test.sh test/e2e/kt2_pairs_test.sh test/e2e/m0_demo_test.sh test/e2e/overhead/kt3_test.sh test/e2e/overhead/bench_test.sh
+	)
+	mkdir -p "$dir"
 	# The python helpers some self-tests run leave no __pycache__ in the tree.
 	export PYTHONDONTWRITEBYTECODE=1
-	for t in scripts/install_test.sh scripts/install_mac_test.sh scripts/install_windows_test.sh scripts/coverage_test.sh scripts/bench-gate_test.sh scripts/timing-budgets_test.sh scripts/gate-cost_test.sh scripts/check-spdx_test.sh scripts/check-paths_test.sh scripts/check-licenses_test.sh scripts/scrub-capture_test.sh scripts/fuzz-corpus_test.sh scripts/tag-twins_test.sh scripts/deadcode-report_test.sh scripts/skipgate_test.sh \
-		scripts/demo-credentials_test.sh scripts/demo-reset_test.sh scripts/cleanup-guards_test.sh \
-		scripts/check-skiplists_test.sh scripts/regen_test.sh scripts/release_test.sh scripts/check-control-pin_test.sh scripts/bpf-toolchain_test.sh scripts/tree-files_test.sh \
-		scripts/precommit_test.sh scripts/check-bpf-objects_test.sh scripts/fd-churn_test.sh scripts/check-fd_test.sh scripts/check-edgelint_test.sh test/vm/kvm-step_test.sh test/vm/held-label_test.sh test/vm/python-pkgs_test.sh test/vm/fetch-kernel_test.sh \
-		test/e2e/lib_test.sh test/e2e/pydeps_test.sh test/e2e/kt4_test.sh test/e2e/kt5_test.sh test/e2e/kt2_pairs_test.sh test/e2e/m0_demo_test.sh test/e2e/overhead/kt3_test.sh test/e2e/overhead/bench_test.sh test/e2e/overhead/run_test.sh \
-		test/vm/matrix_test.sh test/vm/capture-stack_test.sh test/vm/root-suites_test.sh test/vm/host-facts_test.sh test/vm/doctor-refusal_test.sh test/vm/doctor-facts_test.sh test/vm/perf_test.sh \
-		test/vm/guarded-run_test.sh test/vm/bounded-run_test.sh test/vm/fwd-run_test.sh test/vm/kvm-modules_test.sh test/vm/kvm-files_test.sh test/vm/kvm-cleanup_test.sh test/vm/tier2-pairs_test.sh test/vm/pairs_test.sh \
-		test/vm/kvm-run_test.sh test/vm/ssh-suite_test.sh test/vm/measure-plane-verifier_test.sh; do
-		"./$t" >"$tmp/script-test.out" 2>&1 || { echo "$t failed:"; cat "$tmp/script-test.out"; st=1; }
+	for t in "${all[@]}"; do
+		[ "$(jobs -rp | wc -l)" -lt "$PC_JOBS" ] || wait -n
+		i=$((i + 1))
+		{ leaves_nothing "./$t" >"$dir/$i.out" 2>&1 && : >"$dir/$i.ok"; } &
+	done
+	wait
+	i=0
+	for t in "${all[@]}"; do
+		i=$((i + 1))
+		[ -e "$dir/$i.ok" ] || { echo "$t failed:"; cat "$dir/$i.out"; st=1; }
 	done
 	return "$st"
 }
 # gated NAME LIST CGO_ENABLED ARGS...: go test -json ARGS through skipgate.sh LIST; fails on go test's status or
-# the gate's. The integration tests build cgo-free, as CI's step and the shipped binary do. -count=1 on every test
+# the gate's. Both build cgo-free, as the shipped binary is, so a package the tag changes nothing in has the same test binary in
+# both; the public cut's tests, CI's unit step and make test build as go does by default. -count=1 on every test
 # step: a cached pass is replayed when the test binary and the files it opened are unchanged, though a go build or
 # go list it ran would now read a different tree (the header).
-gated_unit() { GO="$GO" ./scripts/gated-test.sh test/unit-skips.txt "$("$GO" env CGO_ENABLED)" -count=1 "${test_p[@]}" "$@"; }
-gated_integration() { GO="$GO" ./scripts/gated-test.sh test/integration-skips.txt 0 -count=1 "${test_p[@]}" -tags integration "$@"; }
+gated_unit() { GO="$GO" leaves_nothing ./scripts/gated-test.sh test/unit-skips.txt 0 -count=1 "${test_p[@]}" "$@"; }
+gated_integration() { GO="$GO" leaves_nothing ./scripts/gated-test.sh test/integration-skips.txt 0 -count=1 "${test_p[@]}" -tags integration "$@"; }
+# gated_tagged: the full gate's integration pass, over the packages whose tests the tag changes, in themselves or in what they
+# import. The unit pass runs the same test binary of every other one; repeating them took 1859 of the pass's 5143 s
+# (2026-12-24). No test runs fewer cases for it: the ones that sample do so with -shuffle, which neither pass has.
+gated_tagged() {
+	local plan
+	local -a packages
+	plan="$(GO="$GO" CGO_ENABLED=0 python3 -I ./scripts/tag-twins.py integration ./...)" || return 1
+	mapfile -t packages < <(sed -n 's/^run //p' <<<"$plan")
+	[ "${#packages[@]}" -gt 0 ] || { echo "precommit: scripts/tag-twins.py names no package the integration tag changes" >&2; return 1; }
+	gated_integration "${packages[@]}"
+}
 # -timeout: the same explicit package alarm as gated-test.sh (see its header): internal/cli's tegotesthooks binary took 418 s in one
 # gate and was killed at the 10-minute default in another while a busy host slowed every test in it.
-hooks_test() { "$GO" test -count=1 -timeout "${TEGO_TEST_TIMEOUT:-30m}" "${test_p[@]}" -tags tegotesthooks "$@"; }
+hooks_test() { leaves_nothing "$GO" test -count=1 -timeout "${TEGO_TEST_TIMEOUT:-30m}" "${start[@]}" "${test_p[@]}" -tags tegotesthooks "$@"; }
 # chrome_tests: the browser tests (scripts/chrome-tests.sh, which says what it runs and why). TEGO_PRECOMMIT_CHROME=full
 # adds the matrix tests that take most of the time; the default leaves them out.
 chrome_tests() {
-	if [ "${TEGO_PRECOMMIT_CHROME:-smoke}" = full ]; then GO="$GO" ./scripts/chrome-tests.sh --full; else GO="$GO" ./scripts/chrome-tests.sh; fi
+	if [ "${TEGO_PRECOMMIT_CHROME:-smoke}" = full ]; then GO="$GO" leaves_nothing ./scripts/chrome-tests.sh --full; else GO="$GO" leaves_nothing ./scripts/chrome-tests.sh; fi
 }
 # check_fd: ADR 0023 A9 holds the baseline's total to the merge base with main (the gate runs
 # locally); a checkout with no main branch checks everything but the total, and says so.
@@ -223,23 +259,19 @@ check_fd() {
 		GO="$GO" ./scripts/check-fd.sh
 	fi
 }
-# bpf_touched: bpf/ or internal/bpf/ differs from origin/main (HEAD when there is none), committed or not, or
-# holds untracked files.
-bpf_touched() {
-	local base=origin/main
-	git rev-parse -q --verify "$base" >/dev/null || base=HEAD
-	! git diff --quiet "$base" -- bpf internal/bpf || git status --porcelain --untracked-files=all -- bpf internal/bpf | grep -q '^??'
-}
 
-# add_full: the full gate's steps, in build-test's order. The two golangci-lint runs and the script self-tests share
-# a job (golangci-lint refuses a second instance while one holds its lock, and check-fd_test.sh and
-# check-edgelint_test.sh run it), as do rulecheck and its report.
+# The private layer, scripts/precommit-private.sh when the tree has it, defines add_private: more steps of the full gate.
+[ ! -f scripts/precommit-private.sh ] || . scripts/precommit-private.sh
+
+# add_full: the full gate's steps, in build-test's order. The two golangci-lint runs share a job (golangci-lint refuses a
+# second instance while one holds its lock), as do rulecheck and its report. The script self-tests, two of which run
+# golangci-lint (check-fd_test.sh and check-edgelint_test.sh), are a job of the tests phase: it starts when the lint
+# job has ended.
 add_full() {
 	pc_add static gofmt "gofmt" step gofmt_clean
 	pc_add static vet "go vet" step govet - ./...
 	pc_add static vet-i "go vet -tags integration" step govet integration ./...
-	pc_add static vet-b "go vet -tags tegobpf" step govet tegobpf ./...
-	pc_add static vet-ib "go vet -tags 'integration tegobpf'" step govet integration,tegobpf ./...
+	pc_add static vet-os "go vet for Windows and macOS (scripts/vet-platforms.sh)" step vet_platforms
 	pc_add static lint "golangci-lint" step lint_tagged ./...
 	pc_add static lint "golangci-lint (the files the tags leave out)" step lint_untagged
 	pc_add static spdx "check-spdx" step check_spdx
@@ -257,12 +289,6 @@ add_full() {
 	pc_add static isocheck "isocheck (harnesses keep out of ~/.tego)" step isocheck
 	pc_add static rulecheck "rulecheck -strict (report only)" report rulecheck_strict
 	pc_add static deadcode "deadcode-report (ADR 0029 ratchet)" step deadcode_ratchet
-	if [ "${TEGO_PRECOMMIT_BPF:-}" = 1 ] || bpf_touched; then
-		pc_add static bpf "bpf-objects (make gen reproduces internal/bpf)" step bpf_objects
-	else
-		pc_add static - "bpf-objects" note "skipped: bpf/, internal/bpf/ match origin/main (TEGO_PRECOMMIT_BPF=1 forces)"
-	fi
-	pc_add static lint "script self-tests" step script_tests
 	if command -v "$ACTIONLINT" >/dev/null; then
 		pc_add static actionlint "actionlint" step actionlint_run
 	else
@@ -270,24 +296,25 @@ add_full() {
 	fi
 	# Export tooling stays private; its tests must gate changes to the public transformation.
 	if [ -f tools/oss/export.py ]; then
-		pc_add static oss "public export self-tests" step python3 -m unittest discover -s tools/oss -p 'test_*.py'
+		pc_add static oss "public export self-tests" step leaves_nothing python3 -m unittest discover -s tools/oss -p 'test_*.py'
 		# The public tree cut from this checkout compiles (go vet under the gate's tag sets and tegotesthooks; nothing
 		# linked or run): a public file or test that uses a symbol only a private file defines fails here, not on the
 		# public pull request (tools/oss/README.md).
 		pc_add static oss "public tree compiles (tools/oss/public_build.py)" step python3 tools/oss/public_build.py
 	fi
 
+	pc_add tests scripts "script self-tests" step script_tests
 	pc_add tests unit "unit tests (test/unit-skips.txt)" step gated_unit ./...
-	# In the unit job, after the unit pass: beside it, the unit pass's timing tests (rulesview's InForce) ran slow.
-	# precommit_test.sh holds this list to the directories with tegotesthooks test files.
-	pc_add tests unit "unit tests (-tags tegotesthooks)" step hooks_test ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/selftest/
-	pc_add integration integration "integration tests (test/integration-skips.txt)" step gated_integration ./...
-	# The public cut tree (tools/oss/cut_test.py, unrestricted): its own job, so it overlaps the integration tests when
-	# there is a slot for it. Only where the export tooling is (the public tree has none).
+	# A job of its own since the tests that measured time count work instead (rulesview's InForce): until 2026-12-24 it ran after
+	# the unit pass, in its job. precommit_test.sh holds this list to the directories with tegotesthooks test files.
+	pc_add tests hooks "unit tests (-tags tegotesthooks)" step hooks_test ./cmd/tego/ ./internal/bpf/ ./internal/cli/ ./internal/contracts/ ./internal/doctor/ ./internal/platform/peer/ ./internal/platform/startphase/ ./internal/platform/sys/ ./internal/policy/entryfact/ ./internal/runtime/ ./internal/runtime/enforce/ ./internal/runtime/enforce/landlock/ ./internal/runtime/supervisor/ ./internal/selftest/
+	pc_add integration integration "integration tests (test/integration-skips.txt)" step gated_tagged
+	# The public cut tree (tools/oss/cut_test.py, unrestricted): its own job, beside the other tests when there is a
+	# slot for it. Only where the export tooling is (the public tree has none).
 	if [ -f tools/oss/cut_test.py ]; then
 		pc_add integration osscut "public cut tree: build, vet, short tests (oss-cut-test)" step oss_cut_test
 	fi
-	# The browser tests, in their own job: beside the integration tests when there are two jobs or more, one Chrome at once.
+	# The browser tests, in their own job: beside the other tests when there are two jobs or more, one Chrome at once.
 	chrome_bin="${TEGO_CHROME:-google-chrome}"
 	if [ "${TEGO_PRECOMMIT_CHROME:-smoke}" = 0 ]; then
 		pc_add integration - "chrome tests (-tags chrome)" notrun "turned off by TEGO_PRECOMMIT_CHROME=0"
@@ -296,6 +323,8 @@ add_full() {
 	else
 		pc_add integration - "chrome tests (-tags chrome)" notrun "no $chrome_bin on PATH: the browser tests need it (TEGO_CHROME names another)"
 	fi
+	if ! declare -F add_private >/dev/null; then return; fi
+	add_private
 }
 
 # add_scoped PLAN: the steps tools/affected's plan selects (mode scoped or docs). A build's test and run lines share
@@ -377,9 +406,13 @@ if [ -n "${TEGO_PRECOMMIT_SINCE:-}" ]; then
 		;;
 	esac
 fi
+# Built once, before the jobs that run it start side by side. Without it no step could say that it left nothing behind.
+CGO_ENABLED=0 "$GO" build -o "$tmp/leftover" ./tools/leftover || { echo "precommit: tools/leftover does not build, so no test step can run" >&2; exit 1; }
+CGO_ENABLED=0 "$GO" build -o "$tmp/testshard" ./tools/testshard || { echo "precommit: tools/testshard does not build, so no test step can run" >&2; exit 1; }
+# A long package runs as several processes; the tests' files go to TEGO_TEST_TMPDIR when it is set (scripts/gated-test.sh says why).
+start=(-exec "$tmp/testshard ${TEGO_TEST_TMPDIR:+-tmp $TEGO_TEST_TMPDIR }-table $PWD/test/shards.txt")
 echo "precommit: $PC_JOBS job(s) at once"
 if [ "$mode" = full ]; then add_full; else add_scoped "$tmp/plan"; fi
 pc_run static
-pc_run tests
-pc_run integration
+pc_run tests integration
 pc_finish

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/fifo"
 )
 
 const maxListenerBindings = 65536
@@ -31,11 +33,7 @@ type listenerBinding struct {
 // lost proof only narrows admission.
 type listenerBindings struct {
 	mu       sync.Mutex
-	byCookie map[uint64]listenerBinding
-	// order holds byCookie's cookies in insertion order, a ring once full:
-	// oldest is the index of the next one to evict.
-	order  []uint64
-	oldest int
+	byCookie *fifo.Map[uint64, listenerBinding]
 }
 
 func (b *listenerBindings) remember(cookie uint64, address netip.AddrPort, proto, rule string) {
@@ -45,30 +43,21 @@ func (b *listenerBindings) remember(cookie uint64, address netip.AddrPort, proto
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.byCookie == nil {
-		b.byCookie = make(map[uint64]listenerBinding)
+		b.byCookie = fifo.New[uint64, listenerBinding](maxListenerBindings)
 	}
-	if _, exists := b.byCookie[cookie]; !exists {
-		if len(b.order) < maxListenerBindings {
-			b.order = append(b.order, cookie)
-		} else {
-			delete(b.byCookie, b.order[b.oldest])
-			b.order[b.oldest] = cookie
-			b.oldest = (b.oldest + 1) % maxListenerBindings
-		}
-	}
-	b.byCookie[cookie] = listenerBinding{address: address, proto: proto, rule: rule}
+	b.byCookie.Put(cookie, listenerBinding{address: address, proto: proto, rule: rule})
 }
 
 func (b *listenerBindings) match(cookie uint64, address netip.AddrPort, proto string) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	p, ok := b.byCookie[cookie]
+	p, ok := b.byCookie.Get(cookie)
 	return p.rule, ok && cookie != 0 && p.address == address && p.proto == proto
 }
 
 func (b *listenerBindings) clear() {
 	b.mu.Lock()
-	b.byCookie, b.order, b.oldest = nil, nil, 0
+	b.byCookie = nil
 	b.mu.Unlock()
 }
 

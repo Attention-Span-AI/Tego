@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package selfbin checks the running tego binary's absolute path for re-entry and for a line Tego prints to paste
 // after sudo.

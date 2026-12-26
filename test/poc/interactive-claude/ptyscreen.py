@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # ptyscreen.py — what the pty driver (drive.py) is built on: a program on a pseudo-terminal, and a small terminal
 # emulator that turns its output into the text a person would see on the screen. Claude Code's interface redraws

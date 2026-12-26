@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Linux stand-ins only; the real Windows workflow is a separate proof.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

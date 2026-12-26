@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -147,6 +147,9 @@ func (k *compiler) builtinFIFOs() {
 	}
 }
 
+// builtinReadTarget refuses reads of p, a pipe the inventory found or a folder it refuses whole. Only the inventory
+// makes a built-in deny_read row named builtin.host_ipc, and ReviewView leaves such rows out of a review's binding by
+// that name: a row another source makes takes another name, or is left out of reviews with them.
 func (k *compiler) builtinReadTarget(p string) {
 	resolved := k.resolve(p)
 	if resolved == "" {

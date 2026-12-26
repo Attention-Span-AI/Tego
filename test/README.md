@@ -1,5 +1,8 @@
 # test/ — anything that is not a unit test next to the code
 
+> This edition has no kernel programs and none of the guests that test the root tiers (`test/vm`, except one file a workflow
+> uses). What this page says of them, and of builds with `-tags tegobpf`, describes releases up to v0.2.0-rc.7 and builds made after it.
+
 | Dir | What | Runs where |
 |---|---|---|
 | `fixtures/ledger/` | ledgers the kill tests recorded on a kernel-matrix row, one directory per kill test and tier; `fixtures/replay_test.go` verifies each and replays it, with the frozen M0 fixture (`spec/record/v1/fixtures`), through `status`, `drift`, `measure` and `events` | anywhere (`go test ./test/fixtures`) |

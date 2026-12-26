@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package anthropic
 
@@ -20,6 +20,9 @@ const ChatCompletionsPath = "/v1/chat/completions"
 // BatchesPath is the Message Batches API. Creating a batch spends tokens later, upstream, outside any
 // exchange capture sees, so its creation is an exchange whose spend no usage in it counts (R25).
 const BatchesPath = "/v1/messages/batches"
+
+// shortMessagesPath is MessagesPath as a client posts it to a base address it takes to hold the /v1.
+const shortMessagesPath = "/messages"
 
 // pathKind is what a request's path says its response carries.
 type pathKind int
@@ -54,9 +57,11 @@ const (
 // the run declared rather than Anthropic's own. The rule that everything outside /v1 is silent is a fact about api.anthropic.com, whose billed API is versioned
 // under /v1. A gateway or cloud front door a models[] entry names serves Claude under a prefix of its own
 // (/anthropic/v1/messages, Bedrock's /model/<id>/invoke), and there the rule metered a model turn at zero with
-// nothing to say so. On a declared host the silent paths outside /v1 are the root path and a harness's
-// telemetry and account calls under /api/ with no segment that could open a versioned API (declaredSilent);
-// every other path is one this parser does not read, which fails closed (R25).
+// nothing to say so. On a declared host a path that ends in /v1/messages is the Messages API, whatever its prefix: an
+// answer there that states no usage is unreadable, as on a path not read at all. The silent paths outside /v1 are the
+// token counting beside it, the root path and a harness's telemetry and account calls under /api/ with no segment that
+// could open a versioned API (declaredSilent); every other path is one this parser does not read, which fails closed
+// (R25).
 func classifyPathOn(method, target string, declared bool) pathKind {
 	_, target, ok := derive.SplitTarget(target)
 	if !ok {
@@ -68,6 +73,15 @@ func classifyPathOn(method, target string, declared bool) pathKind {
 		return pathMessages
 	case p == ChatCompletionsPath:
 		return pathChat
+	case declared && p == shortMessagesPath && method == http.MethodPost:
+		// A client that expects its base address to end in /v1 posts here when given one without (the Vercel AI
+		// SDK's Anthropic provider). The request goes upstream as the client spelled it, and net.http matches that
+		// spelling; only what is counted and recorded is read as the Messages API.
+		return pathMessages
+	case declared && !ambiguousSegments(p) && strings.HasSuffix(p, MessagesPath):
+		return pathMessages
+	case declared && !ambiguousSegments(p) && strings.HasSuffix(p, MessagesPath+"/count_tokens"):
+		return pathSilent
 	case declared && outsideV1(p):
 		if declaredSilent(p) {
 			return pathSilent

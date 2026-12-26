@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package measure
 
@@ -210,8 +210,14 @@ type event struct {
 	raw string
 }
 
-// ledgerOf marshals a synthetic run into a reader, stamping the common fields a writer would.
+// ledgerOf marshals a synthetic run into a reader.
 func ledgerOf(t *testing.T, events []event) *ledger.Reader {
+	t.Helper()
+	return readerOf(t, ledgerBytes(t, events))
+}
+
+// ledgerBytes marshals a synthetic run into the lines of its record, stamping the common fields a writer would.
+func ledgerBytes(t *testing.T, events []event) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	prev := ""
@@ -256,6 +262,12 @@ func ledgerOf(t *testing.T, events []event) *ledger.Reader {
 			if err := e.SetPayload(record.FSPayload{Op: record.FSOpen, Path: "/tmp/x"}); err != nil {
 				t.Fatal(err)
 			}
+		case record.KindExec:
+			e.Rule, e.Authority = "exec.allow[/usr/bin/tool]", record.AuthorityRule
+			e.Attr = record.Unattributed()
+			if in.verdict == record.VerdictRefused {
+				e.Reason = record.ReasonExecNotAllowed
+			}
 		case record.KindRefused:
 			e.Rule, e.Reason = "fs.read[/tmp]", record.ReasonReadDenied
 			if err := e.SetPayload(record.RefusedPayload{Op: record.FSOpen, Target: "/tmp/x"}); err != nil {
@@ -273,7 +285,7 @@ func ledgerOf(t *testing.T, events []event) *ledger.Reader {
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	return readerOf(t, buf.Bytes())
+	return buf.Bytes()
 }
 
 // TestComputeRules is the table of R18, R19, R20, R21, R22 and R23 against synthetic runs, one property per case.

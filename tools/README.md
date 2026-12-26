@@ -1,5 +1,8 @@
 Developer tooling only, never imported by the binary, and exempt from checkexits' I6 (tools/ may call `os.Exit`).
 
+> This edition has no kernel programs and none of the guests that test the root tiers (`test/vm`, except one file a workflow
+> uses). What this page says of them, and of builds with `-tags tegobpf`, describes releases up to v0.2.0-rc.7 and builds made after it.
+
 - `dashgen/`: writes a big isolated ledger root for measuring the dashboard (`go run ./tools/dashgen -root DIR -anchor
   FILE`: 300 ended runs of 500 lines, one of 200,000 lines, one live run), every run through the ledger's own Writer
   with a valid chain; docs/DASHBOARD.md, "Read model, bounds and speed". The live run reads as running only while a
@@ -19,6 +22,12 @@ Developer tooling only, never imported by the binary, and exempt from checkexits
   `README` selected a test, and the docs gate, on that word alone. For in-between checks only; merges keep the full gate (docs/OPERATIONS.md, "Precommit modes").
 - `checkexits/`: `os.Exit` only in `cmd/`, no bare exit code in `internal/cli` 
   read from the syntax tree; run by `scripts/check-exits.sh`.
+- `testcap/`: reads the `go test -json` stream of a run and keeps what a failure would lose: every failed test's whole output
+  and, for a package that was killed or timed out, the names of the tests it was running (`failures/`), a row of seconds for
+  every test and package (`timing.tsv`) and the slowest of them (`slowest.txt`). It decides nothing: its exit status is for its own
+  reading and writing. Called by `scripts/keep-test-capture.sh` (the gate's unit, integration and browser steps),
+  `scripts/flaky.sh`, `test/vm/root-suites.sh` and CI's unit and integration jobs; what is kept and where:
+  `docs/testing/when-a-test-fails.md`.
 - `rootskips/`: the tests that skip, or may skip, for want of root, read from the syntax tree (`go run ./tools/rootskips
   [-tags integration] [-cgo]`), in the files the named build compiles (release tags such as `go1.21` included). Kind
   `test`: one of the test's own statements skips for a process that is not root (an `os.Geteuid()` or `Getuid()` test in an
@@ -50,6 +59,10 @@ Developer tooling only, never imported by the binary, and exempt from checkexits
   Run by precommit, `make lint` and CI (`go run ./tools/isocheck`; `test/vm` is exempt, it runs in the KVM guests, but
   for `root-suites.sh`, whose `VM_HOST=sudo` runs on the host: SH-5 follows its doctor, the `$0` of a `sh -c` script,
   and asks that the file set the isolation variables; `test/vm/root-suites_test.sh` checks which doctor that mode runs).
+- `leftover/`: runs a command and fails when a process the command started is still there after it has ended (`leftover
+  [-wait 10s] COMMAND...`). It names each one with its command line, ends it, and ends nothing else: it is the command's
+  child subreaper, so what it finds are its own descendants. `scripts/precommit.sh` runs every step that runs tests under it. `go test
+  -exec "$PWD/bin/leftover"` runs each test binary under it, which names the package.
 - `fdcheck/`: ADR 0023's descriptor rules that forbidigo cannot hold (A9, A10 F1–F11), on packages type-checked
   with go/types under each build the project ships (load.go; a file no build includes fails): a fresh number
   becomes a `sys.FD` owner where it is created, leases are returned, a lent number is used only in the ways

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -244,6 +244,10 @@ func LiveTierCheck(tier backend.Tier, observe bool) error {
 			"observe with live.mode: locked, or run without --observe", ErrLiveTier)
 	case tier == backend.TierCgroup || tier == backend.TierBPFLSM:
 		return nil
+	}
+	if !backend.RootLevelsHere() {
+		return fmt.Errorf("%w; %s. Use live.mode: locked: tego block and tego session pause still tighten a running session",
+			ErrLiveTier, backend.NotBuiltWhy())
 	}
 	return fmt.Errorf("%w. At tier %s Tego keeps Adjustable off by policy: its live refusals would rest on the supervisor "+
 		"alone, while at cgroup and bpflsm they can move into kernel checks Tego already runs there (ADR 0125). Use "+

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runact is what the dashboard does to a live run, by the same paths the terminal commands use.
 //
@@ -28,6 +28,6 @@
 // Alternate-file opens and browser-supplied live-block path resolution run in the bounded own-image filesystem helper
 // through internal/control/pathcheck.
 //
-// Imports: internal/control/pathcheck, the standard library, internal/askclient, internal/check/livestatus, internal/runlock, internal/ledger, internal/liveblock, internal/runscope, internal/platform/peer, pkg/spec/askproto, pkg/spec/record, internal/platform/sys, golang.org/x/sys/unix.
+// Imports: internal/control/pathcheck, internal/contracts, the standard library, internal/askclient, internal/check/livestatus, internal/runlock, internal/ledger, internal/liveblock, internal/runscope, internal/platform/peer, pkg/spec/askproto, pkg/spec/record, internal/platform/sys, golang.org/x/sys/unix.
 // Must not import: the engine (internal/runtime, internal/policy, internal/bpf, internal/cli).
 package runact

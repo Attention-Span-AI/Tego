@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,6 +19,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/runscope"
 	rtcgroup "github.com/attention-span-ai/tego/internal/runtime/cgroup"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
@@ -95,6 +96,10 @@ func TestScopeProtocolBeforeCommit(t *testing.T) {
 		{name: "machine check rehearsal", argv: []string{"tego", "machine", "check"}, rehearse: true, reason: 1},
 		{name: "doctor rehearsal", argv: []string{"tego", "doctor"}, rehearse: true, reason: 1},
 		{name: "setup rehearsal", argv: []string{"tego", "setup"}, rehearse: true, reason: 1},
+		{name: "an agent's first start rehearsal", argv: []string{"tego", "claude", "--resume"}, rehearse: true, reason: 1},
+		{name: "an agent's first start by tego run, rehearsal", argv: []string{"tego", "run", "claude"}, rehearse: true, reason: 1},
+		{name: "an agent's name cannot relocate", argv: []string{"tego", "claude"}, reason: 2},
+		{name: "another command's rehearsal", argv: []string{"tego", "watch"}, rehearse: true, reason: 2},
 		{name: "doctor cannot relocate", argv: []string{"tego", "doctor"}, reason: 2},
 		{name: "machine other verb", argv: []string{"tego", "machine", "other"}, rehearse: true, reason: 2},
 	} {
@@ -116,9 +121,7 @@ func TestScopeProtocolBeforeCommit(t *testing.T) {
 			}
 			defer receive.Close()
 			defer wr.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestScopeProtocolHelper$")
+			cmd := exec.CommandContext(testutil.Context(t), os.Args[0], "-test.run=^TestScopeProtocolHelper$")
 			cmd.Env = append(os.Environ(), "TEGO_SCOPE_PROTOCOL_HELPER="+mode, "SCOPE_DISPATCH_MARKER="+marker, "SYSTEMD_ADDED=must-disappear")
 			cmd.ExtraFiles = []*os.File{rd, wr}
 			if err := cmd.Start(); err != nil {
@@ -130,7 +133,7 @@ func TestScopeProtocolBeforeCommit(t *testing.T) {
 			if err := gob.NewEncoder(send).Encode(scopeWireRequest{Argv: tc.argv, Env: tc.env, Rehearse: tc.rehearse}); err != nil {
 				t.Fatal(err)
 			}
-			_ = receive.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_ = receive.SetReadDeadline(time.Now().Add(testutil.TimeLeft(t)))
 			var reason [1]byte
 			if _, err := io.ReadFull(receive, reason[:]); err != nil || reason[0] != tc.reason {
 				t.Errorf("reason=%v error=%v, want %d", reason, err, tc.reason)

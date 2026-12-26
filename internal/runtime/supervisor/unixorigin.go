@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 )
 
 // A pathname unix socket under a write entry is admitted implicitly only when a process of the run bound
@@ -1271,6 +1273,24 @@ func (s *runSockets) boundTo(k kernel, f unixFile, p *unixPass) (ownership, bind
 	return ownsNot, key, unknown
 }
 
+// boundAt reports whether the socket id, one whose bind the loop recorded, is bound to the file f now. Where the pair
+// sock_diag names is shared by several subvolumes (ownsIfAlone), a file born while this socket was being bound is taken as
+// its own: the question is where a socket of the run's lies, not whose a file is.
+func (s *runSockets) boundAt(k kernel, id sockID, f unixFile) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs := s.ids[id]
+	if rs == nil {
+		return false
+	}
+	b, err := k.UnixBound(id)
+	if err != nil {
+		return false
+	}
+	o, err := (&fileSB{k: k, f: f}).owns(b, rs)
+	return err == nil && o != ownsNot
+}
+
 // alone is ownsIfAlone's question: whether every socket of this network namespace bound by the binding key to a file
 // the decision's connect or datagram can reach is one the run bound, in a dump made for need and begun after f was
 // reached (unixPass.dumpFor), and the run's own socket is among them. Where st_dev is not the superblock's, a foreign
@@ -1412,8 +1432,14 @@ func (l *Loop) warnNoUnixDiag(c *compiled) {
 		return // the unix-only state of ADR 0070 decides unix names too
 	}
 	if p, ok := l.k.(diagProber); ok && !p.UnixDiagAvailable() {
-		l.log.Warn("supervisor: the kernel has no sock_diag for AF_UNIX (CONFIG_UNIX_DIAG, the unix_diag module), so a unix socket under an fs.write path is refused unix-origin-unread unless a unix: entry names it")
+		l.log.Warn(noUnixDiagWarning())
 	}
+}
+
+// noUnixDiagWarning is the start-up warning for a kernel with no sock_diag for AF_UNIX.
+func noUnixDiagWarning() string {
+	return "supervisor: the kernel has no sock_diag for AF_UNIX (CONFIG_UNIX_DIAG, the unix_diag module), so a unix socket under an fs.write path is refused unix-origin-unread unless a unix: entry names it" +
+		nixos.Or("", " (to load it: "+nixos.UnixDiagHow+")")
 }
 
 // isR11aRefusal reports whether rule is one of R11a's own refusals, which no kernel program of the run makes.

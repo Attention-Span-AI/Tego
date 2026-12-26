@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -89,13 +89,17 @@ func TestFix5FullRequestInChrome(t *testing.T) {
 					tb := sweepTab(t, c, t.Name(), width, height, theme)
 					defer c.closeTarget(t, tb.target)
 					phone := width <= 600
-					form := v.Wide
+					form, rowForm := v.Wide, v.Wide
 					if phone {
-						form = v.Phone
+						form, rowForm = v.Band, v.Phone
 					}
 					wantTarget, wantAgent := tc.Target, tc.Agent
 					if form.Long {
 						wantTarget, wantAgent = form.Target, form.Agent
+					}
+					rowTarget, rowAgent := tc.Target, tc.Agent
+					if rowForm.Long {
+						rowTarget, rowAgent = rowForm.Target, rowForm.Agent
 					}
 					// see checks one banner against the width's form; the core is that Allow once is never visible beside
 					// a cut sentence.
@@ -125,7 +129,11 @@ func TestFix5FullRequestInChrome(t *testing.T) {
 						if !strings.Contains(s.Text, wantAgent) && !(page == "overview" && !phone) {
 							t.Errorf("%s: the sentence does not name %q: %q", page, wantAgent, s.Text)
 						}
-						if form.Long && (!strings.HasPrefix(wantTarget, tc.Head) || !strings.HasSuffix(wantTarget, tc.Tail)) {
+						head, tail := tc.Head, tc.Tail
+						if phone {
+							head, tail = firstRunes(head, 10), lastRunes(tail, 8) // the banner's cut keeps less of each end
+						}
+						if form.Long && (!strings.HasPrefix(wantTarget, head) || !strings.HasSuffix(wantTarget, tail)) {
 							t.Errorf("%s: the cut target lost a kept end: %q", page, wantTarget)
 						}
 						// In any font: the lines of the sentence are bounded by its measured text width over its box's width, and one
@@ -175,11 +183,18 @@ func TestFix5FullRequestInChrome(t *testing.T) {
 					}
 
 					c.call(t, tb.session, "Page.navigate", map[string]any{"url": a1URL(addr, "/approvals")})
-					tb.until(t, "request ready", `document.readyState==='complete'&&!!document.querySelector('.ap-compact')&&document.fonts.status==='loaded'`)
-					shot("", ".ap-compact, .ap-detail .ask")
+					tb.until(t, "request ready", `document.readyState==='complete'&&!!document.querySelector('.approval-queue')&&document.fonts.status==='loaded'`)
+					shot("", ".approval-queue, .ap-detail .ask")
 					if !capture {
 						if phone {
-							see("approvals")
+							// Approvals has no banner: the request's row offers its answers only beside the whole sentence.
+							want := "2"
+							if rowForm.Long {
+								want = "0"
+							}
+							if got := tb.eval(t, `[...document.querySelectorAll('.ap-row-act button')].filter(e=>e.checkVisibility()).length`); got != want {
+								t.Errorf("approvals: the row shows %s answers beside a LONG %v sentence, want %s", got, rowForm.Long, want)
+							}
 						} else if tb.eval(t, fmt.Sprintf(`(()=>{const c=document.querySelector('.ap-detail .ask'),b=c&&c.querySelector('.ut-box');return !!b&&b.textContent===%s&&b.checkVisibility()&&[...c.querySelectorAll('button[name=decision]')].some(e=>e.checkVisibility())})()`, jsString(tc.Target))) != "true" {
 							t.Error("approvals: the wide card does not show the exact target whole beside its answers")
 						}
@@ -191,8 +206,8 @@ func TestFix5FullRequestInChrome(t *testing.T) {
 						if err := json.Unmarshal([]byte(row), &seenRow); err != nil {
 							t.Fatal(err)
 						}
-						if !strings.Contains(seenRow.Text, wantAgent+" wants to "+askVerb(tc.Op, "", tc.Hold)+" "+wantTarget) || strings.Contains(seenRow.Text, "…") != form.Long || (form.Long && seenRow.Sr != v.Full) || !seenRow.Inside || seenRow.Ellipsis == "ellipsis" {
-							t.Errorf("approvals: the waiting row does not follow the %v form: %+v", form.Long, seenRow)
+						if !strings.Contains(seenRow.Text, rowAgent+" wants to "+askVerb(tc.Op, "", tc.Hold)+" "+rowTarget) || strings.Contains(seenRow.Text, "…") != rowForm.Long || (rowForm.Long && seenRow.Sr != v.Full) || !seenRow.Inside || seenRow.Ellipsis == "ellipsis" {
+							t.Errorf("approvals: the waiting row does not follow the %v form: %+v", rowForm.Long, seenRow)
 						}
 						if tb.eval(t, `document.documentElement.scrollWidth<=innerWidth`) != "true" {
 							t.Error("approvals: the page scrolls sideways")

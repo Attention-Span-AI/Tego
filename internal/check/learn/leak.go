@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -31,6 +31,10 @@ import (
 //
 // What the rule cannot see: a secret renamed or linked to a name that says nothing and read there.
 //
+// A send to a Unix socket (syslookup.LocalSocket) is no leak: a tool that reads its own settings and talks to its own
+// daemon does just that. The program there may still pass on what it was given, and no line holds that; so the socket is
+// named beside the leaks (Proposal.Here), never withheld.
+//
 // The fold keeps only the contacts the last NearLines lines can still match.
 // Distinct secrets, destinations and associations are each capped by maxDistinct;
 // one confirmed witness per destination preserves warnings after association truncation.
@@ -48,10 +52,6 @@ type Leak struct {
 	Entries []string
 	// ByName is true when the record holds the destination only by host name: no address to compare with an entry.
 	ByName bool
-	// Local is true for a unix socket. It is reported and never withheld, as the dashboard withholds addresses only:
-	// a socket is a place on this machine, whose listener may be the agent's own (Codex's control socket sits next to
-	// its auth.json at every start).
-	Local bool
 	// Resolver is true for an address on port 53 off this machine that the engine did not name a resolver: it may still
 	// be the machine's, which needs no entry.
 	Resolver bool
@@ -139,7 +139,7 @@ func dropBefore[T any](s []T, seq uint64, at func(T) uint64) []T {
 // touch takes one touch of path p, when it is a secret to the run: its name says so, or the line's rule guards it. read
 // says the touch went through and can have read the file.
 func (r *leakRule) touch(e *record.Event, p, rule string, read bool) {
-	if p == "" || !(secretpath.GuardRule(rule) || secretpath.Is(p)) {
+	if p == "" || !(secretpath.Guards(rule, p) || secretpath.Is(p)) {
 		return
 	}
 	at := leakLine{e.Seq, e.TS}
@@ -255,7 +255,18 @@ func onPort53(dst string) bool {
 // judge is the rule's answer once the record is read: the leaks in the order the run reached them and the secrets
 // that went with them, in the order the run first touched them.
 func (r *leakRule) judge() ([]*Leak, []string) {
-	off := func(d *seenDest) bool { return !d.contract && !routine(d.key) }
+	dests, secrets := r.nextTo(func(key string) bool { return !syslookup.LocalSocket(key) })
+	leaks := make([]*Leak, 0, len(dests))
+	for _, d := range dests {
+		leaks = append(leaks, &Leak{Dest: d})
+	}
+	return leaks, secrets
+}
+
+// nextTo is the destinations of a kind, off the contract and no routine lookup, that a send got through to next to a read
+// of a secret, in the order the run reached them, and those secrets in the order the run first touched them.
+func (r *leakRule) nextTo(kind func(key string) bool) (reached, read []string) {
+	off := func(d *seenDest) bool { return !d.contract && !routine(d.key) && kind(d.key) }
 	var secrets []*seenSecret
 	seen := map[*seenSecret]bool{}
 	for _, s := range r.secrets {
@@ -282,15 +293,13 @@ func (r *leakRule) judge() ([]*Leak, []string) {
 	}
 	slices.SortFunc(secrets, func(a, b *seenSecret) int { return compareLine(a.first, b.first, a.path, b.path) })
 	slices.SortFunc(dests, func(a, b *seenDest) int { return compareLine(a.first, b.first, a.key, b.key) })
-	leaks := make([]*Leak, 0, len(dests))
 	for _, d := range dests {
-		leaks = append(leaks, &Leak{Dest: d.key})
+		reached = append(reached, d.key)
 	}
-	names := make([]string, 0, len(secrets))
 	for _, s := range secrets {
-		names = append(names, s.path)
+		read = append(read, s.path)
 	}
-	return leaks, names
+	return reached, read
 }
 
 func compareLine(a, b leakLine, an, bn string) int {
@@ -316,7 +325,6 @@ func (r *leakRule) held(leaks []*Leak) map[netKey]*Leak {
 		byKey[lk.Dest] = lk
 		rank[lk] = i
 		lk.ByName = !hasAddress(lk.Dest)
-		lk.Local = strings.HasPrefix(lk.Dest, "unix:")
 		lk.Resolver = onPort53(lk.Dest)
 	}
 	out := map[netKey]*Leak{}
@@ -349,7 +357,7 @@ func hasAddress(dst string) bool {
 // leakAddNet feeds a net line to the rule: every outbound line, also the forwarder's http_request ones, which the
 // dashboard reads as sends too.
 func (l *Learner) leakAddNet(e *record.Event, p *record.NetPayload) {
-	if p.Op == "bind" || p.Op == "listen" || p.Op == "accept" || e.Verdict == record.VerdictRefused {
+	if isListenerOp(p.Op) || e.Verdict == record.VerdictRefused {
 		return // a refused connect is counted from its refused line
 	}
 	got := e.Verdict != record.VerdictAsk
@@ -361,7 +369,7 @@ func (l *Learner) leakAddFS(e *record.Event, p *record.FSPayload) {
 	if notDone(e) {
 		return
 	}
-	l.leak.touch(e, p.Path, e.Rule, secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule)))
+	l.leak.touch(e, p.Path, e.Rule, secretpath.ReadOpen(p.Op, p.Flags, p.Errno != 0 || p.Absent, p.Created, record.NamesOnly(e.Rule)))
 	l.leak.touch(e, p.Path2, e.Rule, false)
 }
 
@@ -415,17 +423,17 @@ func (l *Learner) leakAddRefused(e *record.Event) error {
 const leakEntryWhy = "an open of a secret for reading came next to this send, so a secret may have gone there; add it by hand only if you know it is the agent's own service"
 
 // withhold takes a leak's entry out of the proposal: entry is what classify would have allowed. It reports whether
-// the entry was the leak's to take: a unix socket's is not (Leak.Local).
+// the entry was the leak's to take.
 func (p *Proposal) withhold(held map[netKey]*Leak, k netKey, entry string, n int) bool {
 	lk := held[k]
-	if lk == nil || lk.Local || entry == "" {
+	if lk == nil || entry == "" {
 		return false
 	}
 	lk.Entries = append(lk.Entries, entry)
 	if endpoint, ok := record.LearnEndpoint(k.proto + "://" + k.dst); ok {
 		p.withheld = append(p.withheld, endpoint)
 	}
-	p.Left = append(p.Left, Excluded{Section: "net", What: record.Printable(entry), Why: leakEntryWhy, Count: n})
+	p.Left = append(p.Left, Excluded{Section: "net", What: entry, Why: leakEntryWhy, Count: n})
 	return true
 }
 
@@ -461,20 +469,17 @@ func (p *Proposal) Withheld() []string {
 // The classes of a Leak, in the order Warnings says them.
 const (
 	leakByName = iota
-	leakLocal
 	leakResolver
 	leakWithheld
 	leakOther
 )
 
-// leakClass is the one class of lk, the first of: recorded by name only, a local socket, a possible resolver, a
+// leakClass is the one class of lk, the first of: recorded by name only, a possible resolver, a
 // destination whose entries the proposal left out, and any other.
 func leakClass(lk *Leak) int {
 	switch {
 	case lk.ByName:
 		return leakByName
-	case lk.Local:
-		return leakLocal
 	case lk.Resolver:
 		return leakResolver
 	case len(lk.Entries) > 0:
@@ -483,18 +488,25 @@ func leakClass(lk *Leak) int {
 	return leakOther
 }
 
+// openedWords says which secrets a run opened.
+func openedWords(secrets []string) string {
+	names := listNames(secrets)
+	if len(secrets) == 0 {
+		names = "secret files whose names were omitted"
+	}
+	return "this run opened " + names + " for reading, or tried to,"
+}
+
 // Warnings are what a person must know before using the proposal, one sentence each, the most serious first: the
 // destinations left out as a leak, the ones the leak rule cannot match to an entry, and what the proposal leaves
 // open. The file's header carries them, and tego learn says them on stderr.
 func (p *Proposal) Warnings() []string {
 	var out []string
-	var withheld, byName, local, resolver, other []string
+	var withheld, byName, resolver, other []string
 	for _, lk := range p.Leaks {
 		switch leakClass(lk) {
 		case leakByName:
 			byName = append(byName, lk.Dest)
-		case leakLocal:
-			local = append(local, lk.Dest)
 		case leakResolver:
 			resolver = append(resolver, lk.Dest)
 		case leakWithheld:
@@ -504,11 +516,7 @@ func (p *Proposal) Warnings() []string {
 		}
 	}
 	// "or tried to": a watched line carries no return, so the record cannot say the open worked.
-	names := listNames(p.LeakSecrets)
-	if len(p.LeakSecrets) == 0 {
-		names = "secret files whose names were omitted"
-	}
-	opened := "this run opened " + names + " for reading, or tried to,"
+	opened := openedWords(p.LeakSecrets)
 	if len(withheld) > 0 {
 		out = append(out, fmt.Sprintf("%s next to a send to %s, which is how a leak looks in the record: the proposal leaves that out; add an address back only if you know it is the agent's own service. "+
 			"Which addresses are left out depends on this recording alone: a site that answers from other addresses, or in another order or "+
@@ -522,16 +530,17 @@ func (p *Proposal) Warnings() []string {
 		out = append(out, fmt.Sprintf("%s next to a connect to %s: the engine did not name it a resolver, and the port alone says nothing, so the proposal leaves that out; if it is the machine's resolver nothing is lost, as tego allows that one itself",
 			opened, listNames(resolver)))
 	}
-	if len(local) > 0 {
-		out = append(out, fmt.Sprintf("%s next to a connect to the local socket %s: a socket is not withheld, so if the proposal lists it, check what listens there", opened, listNames(local)))
-	}
 	if len(byName) > 0 {
 		out = append(out, fmt.Sprintf("%s next to a send to %s, recorded only by host name: the record keeps no address for it, so the proposal cannot tell whether an address it allows is the same place; check every net.allow entry",
 			opened, listNames(byName)))
 	}
+	if len(p.Here) > 0 {
+		out = append(out, fmt.Sprintf("%s next to a connect to the local socket %s: a socket is on this machine and is not withheld, but the program behind it can pass on what it is given; check what listens there",
+			openedWords(p.HereSecrets), listNames(p.Here)))
+	}
 	if len(p.AddressEntries()) > 0 {
 		out = append(out, AddressWarning)
 	}
-	out = append(out, "this proposal leaves env and reads open: with no env section every variable of the launcher's environment reaches the agent, secrets included, and the agent can read any file the built-in fs.deny_read list does not name; a secret it can read can leave through any address allowed here")
+	out = append(out, "this proposal leaves env and reads open: with no env.pass list every variable of the launcher's environment reaches the agent but those that look like credentials, and the agent can read any file the built-in fs.deny_read list does not name; a secret it can read can leave through any address allowed here")
 	return out
 }

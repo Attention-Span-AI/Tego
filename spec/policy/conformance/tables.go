@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package conformance embeds the specification's shared decision tables (README.md: table schema v2). The
 // pure-core and actual-kernel test runners consume the same immutable bytes.

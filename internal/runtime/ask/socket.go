@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -377,6 +377,18 @@ func (s *server) handle(c *net.UnixConn) {
 			w := req.wire()
 			r.Request = &w
 		}
+	case askproto.ActionStanding:
+		r.Standing, r.StandingMore = standingItems(s.b.Standing())
+	case askproto.ActionForget:
+		writer.Via = cmd.Via
+		// Under the root-only approval floor a forget follows the rule of an answer: only root's. Nothing stands there, so
+		// root's forget finds nothing.
+		if s.b.opts.OwnerOnly != nil {
+			err = s.b.ownerAnswer(writer, false, false)
+		}
+		if err == nil {
+			r.Forgotten, err = s.b.forget(byOf(writer), cmd.AskID, cmd.All != nil)
+		}
 	case askproto.ActionAnswer:
 		ctx, cancel := context.WithTimeout(s.ctx, clientTimeout)
 		defer cancel()
@@ -466,7 +478,7 @@ func DetailFor(ctx context.Context, dir string, expectedPID int, id string) (Req
 	return requestOf(r), nil
 }
 
-// AnswerFor answers one held request. With always, the answer also stands for the rest of the run, for the
+// AnswerFor answers one held request. With always, the answer also stands for the rest of the run, and for the agent's later runs when its contract sets ask.remember, for the
 // same operation, rule and exact target (ErrNotRememberable, ErrStandingFull or ErrStandingBusy leave the request
 // pending, so the caller can answer it once instead).
 func AnswerFor(ctx context.Context, dir string, expectedPID int, id string, approve, always bool) (Decision, error) {
@@ -494,16 +506,26 @@ func AlternateFor(ctx context.Context, dir string, expectedPID int, id string, a
 	return decisionOf(d), nil
 }
 
+// StandingFor lists the standing answers a run holds (askclient.Standing); more is how many the reply could not hold.
+func StandingFor(ctx context.Context, dir string, expectedPID int) (items []askproto.StandingItem, more int, err error) {
+	return askclient.Standing(ctx, dir, expectedPID)
+}
+
+// ForgetFor takes back one standing answer by its ask id, or all of them when id is empty (askclient.Forget).
+func ForgetFor(ctx context.Context, dir string, expectedPID int, id string) (int, error) {
+	return askclient.Forget(ctx, dir, expectedPID, id)
+}
+
 // wire is r as the socket carries it: every field but Alternates, which never leaves the run.
 func (r Request) wire() askproto.Request {
 	return askproto.Request{LocalApprovalAuthority: r.LocalApprovalAuthority, Score: r.Score, GateRule: r.GateRule, AskID: r.AskID, Op: r.Op, Target: r.Target, Target2: r.Target2, Rule: r.Rule,
-		Hold: r.Hold, PID: r.PID, TID: r.TID}
+		Hold: r.Hold, PID: r.PID, TID: r.TID, CoversCreate: r.CoversCreate}
 }
 
 // requestOf is a request as the socket carried it.
 func requestOf(w askproto.Request) Request {
 	return Request{LocalApprovalAuthority: w.LocalApprovalAuthority, Score: w.Score, GateRule: w.GateRule, AskID: w.AskID, Op: w.Op, Target: w.Target, Target2: w.Target2, Rule: w.Rule,
-		Hold: w.Hold, PID: w.PID, TID: w.TID}
+		Hold: w.Hold, PID: w.PID, TID: w.TID, CoversCreate: w.CoversCreate}
 }
 
 func (s Summary) wire() askproto.Summary {
@@ -514,15 +536,18 @@ func summaryOf(w askproto.Summary) Summary {
 	return Summary{Request: requestOf(w.Request), TargetTruncated: w.TargetTruncated, RuleTruncated: w.RuleTruncated}
 }
 
+// Wire is d as the socket carries it, for a caller that prints what an answer did (askproto.AlwaysWhere).
+func (d Decision) Wire() askproto.Decision { return d.wire() }
+
 // wire is d as the socket carries it: every field but File, the descriptor, which never leaves the run.
 func (d Decision) wire() askproto.Decision {
 	return askproto.Decision{AnswerAuthority: d.AnswerAuthority, AskID: d.AskID, Approved: d.Approved, By: d.By, Reason: d.Reason, AfterS: d.AfterS, Always: d.Always,
-		Alternate: d.Alternate, AlternateDev: d.AlternateDev, AlternateIno: d.AlternateIno}
+		Alternate: d.Alternate, AlternateDev: d.AlternateDev, AlternateIno: d.AlternateIno, RememberS: d.RememberS}
 }
 
 func decisionOf(w askproto.Decision) Decision {
 	return Decision{AnswerAuthority: w.AnswerAuthority, AskID: w.AskID, Approved: w.Approved, By: w.By, Reason: w.Reason, AfterS: w.AfterS, Always: w.Always,
-		Alternate: w.Alternate, AlternateDev: w.AlternateDev, AlternateIno: w.AlternateIno}
+		Alternate: w.Alternate, AlternateDev: w.AlternateDev, AlternateIno: w.AlternateIno, RememberS: w.RememberS}
 }
 
 // userNamespace reads the peer's kernel namespace identity only in the opt-in profile.

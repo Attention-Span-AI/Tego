@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -10,10 +10,11 @@ import (
 
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 
 	"slices"
-
+	"sync"
 	"syscall"
 	"time"
 
@@ -52,7 +53,7 @@ func (r *runner) startWorkers(ctx context.Context) error {
 	r.wireKernelActivity()
 	r.wireLimitGate()
 	r.pipe = newPipeline(r.queue, terminal, r.writer.RedactStage, r.writer.SplitBlobsStage,
-		runStamp{PID: os.Getpid(), TID: syscall.Gettid(), Cgroup: r.cg.ID},
+		runStamp{PID: os.Getpid(), TID: syscall.Gettid(), Cgroup: r.cg.ID, Leaves: r.cg.LeafIDs()},
 		r.attributeStage(), budgets(r.budget, r.deps.Clock), r.log, r.writer.AppendBatch)
 	if r.deps.Sink != nil {
 		r.pipe.pairWrite = nil
@@ -171,12 +172,33 @@ type connectGranter interface {
 	GrantConnect(done <-chan struct{}, fd int, dst netip.AddrPort, proto string) (supervisor.Revoke, error)
 }
 
+// probeGranter is a tier-2 or tier-3 handle that can grant the run's kernel one connect of a name lookup's address probe
+// (cgroup's Handle.GrantProbe). A handle without it leaves supervisor.Options.GrantProbe nil, and the supervisor then
+// refuses the probe at a root tier.
+type probeGranter interface {
+	GrantProbe(done <-chan struct{}, cookie uint64, dst netip.AddrPort) (supervisor.Revoke, error)
+}
+
 // datagramGranter is a tier-2 or tier-3 handle that can grant the run's kernel one addressed UDP datagram of an
 // approved destination (cgroup's Handle.GrantDatagram). A handle without it leaves
 // supervisor.Options.GrantDatagram nil, and the supervisor then refuses such a datagram ask-unavailable at a root
 // tier before anyone is asked.
 type datagramGranter interface {
 	GrantDatagram(done <-chan struct{}, cookie uint64, domain int, dst netip.AddrPort) (supervisor.Revoke, error)
+}
+
+// policyCgroups are the run's cgroup and its open deputy's leaf as the supervisor's signal and process-scope decisions
+// spell them (relative to the cgroup2 mount); the deputy's is "" for a scope with no leaves, and both for a run with no
+// cgroup to read.
+func (r *runner) policyCgroups() (run, deputyLeaf string) {
+	if r.cg.Path == "" {
+		return "", ""
+	}
+	_, run = splitCgroupPath(r.cg.Path)
+	if r.cg.Deputy != nil {
+		deputyLeaf = path.Join(run, identity.DeputyLeaf)
+	}
+	return run, deputyLeaf
 }
 
 // startNotifyLoop starts the supervisor's loop over the notify fd taken from the child stage and returns
@@ -191,6 +213,7 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 	if r.notifyFD == nil {
 		return nil // a tier with no seccomp filter: nothing notifies
 	}
+	r.supComing.Store(true) // before the live-block goroutine below: a pause that lands before the loop exists waits for it
 	// The supervisor decides connects against the contract's net entries with their live IP sets, and
 	// allows the machine's resolvers on port 53 (SEMANTICS §5). The set re-resolves host entries on TTL
 	// in the background, keeping the previous addresses when a lookup fails, so a transient DNS outage
@@ -216,7 +239,8 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 	opts.RefreshEvery = tick
 	resolvers := dns.NewSet(r.rt.Net, r.runResolvers(), opts)
 	r.dnsSet = resolvers
-	r.group.Go("dns", func() error { return r.refreshDNS(ctx, resolvers, tick) })
+	rows := r.newTierRows(resolvers)
+	r.group.Go("dns", func() error { return r.refreshDNS(ctx, rows, tick) })
 	policy := &supervisor.Policy{
 		Rules:    r.rt,
 		Resolver: resolvers,
@@ -225,9 +249,7 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 		Record:   r.rt.Record,
 		Observe:  recordsOnly(r.handle),
 	}
-	if r.cg.Path != "" {
-		_, policy.Cgroup = splitCgroupPath(r.cg.Path)
-	}
+	policy.Cgroup, policy.DeputyCgroup = r.policyCgroups()
 	// The supervisor's own lane, which waits for room rather than let a flooding agent choose what the ledger
 	// loses (Queue).
 	supOpts := supervisor.Options{Log: r.log}
@@ -239,6 +261,7 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 			return err
 		}
 		supOpts.LiveBlocks = blocks.Load
+		r.liveSet = blocks.Load
 		r.group.Go("liveblock", func() error { return r.watchLiveBlocks(ctx, blocks) })
 		r.markPauseReader() // only now does a pause written to the overlay reach a launcher that applies it
 		r.markRealReader()  // only now may a writer store a block's real path (VersionReal) for this run
@@ -248,8 +271,15 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 	}
 	supOpts.Ask = r.askRequest
 	supOpts.AskResolver = r.startAskDNS(ctx, opts, tick)
+	supOpts.Names = []dns.Follower{{Set: resolvers, After: rows.follow}}
+	if asks, ok := supOpts.AskResolver.(*dns.Set); ok {
+		supOpts.Names = append(supOpts.Names, dns.Follower{Set: asks})
+	}
 	if grant, ok := r.handle.(connectGranter); ok {
 		supOpts.GrantConnect = grant.GrantConnect
+	}
+	if grant, ok := r.handle.(probeGranter); ok {
+		supOpts.GrantProbe = grant.GrantProbe
 	}
 	if grant, ok := r.handle.(unixGranter); ok {
 		supOpts.GrantUnix = grant.GrantUnix
@@ -307,6 +337,7 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 	// tego's own state, though the compiled table does not name them.
 	supOpts.OwnState = runtimeOwnState()
 	supOpts.MCPRelayed = r.mcpRelayedGate() // nil unless an MCP relay runs (ADR 0126 §4 "The gate")
+	supOpts.MCPOwns = r.mcpOwnsGate()
 	supOpts.MCPStage = r.mcpStageGrant()
 	// The run's own runtime directory is the run's to read (its reason file, its CODEX_HOME): a held read there is not
 	// refused as tego's own state (ADR 0069 D3 (d)). Named as the deputy's pins name it, resolved.
@@ -367,6 +398,7 @@ func (r *runner) startNotifyLoop(ctx context.Context) error {
 		return fmt.Errorf("runtime: supervisor: %w", err)
 	}
 	r.sup = loop
+	r.pauseSup.Store(loop)
 	r.nameKernelConnects(loop.ContinuedNet)
 	r.superviseKernelRecord(loop.ContinuedFS)
 	// The open deputy's own opens are the supervisor's held opens, whose lines it writes: the recorder drops the
@@ -529,15 +561,11 @@ func fenceInForce(b *liveBlocks) error {
 // supervisor admitted it and the ledger recorded it allowed. A refresh the tier
 // fails is retried on the next tick; meanwhile its rows refuse the new addresses, which is the fail-closed side,
 // and lookup failures retain addresses only until an explicitly bounded stale lifetime expires, as the
-// supervisor's set does (R8a).
-func (r *runner) refreshDNS(ctx context.Context, set *dns.Set, every time.Duration) error {
+// supervisor's set does (R8a). The rows follow the lookups a refused destination brings forward as well, at once
+// (tierRows.follow, the supervisor's Options.Names).
+func (r *runner) refreshDNS(ctx context.Context, rows *tierRows, every time.Duration) error {
 	if every <= 0 {
 		every = dns.DefaultInterval
-	}
-	refresher, _ := r.handle.(enforce.NetRefresher)
-	handed := r.rowsNet
-	if handed == nil {
-		handed = r.rt.Net
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -548,27 +576,52 @@ func (r *runner) refreshDNS(ctx context.Context, set *dns.Set, every time.Durati
 				return nil
 			case <-t.C:
 			}
-			if err := set.Refresh(ctx); err != nil {
+			if err := rows.set.Refresh(ctx); err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
 				return err
 			}
 		}
-		if refresher == nil {
-			continue
-		}
-		next := *r.rt
-		next.Net = set.Refreshed(r.rt.Net)
-		if sameNetRows(handed, next.Net) {
-			continue
-		}
-		if err := refresher.RefreshNet(&next); err != nil {
-			r.log.Warn("run: the tier's network rows did not follow the run's address set; retrying next tick", "err", err)
-			continue
-		}
-		handed = next.Net
+		rows.follow()
 	}
+}
+
+// tierRows keeps the kernel rows of the run's tier at the addresses set admits.
+type tierRows struct {
+	r         *runner
+	set       *dns.Set
+	refresher enforce.NetRefresher // nil for a tier that holds no such rows
+	mu        sync.Mutex           // one hand-over at a time, each with what the set holds as it starts
+	handed    []agent.NetRule
+}
+
+func (r *runner) newTierRows(set *dns.Set) *tierRows {
+	w := &tierRows{r: r, set: set, handed: r.rowsNet}
+	w.refresher, _ = r.handle.(enforce.NetRefresher)
+	if w.handed == nil {
+		w.handed = r.rt.Net
+	}
+	return w
+}
+
+// follow hands the tier the addresses the set admits now, where they are not the ones it last took.
+func (w *tierRows) follow() {
+	if w.refresher == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	next := *w.r.rt
+	next.Net = w.set.Refreshed(w.r.rt.Net)
+	if sameNetRows(w.handed, next.Net) {
+		return
+	}
+	if err := w.refresher.RefreshNet(&next); err != nil {
+		w.r.log.Warn("run: the tier's network rows did not follow the run's address set; retrying next tick", "err", err)
+		return
+	}
+	w.handed = next.Net
 }
 
 // sameNetRows includes the hostname grant deadlines enforced by kernel rows.
@@ -648,6 +701,15 @@ func (r *runner) newBudget() {
 func (r *runner) ledgerCeiling() int64 {
 	if m := r.deps.Config; m != nil && m.Record.MaxRunBytes.Bounded {
 		return int64(m.Record.MaxRunBytes.Value)
+	}
+	return 0
+}
+
+// segmentBytes is the machine's record.segment_bytes, 0 for one events.jsonl: the size the run's record is split at
+// (ledger.WithSegmentBytes). It is read when the ledger opens, so a run is split or not from its first line on.
+func (r *runner) segmentBytes() int64 {
+	if m := r.deps.Config; m != nil {
+		return int64(m.Record.SegmentBytes.Value)
 	}
 	return 0
 }

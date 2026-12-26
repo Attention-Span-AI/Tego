@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -122,6 +122,8 @@ func TestExplainLabels(t *testing.T) {
 	l := Lists{OK: true, Net: []string{"tcp://chatgpt.com:443", "unix:/var/run/nscd/socket"}}
 	for _, c := range [][4]string{
 		{"net", "connect", "refused", "Host not in contract"},
+		{"net", "bind", "refused", "Port not in contract"},
+		{"net", "listen", "refused", "Port not in contract"},
 		{"exec", "exec", "refused", "Program not in contract"},
 		{"fs", "open", "", "Open by default"},
 		{"refused", "mkdir", "refused", "Outside writable folders"},

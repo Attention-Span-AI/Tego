@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Unsigned implementation used by the two-job reusable workflow.
 name: Tego receipt
 description: Run any AI agent under a Tego contract and collect an unsigned report.
@@ -19,7 +19,7 @@ inputs:
     description: Independent SHA-256 pin of this architecture's release binary.
     required: true
   use-sudo:
-    description: Request cgroup instead of landlock; the agent remains unprivileged.
+    description: Leave it false. True asks for tier cgroup, which this edition does not have, and the job stops.
     default: 'false'
   matrix-key:
     description: Caller matrix as JSON; canonicalized and hashed for paths and comments.

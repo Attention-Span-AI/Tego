@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sig
 
@@ -20,10 +20,10 @@ const (
 func (r Rule) Evidence(f Facts) (Fact, bool) {
 	switch {
 	case r.Basename != "":
-		if base(f.Exe) == r.Basename {
+		if nameOf(f.Exe) == r.Basename {
 			return FactExeName, true
 		}
-		if len(f.Argv) > 0 && base(f.Argv[0]) == r.Basename {
+		if len(f.Argv) > 0 && nameOf(f.Argv[0]) == r.Basename {
 			return FactArgv0Name, true
 		}
 		if len(r.Basename) <= maxComm && f.Comm == r.Basename {

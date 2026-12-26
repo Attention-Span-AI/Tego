@@ -2,6 +2,7 @@ Contracts found: 1
 NAME     FILE                  CHECK     CONTRACT HASH                                                     LAST RAN  TIER  SAME TEXT AS LAST RUN
 fixture  <PROJECT>/agent.yaml  compiles  496c8de636f7f9af8c977cd4a8bfbd163d9434a5f47a2a7b1532f79f122466f2  never     -     -
 <PROJECT>/agent.yaml: cwd <PROJECT>; found in project
+  <PROJECT>/agent.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
 Looked in:
   ledger: <HOME>/.tego/runs (absent)
   project: <PROJECT>/agent.yaml (present)

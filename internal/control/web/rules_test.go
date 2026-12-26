@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -89,6 +89,7 @@ func newRulesFix(t *testing.T) *rulesFix {
 		t.Fatal(err)
 	}
 	trustPeer(s)
+	noWriteDeadline(t, s)
 	f.s, f.c = s, login(t, s)
 	return f
 }
@@ -164,6 +165,7 @@ func (f *rulesFix) svcRef(t *testing.T, path string) string {
 // the rules file (not the ledger copy, F8), and the raw YAML behind a closed toggle. No env.set value reaches the
 // page, not even inside the raw YAML or the compile table.
 func TestRulesPageInForce(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	code, body := f.get(t, "/rules?run="+rulesRunB)
 	if code != http.StatusOK {
@@ -171,7 +173,7 @@ func TestRulesPageInForce(t *testing.T) {
 	}
 	hits := logsURL(rulesRunB, "exec[git]")
 	for _, want := range []string{
-		"Contract · rules-demo", "Basic (Landlock) · run", " · running",
+		"Contract · rules-demo", "<span>Basic (Landlock)</span><span>run ", "<span>running</span>",
 		"Can change", "Can change files in ./out/", "Programs", "Can run git",
 		"Settings it gets", "Gets DEMO_TOKEN, set in its rules", "Gets PATH from your shell",
 		`href="` + html.EscapeString(hits) + `"`, "2 hits", "No hits",
@@ -194,8 +196,13 @@ func TestRulesPageInForce(t *testing.T) {
 	if got := strings.Contains(body, changeLink); got != changeBuilt {
 		t.Errorf("Change rules link shown=%v, form built=%v", got, changeBuilt)
 	}
-	if narrow := `href="/rules/change?c=` + ref + `#rc-net.allow"`; changeBuilt && !strings.Contains(body, narrow) {
-		t.Errorf("the open network lacks %s", narrow)
+	// The file has no net: section, so the run has the default one (ADR 0179): the network is no open default to
+	// narrow, and the page says why it is closed and what would open it. finish_test's file opens it.
+	if narrow := `href="/rules/change?c=` + ref + `#rc-net.allow"`; strings.Contains(body, narrow) {
+		t.Errorf("the default net: section is offered as an open network to narrow: %s", narrow)
+	}
+	if want := "The rules have no net: section; net: {mode: open} would allow every destination."; !strings.Contains(body, want) {
+		t.Errorf("/rules?run= lacks %q", want)
 	}
 	if !changeBuilt && (!strings.Contains(body, `disabled aria-describedby="rules-soon"`) || !strings.Contains(body, "tego rule</span>")) {
 		t.Error("the unbuilt Change rules button is not disabled with its hint")
@@ -207,7 +214,7 @@ func TestRulesPageInForce(t *testing.T) {
 		t.Error("the raw YAML is open by default")
 	}
 	// The ended run of the same file says when it was in force.
-	if _, body := f.get(t, "/rules?run="+rulesRunA); !strings.Contains(body, " · ended") || !strings.Contains(body, "1 hit") {
+	if _, body := f.get(t, "/rules?run="+rulesRunA); !strings.Contains(body, "<span>ended</span>") || !strings.Contains(body, "1 hit") {
 		t.Error("the ended run's page lacks its tense or its one hit")
 	}
 }
@@ -217,6 +224,7 @@ func TestRulesPageInForce(t *testing.T) {
 // old link naming the file by the page's former ref (the sha256 of its recorded path) is sent to its ref with its run
 // kept; an unknown ref, a path in place of a ref and an unknown run are 404s.
 func TestRulesPageChooser(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	_, body := f.get(t, "/rules")
 	if !strings.Contains(body, "other-agent") || !strings.Contains(body, "rules-demo") {
@@ -254,6 +262,7 @@ func TestRulesPageChooser(t *testing.T) {
 // TestRulesPageOneFileTwoSpellings: a run that recorded its rules file through a linked folder ran the same file: the
 // chooser lists it once, by the ref the rule service names it by, and its run list holds the runs of both spellings.
 func TestRulesPageOneFileTwoSpellings(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	link := filepath.Join(filepath.Dir(f.proj), "proj-link")
 	if err := os.Symlink(f.proj, link); err != nil {
@@ -280,6 +289,7 @@ func TestRulesPageOneFileTwoSpellings(t *testing.T) {
 // TestRulesPageChooserMarksAGoneFile: a rules file removed since its runs is still listed, so its runs' rules can be
 // read, and its option says "file gone"; a file still at its path does not.
 func TestRulesPageChooserMarksAGoneFile(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	if err := os.Remove(f.other); err != nil {
 		t.Fatal(err)
@@ -308,6 +318,7 @@ func TestRulesPageChooserMarksAGoneFile(t *testing.T) {
 // shown is older than those (reached by ?run=), that run too, selected: the list never names another run than the one
 // the page shows.
 func TestRulesPageRunListHoldsTheRunShown(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	t0 := time.Now().Add(-50 * time.Minute).UTC().Truncate(time.Millisecond)
 	var newest string
@@ -337,6 +348,7 @@ func TestRulesPageRunListHoldsTheRunShown(t *testing.T) {
 // TestRulesPagePendingBanner: a journaled change of the rules file after the run started shows the amber banner
 // with its sentence; the tables still show what the run enforces, and "for its next run" is no longer claimed.
 func TestRulesPagePendingBanner(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	g := rulefile.DefaultGuard(f.root)
 	cur, err := rulefile.Read(f.source, g)
@@ -384,6 +396,7 @@ func TestRulesPagePendingBanner(t *testing.T) {
 // other rules than the runs ran. The running run's panel and the ended run's banner each say the file differs, with
 // no change listed and no edit time.
 func TestRulesPagePendingDiffers(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	if err := os.WriteFile(f.source, []byte(strings.Replace(rulesSource, "  allow: [sh, git]\n", "  allow: [sh]\n", 1)), 0o644); err != nil {
 		t.Fatal(err)
@@ -397,7 +410,8 @@ func TestRulesPagePendingDiffers(t *testing.T) {
 	mustContain(t, "the running run's panel", body, "Rules file differs from this run", "the file's rules as they are now",
 		differs, "not live on this run", "Stop this run", "run copy line", "the rules file no longer loads to the rules this run ran")
 	// Nothing dates a change after the start, so no heading, lede or note may say one happened since.
-	for _, not := range []string{"Changed since this run started", "every change below", "changed since the run started"} {
+	// The file extends no profile, so no profile may be named as the cause.
+	for _, not := range []string{"Changed since this run started", "every change below", "changed since the run started", "a profile it extends"} {
 		if strings.Contains(body, not) {
 			t.Errorf("the running run's panel shows %q for a difference nothing dates", not)
 		}
@@ -417,6 +431,7 @@ func TestRulesPagePendingDiffers(t *testing.T) {
 // and token to the run's unblock route. No launcher line confirms it yet, so the group is headed "Blocking live" and
 // its footer says it refuses nothing until then, never "Blocked live now".
 func TestRulesPageLiveBlocks(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	if _, err := liveblock.Update(context.Background(), filepath.Join(f.root, rulesRunB), rulesRunB, func(o *liveblock.Overlay) (bool, error) {
 		_, ok, err := o.Add(liveblock.KindExec, "/usr/bin/curl", "uid:1000 pid:42 dashboard", time.Now())
@@ -570,6 +585,7 @@ func TestRulesNewFromRunSaysAddresses(t *testing.T) {
 // so (the path the other runs recorded it under, and that their runs are listed with it), where it showed one path
 // and counted runs it never named. A file recorded under one spelling says nothing of the kind.
 func TestRulesPageNamesTheOtherSpellingOfAFile(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	link := filepath.Join(filepath.Dir(f.proj), "proj-link")
 	if err := os.Symlink(f.proj, link); err != nil {
@@ -598,6 +614,7 @@ func TestRulesPageNamesTheOtherSpellingOfAFile(t *testing.T) {
 // page lists the runs past the first page, and "Newer runs" back; a file whose runs all fit offers neither. No run is
 // reachable only by typing its id.
 func TestRulesPageRunListPages(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	t0 := time.Now().Add(-50 * time.Minute).UTC().Truncate(time.Millisecond)
 	for i := range maxChooserRuns {
@@ -652,6 +669,7 @@ func (c *compareStub) CompareSource(_ context.Context, run string) rules.SourceC
 // it, is compared with the rules the run ran, and the banner says what the next run does differently and which way it
 // moves, not only that the file differs. A comparison that cannot be made says why; an equal one says so.
 func TestRulesPageSaysWhatAnOutsideEditChanged(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	if err := os.WriteFile(f.source, []byte(strings.Replace(rulesSource, "  allow: [sh, git]\n", "  allow: [sh]\n", 1)), 0o644); err != nil {
 		t.Fatal(err)

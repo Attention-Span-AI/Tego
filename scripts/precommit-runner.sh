@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # precommit-runner.sh — sourced by scripts/precommit.sh (and its test): the step list and the runner that runs a
 # phase's steps up to PC_JOBS at a time and reports every step in the order it was added.
@@ -10,11 +10,12 @@
 #   is "step" (a failure fails the run), "report" (its first line is printed after the name, never a failure) or
 #   "note" (COMMAND is the text to print; nothing runs). COMMAND's words are kept exactly (a space or a * inside one
 #   stays one word).
-# pc_run PHASE: runs that phase's jobs, at most PC_JOBS at once, the jobs named in PC_FIRST (space-separated job
-#   names, the longest) started first, and prints each step, in the order added, as soon as it and every step before
-#   it are done. PC_JOBS=1 runs the phase's steps one after another in the order added.
+# pc_run PHASE...: runs the jobs of these phases together, at most PC_JOBS at once, the jobs named in PC_FIRST
+#   (space-separated job names, the longest) started first, and prints each step, in the order added, as soon as it and
+#   every step before it are done. PC_JOBS=1 runs the steps one after another in the order added.
 # pc_stop: stops the running jobs and every process their steps started (an EXIT trap's interrupt).
-# pc_finish: prints the verdict line (PC_VERDICT when set, else "precommit: every step passed") and returns 0 when
+# pc_finish: prints the verdict line (PC_VERDICT when set, else "precommit: every step passed"; PC_LABEL, when set,
+#   replaces the word "precommit" in these lines, for scripts/ready.sh) and returns 0 when
 #   every step passed; 1 when one failed or was never reported; 3 when no step failed but one was added as "notrun":
 #   the verdict then names what did not run and never says every step passed (a step that cannot run is not a pass).
 #
@@ -42,18 +43,27 @@ pc_add() {
 }
 
 # pc_step I: runs step I with its output in PC_TMP/I.out, then writes "STATUS SECONDS" to PC_TMP/I.rc.
+# A step's function sees the locals of every function that called it, so each one here, in pc_runjob and in pc_run begins
+# with pc_: a local named start hid the script's array of that name, and go test got the seconds as a package.
 pc_step() {
-	local i=$1 start=$SECONDS rc
+	local pc_i=$1 pc_began=$SECONDS pc_rc
 	# pc_add stored the words quoted (printf %q), so eval gives back exactly the words it was given.
-	eval "${pc_cmd[$i]}" >"$PC_TMP/$i.out" 2>&1
-	rc=$?
-	printf '%s %s\n' "$rc" "$((SECONDS - start))" >"$PC_TMP/$i.rc.new" && mv "$PC_TMP/$i.rc.new" "$PC_TMP/$i.rc"
+	eval "${pc_cmd[$pc_i]}" >"$PC_TMP/$pc_i.out" 2>&1
+	pc_rc=$?
+	printf '%s %s\n' "$pc_rc" "$((SECONDS - pc_began))" >"$PC_TMP/$pc_i.rc.new" && mv "$PC_TMP/$pc_i.rc.new" "$PC_TMP/$pc_i.rc"
 }
 
 # pc_runjob I...: one job's steps, in order.
 pc_runjob() {
-	local i
-	for i in "$@"; do pc_step "$i"; done
+	local pc_n
+	for pc_n in "$@"; do pc_step "$pc_n"; done
+}
+
+# pc_slowest FILE: one line with the five test packages that took longest, from the "ok <package> 12.3s" lines in a passing
+# step's output; nothing for a step that ran no tests or took under ten seconds in each package.
+pc_slowest() {
+	awk '$1 == "ok" && $3 ~ /^[0-9.]+s$/ && $3 + 0 >= 10 { printf "%d %s\n", $3, $2 }' "$1" 2>/dev/null | sort -rn | head -n 5 |
+		awk '{ sub(/^github\.com\/[^\/]+\/tego\//, "", $2); line = line (NR > 1 ? ", " : "") $2 " " $1 "s" } END { if (NR) print "    slowest packages: " line }'
 }
 
 pc_report() {
@@ -75,6 +85,7 @@ pc_report() {
 	fi
 	if [ "$rc" = 0 ]; then
 		printf '%-48s%s\n' "$name" "ok (${dur}s)"
+		pc_slowest "$PC_TMP/$i.out"
 		return
 	fi
 	printf '%-48s%s\n' "$name" "FAIL (${dur}s)"
@@ -94,40 +105,40 @@ pc_flush() {
 }
 
 pc_run() {
-	local phase=$1 i j k running next=0 first
-	local -a queue=() keys=() started=()
-	for i in "${!pc_name[@]}"; do
-		[ "${pc_phase[$i]}" = "$phase" ] || continue
-		! pc_inert "$i" || continue
-		k=-1
-		for j in "${!keys[@]}"; do [ "${keys[$j]}" = "${pc_job[$i]}" ] && k=$j; done
-		if [ "$k" -lt 0 ]; then
-			keys+=("${pc_job[$i]}") queue+=("$i")
+	local pc_wanted=" $* " pc_s pc_j pc_k pc_running pc_next=0 pc_turn
+	local -a pc_queue=() pc_keys=() pc_started=()
+	for pc_s in "${!pc_name[@]}"; do
+		case "$pc_wanted" in *" ${pc_phase[$pc_s]} "*) ;; *) continue ;; esac
+		! pc_inert "$pc_s" || continue
+		pc_k=-1
+		for pc_j in "${!pc_keys[@]}"; do [ "${pc_keys[$pc_j]}" = "${pc_job[$pc_s]}" ] && pc_k=$pc_j; done
+		if [ "$pc_k" -lt 0 ]; then
+			pc_keys+=("${pc_job[$pc_s]}") pc_queue+=("$pc_s")
 		else
-			queue[k]="${queue[$k]} $i"
+			pc_queue[pc_k]="${pc_queue[$pc_k]} $pc_s"
 		fi
 	done
 	# The jobs PC_FIRST names start first; the print order stays the order added.
-	for first in 1 0; do
-		for j in "${!keys[@]}"; do
-			case " ${PC_FIRST:-} " in *" ${keys[$j]} "*) [ "$first" = 1 ] && started+=("${queue[$j]}") ;; *) [ "$first" = 0 ] && started+=("${queue[$j]}") ;; esac
+	for pc_turn in 1 0; do
+		for pc_j in "${!pc_keys[@]}"; do
+			case " ${PC_FIRST:-} " in *" ${pc_keys[$pc_j]} "*) [ "$pc_turn" = 1 ] && pc_started+=("${pc_queue[$pc_j]}") ;; *) [ "$pc_turn" = 0 ] && pc_started+=("${pc_queue[$pc_j]}") ;; esac
 		done
 	done
-	queue=("${started[@]}")
+	pc_queue=("${pc_started[@]}")
 	if [ "$PC_JOBS" -le 1 ]; then
-		for i in "${!pc_name[@]}"; do
-			[ "${pc_phase[$i]}" = "$phase" ] || continue
-			! pc_inert "$i" || continue
-			pc_step "$i"
+		for pc_s in "${!pc_name[@]}"; do
+			case "$pc_wanted" in *" ${pc_phase[$pc_s]} "*) ;; *) continue ;; esac
+			! pc_inert "$pc_s" || continue
+			pc_step "$pc_s"
 			pc_flush
 		done
 	else
-		while [ "$next" -lt "${#queue[@]}" ] || [ "$(jobs -rp | wc -l)" -gt 0 ]; do
-			running=$(jobs -rp | wc -l)
-			while [ "$running" -lt "$PC_JOBS" ] && [ "$next" -lt "${#queue[@]}" ]; do
+		while [ "$pc_next" -lt "${#pc_queue[@]}" ] || [ "$(jobs -rp | wc -l)" -gt 0 ]; do
+			pc_running=$(jobs -rp | wc -l)
+			while [ "$pc_running" -lt "$PC_JOBS" ] && [ "$pc_next" -lt "${#pc_queue[@]}" ]; do
 				# shellcheck disable=SC2086 # a job is a list of step indices
-				pc_runjob ${queue[$next]} &
-				running=$((running + 1)) next=$((next + 1))
+				pc_runjob ${pc_queue[$pc_next]} &
+				pc_running=$((pc_running + 1)) pc_next=$((pc_next + 1))
 			done
 			wait -n 2>/dev/null
 			pc_flush
@@ -136,8 +147,8 @@ pc_run() {
 	fi
 	# A step that left no status (its job was killed, or it never started because an earlier step of its job was)
 	# is reported as killed.
-	for j in "${queue[@]}"; do
-		for i in $j; do [ -e "$PC_TMP/$i.rc" ] || : >"$PC_TMP/$i.gone"; done
+	for pc_j in "${pc_queue[@]}"; do
+		for pc_s in $pc_j; do [ -e "$PC_TMP/$pc_s.rc" ] || : >"$PC_TMP/$pc_s.gone"; done
 	done
 	pc_flush
 }
@@ -176,12 +187,12 @@ pc_finish() {
 	done
 	pc_printed=${#pc_name[@]}
 	if [ "${#pc_failed[@]}" -gt 0 ]; then
-		echo "precommit: failed: ${pc_failed[*]}" >&2
+		echo "${PC_LABEL:-precommit}: failed: ${pc_failed[*]}" >&2
 		return 1
 	fi
 	if [ "${#pc_notrun[@]}" -gt 0 ]; then
-		echo "precommit: every step that ran passed, but not every step ran: NOT RUN: ${pc_notrun[*]}; this is not a full gate"
+		echo "${PC_LABEL:-precommit}: every step that ran passed, but not every step ran: NOT RUN: ${pc_notrun[*]}; this is not a full gate"
 		return 3
 	fi
-	echo "${PC_VERDICT:-precommit: every step passed}"
+	echo "${PC_VERDICT:-${PC_LABEL:-precommit}: every step passed}"
 }

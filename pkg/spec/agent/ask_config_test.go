@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -76,6 +76,21 @@ func TestAskScopeShapeAndUnsafeModesAreRejected(t *testing.T) {
 	}
 }
 
+// TestAHostToAskAboutThatNamesUDPIsWarnedOf: a name lookup connects a UDP socket to each address of a host, so an entry
+// for a host with no protocol asks once for each of them. An address, a range and an entry with a protocol have no lookup.
+func TestAHostToAskAboutThatNamesUDPIsWarnedOf(t *testing.T) {
+	f := newFixture(t)
+	for entry, warned := range map[string]bool{
+		"docs.example:443": true, "tcp://docs.example:443": false, "udp://docs.example:443": false,
+		"192.0.2.2:5672": false, "10.0.0.0/8:443": false, "unix:/run/app.sock": false,
+	} {
+		_, ds := f.compile(f.load("version: 0\nname: a\ncommand: [static-tool]\nnet: {ask: ['"+entry+"']}\n"), Offline())
+		if got := hasLiveCode(ds, CodeAskNamesUDP, SeverityWarning, `net.ask "`+entry+`"`, "tcp://"+entry); got != warned {
+			t.Errorf("%s: warned %t, want %t\n%s", entry, got, warned, render(ds))
+		}
+	}
+}
+
 // A udp:// approval scope, and a bare host:port, which names TCP and UDP (SEMANTICS §5; the contract writes
 // `ask: ["queue.internal:5672"]`), compile into NetAsk rules: a datagram or a UDP connect to one is held while a person
 // decides (ASK-UDP). UDP is held at the syscall, so such a scope needs ask.hold: connect: first_write
@@ -140,6 +155,7 @@ func TestAskUnixScopesAreHeldAtTheConnect(t *testing.T) {
 // Evaluate refuses a connect there under the scope's rule, inside the write entry around it, as P0 compiles an ask: the
 // run asks a person about a connect that reaches that place, where compile --test answered allow.
 func TestAskUnixScopeIsMatchedByItsResolvedSpelling(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// Not under the fixture's root: a socket path there is past sun_path's 107 bytes.
 	out := socketTempDir(t, "link/sub/deep/app.sock")
@@ -326,6 +342,7 @@ func TestReadPlaceLinkRetriesEINTR(t *testing.T) {
 // link was placed by resolving every prefix of its target from the deepest down, one filepath.EvalSymlinks each,
 // which took 38 s for five links through 500 directories.
 func TestResolveUnixPlaceIsBounded(t *testing.T) {
+	t.Parallel()
 	P, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -429,8 +446,8 @@ func TestResolveUnixPlaceFollowsALinkBeforeItsDotDot(t *testing.T) {
 		"nodir/a/../../d.sock":   "d.sock",
 	} {
 		p, want := P+"/"+name, P+"/"+want
-		if got := resolveDeepest(p); got != want {
-			t.Errorf("compile's view: place of %s = %q, want %q", name, got, want)
+		if got, err := outsideCompile.resolveDeepest(p); got != want || err != nil {
+			t.Errorf("compile's view: place of %s = %q, %v, want %q", name, got, err, want)
 		}
 		if got, ok := ResolveUnixPlace(p, ReadPlaceLink); got != want || !ok {
 			t.Errorf("supervisor's view: place of %s = %q, want %q", name, got, want)
@@ -442,8 +459,8 @@ func TestResolveUnixPlaceFollowsALinkBeforeItsDotDot(t *testing.T) {
 			}
 		}
 	}
-	if got := resolveDeepest(P + "/loop/a.s"); got != P+"/loop/a.s" {
-		t.Errorf("a link loop: place %q, want the path as given", got)
+	if got, err := outsideCompile.resolveDeepest(P + "/loop/a.s"); got != P+"/loop/a.s" || err != nil {
+		t.Errorf("a link loop: place %q, %v, want the path as given", got, err)
 	}
 }
 
@@ -483,6 +500,35 @@ func TestAskOnTimeout(t *testing.T) {
 		pr := &printer{w: &out}
 		pr.ask(p)
 		if !strings.Contains(out.String(), "on_timeout="+string(want)) || strings.Contains(out.String(), "refused at once") != (want == AskOnTimeoutRefuseAlways) {
+			t.Fatalf("%q printed %q", src, out.String())
+		}
+	}
+}
+
+// ask.remember is a duration of 1m to 30d, and nothing else: the answers of a person's "always" stand in the agent's later
+// runs for that long. Absent, they end with the run. The compiled table prints it.
+func TestAskRemember(t *testing.T) {
+	base := "version: 0\nname: a\ncommand: [x]\nfs: {ask: [/work]}\n"
+	for _, bad := range []string{"ask: {remember: 59s}", "ask: {remember: 31d}", "ask: {remember: 0m}", "ask: {remember: forever}", "ask: {remember: null}",
+		"ask: {remember: 7}", "ask: {remember: ''}", "ask: {remember: -1d}"} {
+		if _, ds, e := LoadBytes("ask.yaml", []byte(base+bad+"\n"), nil); e == nil || !hasCode(ds, CodeSchema) {
+			t.Fatalf("accepted %q: %v %v", bad, ds, e)
+		}
+	}
+	for src, want := range map[string]time.Duration{"": 0, "ask: {remember: 1m}\n": time.Minute, "ask: {remember: 7d}\n": 7 * 24 * time.Hour,
+		"ask: {remember: 30d}\n": 30 * 24 * time.Hour, "ask: {remember: 90m}\n": 90 * time.Minute} {
+		c, ds, e := LoadBytes("ask.yaml", []byte(base+src), nil)
+		if e != nil {
+			t.Fatalf("%q: %v %v", src, ds, e)
+		}
+		p, e := CompileAskConfig(c)
+		if e != nil || time.Duration(p.Remember) != want {
+			t.Fatalf("%q: %+v %v; want remember %s", src, p, e, want)
+		}
+		var out strings.Builder
+		pr := &printer{w: &out}
+		pr.ask(p)
+		if got := strings.Contains(out.String(), "later runs for "+p.Remember.String()); got != (want > 0) {
 			t.Fatalf("%q printed %q", src, out.String())
 		}
 	}
@@ -549,6 +595,7 @@ func TestResolveUnixPlaceFollowsTheKernelsFortyLinks(t *testing.T) {
 // that each go 780 directories down and back, 516 reads took 1.46 s for one placement, and through a link to a
 // directory holding a dangling link, the name was placed where that link points, a place the walk never chose.
 func TestResolveUnixPlaceDoesNotFollowANameMadeALinkAfterItsRead(t *testing.T) {
+	t.Parallel()
 	P, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

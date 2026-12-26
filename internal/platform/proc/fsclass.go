@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proc
 
@@ -264,6 +264,25 @@ func overlayLayers(super string) []string {
 		}
 	}
 	return out
+}
+
+// OnlyLocalMounts reads this process's mount table now and reports whether every filesystem in it is on this
+// computer's own storage. Then a wait in the kernel, for any path at all, is a wait for this computer. The desktop's own
+// mounts beneath /run/user (the document portal, gvfs) and the automount point systemd keeps beneath /proc are not
+// counted: no contract names a place there. It is false when the table cannot be read.
+func OnlyLocalMounts() bool {
+	mounts, err := ReadMountInfo()
+	return err == nil && onlyLocalMounts(mounts)
+}
+
+func onlyLocalMounts(mounts []Mount) bool {
+	ix := indexMounts(mounts)
+	for point := range ix {
+		if !strings.HasPrefix(point, "/run/user/") && !strings.HasPrefix(point, "/proc/") && !ix.local(point) {
+			return false
+		}
+	}
+	return len(ix) > 0
 }
 
 // PathsLocal reads this process's mount table now and reports whether every one of paths is local. It is false for

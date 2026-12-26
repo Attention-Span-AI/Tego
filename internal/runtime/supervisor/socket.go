@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -31,12 +31,16 @@ func handleSocketpair(l *Loop, n *notif) { l.refuseSocket(n, "socketpair") }
 // kernel would read, bracketed by ID_VALID as every read is (R2, I1), and a name that cannot be read is said to be
 // unread. A notification gone across that read is neither answered nor recorded (R19). The filter also notifies
 // UDP_CORK, at SOL_UDP or SOL_UDPLITE, in a run that decides datagrams (R13's pending frames), which refuseCork
-// answers. Anything else reaching here, which the filter never notifies, is refused with EPERM and its numbers
-// recorded: a decision kind never continues.
+// answers, and in one with net.own_servers four options that say where a TCP socket's connections go (ownOption).
+// Anything else reaching here, which the filter never notifies, is refused with EPERM and its numbers recorded: a
+// decision kind never continues.
 func handleSetsockopt(l *Loop, n *notif) {
 	level, option := int32(n.args[1]), int32(n.args[2])
 	if (level == unix.SOL_UDP || level == unix.IPPROTO_UDPLITE) && option == unix.UDP_CORK {
 		l.refuseCork(n, level, option) // R13's pending frames: SOL_UDPLITE is IPPROTO_UDPLITE's number
+		return
+	}
+	if l.ownOption(n, level, option) {
 		return
 	}
 	errno := unix.ENOENT
@@ -50,10 +54,15 @@ func handleSetsockopt(l *Loop, n *notif) {
 	} else {
 		errno = unix.EPERM
 	}
+	l.refuseOption(n, errno, record.SocketOption(level, option, name, read))
+}
+
+// refuseOption answers a setsockopt(2) with errno and records it as refused.
+func (l *Loop) refuseOption(n *notif, errno unix.Errno, option string) {
 	l.respond(n, respErrno(errno))
 	ev := l.event(n, record.KindRefused, record.SourceSupervisor)
 	ev.Rule, ev.Reason = agent.UnmatchedRule, record.ReasonNetNotAllowed
-	l.emitFor(n, ev, record.RefusedPayload{Op: "setsockopt", Target: record.SocketOption(level, option, name, read),
+	l.emitFor(n, ev, record.RefusedPayload{Op: "setsockopt", Target: option,
 		Reason: record.ReasonNetNotAllowed, Rule: agent.UnmatchedRule})
 }
 

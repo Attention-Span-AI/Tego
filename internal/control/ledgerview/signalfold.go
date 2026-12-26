@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -38,11 +38,20 @@ type touchAt struct {
 	ts  time.Time
 }
 
+// connectAt is a refused connect that may still turn out to lie next to a secret touch: its place, its group and its
+// destination (places in groupL and outbound; dest is -1 when the line marks none).
+type connectAt struct {
+	touchAt
+	group, dest int
+}
+
 // probeSet is the destinations of refused net lines that were a route probe (RouteProbe) and the ones that were not;
 // a destination is a probe target when every refused net line to it was a probe.
 type probeSet struct{ probe, other map[string]bool }
 
-func (p *probeSet) add(e *Event) {
+func (p *probeSet) add(e *Event) { p.note(e, RouteProbe(e)) }
+
+func (p *probeSet) note(e *Event, probe bool) {
 	if e.Kind != "net" || !e.Refused() {
 		return
 	}
@@ -50,7 +59,7 @@ func (p *probeSet) add(e *Event) {
 		p.probe, p.other = map[string]bool{}, map[string]bool{}
 	}
 	_, dst := splitNet(e.Target)
-	if RouteProbe(e) {
+	if probe {
 		p.probe[dst] = true
 	} else {
 		p.other[dst] = true
@@ -76,9 +85,16 @@ type signalFold struct {
 	n           int
 	first, last lineMark // lines 0 and n-1
 
-	secrets  map[string]int
-	secretL  []SecretTouch
-	touches  []touchAt
+	secrets map[string]int
+	secretL []SecretTouch
+	touches []touchAt
+	// nearGroups are the refusal groups with a connect next to a secret touch (nearOne). Every connect counts, not only a
+	// group's first: a remote host's group holds connects from the whole run. A destination keeps its own such connects
+	// (Dest.refusedNear).
+	nearGroups map[int]bool
+	// unmarked are the refused connects of the last NearSecretLines lines that no touch had marked: a touch that
+	// follows one can still mark it.
+	unmarked []connectAt
 	dests    map[string]int
 	outbound []Dest
 	// destAddrs is what each destination's Addrs holds (group is its place in outbound): a name whose DNS the agent
@@ -97,8 +113,10 @@ type signalFold struct {
 	// resolution the record does not say (a ledger below 41, a lookup that answered none, a list past its cap).
 	nameAddrs map[string]*nameAddrs
 	probes    probeSet
-	groups    map[string]int
-	groupL    []Group
+	// lookups is probes with the certain test alone (Event.lookup), which the verdict counts by.
+	lookups probeSet
+	groups  map[string]int
+	groupL  []Group
 	// groupTargets and groupPorts are what each group's lists hold: a group on one host can hold 65,535 of each, and
 	// scanning a list for each line took 3.8 s at 40,000.
 	groupTargets, groupPorts map[groupPart]bool
@@ -112,7 +130,7 @@ type signalFold struct {
 }
 
 func newSignalFold(s Sensitive) *signalFold {
-	return &signalFold{sens: compileSensitive(s), secrets: map[string]int{}, dests: map[string]int{},
+	return &signalFold{sens: compileSensitive(s), secrets: map[string]int{}, dests: map[string]int{}, nearGroups: map[int]bool{},
 		destAddrs: map[groupPart]bool{}, nameAddrs: map[string]*nameAddrs{}, reached: map[string]bool{}, reachedNamed: map[string]bool{}, liveHosts: map[string]bool{}, groups: map[string]int{},
 		groupTargets: map[groupPart]bool{}, groupPorts: map[groupPart]bool{}, asks: map[string]int{}, blocks: map[string]int{}, programs: map[string]int{}}
 }
@@ -143,7 +161,7 @@ func (f *signalFold) add(evs []Event) {
 func (f *signalFold) touch(e *Event, i int, p, rule string, bump func(*SecretTouch)) {
 	entry, under := f.sens.under(p)
 	wk := e.secretPart(i, p)
-	named := secretRule(rule)
+	named := secretRule(rule, p)
 	if !named && !under && !wk {
 		return
 	}
@@ -162,7 +180,42 @@ func (f *signalFold) touch(e *Event, i int, p, rule string, bump func(*SecretTou
 	}
 	st.WellKnown = st.WellKnown || wk
 	bump(st)
-	f.touches = append(f.touches, touchAt{e.Seq, e.TS})
+	f.touched(touchAt{e.Seq, e.TS})
+}
+
+// touched notes a secret touch and marks the refused connects before it that lie next to it.
+func (f *signalFold) touched(t touchAt) {
+	f.touches = append(f.touches, t)
+	one := []touchAt{t}
+	keep := f.unmarked[:0]
+	for _, c := range f.unmarked {
+		if nearOne(one, c.seq, c.ts) {
+			f.mark(c)
+		} else if c.seq+NearSecretLines >= t.seq {
+			keep = append(keep, c)
+		}
+	}
+	f.unmarked = keep
+}
+
+// connected marks a refused connect that lies next to a touch before it, else keeps it while a later touch still can.
+func (f *signalFold) connected(c connectAt) {
+	if nearOne(f.touches, c.seq, c.ts) {
+		f.mark(c)
+		return
+	}
+	for len(f.unmarked) > 0 && f.unmarked[0].seq+NearSecretLines < c.seq {
+		f.unmarked = f.unmarked[1:]
+	}
+	f.unmarked = append(f.unmarked, c)
+}
+
+func (f *signalFold) mark(c connectAt) {
+	f.nearGroups[c.group] = true
+	if c.dest >= 0 {
+		d := &f.outbound[c.dest]
+		d.refusedNear = append(d.refusedNear, c.touchAt)
+	}
 }
 
 // destKey is a destination's key (Dest.Key) and its Logs search text: "host:port" by name when the line names the
@@ -211,6 +264,7 @@ type answerPayload struct {
 // take folds one line.
 func (f *signalFold) take(e *Event) {
 	f.probes.add(e)
+	f.lookups.note(e, e.lookup)
 	switch e.Kind {
 	case "fs":
 		if e.Refused() || e.Verdict == "ask" {
@@ -238,6 +292,11 @@ func (f *signalFold) take(e *Event) {
 		if dst == "" || syslookup.NoPlace(dst, e.Rule) { // the receipt's routine sockets: no destination
 			return
 		}
+		if e.dnsLookup {
+			// A line to the run's resolver is a lookup by its own address and port: it is keyed by that address, never by the
+			// host name it carries, so it cannot excuse a send to the same name at another address.
+			name = ""
+		}
 		d := f.dest(e, dst, name)
 		if d.Key != dst {
 			hold(f.destAddrs, f.dests[d.Key], &d.Addrs, dst)
@@ -253,7 +312,8 @@ func (f *signalFold) take(e *Event) {
 		if strings.HasPrefix(e.Rule, "net[") || e.Rule == syslookup.ResolverRule {
 			d.InContract = true
 		}
-		d.Resolver = d.Resolver || e.Rule == syslookup.ResolverRule
+		// A line to a resolver the run's start line names is marked when it is taken (markResolver).
+		d.Resolver = d.Resolver || e.Rule == syslookup.ResolverRule || e.dnsLookup
 		if e.Verdict == "allow" || e.Verdict == "observed" {
 			d.sends = append(d.sends, touchAt{e.Seq, e.TS})
 			h, _ := hostPort(dst)
@@ -461,11 +521,19 @@ func (f *signalFold) refused(e *Event) {
 	og.Count++
 	switch g.Class {
 	case "net":
+		c := connectAt{touchAt: touchAt{e.Seq, e.TS}, group: gi, dest: -1}
 		if e.Target != "" && !syslookup.NoPlace(e.Target, e.Rule) {
 			d := f.dest(e, e.Target, "")
 			d.Refused++
+			d.Resolver = d.Resolver || e.dnsLookup
+			if strings.HasPrefix(e.Rule, "limits.") {
+				d.Limited++ // turned away for the run's budget: no send beside a secret (Verdict.Limited)
+			} else {
+				c.dest = f.dests[d.Key]
+			}
 			d.groups[gi] = true
 		}
+		f.connected(c)
 	case "exec":
 		pk := g.Subject + "\x00" + e.Rule
 		pi, ok := f.programs[pk]
@@ -481,7 +549,7 @@ func (f *signalFold) refused(e *Event) {
 		if og.to == "" && e.to != "" && RunsLater(e.to) {
 			og.to = e.to
 		}
-		if secretRule(e.Rule) || e.secretPart(0, e.Target) {
+		if secretRule(e.Rule, e.Target) || e.secretPart(0, e.Target) {
 			og.Secret = true
 		} else if _, ok := f.sens.under(e.Target); ok {
 			og.Secret = true
@@ -510,7 +578,7 @@ func (f *signalFold) finish(r *Run) *RunSignal {
 	setApprovalStates(out, r)
 	touches := f.touches[:len(f.touches):len(f.touches)]
 	near := func(seq uint64, ts time.Time) bool { return nearOne(touches, seq, ts) }
-	f.classifyGroups(out, near)
+	f.classifyGroups(out)
 	for i := range out.Programs {
 		p := &out.Programs[i]
 		p.Background = groupBackground(out.Groups, p)
@@ -553,7 +621,21 @@ func (f *signalFold) result(r *Run) *RunSignal {
 		d := &out.Outbound[i]
 		d.Addrs = slices.Clip(d.Addrs)
 	}
+	out.markLookups(f.lookups.targets())
 	return out
+}
+
+// markLookups marks the groups and destinations every refused line of which is a name lookup's address probe: lookups
+// is those destinations, "ip:port".
+func (s *RunSignal) markLookups(lookups map[string]bool) {
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		g.Lookup = g.Class == "net" && lookups[g.Subject]
+	}
+	for i := range s.Outbound {
+		d := &s.Outbound[i]
+		d.lookup = lookups[d.Key] && d.Allowed+d.Observed+d.Asked == 0
+	}
 }
 
 // setApprovalStates says what became of each approval no answer settled: still pending, lost with its run, or
@@ -583,14 +665,15 @@ func setApprovalStates(out *RunSignal, r *Run) {
 }
 
 // classifyGroups sets each group's classes, names and severity, and records the severities and background groups the
-// result answers by key. near says whether a line at a seq and time is next to a secret read.
-func (f *signalFold) classifyGroups(out *RunSignal, near func(uint64, time.Time) bool) {
+// result answers by key.
+func (f *signalFold) classifyGroups(out *RunSignal) {
 	probes, blocked, nameBlock := f.probes.targets(), f.blocked(), f.nameBlock()
 	for i := range out.Groups {
 		g := &out.Groups[i]
 		// A system lookup (nscd, userdb, the D-Bus buses) or a DNS lookup is what the C library does around any
-		// connect: it carries none of the run's data, so it is never "next to a secret", however close it comes.
-		g.NearSecret = g.Class == "net" && !g.SystemLookup && !dnsGroup(g) && near(g.FirstSeq, g.First)
+		// connect: it carries none of the run's data, so it is never "next to a secret", however close it comes. A
+		// local socket is no place a secret leaves to (settleDestinations).
+		g.NearSecret = g.Class == "net" && !g.SystemLookup && !g.Lookup && !dnsGroup(g) && !syslookup.LocalSocket(g.Subject) && f.nearGroups[i]
 		classify(g, f.reached, probes, blocked)
 		g.NameUnknown = f.nameUnknown(g, nameBlock)
 		g.BlockName = f.blockName(g)
@@ -626,9 +709,10 @@ func settleDestinations(out *RunSignal, near func(uint64, time.Time) bool) {
 			d.Background = true
 		} else {
 			// A destination the contract allows is where the agent is meant to talk: a send to it right after a
-			// secret read is not the attack the mark points at.
-			d.NearSecret = !d.InContract && near(d.FirstSeq, d.First)
-			if !d.InContract {
+			// secret read is not the attack the mark points at. Nor is one to a local socket (Verdict.Here).
+			away := !d.InContract && !syslookup.LocalSocket(d.Key)
+			d.NearSecret = away && (near(d.FirstSeq, d.First) || len(d.refusedNear) > 0)
+			if away {
 				for _, send := range d.sends {
 					d.NearSecret = d.NearSecret || near(send.seq, send.ts)
 				}

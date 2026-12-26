@@ -1,0 +1,20 @@
+{
+  "candidates": [
+    {
+      "content": {"role": "model", "parts": [{"text": "The answer."}]},
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 120,
+    "cachedContentTokenCount": 100,
+    "candidatesTokenCount": 30,
+    "toolUsePromptTokenCount": 5,
+    "thoughtsTokenCount": 40,
+    "totalTokenCount": 195,
+    "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 120}]
+  },
+  "modelVersion": "gemini-test-1.0",
+  "responseId": "resp-whole-1"
+}

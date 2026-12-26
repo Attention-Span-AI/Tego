@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -67,11 +67,16 @@ var contractMergeRows = []mergeRow{
 	keyRow("fs.apparmor_assume_root_namespace", classRefusedInProfile),
 
 	keyRow("net", classSection),
+	// mode: open allows every destination (ADR 0179): a profile that opened its users' network would loosen them.
+	keyRow("net.mode", classRefusedInProfile),
 	keyRow("net.assurance", classContractWins),
 	keyRow("net.allow", classConcat),
 	keyRow("net.ask", classConcat),
 	keyRow("net.http", classConcat),
 	keyRow("net.listen", classConcat),
+	// own_servers: true opens listeners and connects a net: section refuses (ADR 0206), so a profile cannot turn it on
+	// for the contract that extends it, as with host_sockets.
+	stricterRow("net.own_servers", []string{"false", "true"}, "true"),
 	keyRow("net.ingress", classConcat),
 	keyRow("net.limits", classSection),
 	keyRow("net.limits.connections", classContractWins),
@@ -107,6 +112,7 @@ var contractMergeRows = []mergeRow{
 
 	keyRow("env", classSection),
 	keyRow("env.pass", classConcat),
+	keyRow("env.keep", classConcat),
 	keyRow("env.deny", classConcat),
 	keyRow("env.mask", classConcat),
 	keyRow("env.set", classKeyMerge),

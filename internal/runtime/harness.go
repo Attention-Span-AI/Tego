@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -54,7 +54,7 @@ const hookStateName = "hook-state"
 // GapReasonUnavailable is gap what=record why=reason-unavailable: a run provisioned for a harness (any harness: but
 // none) that has no readable reason file, since it has no usable runtime directory (no absolute XDG_RUNTIME_DIR, or a
 // root launcher). The agent has no TEGO_REASON and nothing was provisioned; the ledger says so right after run_start.
-const GapReasonUnavailable = "reason-unavailable"
+const GapReasonUnavailable = record.GapReasonUnavailable
 
 // harnessState is what the run provisioned for its harness (provisionHarness), for childSpec and run_start.
 type harnessState struct {
@@ -65,6 +65,40 @@ type harnessState struct {
 	// stateDir is hook-state/, and stateID the directory makeHookState made, which grantHookState requires.
 	stateDir string
 	stateID  fileID
+	// linkExempt is the hook's program or loader held although it has several names (ADR 0174 D5), for
+	// run_start.link_exemptions.
+	linkExempt []agent.LinkExemption
+	// unrouted is a Pi run whose forwarder has a listener no route leads to (emitPiUnroutedGap).
+	unrouted bool
+}
+
+// GapPiUnrouted is gap what=capture why=pi-unrouted binary=pi: a Pi run with a model listener and no route to it. Pi's
+// route is its extension's (ADR 0181 D4), so it goes with a provision that was not made (no runtime directory, a hook the
+// exec rules do not admit) or that found none for any models entry. An enforcing run refuses Pi's own calls to the model, so
+// it fails closed; an observe run lets them pass uncounted. The record says why in both.
+const GapPiUnrouted = "pi-unrouted"
+
+// emitPiUnroutedGap writes GapPiUnrouted once, right after run_start.
+func (r *runner) emitPiUnroutedGap() {
+	if r.harness.unrouted {
+		r.emitGap(source.Gap{What: record.GapCapture, Why: GapPiUnrouted, Binary: string(harness.Pi)})
+	}
+}
+
+// modelListeners are the run's forwarder's listeners as a provisioner is told of them (harness.Run.Models), nil for a
+// run with no forwarder.
+func (r *runner) modelListeners() []harness.ModelListener {
+	var out []harness.ModelListener
+	for _, s := range r.allSources() {
+		ms, ok := s.(source.ModelSource)
+		if !ok {
+			continue
+		}
+		for _, l := range ms.ModelListeners() {
+			out = append(out, harness.ModelListener{Provider: l.Model.Provider, Host: l.Model.Host, Port: l.Model.Port, URL: l.URL})
+		}
+	}
+	return out
 }
 
 // provisionHarness is the provisioning point, called once in prepare after createRuntimeDir and before Prepare, since
@@ -84,6 +118,8 @@ func (r *runner) provisionHarness() error {
 		return nil
 	}
 	r.harness.start = &record.HarnessStart{Name: string(name), ReasonFile: r.reasonFile}
+	models := r.modelListeners()
+	r.harness.unrouted = name == harness.Pi && len(models) > 0 // until a provision with a route is applied
 	var p Provisioner
 	if r.deps.Harness != nil {
 		p = r.deps.Harness(name)
@@ -104,6 +140,7 @@ func (r *runner) provisionHarness() error {
 		RunID: string(r.id), Tier: string(r.tier()), Root: os.Geteuid() == 0, RuntimeDir: r.runtimeDir,
 		ReasonFile: r.reasonFile, StateDir: filepath.Join(r.runtimeDir, hookStateName), CodexHome: r.codexHome,
 		TegoExe: exe, Argv: argv, Env: r.agentEnv(), AllowList: !r.rt.ExecUnrestricted(), ReadUserFile: r.readUserFile,
+		Models: models,
 	}
 	prov, err := p.Provision(run)
 	if err != nil {
@@ -132,16 +169,37 @@ func (r *runner) provisionHarness() error {
 	}
 	if d.Why != "" {
 		r.harness.start.Why = d.Why
-		what := fmt.Sprintf("harness %s is not provisioned: its hook %q is not admitted by the run's exec rules (%s, rule %s%s); "+
-			"the agent learns of refusals through TEGO_REASON only", name, prov.Hook.Argv, d.Why, d.Rule, detailOf(d.Detail))
+		what := fmt.Sprintf("harness %s is not provisioned: its hook %q is not admitted by the run's exec rules (%s, %s%s); "+
+			"the agent learns of refusals through TEGO_REASON only%s", name, prov.Hook.Argv, d.Why, d.RuleWords(), detailOf(d.Detail), RoutesDropped(prov))
 		r.log.Warn("run: " + what)
 		if r.deps.Warn != nil {
 			r.deps.Warn(WarnHarnessHookRefused, what)
 		}
 		return nil
 	}
+	for _, s := range prov.Unrouted {
+		r.log.Warn("run: harness " + string(name) + ": " + s)
+		if r.deps.Warn != nil {
+			r.deps.Warn(WarnHarnessModelUnrouted, s)
+		}
+	}
 	r.rt = d.Table // the hook's exact-argv grant, when an allow-list contract needed one (ADR 0064)
+	r.harness.linkExempt = d.LinkExemptions
+	// A provision that names no route and says none is missing is a pi command that calls no model (pi install).
+	r.harness.unrouted = r.harness.unrouted && len(prov.Routes) == 0 && len(prov.Unrouted) > 0
 	return r.applyProvision(prov)
+}
+
+// RoutesDropped is what the harness-hook-refused warning adds for a provision that carried model routes
+// (Provision.Routes), "" for one with none. With the provision dropped the harness has no way to the forwarder, and
+// under capture: forwarder a direct connection to the model is refused: without this sentence the person sees an
+// agent that cannot reach its model and no word of why. An observe run refuses nothing, so there the calls reach the
+// model directly and uncounted; compile does not know which kind of run follows, so the sentence says "enforcing".
+func RoutesDropped(p harness.Provision) string {
+	if len(p.Routes) == 0 {
+		return ""
+	}
+	return ", and its " + strings.Join(p.Routes, " and ") + " model calls have no route to the run's forwarder: an enforcing run refuses them, never passes them around it"
 }
 
 // detailOf is ": "+detail, or "" for none.
@@ -230,6 +288,10 @@ func declaredHarness(rt *agent.RuleTable) harness.Name {
 // WarnHarnessHookRefused is the diagnostic code of the warning a run, and compile, print when a harness's provision is
 // dropped because the run's exec rules do not admit its hook.
 const WarnHarnessHookRefused = "harness-hook-refused"
+
+// WarnHarnessModelUnrouted is the diagnostic code of the warning a run, and compile, print for model calls of the agent
+// that have no way to the run's forwarder (harness.Provision.Unrouted).
+const WarnHarnessModelUnrouted = "harness-model-unrouted"
 
 // applyProvision makes the provision: hook-state/ first (so no file can take its name), then each file, exclusively and
 // by directory descriptor, then the hook-state grant; the argv replaces the run's command, and the environment

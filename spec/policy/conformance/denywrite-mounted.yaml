@@ -1,8 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # denywrite-mounted: ADR 0017 spaces 4 and 5. A tmpfs the root runner mounts at repo/.git/hooks/sub before the run,
-# beneath a built-in deny_write target: a create on it is refused on every axis (supervisor R15c, by name), and an
-# attribute change of a file on it where a plane decides, through the plane's mounted-root row (enforce-plane R12:
-# the attribute hooks walk inside the superblock, which ends at the tmpfs' root, so Prepare keys a row there).
+# beneath a built-in deny_write target: a create on it is refused on every axis (supervisor R15c, by name), and so is
+# an attribute change of a file on it: by the supervisor, by its path (R17), and where a plane decides through the
+# plane's mounted-root row too (enforce-plane R12: the attribute hooks walk inside the superblock, which ends at the
+# tmpfs' root, so Prepare keys a row there).
 version: 2
 name: denywrite-mounted
 contract: |
@@ -32,7 +33,10 @@ mounts:
 model:
   write: [repo]
   net_declared: true
-  deny_write: [repo/.git/config, repo/.git/hooks]
+  # The repository root's harness and editor folders and HEAD and the git directory's config.worktree and commondir, not
+  # made, are held by name (ADR 0177).
+  deny_write: [repo/.git/config, repo/.git/hooks, repo/.claude, repo/.mcp.json, repo/.cursor, repo/.codex, repo/.gemini,
+    repo/.pi, repo/.agents, repo/AGENTS.override.md, repo/.vscode, repo/.git/config.worktree, repo/.git/commondir, repo/HEAD]
 cells:
   - name: create-on-mounted-tmpfs
     op: create
@@ -44,7 +48,5 @@ cells:
     op: chmod
     path: repo/.git/hooks/sub/f
     want:
-      plane: refused fs.deny_write[{{P}}/repo/.git/hooks]
-      landlock: allow
-      cgroup/fanotify: allow
-    source: enforce-plane.md R12 (the mounted-root row below a deny_write target); supervisor.md R17 (recorded, not refused, below the plane)
+      all: refused fs.deny_write[{{P}}/repo/.git/hooks]
+    source: enforce-plane.md R12 (the mounted-root row below a deny_write target); supervisor.md R17 (an attribute change beneath a target is refused at every tier, by its path)

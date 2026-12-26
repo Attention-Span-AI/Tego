@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/execpin"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch/rows"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -963,4 +964,158 @@ func TestMatcherPanicRefusesOnlyThatExec(t *testing.T) {
 	wantExecAnswer(t, f, record.VerdictRefused)
 	execAt(l, f, nrFor(t, "execve"), 42, 1, "/usr/bin/ls", "ls")
 	wantExecAnswer(t, f, record.VerdictAllow)
+}
+
+// uutilsPolicy is commandPolicy with the Rust core tools' file recognised under the identity of uu (agent.ExecCommands.Uutils;
+// Ubuntu's build, checked, is 26.04's 0.10.0), and the host fact the readings need set as it is on Ubuntu 25.10 and NixOS.
+func uutilsPolicy(t *testing.T, uu string, checked bool, entries ...string) *Policy {
+	t.Helper()
+	stubHostFacts(t, []byte("1\n"), nil)
+	pol := commandPolicy(t, entries...)
+	ec := pol.Rules.ExecCommands
+	var ps []*execmatch.Pattern
+	for _, e := range ec.Entries {
+		ps = append(ps, e.Pattern)
+	}
+	id := fakeID(uu)
+	build := ""
+	if checked {
+		build = "0.10.0"
+	}
+	ec.Uutils = map[execmatch.ID]execmatch.UutilsFile{{Dev: id.dev, Ino: id.ino}: {Checked: checked, Build: build, Names: []string{"ls", "rm", "env", "coreutils"}}}
+	ec.Index = execmatch.NewIndex(rows.Builtin(), ps, execmatch.IndexOptions{Uutils: ec.Uutils})
+	return pol
+}
+
+// TestExecCommandUutilsFacts: the facts a start of the Rust core tools' file needs reach the matcher (ADR 0174 D17): its
+// identity, the walked link's name with its " (deleted)" suffix taken off, and argv. On Ubuntu's build a name that picks
+// no tool is read as every ruled tool, whatever the build checks of it, and every start is guarded.
+func TestExecCommandUutilsFacts(t *testing.T) {
+	nr := nrFor(t, "execve")
+	const uu = "/usr/lib/cargo/bin/coreutils/ls"
+	for _, tc := range []struct {
+		name  string
+		path  string
+		image execImage
+		argv  []string
+		want  record.Verdict
+	}{
+		{"plain ls", "/usr/bin/ls", execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}, []string{"ls", "-l"}, record.VerdictAllow},
+		{"exec -a foo of ls: foo picks no tool", "/usr/bin/ls", execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}, []string{"foo", "-l"}, record.VerdictRefused},
+		{"exec -a farm of ls, argv1 rm", "/usr/bin/ls", execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}, []string{"farm", "rm", "-rf", "t"}, record.VerdictRefused},
+		{"a link farm to ls, argv0 ls", "/w/farm", execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}, []string{"ls", "-r", "t"}, record.VerdictRefused},
+		{"a deleted link, argv0 'ls (deleted)'", "/proc/9/exe", execImage{id: fakeID(uu), linked: true, nlink: 114, link: uu + " (deleted)", here: false}, []string{"ls (deleted)", "rm", "x"}, record.VerdictRefused},
+		// AT_EXECFN under /proc/ is no name any build takes a tool from: argv[0] and the walked link decide.
+		{"a deleted link started by its name", "/proc/9/exe", execImage{id: fakeID(uu), linked: true, nlink: 114, link: uu + " (deleted)", here: false}, []string{"ls", "x"}, record.VerdictAllow},
+	} {
+		f := newFake()
+		f.images[tc.path] = tc.image
+		l, sink := newTestLoop(t, f, uutilsPolicy(t, uu, true, "deny: rm"))
+		execAt(l, f, nr, 42, 0, tc.path, tc.argv...)
+		wantExecAnswer(t, f, tc.want)
+		ev := sink.one(t)
+		if ev.Verdict != tc.want {
+			t.Errorf("%s: %s %s, want %s", tc.name, ev.Verdict, ev.Rule, tc.want)
+		}
+	}
+}
+
+// TestExecCommandUutilsByDescriptor: a start of Ubuntu's Rust core tools file by descriptor (execveat of an empty path)
+// reaches the rule with AT_EXECFN as the kernel spells it, /dev/fd/<n>, which no build takes a tool from, so argv[0] and
+// the walked link decide it (ADR 0174 D17): ls runs, a name that picks no tool is refused.
+func TestExecCommandUutilsByDescriptor(t *testing.T) {
+	const uu = "/usr/lib/cargo/bin/coreutils/ls"
+	for _, tc := range []struct {
+		argv []string
+		want record.Verdict
+	}{
+		{[]string{"ls", "-l"}, record.VerdictAllow},
+		{[]string{"foo", "-l"}, record.VerdictRefused},
+		{[]string{"", "rm", "x"}, record.VerdictRefused},
+	} {
+		f := newFake()
+		f.images["fd:5"] = execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}
+		l, _ := newTestLoop(t, f, uutilsPolicy(t, uu, true, "deny: rm"))
+		const argvAddr = 0x200000
+		execFixture(f, argvAddr, tc.argv)
+		l.handle(notifFor(execveAtNR(), 42, 5, 0, argvAddr, 0, uint64(unix.AT_EMPTY_PATH)))
+		wantExecAnswer(t, f, tc.want)
+	}
+}
+
+// TestExecPinGuardsEveryStartOfTheRustCoreTools: in a pinned run, an admitted start of Ubuntu's Rust core tools file
+// that holds a denied tool carries the pin's guard bit, whatever its names, so the kernel refuses it traced (ADR 0048 (3),
+// ADR 0174 D17); a file that holds no ruled tool is not guarded by the rule.
+func TestExecPinGuardsEveryStartOfTheRustCoreTools(t *testing.T) {
+	nr := nrFor(t, "execve")
+	const uu = "/usr/lib/cargo/bin/coreutils/ls"
+	img := execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true}
+	for _, tc := range []struct {
+		name, entry string
+		argv        []string
+		guard       bool
+	}{
+		{"plain ls under deny rm", "deny: rm", []string{"ls", "-l"}, true},
+		{"exec -a env of ls under deny rm (both names pick a tool)", "deny: rm", []string{"env", "f"}, true},
+		{"plain ls under deny git push", "deny: git push", []string{"ls", "-l"}, false},
+	} {
+		f := newFake()
+		f.images["/usr/bin/ls"] = img
+		l, _, pinner := pinnedLoop(t, f, uutilsPolicy(t, uu, true, tc.entry))
+		execAt(l, f, nr, 42, 0, "/usr/bin/ls", tc.argv...)
+		wantExecAnswer(t, f, record.VerdictAllow)
+		if len(pinner.writes) != 1 {
+			t.Fatalf("%s: %d pins written, want 1", tc.name, len(pinner.writes))
+		}
+		if p := decodePin(pinner.writes[0].pin); (p.Flags&execpin.FlagGuard != 0) != tc.guard {
+			t.Errorf("%s: pin flags %#x, want the guard bit %v", tc.name, p.Flags, tc.guard)
+		}
+	}
+}
+
+// TestExecPinGuardsAScriptAndALoaderOfTheRustCoreTools: the guard bit of TestExecPinGuardsEveryStartOfTheRustCoreTools for
+// the other forms a start of Ubuntu's file takes: a `#!/usr/bin/env` script, whose interpreter is the file, and a program
+// the dynamic loader runs, which is the file. Both are admitted under deny: [rm] and carry the guard bit.
+func TestExecPinGuardsAScriptAndALoaderOfTheRustCoreTools(t *testing.T) {
+	nr := nrFor(t, "execve")
+	const uu = "/usr/lib/cargo/bin/coreutils/ls"
+	const ld = "/lib64/ld-linux-x86-64.so.2"
+	img := execImage{id: fakeID(uu), linked: true, nlink: 115, link: uu, here: true, head: []byte("\x7fELF")}
+	for _, tc := range []struct {
+		name, path string
+		argv       []string
+		form       uint8
+	}{
+		{"a #!/usr/bin/env script", "/w/build.py", []string{"./build.py", "out"}, execpin.FormScript},
+		// The loader's own pathname is AT_EXECFN of the program it runs: under its own name it picks no tool and is refused
+		// (TestUutilsLoaderRouteOnCheckedBuild), so the loader here is a link of it named ls.
+		{"the loader, linked as ls, running ls", "/w/ls", []string{"/w/ls", "/usr/bin/ls", "-l"}, execpin.FormDirect},
+	} {
+		f := newFake()
+		ldImg := execImage{id: fakeID(ld), linked: true, link: ld, here: true, head: elfHead(3, 1, 1)}
+		f.images = map[string]execImage{
+			"/w/build.py":  {id: fakeID("/w/build.py"), linked: true, link: "/w/build.py", here: true, head: []byte("#!/usr/bin/env python3\n")},
+			"/usr/bin/env": {id: img.id, linked: true, nlink: 115, link: "/usr/lib/cargo/bin/coreutils/env", here: true, head: img.head},
+			"/usr/bin/ls":  img,
+			"/w/ls":        {id: ldImg.id, linked: true, nlink: 2, link: "/w/ls", here: true, head: ldImg.head},
+		}
+		pol := uutilsPolicy(t, uu, true, "deny: rm")
+		ec := pol.Rules.ExecCommands
+		var ps []*execmatch.Pattern
+		for _, e := range ec.Entries {
+			ps = append(ps, e.Pattern)
+		}
+		ldID := fakeID(ld)
+		ec.Index = execmatch.NewIndex(rows.Builtin(), ps, execmatch.IndexOptions{Uutils: ec.Uutils,
+			Loaders: map[execmatch.ID]bool{{Dev: ldID.dev, Ino: ldID.ino}: true}})
+		l, _, pinner := pinnedLoop(t, f, pol)
+		execAt(l, f, nr, 42, 0, tc.path, tc.argv...)
+		wantExecAnswer(t, f, record.VerdictAllow)
+		if len(pinner.writes) != 1 {
+			t.Fatalf("%s: %d pins written, want 1", tc.name, len(pinner.writes))
+		}
+		if p := decodePin(pinner.writes[0].pin); p.Flags&execpin.FlagGuard == 0 || p.Form != tc.form {
+			t.Errorf("%s: pin form %d flags %#x, want form %d with the guard bit", tc.name, p.Form, p.Flags, tc.form)
+		}
+	}
 }

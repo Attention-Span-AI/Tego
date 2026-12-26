@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # CI's build-test job before each commit (scripts/precommit.sh). Enable with:
 #   git config core.hooksPath .githooks

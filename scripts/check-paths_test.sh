@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-paths.py against planted names: one of each kind it must refuse, the names it must accept, an empty list,
 # a tree walked with --root, and the checker's own run over this checkout.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -42,8 +42,20 @@ func newChangeFix(t *testing.T) *changeFix {
 		t.Fatal(err)
 	}
 	trustPeer(s)
+	noWriteDeadline(t, s)
 	f.s, f.c = s, login(t, s)
 	return &changeFix{rulesFix: f, svc: svc}
+}
+
+// newReviewedFix is newChangeFix with every check of a contract answered yes at once, in this process: for the tests of
+// what the pages carry and which review a Save may use. No compiler decides those, and one in a helper would let the
+// machine's load answer for the dashboard. The review crosses into a helper and back in internal/control/rules
+// (TestRemoteBuilderReviewAcrossRequests) and in TestRealGovernedPreviewThenThePersonsSave.
+func newReviewedFix(t *testing.T) *changeFix {
+	t.Helper()
+	f := newChangeFix(t)
+	f.svc.Compile = checked
+	return f
 }
 
 // ref is the service's ref of the rules file at path.
@@ -118,6 +130,7 @@ func TestChangeGroupsCoverEditKeys(t *testing.T) {
 // with its hint, every form a GET to the preview carrying the ref and base; a file that sets env values offers the
 // YAML editor with every value hidden and never shows one; another file's editor holds its text.
 func TestRulesChangeForm(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	w := do(f.s, "GET", "/rules/change?c="+legacyRef(f.source), "127.0.0.1:8484", f.c)
 	ref := f.ref(t, f.source)
@@ -132,7 +145,7 @@ func TestRulesChangeForm(t *testing.T) {
 		"Change rules", "rules-demo", "Programs it may run", "Can change", "Can never read", "Asks you before it reads",
 		`<span class="mono rc-entry" title="git">git</span>`, `name="op" value="remove"`, `name="key" value="exec.allow"`, `name="v" value="git"`,
 		`name="base" value="` + ref.Base + `"`, `name="c" value="` + ref.Ref + `"`, `action="/rules/change/preview"`,
-		html.EscapeString("git, /usr/bin/git, or git status"), `placeholder="e.g. ./out/"`, "History", "No changes yet",
+		html.EscapeString("git, the full path that command -v git prints, or git status"), `placeholder="e.g. ./out/"`, "History", "No changes yet",
 		"Simple and Full editor", "DEMO_TOKEN: " + rulesview.Hidden, "saving puts each back", `name="text"`, "/static/rules-change.css",
 	} {
 		if !strings.Contains(body, want) {
@@ -172,6 +185,7 @@ func TestRulesChangeForm(t *testing.T) {
 // page names it by, both for a file runs ran and for one set up here that no run ran yet, whose Rules page that link
 // missed (404) while the two pages named a file by two refs.
 func TestChangePageLinksBackToItsRules(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.withSetup(t)
 	dir := filepath.Join(filepath.Dir(f.proj), "fresh")
@@ -209,6 +223,7 @@ func TestChangePageLinksBackToItsRules(t *testing.T) {
 // run", and a widening shows the amber box with a required checkbox and a button that is not primary; neither writes
 // the file or the journal.
 func TestPreviewWritesNothing(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)
@@ -306,6 +321,7 @@ func TestRulesChangeRefusesCrossSite(t *testing.T) {
 // then gives the file its exact old text back. A confirm on a stale base writes nothing and goes back to the change
 // on the file now, with a line saying why.
 func TestRulesChangeSaveAndUndo(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)
@@ -373,6 +389,7 @@ func TestRulesChangeSaveAndUndo(t *testing.T) {
 // TestRulesChangeWidenNeedsAck: a widening confirmed without the acknowledgement writes nothing and asks for it; with
 // it, the file is written.
 func TestRulesChangeWidenNeedsAck(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)
@@ -406,6 +423,7 @@ func TestRulesChangeWidenNeedsAck(t *testing.T) {
 // changes env values is refused; a contract that sets them takes a free edit with each value hidden, which saving
 // puts back.
 func TestRawEditor(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.other)
 	before := readText(t, f.other)
@@ -638,6 +656,7 @@ func TestChangeWithoutService(t *testing.T) {
 // where the preview showed only the lists the form changes and the free edit showed only a diff and "Whole file
 // replaced".
 func TestChangePagesNameEveryFamilyTheChangeMoves(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	src := f.ref(t, f.source)
 	_, body := f.get(t, "/rules/change/preview?"+url.Values{"c": {src.Ref}, "base": {src.Base}, "op": {"remove"}, "key": {"exec.allow"}, "v": {"git"}}.Encode())

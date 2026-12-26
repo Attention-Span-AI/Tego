@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -15,6 +15,7 @@ import (
 // Review counterexample 1: declaring a dependency directory writable must not spend the
 // project's scan budget there and drop a previously found secret (ADR 0043 D10).
 func TestWriteDeclarationCannotStarveProjectSecretScan(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if err := os.Remove(filepath.Join(f.project, ".env")); err != nil {
 		t.Fatal(err)
@@ -48,6 +49,7 @@ func TestWriteDeclarationCannotStarveProjectSecretScan(t *testing.T) {
 // declaration must add neither that coverage nor a promise about moving future declared names.
 // The ordinary contract/cwd roots and held glob checks remain exactly as before the extension.
 func TestWriteDeclarationsDoNotExtendNameScopes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, dir, deny string
 	}{

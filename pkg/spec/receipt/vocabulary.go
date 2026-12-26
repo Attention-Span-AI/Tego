@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -33,7 +33,7 @@ var codes = []Code{
 	{CodeCaptureGap, LevelPartial, "tego could not read some model traffic, so the token counts are a floor"},
 	{CodeUnmetered, LevelPartial, "some model responses carried no token counts, so the token counts are a floor"},
 	{CodeModelTimeUnseen, LevelPartial, "model traffic was not captured, so time spent waiting on the model counts as quiet"},
-	{CodeTruncated, LevelPartial, "a list stops at its cap; the counts beside it are complete"},
+	{CodeTruncated, LevelPartial, "a list stops at its cap; a count of refusals stays complete, a count of files is then a floor"},
 	{CodeUnpriced, LevelPartial, "some metered responses had no price, so the cost is a floor"},
 	{CodeNoPriceTable, LevelNone, "there was no usable price table, so the cost is not estimated"},
 	{CodeMissedActions, LevelPartial, "tego knows it missed some actions, so the counts are a minimum"},

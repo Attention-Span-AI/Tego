@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """agent.py -- a stand-in for ANY custom agent: an autonomous work loop like a coding bot (README.md).
 
 It is not an AI and it is not Claude Code or Codex; it is the shape every agent has. Tego treats it as a black box,

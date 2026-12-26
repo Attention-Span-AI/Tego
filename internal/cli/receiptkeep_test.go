@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -77,12 +77,12 @@ func stampedRunAt(t *testing.T, by receipt.MadeBy, minor int) (id, dir string) {
 
 // summarizeRun is the summary of a run with no copy of its receipt kept: what a test reads the summary's words from.
 func summarizeRun(ctx context.Context, m *config.Machine, anchor string, res tegoruntime.Result, mode agent.RecordMode) *endSummary {
-	return summarizeRunKeeping(ctx, m, anchor, res, mode, false)
+	return summarizeRunKeeping(ctx, nil, m, anchor, res, mode, false, nil)
 }
 
 // finishKeeping is what tego run does at the end: the summary in one pass, then the kept receipt.
 func finishKeeping(ctx context.Context, anchor string, res tegoruntime.Result) (*endSummary, string) {
-	s := summarizeRunKeeping(ctx, &config.Machine{}, anchor, res, agent.RecordSummary, true)
+	s := summarizeRunKeeping(ctx, nil, &config.Machine{}, anchor, res, agent.RecordSummary, true, nil)
 	var errs bytes.Buffer
 	keepReceipt(ctx, &errs, "tego run", res, s)
 	return s, errs.String()
@@ -135,7 +135,7 @@ func TestRunEndKeepsTheBoundReceipt(t *testing.T) {
 // not one word to the summary.
 func TestKeptReceiptDoesNotChangeTheSummary(t *testing.T) {
 	_, _, anchor, res := keptRun(t)
-	kept := summarizeRunKeeping(t.Context(), &config.Machine{}, anchor, res, agent.RecordSummary, true)
+	kept := summarizeRunKeeping(t.Context(), nil, &config.Machine{}, anchor, res, agent.RecordSummary, true, nil)
 	plain := summarizeRun(t.Context(), &config.Machine{}, anchor, res, agent.RecordSummary)
 	if kept == nil || plain == nil || kept.kept == nil || plain.kept != nil {
 		t.Fatalf("kept %+v plain %+v", kept, plain)
@@ -193,7 +193,7 @@ func TestKeptReceiptIsSkippedWhenTheRunHasNoCompleteRecord(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	s := summarizeRunKeeping(context.Background(), &config.Machine{}, anchor, res, agent.RecordSummary, true)
+	s := summarizeRunKeeping(context.Background(), nil, &config.Machine{}, anchor, res, agent.RecordSummary, true, nil)
 	var errs bytes.Buffer
 	keepReceipt(ctx, &errs, "tego run", res, s)
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) || errs.Len() != 0 {

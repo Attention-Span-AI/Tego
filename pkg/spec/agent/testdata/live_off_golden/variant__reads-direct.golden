@@ -1,7 +1,8 @@
 load:
 compile:
-warning: $STARTER/reads-direct/agent.yaml:1: best effort (host_sockets/root-tier): with no net: section the supervisor's relay and Landlock refuse outside sockets, as at tier landlock; root tiers also carry immutable Unix name checks, but those programs do not establish a peer inode for every alias, and a send the supervisor continues can re-read a changed destination: best effort at the root tiers for aliases and unsupported datagrams; the cell is recorded in run_start best_effort and never counted as enforced (ADR 0070) [unenforced]
-  fix: add a net: section naming every endpoint the agent needs, whose unix: entries the root tiers admit in the kernel where their unix programs load, or pin tier: landlock, which makes no root-tier claim
+warning: $STARTER/reads-direct/agent.yaml: no net: section, so every connection is refused but name lookups and Tego's own endpoints: name each host the agent needs under net.allow, or write net: {mode: open} to allow every destination [net-default]
+warning: $STARTER/reads-direct/agent.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
+  fix: add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config
 table:
 {
  "ExecCommands": null,
@@ -71,6 +72,16 @@ table:
     "At": "$HOME/.gemini",
     "Path": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Resolved": "$HOME/.gemini/mcp-oauth-tokens.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/auth.json",
+    "Resolved": "$HOME/.pi/agent/auth.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/mcp-auth.json",
+    "Resolved": "$HOME/.pi/agent/mcp-auth.json"
    },
    {
     "At": "$HOME/.copilot",
@@ -224,8 +235,28 @@ table:
    },
    {
     "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops/age",
+    "Resolved": "$HOME/.config/sops/age"
+   },
+   {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops-nix/secrets",
+    "Resolved": "$HOME/.config/sops-nix/secrets"
+   },
+   {
+    "At": "$HOME/.config",
     "Path": "$HOME/.config/tego/agent.env",
     "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-chatgpt",
+    "Resolved": "$HOME/.local/share/tego/codex-chatgpt"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-api-key",
+    "Resolved": "$HOME/.local/share/tego/codex-api-key"
    },
    {
     "At": "$HOME/.mozilla",
@@ -326,6 +357,7 @@ table:
   "AskConfig": null,
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -529,6 +561,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -588,7 +621,17 @@ table:
    "MCP": null,
    "Models": null,
    "Name": "reads-direct",
-   "Net": null,
+   "Net": {
+    "Allow": null,
+    "Ask": null,
+    "Assurance": "",
+    "DNS": null,
+    "HTTP": null,
+    "Ingress": null,
+    "Limits": null,
+    "Listen": null,
+    "Proxy": null
+   },
    "Prompt": "",
    "Reason": null,
    "Record": "",
@@ -679,6 +722,14 @@ table:
    {
     "Pattern": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
    },
    {
     "Pattern": "$HOME/.copilot/config.json",
@@ -805,8 +856,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1396,6 +1463,8 @@ table:
    "PATH",
    "HOME"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "python3",
@@ -1751,38 +1820,38 @@ table:
   "Harness": "generic",
   "HarnessHook": null,
   "Hash": [
-   187,
+   167,
+   219,
+   136,
+   202,
+   177,
+   135,
+   192,
+   204,
+   43,
+   9,
+   207,
+   10,
+   219,
+   227,
+   32,
+   247,
+   150,
    90,
-   87,
-   134,
+   95,
+   229,
+   95,
+   154,
+   74,
+   147,
+   97,
+   13,
    24,
-   250,
-   222,
-   142,
-   3,
-   94,
-   197,
-   138,
-   157,
-   81,
-   23,
-   143,
-   186,
-   84,
-   170,
-   158,
-   77,
-   209,
-   133,
-   52,
-   190,
-   240,
-   28,
-   91,
-   199,
-   166,
-   79,
-   223
+   85,
+   108,
+   183,
+   45,
+   215
   ],
   "Home": "$HOME",
   "Ingress": null,
@@ -1848,8 +1917,8 @@ table:
   ],
   "NameExempt": null,
   "NameLeftOut": null,
-  "Net": null,
-  "NetAsk": null,
+  "Net": [],
+  "NetAsk": [],
   "NetAssurance": "best-effort",
   "NetLimits": {
    "Bytes": null,
@@ -1994,6 +2063,14 @@ table:
      "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
     },
     {
+     "Pattern": "$HOME/.pi/agent/auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+    },
+    {
+     "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+    },
+    {
      "Pattern": "$HOME/.copilot/config.json",
      "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
     },
@@ -2118,8 +2195,24 @@ table:
      "Rule": "fs.deny_read[$HOME/.oci]"
     },
     {
+     "Pattern": "$HOME/.config/sops/age",
+     "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+    },
+    {
+     "Pattern": "$HOME/.config/sops-nix/secrets",
+     "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+    },
+    {
      "Pattern": "$HOME/.config/tego/agent.env",
      "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-api-key",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

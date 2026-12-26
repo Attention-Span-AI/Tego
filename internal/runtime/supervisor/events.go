@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/fifo"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -80,10 +81,15 @@ type netPayload struct {
 // a process of its own.
 func (l *Loop) event(n *notif, kind record.Kind, src record.Source) *record.Event {
 	pol := l.table.Load().pol
-	return &record.Event{
+	ev := &record.Event{
 		V: record.Version, TS: time.Now(), MonoNS: n.recvMono, Run: pol.RunID, Agent: pol.Agent,
 		PID: l.tgidOfNotif(n), TID: n.pid, Kind: kind, Source: src,
 	}
+	switch kind {
+	case record.KindFS, record.KindNet, record.KindExec, record.KindMCP, record.KindRefused:
+		ev.AskID = n.askID
+	}
+	return ev
 }
 
 // tgidCacheSize bounds tgidCache. It bounds memory only: a cached answer can outlive its thread's id — pids
@@ -93,9 +99,8 @@ const tgidCacheSize = 4096
 
 // tgidCache maps a thread id to its thread group, first in, first out.
 type tgidCache struct {
-	mu    sync.Mutex
-	m     map[int]int
-	order []int
+	mu sync.Mutex
+	m  *fifo.Map[int, int]
 }
 
 // tgidOfNotif is tgidOf of the notifying thread, asked once per notification.
@@ -114,7 +119,7 @@ func (l *Loop) tgidOfNotif(n *notif) int {
 func (l *Loop) tgidOf(tid int) int {
 	c := &l.tgids
 	c.mu.Lock()
-	g, ok := c.m[tid]
+	g, ok := c.m.Get(tid)
 	c.mu.Unlock()
 	if ok && l.k.InGroup(g, tid) {
 		return g
@@ -126,16 +131,9 @@ func (l *Loop) tgidOf(tid int) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
-		c.m = make(map[int]int, tgidCacheSize)
+		c.m = fifo.New[int, int](tgidCacheSize)
 	}
-	if _, ok := c.m[tid]; !ok {
-		if len(c.order) >= tgidCacheSize {
-			delete(c.m, c.order[0])
-			c.order = c.order[1:]
-		}
-		c.order = append(c.order, tid)
-	}
-	c.m[tid] = g
+	c.m.Put(tid, g)
 	return g
 }
 
@@ -190,6 +188,11 @@ func (l *Loop) emit(ev *record.Event, payload any) {
 	if err := ev.SetPayload(payload); err != nil {
 		l.log.Warn("supervisor: event payload", "kind", ev.Kind, "err", err)
 		return
+	}
+	if ev.AskID != "" {
+		if err := ev.SetAskID(ev.AskID); err != nil {
+			l.log.Warn("supervisor: event ask id", "kind", ev.Kind, "err", err)
+		}
 	}
 	l.sink.Emit(ev)
 }

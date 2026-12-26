@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -39,7 +39,8 @@ func TestRawChanges(t *testing.T) {
 // running run, says why its widening waits for the next run, and Save places the blocks it was asked to; an entry
 // another one still covers is not offered.
 func TestRawEditOffersApplyNow(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	f.live[runA2] = true
 	ctx := context.Background()
 	c := f.ref(t, f.contract)

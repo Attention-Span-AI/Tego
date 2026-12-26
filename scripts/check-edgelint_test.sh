@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-edgelint_test.sh — .golangci.yml's edge socket ban ("the edge opens no socket", ADR 0100 (1d)) against its
 # fixture, internal/control/web/testdata/edgelint: every dial, listen, name lookup, HTTP client call and raw socket

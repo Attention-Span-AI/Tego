@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # OpenAI Codex (the full-screen interface, `codex --no-daemon`) with an OpenAI API key, its model calls going through tego's
 # forwarder so that every request and response is recorded and counted. Copy it OUTSIDE the project, change every path marked
@@ -90,7 +90,7 @@ env:
     CODEX_HOME: "/home/USER/.config/tego/codex"
     HISTFILE: "/dev/null"
     # Codex's tools write scratch files here, and /tmp is not writable under this contract. It is under the work directory,
-    # relative like Claude Code's in claude-code.yaml: run from the project, after `mkdir -p work/tmp`.
+    # relative like Claude Code's in claude-code.yaml: run from the project. The run makes work/ and work/tmp when missing.
     TMPDIR: "./work/tmp"
 limits:
   pids: 512

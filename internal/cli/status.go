@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -110,7 +110,7 @@ type statusJSON struct {
 	// the record lacks is absent here too, never a 0, and the whole object is absent for a run with no
 	// run_end yet or one whose run_end carries none.
 	Resources json.RawMessage `json:"resources,omitempty"`
-	// LedgerBytes is the size of the run's events.jsonl and blobs when status read them, and LedgerCeilingBytes the
+	// LedgerBytes is the size of the run's record (events.jsonl or its segments) and blobs when status read them, and LedgerCeilingBytes the
 	// record.max_run_bytes run_start says the run runs under, absent for none (record.MinorLedgerCap).
 	LedgerBytes        int64 `json:"ledger_bytes,omitempty"`
 	LedgerCeilingBytes int64 `json:"ledger_ceiling_bytes,omitempty"`
@@ -246,6 +246,13 @@ func runStatusSelected(ctx context.Context, runID, agentName string, all, asJSON
 	if err := writeStatus(stdout, snaps, pauses, rootRuns, asJSON, all || runID == ""); err != nil {
 		message(stderr, "", 0, 0, "tego status: "+err.Error(), codeIO)
 		return identity.ExitError
+	}
+	if !asJSON {
+		if room, ok := runsRoom(ctx, root, time.Now()); ok {
+			if line := room.Line(); line != "" {
+				fmt.Fprintln(stdout, line)
+			}
+		}
 	}
 	if bad > 0 {
 		// The table above is missing runs, so statusExit's verdict is about a subset: an incomplete
@@ -516,7 +523,12 @@ func writeStatusGaps(w io.Writer, snaps []*status.Snapshot, list bool) error {
 			}
 		}
 		if words := gapWords(snaps[0]); words != "" {
-			_, err := fmt.Fprintf(w, "in words: %s\n", words)
+			if _, err := fmt.Fprintf(w, "in words: %s\n", words); err != nil {
+				return err
+			}
+		}
+		if kinds := gapKindsWords(snaps[0].Gaps); kinds != "" {
+			_, err := fmt.Fprintf(w, "gap kinds: %s\n", kinds)
 			return err
 		}
 		return nil
@@ -538,6 +550,11 @@ func writeStatusGaps(w io.Writer, snaps []*status.Snapshot, list bool) error {
 				return err
 			}
 		}
+		if kinds := gapKindsWords(s.Gaps); kinds != "" {
+			if _, err := fmt.Fprintf(w, "gap kinds %s: %s\n", record.Printable(s.Run), kinds); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -545,6 +562,17 @@ func writeStatusGaps(w io.Writer, snaps []*status.Snapshot, list bool) error {
 // gapWords says what a run's gaps mean, and that a lost run's record may stop short: its launcher died, so the gap lines
 // are not all it may lack.
 func gapWords(s *status.Snapshot) string { return gaps.Words(s.Gaps, s.St == status.Lost) }
+
+// gapKindsWords is what kind of gap each gap line that lost actions or model traffic is, in the words of the run's closing
+// line and its receipt (gaps.KindsWords), the most frequent first; "" when the run has none. Text only: the JSON keeps
+// its gaps as data and its sentence as written.
+func gapKindsWords(cs []gaps.Count) string {
+	kinds := append(gaps.KindsOf(cs, gaps.Missed), gaps.KindsOf(cs, gaps.Capture)...)
+	if len(kinds) == 0 {
+		return ""
+	}
+	return gaps.KindsWords(kinds)
+}
 
 // statusObject projects a snapshot onto its JSON shape; p is the run's pause (runPauses), which adds paused and
 // pause_pending and leaves state as derived.

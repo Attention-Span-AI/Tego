@@ -8,6 +8,7 @@ fs:
     - ./src/
   deny_write:
     - ./.github/
+net: {}
 env:
   deny:
     - ACTIONS_ID_TOKEN_REQUEST_URL

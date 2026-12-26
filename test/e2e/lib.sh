@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 #
 # lib.sh — shared plumbing for the kill test scripts (test/e2e/kt*.sh) and the VM matrix row

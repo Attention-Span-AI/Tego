@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -87,6 +87,7 @@ func TestSavedLiveOutcomeStates(t *testing.T) {
 // TestWatchedRunMarksRecordedOnly: on a tego watch run the event page's Act panel offers "Also apply now" as
 // recorded only and its Block now as "Mark … (recorded only)", and the Saved panel says "Recorded only on this run".
 func TestWatchedRunMarksRecordedOnly(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := askServer(t)
 	// The ask fixture's run, re-recorded as a watched run.
 	b := readFile(t, filepath.Join(s.cfg.Ledger, actRun, "events.jsonl"))

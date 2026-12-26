@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package testutil
 
@@ -174,9 +174,10 @@ func GuardRealTego() func() error {
 // variable set by mistake, a child that cannot be started) runs the tests in this process between the snapshot and
 // the check.
 func GuardedMain(m *testing.M) int {
+	run := func() int { return afterRun(m.Run(), os.Stderr) }
 	switch guardRole {
 	case roleGuardedChild:
-		return m.Run()
+		return run()
 	case roleGuardParent:
 		return guardedRun(func() int {
 			code, err := runGuardedChild(os.Stderr)
@@ -185,11 +186,34 @@ func GuardedMain(m *testing.M) int {
 			}
 			_, _ = fmt.Fprintf(os.Stderr, "testutil: the guard runs the tests in its own process, so a panic or the "+
 				"test timeout ends them before its check (starting them in a child: %v)\n", err)
-			return m.Run()
+			return run()
 		}, os.Stderr)
 	case roleInProcess:
 	}
-	return guardedRun(m.Run, os.Stderr)
+	return guardedRun(run, os.Stderr)
+}
+
+// afterTests are the checks AfterTests registered.
+var afterTests []func() error
+
+// AfterTests registers a check of the package's own that GuardedMain, and the leak-check mains over it, make once the
+// tests have run, in the process that ran them: an error fails the binary with a FAIL line, as the guard's own check
+// does. It is for a TestMain that ends in the one shape tools/isocheck GO-4 holds and still has something of its own
+// to hold at the end (the dashboard's helper workers): register before the guarded main, which TestMain alone calls.
+func AfterTests(check func() error) { afterTests = append(afterTests, check) }
+
+// afterRun is the tests' exit code once the registered checks have run: the code itself, or 1 for tests that passed
+// and a check that did not.
+func afterRun(code int, stderr io.Writer) int {
+	for _, check := range afterTests {
+		if err := check(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "FAIL: %v\n", err)
+			if code == 0 {
+				code = 1
+			}
+		}
+	}
+	return code
 }
 
 // guardParentEnv names, in the environment of the child GuardedMain runs the tests in, the pid of the process that

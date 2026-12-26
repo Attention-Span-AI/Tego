@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline regressions for ACTION-REVIEW, plus the job trust boundary."""
 import copy
 import hashlib
@@ -145,6 +145,31 @@ else:
         self.r['sensitive_reads_note'] = 'only refused reads are listed; allowed reads were not recorded'
         self.assertIn(self.r['sensitive_reads_note'], self.render())
 
+    def test_M4b_a_refused_read_that_left_no_line_is_not_nothing_refused(self):
+        # GAPS C60 (b): the same sentence tego session show and the dashboard print (receipt.RefusedSentence).
+        none = 'No recorded action was refused; this run does not record refused reads (see Sensitive files read).'
+        some = 'This run does not record refused reads, so a read it refused is not counted (see Sensitive files read).'
+        part = lambda md: md.split('#### Refused actions')[1].split('Protected or secret')[0]
+        self.r['refusals'].update(total=0, by_rule=[], list=[])
+        for why in ['reason-off', 'no-supervisor']:
+            self.s['reads_notified'] = {'notified': False, 'why': why}
+            md = part(self.render())
+            self.assertIn(none, md, why)
+            self.assertNotIn('No refusals recorded', md, why)
+        for rn in [{'notified': True, 'why': 'record-full'}, {'notified': False, 'why': 'kernel'},
+                   {'notified': False, 'why': 'records-only'}, None]:
+            if rn is None:
+                self.s.pop('reads_notified', None)
+            else:
+                self.s['reads_notified'] = rn
+            md = part(self.render())
+            self.assertIn('No refusals recorded', md, rn)
+            self.assertNotIn('does not record refused reads', md, rn)
+        self.r = json.loads((A / 'testdata/receipt.json').read_text())
+        self.s['reads_notified'] = {'notified': False, 'why': 'reason-off'}
+        self.assertGreater(self.r['refusals']['total'], 0)
+        self.assertIn(some, part(self.render()))
+
     def test_M5_compiled_hash_label(self):
         md = self.render()
         self.assertIn('Compiled contract hash', md)
@@ -175,6 +200,17 @@ else:
         self.r['execs_decision_lost'] = 3
         md = self.render().split('#### Refused actions')[1].split('Protected or secret')[0]
         self.assertIn('`3` commands failed with permission denied; the record of what decided them was lost', md)
+
+    def test_a_refusal_no_rule_names_is_said_in_words(self):
+        # "unmatched" is the record's word, no rule's name: the summary says that no rule allows it, in the count and in
+        # the list, and receipt.json keeps the word.
+        self.r['refusals'].update(by_rule=[{'rule': 'unmatched', 'reason': 'write-outside-contract', 'count': 1}])
+        self.r['refusals']['list'][0].update(rule='unmatched', reason='write-outside-contract')
+        md = self.render().split('#### Refused actions')[1].split('Protected or secret')[0]
+        self.assertNotIn('unmatched', md)
+        self.assertIn('- `no rule allows it` (`write-outside-contract`) count `1`', md)
+        self.assertIn('| `no rule allows it` |', md)
+        self.assertIn('"unmatched"', (self.d / 'evidence/receipt.json').read_text())
 
     def test_M8_the_declared_tier_limit_is_said_in_its_own_words(self):
         # Public issue 97: a receipt whose coverage carries the declared tier limit (class declared-tier-limit, code

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command ifaces is a workload for ADR 0128: it asks Go's own net package for the host's interfaces and their
 // addresses and writes what it got to the file its first argument names, as JSON. Go never goes through the C library

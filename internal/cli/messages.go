@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -57,9 +57,18 @@ func warnNewer(w io.Writer, cmd, dir string, n int) {
 // message writes one diagnostic line in the shared format; embedded newlines are flattened so
 // every message stays one line (R26).
 func message(w io.Writer, file string, line, col int, what, code string) {
+	fmt.Fprintln(w, messageLine(file, line, col, what, code))
+}
+
+// messageWrapped is message for a long note: in a terminal it is broken at its spaces (fitTerminal), each path whole.
+func messageWrapped(w io.Writer, file string, line, col int, what, code string) {
+	fmt.Fprintln(w, fitTerminal(w, messageLine(file, line, col, what, code)))
+}
+
+func messageLine(file string, line, col int, what, code string) string {
 	what = record.Printable(strings.ReplaceAll(strings.TrimSpace(what), "\n", " "))
 	file = record.Printable(file)
-	fmt.Fprintln(w, identity.FormatMessage(file, line, col, what, code))
+	return identity.FormatMessage(file, line, col, what, code)
 }
 
 // internalError renders a recovered panic (§4 cli.Main): one line on stderr, the stack in the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -41,7 +41,7 @@ func trees() []noun {
 			{"undo", "Undo the newest change to a rules file", "", cmdRulesUndo, "<agent | file> [<id>] [--yes]"},
 		}},
 		{"session", []verb{
-			{"list", "List sessions", "", cmdSessionList, "[--json]"},
+			{"list", "List sessions", "", cmdSessionList, "[--all] [--json]"},
 			{"show", "Show what a session did and what Tego blocked", "receipt", nil, "<session> | --last [--json]"},
 			{"stop", "Stop a running session", "stop", nil, "<session>"},
 			{"pause", "Pause a running session", "pause", nil, "<session>"},
@@ -50,6 +50,7 @@ func trees() []noun {
 		{"machine", []verb{
 			{"check", "Check what this machine can enforce", "doctor", nil, "[--json]"},
 			{"test", "Run Tego's self-check", "test", nil, "[--json]"},
+			{"warm", "(root) Do the first root run's kernel check ahead, once per boot", "", cmdMachineWarm, ""},
 		}},
 	}
 }
@@ -82,12 +83,12 @@ func rulesHistoryHandoff(verb, summary, usage, flagName, flagHelp string) Comman
 	return Command{
 		Name: "rules " + verb, Summary: summary, Usage: usage,
 		Flags: func(fs *flag.FlagSet) { fs.BoolVar(&on, flagName, false, flagHelp) },
-		Run: func(_ context.Context, fs *flag.FlagSet, _, stderr io.Writer) int {
+		Run: func(ctx context.Context, fs *flag.FlagSet, _, stderr io.Writer) int {
 			args := []string{verb}
 			if on {
 				args = append(args, "--"+flagName)
 			}
-			return handOff("rules", append(append(args, "--"), fs.Args()...), stderr)
+			return handOff(ctx, "rules", append(append(args, "--"), fs.Args()...), stderr)
 		},
 	}
 }
@@ -124,6 +125,14 @@ func (n noun) verbOf(name string) (verb, bool) {
 	return verb{}, false
 }
 
+func (n noun) verbNames() []string {
+	names := make([]string, len(n.verbs))
+	for i, v := range n.verbs {
+		names[i] = v.name
+	}
+	return names
+}
+
 // command is the Command the verb runs.
 func (v verb) command() (Command, bool) {
 	if v.cmd != nil {
@@ -140,12 +149,21 @@ func runNoun(ctx context.Context, n noun, args []string, stdout, stderr io.Write
 	}
 	v, ok := n.verbOf(args[0])
 	if !ok {
-		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: unknown command %q; run tego %s for the list", n.name, args[0], n.name), codeUsage)
-		return identity.ExitUsage
+		return unknownVerb(n, args[0], stderr)
 	}
 	cmd, _ := v.command()
 	code, _ := runCommand(ctx, n.name+" "+v.name, cmd, args[1:], stdout, stderr)
 	return code
+}
+
+// unknownVerb says that the noun has no verb called word, and which one it is probably a slip for.
+func unknownVerb(n noun, word string, stderr io.Writer) int {
+	instead := "run tego " + n.name + " for the list"
+	if near := nearWord(word, n.verbNames()); near != "" {
+		instead = "did you mean tego " + n.name + " " + near + "?"
+	}
+	message(stderr, "", 0, 0, fmt.Sprintf("tego %s: unknown command %q; %s", n.name, word, instead), codeUsage)
+	return identity.ExitUsage
 }
 
 // isTreeVerb reports whether args start with one of the noun's verbs or ask for its page, for a noun that also takes
@@ -162,7 +180,8 @@ func isTreeVerb(n noun, args []string) bool {
 
 // writeNounPage is `tego <noun>`: git's usage lines for each verb, then each verb's summary.
 func writeNounPage(w io.Writer, n noun) {
-	for i, v := range n.verbs {
+	offered := offeredVerbs(n)
+	for i, v := range offered {
 		lead := "   or: "
 		if i == 0 {
 			lead = "usage: "
@@ -173,7 +192,7 @@ func writeNounPage(w io.Writer, n noun) {
 		fmt.Fprintln(w, "   or: tego rules <session> | --last [--json]")
 	}
 	fmt.Fprintln(w)
-	for _, v := range n.verbs {
+	for _, v := range offered {
 		helpLine(w, v.name, v.summary)
 	}
 	fmt.Fprintln(w)

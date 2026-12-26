@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -450,7 +450,7 @@ func (b *treeBuilder) count(n *ProcNode, e *Event) {
 		} else {
 			c.Writes++
 		}
-	case e.Kind == string(record.KindNet), e.Kind == string(record.KindRefused) && e.Op == "net":
+	case e.Kind == string(record.KindNet) && outboundOp(e.Op), e.Kind == string(record.KindRefused) && e.Op == "net":
 		c.Connects++
 		host = e.Host
 	}

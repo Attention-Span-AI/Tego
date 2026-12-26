@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package reason
 
@@ -60,6 +60,8 @@ type Entry struct {
 	Mechanism    string        `json:"mechanism,omitempty"`
 	CommandRule  string        `json:"command_rule,omitempty"`
 	CommandMatch string        `json:"command_match,omitempty"`
+	// What is a refused destination's `what` (record.RefusedPayload), which the sentence ends with.
+	What string `json:"what,omitempty"`
 	// Owners is the refused process and its ancestors, "pid:start-ticks" each, comma-separated, nearest first, as the
 	// supervisor read them when it refused the call (ADR 0063 amendment, D46). A harness's hook takes the entry as its
 	// own when its harness's identity is in the list; an entry with none (the writer did not know: a refusal the
@@ -113,8 +115,12 @@ type File struct {
 	DecisionPlane string        `json:"decision_plane,omitempty"`
 	CommandRule   string        `json:"command_rule,omitempty"`
 	CommandMatch  string        `json:"command_match,omitempty"`
+	What          string        `json:"what,omitempty"`
 	Text          string        `json:"text"`
-	// Refusals is how many refused lines the run's ledger had written when the file was; it only grows, and a
+	// Refusals is how many refused lines the run's ledger had written when the file was, not counting a refused connect to a
+	// user database socket (record.UserDatabaseSockets: the name-service daemon's, SSSD's user and group pipe, systemd's
+	// user database), which the file leaves out of Recent and of this count; D-Bus, resolved and DNS refusals are listed (ADR 0063,
+	// amended 2026-12-09); it only grows, and a
 	// reader keeps it as its cursor (Since).
 	Refusals uint64 `json:"refusals"`
 	// Recent is the newest refusals, oldest first, at most RingSize, and always the latest one last. It is
@@ -137,7 +143,9 @@ type Refusal struct {
 }
 
 // fieldLens is a length for each string field of a RefusedPayload.
-type fieldLens struct{ op, target, reason, rule, mechanism, decisionPlane, commandRule, commandMatch int }
+type fieldLens struct {
+	op, target, reason, rule, mechanism, decisionPlane, commandRule, commandMatch, what int
+}
 
 // field is one string field of a payload and its length in a fieldLens.
 type field struct {
@@ -146,10 +154,10 @@ type field struct {
 }
 
 // fields is p's string fields, each with its length in l.
-func fields(p *record.RefusedPayload, l *fieldLens) [8]field {
-	return [8]field{{&p.Op, &l.op}, {&p.Target, &l.target}, {(*string)(&p.Reason), &l.reason}, {&p.Rule, &l.rule},
+func fields(p *record.RefusedPayload, l *fieldLens) [9]field {
+	return [9]field{{&p.Op, &l.op}, {&p.Target, &l.target}, {(*string)(&p.Reason), &l.reason}, {&p.Rule, &l.rule},
 		{&p.Mechanism, &l.mechanism}, {&p.DecisionPlane, &l.decisionPlane}, {&p.CommandRule, &l.commandRule},
-		{&p.CommandMatch, &l.commandMatch}}
+		{&p.CommandMatch, &l.commandMatch}, {&p.What, &l.what}}
 }
 
 // Cut is r with every payload string longer than MaxFieldBytes cut to it, as Encode first cuts it, and the field's
@@ -231,12 +239,13 @@ func build(run string, refusals uint64, recent []Refusal, n int) *File {
 			*fl.s = cutAt(*fl.s, *fl.full, n)
 		}
 		f.Recent[i] = Entry{Seq: r.Seq, TS: r.TS.UTC(), PID: r.PID, Op: p.Op, Target: p.Target, Reason: p.Reason,
-			Rule: p.Rule, Text: text(p.Reason, p.Op, p.Target, p.Rule, l.op, l.target, l.rule), Mechanism: p.Mechanism,
-			CommandRule: p.CommandRule, CommandMatch: p.CommandMatch, Owners: cutOwners(r.Owners)}
+			Rule: p.Rule, Text: text(p.Reason, p.Op, p.Target, p.Rule, p.What, l.op, l.target, l.rule), Mechanism: p.Mechanism,
+			CommandRule: p.CommandRule, CommandMatch: p.CommandMatch, What: p.What, Owners: cutOwners(r.Owners)}
 		if i == len(recent)-1 {
 			f.Seq, f.TS, f.PID, f.Text = r.Seq, r.TS.UTC(), r.PID, f.Recent[i].Text
 			f.Op, f.Target, f.Reason, f.Rule = p.Op, p.Target, p.Reason, p.Rule
 			f.Mechanism, f.DecisionPlane, f.CommandRule, f.CommandMatch = p.Mechanism, p.DecisionPlane, p.CommandRule, p.CommandMatch
+			f.What = p.What
 		}
 	}
 	return f
@@ -248,7 +257,7 @@ func build(run string, refusals uint64, recent []Refusal, n int) *File {
 // decode the older ones: none of them would be listed.
 func MinEntryBytes(p record.RefusedPayload) int {
 	n := 0
-	for _, s := range [...]string{p.Op, p.Target, string(p.Reason), p.Rule, p.Mechanism, p.CommandRule, p.CommandMatch} {
+	for _, s := range [...]string{p.Op, p.Target, string(p.Reason), p.Rule, p.Mechanism, p.CommandRule, p.CommandMatch, p.What} {
 		if s != "" { // an empty optional field is left out
 			n += minQuotedBytes(Cut(s, MaxFieldBytes))
 		}

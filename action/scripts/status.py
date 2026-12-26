@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Read launcher-owned status to stdout without following links or writing as root."""
 import os
 from pathlib import PurePosixPath

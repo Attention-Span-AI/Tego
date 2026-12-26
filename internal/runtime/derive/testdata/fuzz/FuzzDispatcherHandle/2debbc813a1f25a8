@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('\x00')
+uint16(200)
+string("/v1/messages")
+bool(false)
+[]byte("0")
+[]byte("{\"content\":[{\"type\":\"tool_use\"}],\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}")

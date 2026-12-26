@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -192,6 +192,7 @@ func TestContractsBoundedToRuns(t *testing.T) {
 // recorded it through a linked folder, which is one contract with the runs of both spellings; a path that is not
 // absolute has none.
 func TestRefOfARecordedPath(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	link := filepath.Join(f.dir, "proj-link")
 	if err := os.Symlink(f.proj, link); err != nil {
@@ -241,6 +242,7 @@ func TestRefIsNotAPath(t *testing.T) {
 // TestRefusesLedgerAndTegoHome: a contract a run recorded under the ledger root, or under a refused directory, is in
 // the set but not writable, and a change of it is refused with the guard's reason.
 func TestRefusesLedgerAndTegoHome(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	inLedger := filepath.Join(f.ledger, "agent.yaml")
 	writeFile(t, inLedger, baseText)
@@ -267,6 +269,7 @@ func TestRefusesLedgerAndTegoHome(t *testing.T) {
 
 // TestApplyRefusesStaleBase: a confirm whose base is not what the file holds (or carries none) writes nothing.
 func TestApplyRefusesStaleBase(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	edits := []Edit{{"remove", "exec.allow", "cat"}}
@@ -292,7 +295,8 @@ func TestApplyRefusesStaleBase(t *testing.T) {
 // TestWidenNeedsAck: a widening, and a free edit, are refused without the acknowledgement and written with it; a
 // narrowing carries its hidden review value without a checkbox.
 func TestWidenNeedsAck(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
 	widen := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"add", "exec.allow", "git"}}}
@@ -325,7 +329,8 @@ func TestWidenNeedsAck(t *testing.T) {
 // TestNarrowAlsoNowOnlyLiveRuns: a narrowing offers a live block on each running run of the contract alone, places
 // it on the runs picked, and journals what it did; a picked run that is not running is reported, never blocked.
 func TestNarrowAlsoNowOnlyLiveRuns(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	f.live[runA2] = true
 	f.live[runB] = true // a running run of another contract
 	ctx := context.Background()
@@ -358,7 +363,8 @@ func TestNarrowAlsoNowOnlyLiveRuns(t *testing.T) {
 // TestAlsoNowPathOnlyWhenReadsHeld: "Never allow" on an asked folder offers a path block on a running run only while
 // that run holds its reads.
 func TestAlsoNowPathOnlyWhenReadsHeld(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	f.live[runA2] = true
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
@@ -378,6 +384,7 @@ func TestAlsoNowPathOnlyWhenReadsHeld(t *testing.T) {
 
 // TestChangeRefusedWhenCompileFails: a change whose text the compiler refuses is the plan's Err and is not written.
 func TestChangeRefusedWhenCompileFails(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"add", "fs.deny_read", "./broken/"}}}
@@ -412,7 +419,8 @@ func TestChangeRefusedWhenCompileFails(t *testing.T) {
 // TestRevert: a change is undone with the page's base; a revert of a narrowing widens and needs the
 // acknowledgement; a revert after a later edit is refused, since it would lose that edit.
 func TestRevert(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t) // the undo's direction is read from the compiled comparison
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
 	a, err := f.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "cat"}}})
@@ -459,6 +467,7 @@ func TestRevert(t *testing.T) {
 // TestRawEdit: a free edit is compiled, confirmed like a widening (a test compiler returns no table, so no families), and confirmed like a widening; an
 // empty, oversized, binary, unchanged or uncompilable text is refused, and every refusal writes nothing.
 func TestRawEdit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
@@ -501,9 +510,10 @@ func TestRawEdit(t *testing.T) {
 	}
 }
 
-// TestActBindsConfirmToPreview: the event page's confirm writes only on the base its preview showed (F7), says which
+// TestActBindsConfirmToPreview: the event page's confirm writes only on the base its preview showed, says which
 // way the change moves, opens "Never allow" on the asked entry's scope, and places the live block picked.
 func TestActBindsConfirmToPreview(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.live[runA2] = true
 	f.held = true
@@ -535,7 +545,8 @@ func TestActBindsConfirmToPreview(t *testing.T) {
 	if err != nil || !acked.Saved || acked.NeedsAck || f.text(t) == baseText {
 		t.Fatalf("acknowledged widening: %+v %v", acked, err)
 	}
-	if _, err := f.s.Revert(ctx, RevertReq{ID: acked.ID, Base: acked.NewBase}); err != nil || f.text(t) != baseText {
+	// The test compiler returns no table to compare, so the undo is not read as a narrowing: it carries its Ack.
+	if _, err := f.s.Revert(ctx, RevertReq{ID: acked.ID, Base: acked.NewBase, Ack: acked.UndoAck}); err != nil || f.text(t) != baseText {
 		t.Fatalf("revert of the widening: %v", err)
 	}
 	done, err := f.s.ActOn(ctx, ActReq{Run: runA2, Seq: 1, Action: "block", Scope: sc, Write: true, Base: p.Base, AlsoNow: []string{runA2}})
@@ -559,6 +570,7 @@ func TestActBindsConfirmToPreview(t *testing.T) {
 // TestRefusesRetargetedFolder: a reviewed contract's folder replaced by a symlink is not written:
 // the write and its journal entry would land on a file no run here ran, which History and Undo never find.
 func TestRefusesRetargetedFolder(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	via := filepath.Join(f.dir, "via")
 	if err := os.Mkdir(via, 0700); err != nil {
@@ -607,6 +619,7 @@ func (w journalFails) Replace(ctx context.Context, path, base string, text []byt
 // TestJournalFailureOffersNoUndo: a change written but not journaled carries no entry ID, so no page offers an Undo
 // the journal cannot do; the warning and the .bak say what happened.
 func TestJournalFailureOffersNoUndo(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.s.Writer = journalFails{localWriter{f.s.guard()}}
 	c := f.ref(t, f.contract)

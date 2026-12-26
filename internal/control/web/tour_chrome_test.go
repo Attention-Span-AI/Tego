@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -101,6 +101,9 @@ func tourMatrix(t *testing.T, scripts bool) {
 						tb.eval(t, `window.scrollTo(0,0)`)
 						if tb.eval(t, `document.documentElement.scrollWidth<=innerWidth`) != "true" {
 							t.Error("document scrolls sideways")
+						}
+						if got := tb.eval(t, `[...document.querySelectorAll('#gf-status p')].filter(p=>/^[a-z]/.test(p.innerText.trim())&&getComputedStyle(p,'::first-letter').textTransform!=='uppercase').map(p=>p.innerText.trim()).join(' | ')`); got != `""` {
+							t.Errorf("a status line of the guide starts in lower case under sentence-case text: %s", got)
 						}
 						raw := tb.eval(t, tourMeasure)
 						var enc string
@@ -550,20 +553,8 @@ func TestTourComparisonInChrome(t *testing.T) {
 // The decision bar is a named group in the browser accessibility tree.
 func assertTourLandmark(t *testing.T, tb *tab) {
 	t.Helper()
-	var tree struct {
-		Nodes []struct {
-			Ignored bool
-			Role    struct{ Value string }
-			Name    struct{ Value string }
-		}
-	}
-	if err := json.Unmarshal(tb.c.call(t, tb.session, "Accessibility.getFullAXTree", map[string]any{}), &tree); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range tree.Nodes {
-		if !n.Ignored && n.Role.Value == "group" && n.Name.Value == "This step" {
-			return
-		}
+	if readAX(t, tb).Has("group", "This step") {
+		return
 	}
 	t.Fatal("decision bar is absent from the accessibility tree's named groups")
 }

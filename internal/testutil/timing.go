@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package testutil
 
@@ -228,14 +228,20 @@ type sample struct {
 // the process's CPU clock outermost, then the thread's, then the wall clock, then the voluntary context switches and
 // the run-queue delay (rq) innermost.
 func threadSample(rq *runQueue, fn func()) sample {
+	return threadSampleSwitches(rq, fn, voluntarySwitches)
+}
+
+// threadSampleSwitches is threadSample with the reader of the thread's voluntary context switches named, so a test
+// decides whether a sample blocked instead of leaving it to the machine's load.
+func threadSampleSwitches(rq *runQueue, fn func(), switches func() (int64, bool)) sample {
 	p0 := processCPU()
 	c0 := ThreadCPU.read()
 	w0 := Wall.read()
-	v0, vok0 := voluntarySwitches()
+	v0, vok0 := switches()
 	q0 := rq.delay()
 	fn()
 	q1 := rq.delay()
-	v1, vok1 := voluntarySwitches()
+	v1, vok1 := switches()
 	w1 := Wall.read()
 	c1 := ThreadCPU.read()
 	p1 := processCPU()

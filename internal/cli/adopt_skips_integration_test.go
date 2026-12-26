@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -105,7 +105,7 @@ func TestIntegrationAdoptSkipIsRecordedAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(contractDir, "boundary.yaml")
-	y := fmt.Sprintf("version: 0\nname: skips\ncommand: [\"/bin/sh\"]\nrecord: summary\nfs:\n  write: [%q, \"/dev/null\"]\n"+
+	y := fmt.Sprintf("version: 0\nname: skips\ncommand: [\"/bin/sh\"]\nrecord: summary\nnet: {mode: open}\nfs:\n  write: [%q, \"/dev/null\"]\n"+
 		"exec:\n  allow: [\"/bin/sh\", \"/usr/bin/sh\", \"/usr/bin/bash\"]\n", ws)
 	if err := os.WriteFile(contract, []byte(y), 0o644); err != nil {
 		t.Fatal(err)
@@ -192,6 +192,8 @@ func TestIntegrationAdoptSkipIsRecordedAtOnce(t *testing.T) {
 		return n, total, planes
 	}
 	// The first line, while the adoption lives.
+	// A guard of absence: a kernel that never preempts a task inside an fmod_ret program gives no skip to wait for, and
+	// the test then ends as a skip (a proof row fails), so the window is fixed.
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		if n, _, _ := decidingLines(); n > 0 {

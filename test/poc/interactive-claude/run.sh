@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — the offline interactive Claude Code session under an enforcing tego contract (README.md). It builds an
 # isolated tego, starts the local model stand-in, lays out a workspace, runs

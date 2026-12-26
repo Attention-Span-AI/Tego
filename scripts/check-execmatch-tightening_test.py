@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Focused tests for the one-off matcher comparison driver; no Go is run."""
 import copy
 import importlib.util

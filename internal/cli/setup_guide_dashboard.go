@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -8,126 +8,157 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
 // guideDashboard starts the dashboard for this user as a systemd user unit (tego-dashboard), as the Mac's tego dashboard
 // does, and returns its address from its log, or "" when it didn't start. On a Mac, the tego command there then opens
-// it in the browser through Tego's VM. It tells out when it ignores the dashboard log. A variable so a test starts no
-// unit.
+// it in the browser through Tego's VM. It takes as long as the dashboard's unit takes (dashboard_unit.go) and tells out
+// when that is long, and when it ignores the dashboard log. A variable so a test starts no unit.
 var guideDashboard = func(ctx context.Context, home string, out io.Writer) string {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	if ctx.Err() != nil {
 		return ""
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	// The daily retention timer beside the dashboard's own unit (retain_timer.go): made even when the dashboard
-	// already runs, since a machine set up before the timer existed has none.
-	guideRetentionTimer(ctx)
-	if u := runningDashboard(home); u != "" {
+	if u, current := answeringDashboard(ctx, home, out); current {
+		// The daily retention timer (retain_timer.go) is made even when the dashboard already runs, since a machine
+		// set up before the timer existed has none.
+		guideRetentionTimer(ctx)
 		return u // restarting it would sign out the tabs already open
 	}
+	if ctx.Err() != nil {
+		return "" // Ctrl-C while a busy dashboard was asked: it runs on, and its log keeps its link
+	}
+	out, started := sayWhenLong(out, dashboardStillStarting)
+	defer started()
+	guideRetentionTimer(ctx)
 	if _, err := readGuideFile(home, ".tego/dashboard.log"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(out, "Ignored dashboard log: %v\n", err)
 	}
 	if os.MkdirAll(filepath.Join(home, ".tego"), 0o700) != nil {
 		return ""
 	}
-	quiet := func(argv ...string) ([]byte, error) {
-		var out bytes.Buffer
-		c := proc.Command(argv[0], argv[1:]...)
-		c.Stdout = &out
-		err := runGuideCommand(ctx, c)
-		return out.Bytes(), err
+	unit := dashboardUnitState(ctx)
+	if declaredFragment(unit.fragment) {
+		return startDeclaredDashboard(ctx, home, unit, out)
 	}
-	_, _ = quiet("systemctl", "--user", "stop", "tego-dashboard")
-	// A dashboard that was killed (SIGKILL, the kernel's memory killer, a crash) leaves its transient unit in the failed
-	// state, where systemd keeps it loaded and refuses a new unit of the same name ("already loaded or has a fragment
-	// file"): clear it, so a failed leftover never blocks the start.
-	_, _ = quiet("systemctl", "--user", "reset-failed", "tego-dashboard")
+	return startDashboardOnFreePort(ctx, home, unit, out)
+}
+
+// startDashboardOnFreePort starts the dashboard at its usual port. When that port is held by another account's
+// dashboard (two accounts of one machine), it starts it on the first free port after it, up to agent.DashboardPortLast:
+// a fixed range, so the built-in refusal of a run's connections to Tego's own dashboard covers it, and this account's
+// dashboard is then where the link in its log says (answeringDashboard reads it there), with nothing else to remember. unit is
+// the state of the dashboard's unit before the start.
+func startDashboardOnFreePort(ctx context.Context, home string, unit unitState, out io.Writer) string {
+	if u := startDashboardUnit(ctx, home, "", unit, out); u != "" || !dashboardPortTaken(home) {
+		return u
+	}
+	for port := agent.DashboardPort + 1; port <= agent.DashboardPortLast && ctx.Err() == nil; port++ {
+		if !dashboardPortFree(port) {
+			continue
+		}
+		// The unit that found its port taken has ended, and systemd holds it as failed.
+		unit = unitState{known: true, active: "failed"}
+		if u := startDashboardUnit(ctx, home, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), unit, out); u != "" || !dashboardPortTaken(home) {
+			return u
+		}
+	}
+	return ""
+}
+
+// dashboardPortFree says whether a listener can take port on 127.0.0.1 now. A variable so a test decides.
+var dashboardPortFree = func(port int) bool {
+	l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = l.Close() // only a probe: the dashboard takes the port next
+	return true
+}
+
+// startDashboardUnit starts the dashboard's unit, listening at addr ("" is tego serve's default), and returns its link
+// from the log, or "" when it did not start. unit is the state of the unit of that name before the start. A variable so
+// a test starts no unit.
+var startDashboardUnit = func(ctx context.Context, home, addr string, unit unitState, out io.Writer) string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if !clearDashboardUnit(ctx, unit) {
+		if ctx.Err() == nil {
+			fmt.Fprintln(out, colTop+"The dashboard's old unit ("+unitDashboard+") still runs: systemctl --user stop did not end it.")
+		}
+		return ""
+	}
 	f, err := openDashboardLog(home)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
+	// The log is left empty only by a unit that was stopped before it said anything (dashboardWasStopped): a start
+	// that fails here writes its reason into it.
 	root, configFile, _, err := dashboardConfiguration()
 	if err != nil {
+		_, _ = fmt.Fprintf(f, "tego dashboard: the configuration was not read: %v\n", err)
 		return ""
 	}
 	// This unit names the running program by os.Executable, without selfbin.Named's installation check, on purpose
 	// (ADR 0142, same-user producers): a unit of the person's own service manager runs as that
 	// person with no added authority, and anyone who can replace the program in its folder can already replace the
 	// programs this person runs. A unit root or another account runs would be privileged and take the checked path.
-	args := []string{"--user", "--unit=tego-dashboard", "--quiet", "--pipe", "--setenv=TEGO_CONFIG=" + configFile}
-	// The option arrived in systemd 254. Probe its presence for backports too;
-	// older service managers use the documented $$ escaping. --setenv is already literal.
-	help, _ := quiet("systemd-run", "--help")
+	mark := newDashboardMark()
+	args := []string{"--user", "--unit=tego-dashboard", "--description=" + mark, "--quiet", "--pipe", "--setenv=TEGO_CONFIG=" + configFile}
+	// The unit gets the user manager's environment, whose PATH often lacks the folder tego is installed in
+	// (~/.local/bin over SSH or in a Mac's VM). The dashboard names the tego a person types from its PATH (ADR 0142),
+	// so it gets this person's. A PATH systemd could refuse would stop the unit from starting: it is left out.
+	if path := os.Getenv("PATH"); path != "" && utf8.ValidString(path) && strings.IndexFunc(path, unicode.IsControl) < 0 {
+		args = append(args, "--setenv=PATH="+path)
+	}
 	command := []string{self, "serve", "--ledger", root}
-	if strings.Contains(string(help), "--expand-environment") {
-		args = append(args, "--expand-environment=no")
-	} else {
-		for i := 1; i < len(command); i++ {
-			command[i] = strings.ReplaceAll(command[i], "$", "$$")
+	if addr != "" {
+		command = append(command, "--addr", addr)
+	}
+	if strings.Contains(strings.Join(command[1:], ""), "$") {
+		// systemd expands a $ in an argument. The option that turns it off arrived in systemd 254, and distributions
+		// backport it: ask for it; an older manager takes the documented $$. --setenv is already literal.
+		var help bytes.Buffer
+		c := proc.Command("systemd-run", "--help")
+		c.Stdout = &help
+		_ = runGuideCommand(ctx, c)
+		if strings.Contains(help.String(), "--expand-environment") {
+			args = append(args, "--expand-environment=no")
+		} else {
+			for i := 1; i < len(command); i++ {
+				command[i] = strings.ReplaceAll(command[i], "$", "$$")
+			}
 		}
 	}
 	c := proc.Command("systemd-run", append(args, command...)...)
 	c.Stdout, c.Stderr = f, f
 	p, err := startGuideCommand(ctx, c)
 	if err != nil {
+		if ctx.Err() == nil {
+			_, _ = fmt.Fprintf(f, "tego dashboard: systemd-run did not start: %v\n", err)
+		}
 		return ""
 	}
-	started := false
-	defer func() {
-		if !started {
-			p.stop()
-			// The service lives in the user manager's cgroup, outside the
-			// forwarding process group. Stop it even if startup was interrupted.
-			cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
-			defer stop()
-			_ = runGuideCommand(cleanup, proc.Command("systemctl", "--user", "stop", "tego-dashboard"))
-		}
-	}()
-	link := awaitDashboardLink(ctx, f)
-	started = link != ""
-	return link
-}
-
-// awaitDashboardLink polls the dashboard's log, every 250 ms for up to 15 s, for its link, and returns it once the
-// dashboard answers there, or "" when it does not or ctx ends first. The dashboard records the program it runs itself,
-// on the line after its link (handoff.ProgramLine): a later tego reuses the dashboard only when the program it would
-// start has the same bytes (dashboardAt).
-func awaitDashboardLink(ctx context.Context, f *os.File) string {
-	for range 60 {
-		if ctx.Err() != nil {
-			return ""
-		}
-		b := make([]byte, 64*1024)
-		n, err := f.ReadAt(b, 0)
-		if err == nil || errors.Is(err, io.EOF) {
-			b = b[:n]
-			if u := dashboardLink.Find(b); u != nil && probeDashboard(string(u)) {
-				if ctx.Err() != nil {
-					return ""
-				}
-				return string(u)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ""
-		case <-time.After(250 * time.Millisecond):
-		}
+	own := func(u unitState) bool { return u.mark == mark }
+	link := awaitDashboard(ctx, home, f, p.done, own)
+	if link == "" {
+		// The service lives in the user manager's cgroup, outside the client's process group: end both.
+		p.stop()
+		leaveDashboard(ctx, out, own)
 	}
-	return ""
+	return link
 }
 
 // openDashboardLog creates the log privately before any sign-in link is written. The descriptor is handed to
@@ -157,19 +188,32 @@ func dashboardRows(host guideHost, url string, p userBusProblem, native bool, di
 	return dashboardReady(host, url, native, dim, off)
 }
 
+// insideWSL says which browser opens the dashboard of a WSL distribution of the person's own.
+const insideWSL = "inside this Linux; one on Windows cannot open it"
+
 // dashboardReady is the Ready panel's Dashboard lines: where it is, and, when the guide opens it, what to type if it
 // did not open.
 func dashboardReady(host guideHost, url string, native bool, dim, off string) []string {
+	// A dashboard the guide started in Tego's distribution holds that Linux up until it is stopped (issue 94).
+	stays := dim + "It keeps Tego's Linux running until tego dashboard --stop in Windows." + off
 	switch {
 	case host == hostWindows && url != "" && native:
 		// The Windows tego command opens it through its relay when the guide returns (ADR 0123).
-		return []string{"opening in your browser", dim + "Did not open? Type tego dashboard in PowerShell or cmd." + off}
+		return []string{"opening in your browser", dim + "Did not open? Type tego dashboard in PowerShell or cmd." + off, stays}
+	case host == hostWindows && url != "":
+		return []string{"tego dashboard in Windows opens it in your browser", stays}
 	case host == hostWindows:
 		return []string{"tego dashboard in Windows opens it in your browser"}
+	// On a Mac the guide ends in a shell inside Tego's VM, where tego dashboard only prints a link: the Mac's own
+	// tego command is the one that opens the browser, so the person is sent back to the Mac first.
+	case url == "" && host == hostMac:
+		return []string{"tego dashboard on your Mac opens it in your browser"}
 	case url == "":
-		return []string{"tego dashboard opens it"}
+		return []string{"tego dashboard prints the link to open"}
+	case host == hostWSL:
+		return []string{url, dim + "Open it in a browser " + insideWSL + "." + off}
 	case host == hostMac:
-		return []string{url + "   " + dim + "opening in your browser" + off, dim + "Did not open? Type tego dashboard." + off}
+		return []string{url + "   " + dim + "opening in your browser" + off, dim + "Did not open? Type exit, then run tego dashboard on your Mac." + off}
 	}
 	return []string{url}
 }

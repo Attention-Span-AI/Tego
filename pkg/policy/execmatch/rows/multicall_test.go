@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rows
 
@@ -284,5 +284,179 @@ func TestMulticallDenyBeforeAsk(t *testing.T) {
 	f = multicallFacts(uutilsLinks, "/proc/self/fd/3", "ls", "xrm", "-f", "x")
 	if r := ix.Decide(&f); r.Rule() != "exec.ask[ls]" {
 		t.Errorf("ask ls, deny rm -r, fd/3 of ls as xrm -f: %s, want refused exec.ask[ls]", decided(r))
+	}
+}
+
+// ubuntuUutils is the folder of Ubuntu 25.10's uutils file (rust-coreutils 0.2.2-0ubuntu2.1: one file of 115 links).
+const ubuntuUutils = "/usr/lib/cargo/bin/coreutils/"
+
+// TestMulticallNameThatIsNoTool: uutils 0.2.2 runs the tool argv[1] names under any walked name that is no tool of its
+// build, and Ubuntu 25.10 links its file as relpath, which 0.2.2 has no tool for (measured: relpath echo hi printed
+// hi; Ubuntu's own check passes, the name being the walked link's). So a start of that link, or a #! script whose
+// interpreter line is that link, is read also as the tool its first argument names, with the rest as that tool's
+// arguments, and guarded, so the staged read reaches argv[1] and the pin holds it. relpath echo stays admitted.
+func TestMulticallNameThatIsNoTool(t *testing.T) {
+	const links = 115
+	relpath := func(argv ...string) execmatch.Facts {
+		return multicallFacts(links, ubuntuUutils+"relpath", "relpath", append([]string{ubuntuUutils + "relpath"}, argv...)...)
+	}
+	// A script /w/s whose first line is #!/usr/lib/cargo/bin/coreutils/relpath rm, started as /w/s -r x: the kernel
+	// runs relpath rm /w/s -r x.
+	script := execmatch.Facts{Requested: "s", Path: "/w/s", Image: "s", Links: 1, Argv0: "/w/s", Argv: []string{"/w/s", "-r", "x"},
+		ArgvComplete: true, Form: execmatch.FormScript,
+		Interp: []execmatch.Stage{{Path: ubuntuUutils + "relpath", Arg: "rm", Image: "relpath", Links: links}}}
+	for _, entry := range []string{"deny: rm", "deny: rm -r", "ask: rm"} {
+		ix := rules(t, entry)
+		want := "refused exec." + strings.Replace(entry, ": ", "[", 1) + "]"
+		for name, f := range map[string]execmatch.Facts{"relpath rm -r x": relpath("rm", "-r", "x"), "#! relpath rm": script} {
+			if got := decided(ix.Decide(&f)); got != want {
+				t.Errorf("%s, %s: %s, want %s", entry, name, got, want)
+			}
+			if !ix.Guarded(&f) {
+				t.Errorf("%s, %s: not guarded, so argv[1] is neither staged nor pinned", entry, name)
+			}
+		}
+		f := relpath("echo", "hi")
+		if r := ix.Decide(&f); r.Outcome != execmatch.OutcomeNone {
+			t.Errorf("%s, relpath echo hi: %s, want none (admitted)", entry, decided(r))
+		}
+	}
+}
+
+// TestMulticallPrefixedOneLinkFile: nixpkgs' prefixed uutils package (NixOS) links uutils-rm and uutils-ls to a file of
+// one link named uutils-coreutils, and every uutils version runs rm for uutils-rm (a prefix ending in a character that
+// is neither a letter nor a digit, then a tool name). A walked name whose stem ends utils dispatches on argv[1] at any
+// link count, so that file is a multicall image whatever its link count: uutils-rm -r x is refused under a deny of rm,
+// uutils-ls and plain ls run. GNU's single binary (coreutils) and BusyBox (busybox) answer as before: the first was
+// already read by its row, the second is read by its own row, and a one-link name ending box (toolbox, distrobox,
+// dropbox) is not read this way: their rm subcommands are no core tool.
+func TestMulticallPrefixedOneLinkFile(t *testing.T) {
+	const sw = "/run/current-system/sw/bin/"
+	for _, entry := range []string{"deny: rm", "deny: rm -r", "ask: rm"} {
+		ix := rules(t, entry)
+		want := "refused exec." + strings.Replace(entry, ": ", "[", 1) + "]"
+		f := multicallFacts(1, sw+"uutils-rm", "uutils-coreutils", "uutils-rm", "-r", "x")
+		if got := decided(ix.Decide(&f)); got != want || !ix.Guarded(&f) {
+			t.Errorf("%s, uutils-rm -r x on a one-link uutils-coreutils: %s (guarded %v), want %s", entry, got, ix.Guarded(&f), want)
+		}
+		f = multicallFacts(1, sw+"uutils-coreutils", "uutils-coreutils", "uutils-coreutils", "rm", "-r", "x")
+		if got := decided(ix.Decide(&f)); got != want {
+			t.Errorf("%s, uutils-coreutils rm -r x: %s, want %s", entry, got, want)
+		}
+		for _, c := range []struct{ requested, image string }{
+			{sw + "uutils-ls", "uutils-coreutils"}, {sw + "ls", "coreutils"}, {sw + "ls", "ls"},
+		} {
+			f := multicallFacts(1, c.requested, c.image, path.Base(c.requested), "-l", "x")
+			if r := ix.Decide(&f); r.Outcome != execmatch.OutcomeNone {
+				t.Errorf("%s, %s (image %s, one link): %s, want none", entry, path.Base(c.requested), c.image, decided(r))
+			}
+		}
+	}
+	// The cells decided by their own rows, at one link and at two: unchanged.
+	ix := rules(t, "deny: rm")
+	for _, c := range []struct {
+		requested, image string
+		argv             []string
+		want             string
+	}{
+		{"/bin/rm", "busybox", []string{"rm", "x"}, "refused exec.deny[rm]"},
+		{"/bin/ls", "busybox", []string{"ls", "x"}, "none"},
+		{"/bin/busybox", "busybox", []string{"busybox", "rm", "x"}, "refused exec.deny[rm]"},
+		{"/bin/ls", "coreutils", []string{"ls", "x"}, "none"},
+		{"/bin/coreutils", "coreutils", []string{"coreutils", "--coreutils-prog=rm", "x"}, "refused exec.deny[rm]"},
+		{"/usr/bin/toolbox", "toolbox", []string{"toolbox", "rm", "box1"}, "none"},
+		{"/usr/bin/distrobox", "distrobox", []string{"distrobox", "rm", "box1"}, "none"},
+	} {
+		f := multicallFacts(1, c.requested, c.image, c.argv...)
+		if got := decided(ix.Decide(&f)); got != c.want {
+			t.Errorf("one link, %s (image %s): %s, want %s", strings.Join(c.argv, " "), c.image, got, c.want)
+		}
+	}
+}
+
+// TestD17ProbeLines are the six start forms of the D17 design's probe as assertions (deny: rm -r). The two live routes
+// are refused; the controls stay refused; the NixOS chain is guarded and refused by the identity reading compile
+// keeps for the store's file; exec -a foo of the ls link is refused by Ubuntu's build itself (its check: the name does
+// not match the executable) and only an unpatched 0.2.2 would run argv[1] there (stated open: ADR 0174 D17).
+func TestD17ProbeLines(t *testing.T) {
+	ix := rules(t, "deny: rm -r")
+	cases := []struct {
+		name             string
+		links            uint64
+		requested, image string
+		argv             []string
+		want             string
+	}{
+		{"0.2.2 relpath rm -r", 115, ubuntuUutils + "relpath", "relpath", []string{ubuntuUutils + "relpath", "rm", "-r", "x"}, "refused exec.deny[rm -r]"},
+		{"exec -a foo of the ls link, rm -r", 115, ubuntuUutils + "ls", "ls", []string{"foo", "rm", "-r", "x"}, "none"},
+		{"plain rm (control)", 115, ubuntuUutils + "rm", "rm", []string{"rm", "-r", "x"}, "refused exec.deny[rm -r]"},
+		{"coreutils rm -r (control)", 115, "/usr/bin/coreutils", "coreutils", []string{"coreutils", "rm", "-r", "x"}, "refused exec.deny[rm -r]"},
+		{"NixOS chain ./x -> rm -> coreutils (1 link)", 1, "./x", "coreutils", []string{"./x", "-r", "x"}, "none"},
+		{"NixOS uutils-rm prefixed (1 link)", 1, "/run/current-system/sw/bin/uutils-rm", "uutils-coreutils", []string{"uutils-rm", "-r", "x"}, "refused exec.deny[rm -r]"},
+	}
+	for _, c := range cases {
+		f := multicallFacts(c.links, c.requested, c.image, c.argv...)
+		if got := decided(ix.Decide(&f)); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	// The NixOS chain: compile keeps the store file's identity as rm (pkg/spec/agent execIdentities), which refuses it.
+	p, err := execmatch.Parse("rm -r", execmatch.ListDeny, Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := execmatch.ID{Dev: 1, Ino: 2}
+	withID := execmatch.NewIndex(Builtin(), []*execmatch.Pattern{p}, execmatch.IndexOptions{Identities: map[execmatch.ID]string{id: "rm"}})
+	f := multicallFacts(1, "./x", "coreutils", "./x", "-r", "x")
+	f.ID, f.HasID = id, true
+	if got := decided(withID.Decide(&f)); got != "refused exec.deny[rm -r]" || !withID.Guarded(&f) {
+		t.Errorf("NixOS chain with the store file's identity: %s (guarded %v), want refused exec.deny[rm -r]", got, withID.Guarded(&f))
+	}
+}
+
+// TestOneLinkUtilsProgramIsNoCoreTool: a one-link program or script whose name ends utils but not coreutils is no core
+// tool, so a ruled tool's name as its first argument is its own word: ./devutils.sh rm build and myutils rm build run
+// under deny: [rm], as they did before the one-link rule (the code review's F3). nixpkgs' uutils-coreutils is still read.
+func TestOneLinkUtilsProgramIsNoCoreTool(t *testing.T) {
+	for _, entry := range []string{"deny: rm", "ask: rm", "deny: rm -r"} {
+		ix := rules(t, entry)
+		for _, c := range []struct{ requested, image string }{
+			{"./devutils.sh", "devutils.sh"}, {"/opt/x/bin/myutils", "myutils"}, {"./build-utils", "build-utils"},
+		} {
+			f := multicallFacts(1, c.requested, c.image, c.requested, "rm", "-r", "build")
+			if r := ix.Decide(&f); r.Outcome != execmatch.OutcomeNone {
+				t.Errorf("%s, %s rm -r build (one link): %s, want none", entry, c.requested, decided(r))
+			}
+		}
+		f := multicallFacts(1, "/run/current-system/sw/bin/uutils-rm", "uutils-coreutils", "uutils-rm", "-r", "build")
+		if r := ix.Decide(&f); r.Outcome != execmatch.OutcomeRefused {
+			t.Errorf("%s, uutils-rm -r build: %s, want refused", entry, decided(r))
+		}
+	}
+}
+
+// TestRelpathPinsItsFirstArgument: an admitted relpath echo hi was decided on argv[1], so the decision read at least
+// two elements (Result.K), and the pin a plane tier writes holds argv[0..K): the argument the decision read is the one
+// held, and at Plus with the plane and at Max a rewrite of it after the decision is refused by the kernel.
+func TestRelpathPinsItsFirstArgument(t *testing.T) {
+	for _, entry := range []string{"deny: rm", "deny: rm -r", "ask: rm"} {
+		ix := rules(t, entry)
+		f := multicallFacts(115, ubuntuUutils+"relpath", "relpath", ubuntuUutils+"relpath", "echo", "hi")
+		r := ix.Decide(&f)
+		if r.Outcome != execmatch.OutcomeNone || r.K < 2 || !ix.Guarded(&f) {
+			t.Errorf("%s, relpath echo hi: %s, K %d, guarded %v; want none with K >= 2, guarded", entry, decided(r), r.K, ix.Guarded(&f))
+		}
+	}
+}
+
+// TestUtilsScriptTakesItsOwnFirstWord: a #! script whose name ends utils, started with rm as its first argument, is a
+// program of its own: it runs under deny: [rm] (the code review's F3, script form).
+func TestUtilsScriptTakesItsOwnFirstWord(t *testing.T) {
+	ix := rules(t, "deny: rm")
+	f := execmatch.Facts{Requested: "devutils", Path: "./devutils", Image: "devutils", Links: 1, Argv0: "./devutils",
+		Argv: []string{"./devutils", "rm", "build"}, ArgvComplete: true, Form: execmatch.FormScript,
+		Interp: []execmatch.Stage{{Path: "/bin/sh", Image: "dash", Links: 1}}}
+	if r := ix.Decide(&f); r.Outcome != execmatch.OutcomeNone {
+		t.Errorf("./devutils rm build: %s, want none", decided(r))
 	}
 }

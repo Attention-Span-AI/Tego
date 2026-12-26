@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt3-overhead.sh — kill test 3 (overhead; the budget for a whole run, enforce-only /
 # summary / full: < 1% / < 3% / < 5% on test/workloads/build).

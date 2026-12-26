@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Codex (the full-screen interface), interactive, under Tego. demo.sh codex fills the @@ words in and writes it
 # next to the project. Derived from examples/agents/codex.yaml and test/poc/interactive-codex/; the long reasons
 # are in docs/OPERATIONS.md, "Interactive Codex under a boundary".

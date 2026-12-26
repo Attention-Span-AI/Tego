@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -32,7 +32,7 @@ if len(sys.argv)>1 and sys.argv[1]=='child':
         s.connect(sys.argv[2]); sys.exit(7)
     except OSError as e:
         sys.exit(0 if e.errno in (errno.EACCES,errno.EPERM) else 8)
-root, abstract, foreignpty, ledger = sys.argv[1:]
+root, abstract, foreignpty, ledger, plain = sys.argv[1:]
 out=os.path.abspath('out')
 def connect(label,path):
     s=socket.socket(socket.AF_UNIX)
@@ -112,6 +112,14 @@ try:
 except OSError as e:
     result=errno.errorcode.get(e.errno,str(e.errno))
 with open(out+'/rc-nested-mkdir','w') as f: f.write(result)
+# A path the contract may allow is swapped, after the compile, for a link to a protected socket: an explicit allow
+# never lifts a built-in, whatever the path names by the time it is connected.
+with open(out+'/swap-now','w') as f: f.write('ready')
+for _ in range(1000):
+    if os.path.exists(out+'/swap-done'): break
+    time.sleep(.01)
+assert open(out+'/swap-done').read()=='ok'
+connect('swapped',plain)
 # An outside move must not turn the prepared directory into an allowed server.
 with open(out+'/move-now','w') as f: f.write('ready')
 for _ in range(1000):
@@ -166,9 +174,21 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 		}
 	}
 	agentReaches(t, host)
+	// The plain socket is not under host: host is XDG_RUNTIME_DIR, the invoking environment's refusal base, and the
+	// compiler refuses an allow entry that names a path under it (no contract entry lifts a built-in). It lives in a
+	// folder of its own that no built-in covers, is allowed by name, compiles, and is swapped for a link to the bus later.
+	plainDir := filepath.Join(dir, "p")
+	if err := os.Mkdir(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentReaches(t, plainDir)
+	plainSock := filepath.Join(plainDir, "plain.sock")
 	var listeners []net.Listener
-	for _, n := range []string{"bus", "moving", "systemd/private", "gnupg/S.gpg-agent", "gnupg/S.gpg-agent.extra", "gnupg/S.gpg-agent.ssh", "tego/other/operator.sock"} {
+	for _, n := range []string{"bus", "moving", plainSock, "systemd/private", "gnupg/S.gpg-agent", "gnupg/S.gpg-agent.extra", "gnupg/S.gpg-agent.ssh", "tego/other/operator.sock"} {
 		p := filepath.Join(host, n)
+		if filepath.IsAbs(n) {
+			p = n
+		}
 		ln, err := net.Listen("unix", p)
 		if err != nil {
 			t.Fatal(err)
@@ -230,9 +250,11 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 		// manager, gpg-agent, another run's or the ledger's control socket, or a link that resolves to one) is a
 		// compile-time contradiction now (TestBuiltinRefusedAllowIsAContradiction). The root tiers load no kernel
 		// allow row for such an entry either (cgroup's builtinUnixRows), so dropping them changes no cell here.
-		contract += "net:\n  allow: [" + strconv.Quote("unix:"+filepath.Join(host, "gnupg/S.gpg-agent.ssh")) + "]\n"
+		// The plain socket is allowed by name; the probe finds it swapped for a link to the bus before it connects.
+		contract += "net:\n  allow: [" + strconv.Quote("unix:"+filepath.Join(host, "gnupg/S.gpg-agent.ssh")) + ", " + strconv.Quote("unix:"+plainSock) + "]\n"
 	} else {
-		contract += "host_sockets: true\n"
+		// host_sockets: true opens the host's sockets only beside net: {mode: open} (ADR 0179).
+		contract += "net: {mode: open}\nhost_sockets: true\n"
 	}
 	if tier != "landlock" && explicit {
 		contract = strings.Replace(contract, "record: full", "record: summary", 1)
@@ -285,7 +307,7 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 			t.Fatal(err)
 		}
 	}
-	cmd := s.tego(t, "run", filepath.Join(f.dir, "agent.yaml"), "--", python, script, host, abstract, foreignPTY, ledgerSocket)
+	cmd := s.tego(t, "run", filepath.Join(f.dir, "agent.yaml"), "--", python, script, host, abstract, foreignPTY, ledgerSocket, plainSock)
 	cmd.Dir = f.dir
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -302,7 +324,7 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 	go func() {
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
-		parentMade := false
+		parentMade, swapped := false, false
 		for {
 			select {
 			case <-ctx.Done():
@@ -329,6 +351,21 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 						parentMade = true
 					}
 				}
+				if _, err := os.Stat(filepath.Join(f.out, "swap-now")); err == nil && !swapped {
+					plain := plainSock
+					err = os.Remove(plain)
+					if err == nil {
+						err = os.Symlink(filepath.Join(host, "bus"), plain)
+					}
+					if err == nil {
+						err = signal("swap-done")
+					}
+					if err != nil {
+						moved <- err
+						return
+					}
+					swapped = true
+				}
 				if _, err := os.Stat(filepath.Join(f.out, "move-now")); err != nil {
 					continue
 				}
@@ -345,7 +382,7 @@ func builtinRun(t *testing.T, bin, tier string, explicit bool) {
 	if err != nil {
 		t.Fatalf("run %s: %v\n%s", tier, err, out)
 	}
-	for _, name := range []string{"bus", "systemd_private", "gnupg_S.gpg-agent", "gnupg_S.gpg-agent.extra", "tego_other_operator.sock", "link", "hard", "proc", "relative", "abstract", "foreignpty", "mkdir", "fifo", "moved", "tcp-connect", "tcp-bind", "pidfd", "nested-mkdir", "ledger", "ledger-alias"} {
+	for _, name := range []string{"bus", "systemd_private", "gnupg_S.gpg-agent", "gnupg_S.gpg-agent.extra", "tego_other_operator.sock", "link", "hard", "proc", "relative", "abstract", "foreignpty", "mkdir", "fifo", "moved", "tcp-connect", "tcp-bind", "pidfd", "nested-mkdir", "ledger", "ledger-alias", "swapped"} {
 		got := s.out("rc-" + name)
 		if got != "EACCES" && got != "EPERM" {
 			t.Errorf("%s: %q, expected a refusal\n%s", name, got, out)

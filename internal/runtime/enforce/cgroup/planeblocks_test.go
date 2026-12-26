@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -94,7 +94,7 @@ func TestPlaneBlockResultsReadTheFill(t *testing.T) {
 		}
 	}
 	// The wants key of a block row is kind 0, which no Prepare row uses.
-	if k := ebpfbindings.PlaneFillBlockKey(7, 9); k>>30&3 != 0 || ebpfbindings.PlaneFillKeyTgid(k) != 7 || uint32(k)&(1<<30-1) != 9 {
-		t.Errorf("PlaneFillBlockKey(7, 9) = %#x", k)
+	if k := ebpfbindings.PlaneFillKey(7, 0, 9); k>>30&3 != 0 || ebpfbindings.PlaneFillKeyTgid(k) != 7 || uint32(k)&(1<<30-1) != 9 {
+		t.Errorf("PlaneFillKey(7, 0, 9) = %#x", k)
 	}
 }

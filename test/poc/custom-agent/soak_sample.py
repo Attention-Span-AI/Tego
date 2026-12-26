@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """soak_sample.py -- the soak's sampler (soak.sh, README.md). Every INTERVAL seconds it appends one row to samples.csv:
 what tego and the agent cost right now (resident memory, cpu, open descriptors, threads) and what the ledger has
 become (bytes, directory size, events by kind). It reads /proc, the run's cgroup and the ledger; it signals nothing.
@@ -89,6 +89,14 @@ def cgroup_dir(pid):
     except OSError:
         pass
     return None
+
+
+def scope_dir(cg):
+    """The run's scope for the cgroup a task is in: a launched run's tasks sit in its agent or deputy leaf, and the leaves carry no
+    memory or pids file (the controllers are the scope's), so those are read from the scope."""
+    if os.path.basename(cg) in ("agent", "deputy") and os.path.basename(os.path.dirname(cg)).endswith(".scope"):
+        return os.path.dirname(cg)
+    return cg
 
 
 def read_int(path):
@@ -189,9 +197,9 @@ def sample(arm, run, ev_pid, seg, t0, counter, ledger_dir, ledger):
                 except (OSError, ValueError):
                     pass
                 row.update(agent_procs=len(procs), agent_tree_rss_kb=sum(max(status_kb(p, "VmRSS"), 0) for p in procs),
-                           cg_cpu_s=cg_usage_s(cg), cg_mem_kb=read_int(os.path.join(cg, "memory.current")) // 1024,
-                           cg_mem_peak_kb=read_int(os.path.join(cg, "memory.peak")) // 1024,
-                           cg_pids=read_int(os.path.join(cg, "pids.current")))
+                           cg_cpu_s=cg_usage_s(cg), cg_mem_kb=read_int(os.path.join(scope_dir(cg), "memory.current")) // 1024,
+                           cg_mem_peak_kb=read_int(os.path.join(scope_dir(cg), "memory.peak")) // 1024,
+                           cg_pids=read_int(os.path.join(scope_dir(cg), "pids.current")))
     try:
         step_line = last_line(os.path.join(arm, "ws-soak", "work", "agent.log.jsonl"))
         row["agent_steps"] = json.loads(step_line)["step"] if step_line else -1

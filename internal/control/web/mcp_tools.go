@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -100,7 +100,7 @@ func (s *Server) renderMCP(w http.ResponseWriter, r *http.Request, snap *ledgerv
 		c.Numbers.MCP = countScope{Error: d.State.CountError}
 		c.Numbers.addLink(countLink{Label: "Complete record", URL: "/logs.jsonl?run=" + url.QueryEscape(d.State.Run)})
 	}
-	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
+	s.shell(&c)
 	// The tools page follows the ledger (its "content" region, regions.go); the preview has no live regions, and live.js
 	// leaves a page without a signature alone.
 	if name != "mcp-tools" {

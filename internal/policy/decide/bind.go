@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -73,6 +73,13 @@ func evalBind(rt *agent.RuleTable, a agent.Action, tier backend.Tier) agent.Eval
 			return invalidAction()
 		}
 		matched, allow = agent.MatchBind(rt.Listen, netip.AddrPortFrom(addr, uint16(a.Port)), proto)
+		if proto == agent.ProtoTCP && matched.Raw == "" && rt.OwnServersAt(tier) {
+			// The run binds what no entry names on loopback, or refuses it (ADR 0206).
+			if agent.OwnServerBind(addr) {
+				return agent.EvalResult{Verdict: agent.VerdictAllow, Rule: agent.OwnServersRule}
+			}
+			allow = false
+		}
 	}
 	name := agent.UnmatchedRule
 	if matched.Raw != "" {

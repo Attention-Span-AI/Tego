@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -42,6 +42,8 @@ type batchItem struct {
 	// rule, reason and because are an itemRefuse's: the rule and reason of its line of the record and the words after
 	// the colon of its error. because is empty for a tool the rules deny, whose error is the usual one.
 	rule, reason, because string
+	// askID is the id of the question a held member was asked, which its line names (ask_id, record revision 43).
+	askID string
 }
 
 // answer is the JSON-RPC error of a refused member.

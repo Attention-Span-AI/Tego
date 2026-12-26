@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tego on macOS: a Lima VM (https://lima-vm.io) running Ubuntu 24.04 LTS, with Tego installed in it. Tego enforces
 # its rules with Linux kernel features (Landlock, cgroups, eBPF) that macOS does not have, so on a Mac it runs inside
@@ -15,10 +15,10 @@
 # the selected release, so tego and tego-control land in ~/.local/bin there. Tier 1 (no root) needs Landlock and a cgroup v2 subtree delegated to the
 # user; Ubuntu 24.04's kernel and systemd give both with no setup, so nothing else is installed. `limactl shell`
 # logs in over SSH, which starts outside the user's cgroup: for a run, start a shell in it first
-# (`systemd-run --user --scope bash`, docs/INSTALL.md "Check the machine"). Tiers 2 and 3 need root (`sudo`), and
-# tier 3 also needs `bpf` in the boot LSM list (docs/TIERS.md).
+# (`systemd-run --user --scope bash`, docs/INSTALL.md "Check the machine").
 #
-# Tested with install_mac_test.sh's stand-ins on Linux. This revision has not been validated by Lima or booted on a Mac.
+# Tested: earlier versions booted on an Apple silicon Mac by hand and on GitHub's hosted Intel Mac. This one, with 8 GiB
+# of memory, booted under Lima 2.3.1 on Linux (x86_64, QEMU); no Mac has booted it yet.
 minimumLimaVersion: 2.0.0
 
 # Ubuntu 24.04 LTS server cloud images, pinned for both Mac architectures. If these images are unavailable,
@@ -33,6 +33,7 @@ images:
 
 # Enough for an agent, its tools and a local Kubernetes lab (kind with monitoring needs about 8 GiB of memory and
 # 11 GiB of disk); the disk grows as it fills. Change them with `limactl edit tego` while the VM is stopped.
+# The installer gives a new VM half of the Mac's memory when that is less than the value here.
 cpus: 4
 memory: "8GiB"
 disk: "20GiB"
@@ -56,12 +57,15 @@ containerd:
 
 # tego-mac-provisioning: 1
 # The Mac installer supplies the normalized selected tag and the verified install.sh digest.
-# A direct template start defaults to latest and checks the installer against that release's checksum.
+# A direct template start defaults to latest and checks the installer against that release's checksum. "latest" means the
+# newer of the latest published release and own_release, the release this file belongs to, which the release writes into
+# its published copy (scripts/stamp-installers.sh); own_release too when the latest cannot be learned.
 param:
   tego_version: latest
   release_base: "https://github.com/Attention-Span-AI/Tego/releases/download"
   installer_sha256: ""
   checksums_sha256: ""
+  own_release: ""
 
 provision:
   # Lima runs provisioning at every boot; the install runs only while there is no tego. To upgrade, run the
@@ -74,7 +78,22 @@ provision:
       version="$PARAM_tego_version"
       base="$PARAM_release_base"
       if [ "$version" = latest ]; then
-        version=$(curl -fsSL https://api.github.com/repos/Attention-Span-AI/Tego/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+        own="$PARAM_own_release"
+        shape='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+        if [ -n "$own" ] && ! [[ $own =~ $shape ]]; then
+          echo "This template names a release that is not a release version. Download it again." >&2
+          exit 1
+        fi
+        # The releases/latest page redirects to the newest release's page: no API, so no rate limit.
+        releases="https://github.com/Attention-Span-AI/Tego/releases"
+        latest=$(curl -fsS --max-time 60 -o /dev/null -w '%{redirect_url}' "$releases/latest") || latest=""
+        case "$latest" in "$releases/tag/"*) latest=${latest#"$releases/tag/"} ;; *) latest="" ;; esac
+        [[ $latest =~ $shape ]] || latest=""
+        if [ -z "$latest" ] && [ -n "$own" ]; then
+          echo "GitHub did not name the latest version. Installing $own, the release this template belongs to."
+        fi
+        # The newer of the two: sort -V puts "~" before everything, so v0.2.0~rc.1 comes before v0.2.0.
+        version=$(printf '%s\n' "$own" "$latest" | sed 's/-/~/' | LC_ALL=C sort -V | tail -n 1 | sed 's/~/-/')
       fi
       [ -n "$version" ]
       work=$(mktemp -d)

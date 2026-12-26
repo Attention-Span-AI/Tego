@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -87,12 +86,7 @@ func (h *hinted) more() string {
 // ask shows one input; a person who leaves it (Ctrl-C) gets errStopped.
 func (g *walk) ask(h *hinted) error {
 	h.g = g
-	out := g.out
-	if o, ok := out.(*outputWriter); ok {
-		if f, ok := o.dst.(*os.File); ok {
-			out = f // Huh draws only on the terminal's own file: through a writer that wraps it, it draws nothing
-		}
-	}
+	out := drawnOn(g.out)
 	form := huh.NewForm(huh.NewGroup(h)).WithInput(g.in).WithOutput(out).
 		WithAccessible(g.accessible).WithTheme(g.theme()).WithShowHelp(false).WithShowErrors(false)
 	ctx := g.ctx

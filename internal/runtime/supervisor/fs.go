@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -225,13 +225,15 @@ func (l *Loop) recordChmod(n *notif, dirfd int32, addr uint64, flags int, byFD b
 
 // recordAttr records one attribute change: a mode change (op chmod), an extended attribute set or removed (op xattr;
 // a POSIX ACL is one, system.posix_acl_access, and rewrites the mode bits as a chmod does) or an owner change (op
-// chown). A chmod is notified under record: full or an fs.write gate, the xattr and chown families under an fs.write
-// gate only (R17). Each is continued unless that gate refuses it (settleFS's gateFS scores it as
+// chown). All three families are notified in a run whose table has a deny_write set and no plane to decide them, and
+// under an fs.write gate; a chmod under record: full too (R17). Each is continued unless it lands at or beneath a
+// deny_write target (denyWrite) or that gate refuses it (settleFS's gateFS scores it as
 // a write on the file it lands on). The attribute's name is never read: a sibling thread could rewrite it between this
 // loop's read and the kernel's, so every name is scored as the write it may be. No Landlock ABI has a chmod, chown or
-// xattr right and no tier-1 or tier-2 mechanism refuses one (CAPABILITIES fs.deny_chmod), so the model's line reads
-// allow, named as a modification of the path where it lands is (the write entry that covers it, else the nearest
-// entry, else unmatched): what the kernel did, under the entry the contract would have had decide it.
+// xattr right and nothing refuses one outside the deny_write set at any tier (CAPABILITIES fs.deny_chmod), so there
+// the model's line reads allow, named as a modification of the path where it lands is (the write entry that covers
+// it, else the nearest entry, else unmatched): what the kernel did, under the entry the contract would have had
+// decide it.
 // byFD is the f- forms' descriptor, and AT_EMPTY_PATH's with an empty pathname: the file it holds, never walked.
 // nullEmpty says AT_EMPTY_PATH also takes a NULL pathname as the descriptor (the *xattrat forms).
 func (l *Loop) recordAttr(n *notif, op string, dirfd int32, addr uint64, flags int, byFD, nullEmpty bool) {
@@ -244,8 +246,13 @@ func (l *Loop) recordAttr(n *notif, op string, dirfd int32, addr uint64, flags i
 		p, raw = r.pathRaw(dirfd, addr)
 		byFD = flags&unix.AT_EMPTY_PATH != 0 && raw == "" && !r.failed
 	}
+	unreadFD := false
 	if byFD && !n.gone {
-		p, raw = r.heldFile(dirfd), ""
+		var err error
+		p, err = r.heldFileErr(dirfd)
+		raw = ""
+		// A descriptor the task does not hold is the kernel's EBADF, and names nothing.
+		unreadFD = err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.EBADF)
 	}
 	if n.gone {
 		return
@@ -255,14 +262,20 @@ func (l *Loop) recordAttr(n *notif, op string, dirfd int32, addr uint64, flags i
 	if n.gone {
 		return
 	}
-	// With a plane deciding the run (tier bpflsm, and tier cgroup in a plane mode), its path_chmod, path_chown and
-	// xattr and ACL hooks refuse an attribute change beneath a deny_write target in the kernel:
-	// refused here first by the same predicate (R15c's), the kernel never sees it, and the action's
-	// one line is this refusal rather than an allow the kernel then overturns. Nothing refuses any other attribute
+	// An attribute change at or beneath a deny_write target is refused here at every tier, by R15c's predicate. Where
+	// a plane decides the run its path_chmod, path_chown and xattr and ACL hooks refuse the same change in the kernel,
+	// and this refusal comes first, so the action has one line. At tier landlock and on tier cgroup's listener it is
+	// the only refusal, best effort on the copied name like denyWrite's others. Nothing refuses any other attribute
 	// change at any tier (no Landlock ABI governs one, and the plane protects deny_write targets only), so the model's
 	// other refusals read allow.
-	if l.planeAttrs {
-		d = l.denyWrite(n, r, d, op, 0, fsEnd{p: p, q: q})
+	d = l.denyWrite(n, r, d, op, 0, fsEnd{p: p, q: q})
+	if n.gone {
+		return
+	}
+	if unreadFD && !d.enforce && l.table.Load().protectsWrites() {
+		// The descriptor's file cannot be named (a task that made itself non-dumpable, at tier 1), so it may be a
+		// target: fail closed, as a pathname that cannot be read does (denyWrite) and a watch of such a descriptor.
+		d = fsDecided{rule: ruleFDUnreadable, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
 	}
 	if d.verdict == record.VerdictRefused && !d.enforce {
 		d.verdict, d.reason = record.VerdictAllow, ""
@@ -315,6 +328,14 @@ func (l *Loop) recordLink(n *notif, olddirfd int32, oldAddr uint64, newdirfd int
 		return
 	}
 	d = l.denyReadMove(n, d, record.FSLink, fsEnd{p: from, q: old})
+	if n.gone {
+		return
+	}
+	d = l.heldMove(n, d, record.FSLink, fsEnd{p: from, q: old}, fsEnd{p: to, q: newQ})
+	if n.gone {
+		return
+	}
+	d = l.gitDirLink(n, d, record.FSLink, fsEnd{p: from, q: old}, fsEnd{p: to, q: newQ}, false)
 	if n.gone {
 		return
 	}
@@ -469,9 +490,11 @@ func (l *Loop) recordOpen(n *notif, dirfd int32, addr uint64, flags int, decideO
 	if decideOp == record.FSOpen && l.deputy == nil && d.gate == nil && l.askReadOpen(n, r, q, flags, d) {
 		return
 	}
-	if decideOp == record.FSOpen && l.quietRead(flags, d) {
-		l.answerFS(n, d)
-		return
+	if decideOp == record.FSOpen {
+		if d = l.tracedOpen(n, fsEnd{p: p, q: q}, flags, d); l.quietRead(flags, d) {
+			l.answerFS(n, d)
+			return
+		}
 	}
 	d.mknod = decideOp == decide.OpMknod
 	l.settleFS(n, r, record.FSOpen, fsEnd{p: p, q: q}, fsEnd{}, flags, d)
@@ -497,7 +520,7 @@ func (l *Loop) directoryRead(n *notif, p string, q pathQuery, flags int, d fsDec
 			return d
 		}
 	}
-	if !decide.DirectoryReadThrough(c.ruleTable(), c.fsResolved, at) {
+	if !decide.DirectoryReadThrough(c.ruleTable(), c.fsResolved, at, true) {
 		return d
 	}
 	return fsDecided{rule: d.rule + record.DirNamesSuffix, verdict: record.VerdictAllow}
@@ -520,7 +543,8 @@ func (l *Loop) recordPath(n *notif, op string, dirfd int32, addr uint64, flags i
 	if n.gone {
 		return
 	}
-	if l.askMutation(n, r, mutationQuery{op: op, tid: n.pid, ends: []mutationEndQuery{{dirfd, raw}}, args: args}, d) {
+	made := mutationQuery{op: op, tid: n.pid, ends: []mutationEndQuery{{dirfd, raw}}, args: args}
+	if l.mkdirOfWhatIsThere(n, r, d, made) || l.askMutation(n, r, made, d) {
 		return
 	}
 	l.settleFS(n, r, op, fsEnd{p: p, q: q}, fsEnd{}, flags, d)
@@ -574,6 +598,17 @@ func (l *Loop) recordRename(n *notif, olddirfd int32, oldAddr uint64, newdirfd i
 	if n.gone {
 		return
 	}
+	d = l.heldMove(n, d, record.FSRename, fsEnd{p: from, q: old}, newEnd)
+	if exchange && !n.gone {
+		d = l.heldMove(n, d, record.FSRename, newEnd, fsEnd{p: from, q: old})
+	}
+	if n.gone {
+		return
+	}
+	d = l.gitDirLink(n, d, record.FSRename, fsEnd{p: from, q: old}, newEnd, exchange)
+	if n.gone {
+		return
+	}
 	d.exchange = exchange
 	if l.askMutation(n, r, mutationQuery{op: record.FSRename, tid: n.pid, ends: []mutationEndQuery{{olddirfd, raw}, {newdirfd, rawTo}}, args: mutationArgs{flags: int(flags)}}, d) {
 		return
@@ -600,6 +635,10 @@ func (l *Loop) recordSymlink(n *notif, targetAddr uint64, dirfd int32, linkAddr 
 		return
 	}
 	d = l.denyWrite(n, r, d, record.FSSymlink, 0, fsEnd{p: link, q: q})
+	if n.gone {
+		return
+	}
+	d = l.gitDirLink(n, d, record.FSSymlink, fsEnd{}, fsEnd{p: link, q: q}, false)
 	if n.gone {
 		return
 	}
@@ -632,6 +671,8 @@ type fsDecided struct {
 	floor bool
 	// errno is the errno of a refusal this loop answers, where it is not refusalErrno: the zero value is.
 	errno unix.Errno
+	// absent marks an open for reading that names no file (readsNothing).
+	absent bool
 }
 
 // answerFS answers an fs notification: CONTINUE for an advisory verdict, R10's errno for a refusal this loop
@@ -724,6 +765,8 @@ func (l *Loop) settleFS(n *notif, r *reader, op string, e, e2 fsEnd, flags int, 
 		// it; older samples still find the action preceding their own timestamp.
 		l.handed.put(handed{tid: n.pid, op: op, at: l.mono()})
 	}
+	// Asked before the answer lets the task go on: what it does to the name next has no part in this line.
+	d.absent = !kernel && c.recording() && l.readsNothing(r, op, flags, d.verdict)
 	l.answerFS(n, d)
 	if kernel || (op == record.FSOpen && l.listenerRefuses(n, e, flags, d)) {
 		return
@@ -786,16 +829,16 @@ type fsEnd struct {
 // between the two lookups lands a write this walk decided elsewhere; a hard link to a target made before the
 // run is a name no target spells, as is another case of a target's name on a case-insensitive file system
 // (vfat, exfat, ntfs, a casefold directory), since targets are matched by string; the socket inode a unix
-// bind(2) creates is not refused; and a chmod, chown or xattr write is refused here only where a decision plane
-// decides the run (Options.PlaneAttrs, recordAttr, R17), never at tiers 1 and 2, where a chmod is recorded under
-// record: full and an fs.write gate scores all three. Tier 3's nearest-wins walk decides on the inode and is the race-free enforcement
+// bind(2) creates is not refused; and a chmod, chown or xattr write by descriptor is decided on the file the
+// descriptor's link named, which a sibling can dup2 over before the kernel looks the descriptor up (recordAttr,
+// R17). Tier 3's nearest-wins walk decides on the inode and is the race-free enforcement
 // (SEMANTICS §2), also available at tier cgroup through lsm/fmod_ret.
 func (l *Loop) denyWrite(n *notif, r *reader, d fsDecided, op string, flags int, ends ...fsEnd) fsDecided {
 	c := l.table.Load()
-	rt := c.pol.Rules
-	if rt == nil || (len(rt.DenyWrite) == 0 && rt.Builtins == nil) || isRead(op, flags) {
+	if !c.protectsWrites() || isRead(op, flags) || (denyWritePlaneOnlyTestHook && l.planeAttrs) {
 		return d
 	}
+	rt := c.pol.Rules
 	ancestors, names := op == record.FSRename, makesName(op, flags)
 	target, ok, unwalked := l.matchEnds(n, ends, func(i int, p string) (agent.FSRule, bool) {
 		// A made name (a link's new name is its second end) is asked as one: the reopening write
@@ -819,6 +862,58 @@ func (l *Loop) denyWrite(n *notif, r *reader, d fsDecided, op string, flags int,
 		return fsDecided{rule: r.unreadPath, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
 	}
 	return d
+}
+
+// gitDirLink refuses, of what every rule before it allowed, what the git directories of the table refuse
+// (agent.GitDirLinkRule, as decide.Evaluate does): a symbolic link made at a name in one, and a rename or hard link that
+// puts a symbolic link, or anything from outside them, at a name in one, and under RENAME_EXCHANGE the same of the
+// destination's object at the source's name. It is asked of where the task's walks land; best effort, as R15c is, and
+// a floor no person's answer lifts.
+func (l *Loop) gitDirLink(n *notif, d fsDecided, op string, from, to fsEnd, exchange bool) fsDecided {
+	rt := l.table.Load().pol.Rules
+	if d.verdict == record.VerdictRefused || rt == nil || len(rt.GitDirs) == 0 || n.gone {
+		return d
+	}
+	unwalked := false
+	for _, e := range [2]fsEnd{from, to} {
+		if e.q.path != "" {
+			unwalked = walkUnknown(l.fsWalk(n, e.q).err) || unwalked
+		}
+	}
+	if n.gone {
+		return d
+	}
+	// An end that may lie in a git directory without this loop knowing fails the decision closed (R5), as denyWrite
+	// does once it has a target: a pathname not read whole, or a walk that failed in this process.
+	if r := n.r; r != nil && r.unreadPath != "" {
+		return fsDecided{rule: r.unreadPath, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
+	}
+	if unwalked {
+		return fsDecided{rule: rulePathUnreliable, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
+	}
+	dst := l.landed(n, to)
+	refused := rt.GitDirAt(dst)
+	if op != record.FSSymlink {
+		src := l.landed(n, from)
+		refused = l.gitDirMove(rt, src, dst) || (exchange && l.gitDirMove(rt, dst, src))
+	}
+	if !refused {
+		return d
+	}
+	return fsDecided{rule: agent.GitDirLinkRule, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
+}
+
+// gitDirMove reports whether the git directories refuse the object named src at dst: dst lies in one, and src in none
+// or src is a symbolic link (not followed; one that cannot be looked at counts as one).
+func (l *Loop) gitDirMove(rt *agent.RuleTable, src, dst string) bool {
+	if !rt.GitDirAt(dst) {
+		return false
+	}
+	if !rt.GitDirAt(src) {
+		return true
+	}
+	link, err := l.k.FinalIsLink(src)
+	return link || err != nil
 }
 
 // denyReadMove: at tier 2 a hard link or a rename that would give a file beneath a deny_read entry the
@@ -846,6 +941,60 @@ func (l *Loop) denyReadMove(n *notif, d fsDecided, op string, ends ...fsEnd) fsD
 		return fsDecided{rule: rulePathUnreliable, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
 	}
 	return d
+}
+
+// heldMove is denyReadMove at tier landlock, in a run that holds its reads (ADR 0069): the floor follows a refused
+// file's identity within the run, and the next run of the same rules knows it by its name alone, so a rename or a hard
+// link from from to to that gives it a name the floor does not refuse is refused (decide.FSIndex.HeldMoveRefused). The
+// old name is asked as its line gives it and where the task's lookup lands, the new one where it lands. An old name
+// whose walk failed in this process is refused path-unreliable, and a new one counts as a name nothing refuses; an
+// object the stat could not tell is asked as a file and as a directory. Best effort, as denyReadMove is.
+func (l *Loop) heldMove(n *notif, d fsDecided, op string, from, to fsEnd) fsDecided {
+	c := l.table.Load()
+	if c.heldReads == nil || c.tier() != backend.TierLandlock {
+		return d
+	}
+	for _, e := range [2]fsEnd{from, to} {
+		if e.q.path != "" {
+			l.fsWalk(n, e.q)
+		}
+	}
+	if n.gone {
+		return d
+	}
+	if w := l.walkOf(n, from); w != nil && walkUnknown(w.err) {
+		if d.enforce {
+			return d
+		}
+		return fsDecided{rule: rulePathUnreliable, verdict: record.VerdictRefused, reason: reasonFor(op), enforce: true, floor: true}
+	}
+	src, dst := l.landed(n, from), ""
+	if !l.walkIncomplete(n, to) {
+		dst = l.landed(n, to)
+	}
+	file, dir := true, false
+	if op == record.FSRename {
+		isDir, err := l.k.FinalIsDir(src)
+		file, dir = !isDir || err != nil, isDir || err != nil
+	}
+	for _, p := range [2]string{l.lineName(n, from), src} {
+		if file {
+			if rule, reason, refused := c.heldMoveRefused(op, p, dst, false); refused {
+				return fsDecided{rule: rule, verdict: record.VerdictRefused, reason: reason, enforce: true, floor: true}
+			}
+		}
+		if dir {
+			if rule, reason, refused := c.heldMoveRefused(op, p, dst, true); refused {
+				return fsDecided{rule: rule, verdict: record.VerdictRefused, reason: reason, enforce: true, floor: true}
+			}
+		}
+	}
+	return d
+}
+
+// heldMoveRefused is decide.FSIndex.HeldMoveRefused on the table's indexes.
+func (c *compiled) heldMoveRefused(op, src, dst string, dir bool) (rule string, reason record.Reason, refused bool) {
+	return c.fsIx.HeldMoveRefused(c.heldReads, c.fsResolved, src, dst, dir, reasonFor(op))
 }
 
 // movedKind is what a rename moves from the end e, to the name entries (R15f; ADR 0043 D1, D5), asked only at tier 2
@@ -933,7 +1082,7 @@ func (l *Loop) matchEnds(n *notif, ends []fsEnd, match func(i int, p string) (ag
 			continue
 		}
 		if err != nil {
-			unwalked = unwalked || !(lookupFailure(err) || errors.Is(err, errOtherView) || errors.Is(err, errGone))
+			unwalked = unwalked || walkUnknown(err)
 			continue
 		}
 		if at == l.lineName(n, e) {
@@ -981,6 +1130,15 @@ func (l *Loop) decideFS(n *notif, op, p string, q pathQuery, flags int, dir bool
 		return d
 	}
 	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			name, rules := p, c.fsBoth
+			if w.name != "" {
+				name, rules = w.name, c.fsResolved
+			}
+			if m, ok := c.missingBesideAbsentRow(rules, name, op, flags, dir); ok {
+				return l.fallbackMutation(c, op, flags, m)
+			}
+		}
 		if w.name != "" {
 			// A walk the line is named by (lineName: a ".." or a final ".") that failed past the directory of the final
 			// component names the end there, so the verdict is taken there too, never on the lexical clean, which names
@@ -1095,6 +1253,13 @@ func lookupFailure(err error) bool {
 		}
 	}
 	return false
+}
+
+// walkUnknown reports whether a walk that ended with err leaves where its end lands unknown (matchEnds' unwalked): it
+// failed, and not as the task's own lookup fails, not on a file with no path in this process's view, and not because
+// the notification went stale.
+func walkUnknown(err error) bool {
+	return err != nil && !(lookupFailure(err) || errors.Is(err, errOtherView) || errors.Is(err, errGone))
 }
 
 // decideMoveDest is the destination half of a rename's or a link's advisory verdict (R15, R17): Landlock
@@ -1301,8 +1466,26 @@ func (l *Loop) emitFS(n *notif, r *reader, op, p, p2 string, flags int, d fsDeci
 	l.emitFor(n, ev, struct {
 		record.FSPayload
 		GateFields
-	}{record.FSPayload{Op: op, Path: p, Path2: p2, Flags: flags, Mechanism: c.readMechanism(op, flags, verdict, reason, d)},
-		fsGatePayload(d)})
+	}{record.FSPayload{Op: op, Path: p, Path2: p2, Flags: flags, Absent: d.absent,
+		Mechanism: c.readMechanism(op, flags, verdict, reason, d)}, fsGatePayload(d)})
+}
+
+// readsNothing reports whether an open for reading that goes on to the kernel names no file: the walk of its path ended
+// at a missing name, or no file has the name it leads to. A program that looks for a .env file that is not there has
+// read none, and the line says so. A pathname with a ".." component always counts as a read: the walk of one mounts no
+// idle automount point (automountLookup), where the kernel's own does and may find the file.
+func (l *Loop) readsNothing(r *reader, op string, flags int, v record.Verdict) bool {
+	if v == record.VerdictRefused || r == nil || r.nwalked == 0 || !isRead(op, flags) || flags&(unix.O_CREAT|unix.O_PATH) != 0 {
+		return false
+	}
+	w := &r.walked[0]
+	if !spellingShape(w.q) {
+		return false
+	}
+	if w.err != nil {
+		return errors.Is(w.err, unix.ENOENT)
+	}
+	return l.k.Missing(w.at)
 }
 
 // fsGatePayload is an fs line's gate fields: the gate's decision, and completion_unsupported also for a held mutation

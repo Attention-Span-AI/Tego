@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mirror
 
@@ -84,7 +84,7 @@ func TestPairs(t *testing.T) {
 			for i, l := range tc.lines {
 				e := *l
 				e.Seq = uint64(i)
-				if p.Take(&e) {
+				if p.TakeLine(&e).Mirror {
 					got = append(got, e.Seq)
 				}
 			}

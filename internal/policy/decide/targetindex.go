@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -19,7 +19,10 @@ import (
 // one map lookup per ancestor; sorted holds the spellings in byte order with a range-minimum tree over their
 // positions, for the entries beneath a path (a rename's ancestors case), which lie in one contiguous run of it.
 type targetIndex struct {
-	at     map[string]int
+	at map[string]int
+	// exact maps a held link's name (agent.HeldName) to its target's position: the name itself is a target's, nothing
+	// beneath it is (agent.HeldName.Reaches). A held name not there is a spelling in at.
+	exact  map[string]int
 	sorted []string
 	// tree is a range-minimum segment tree over the positions of sorted, of size 2*len(sorted).
 	tree []int
@@ -30,7 +33,7 @@ type targetIndex struct {
 
 // newTargetIndex indexes the rules keep selects (all of them when keep is nil), by position in rules.
 func newTargetIndex(rules []agent.FSRule, keep func(*agent.FSRule) bool) *targetIndex {
-	tx := &targetIndex{at: map[string]int{}}
+	tx := &targetIndex{at: map[string]int{}, exact: map[string]int{}}
 	type spelled struct {
 		s string
 		i int
@@ -41,7 +44,22 @@ func newTargetIndex(rules []agent.FSRule, keep func(*agent.FSRule) bool) *target
 		if keep != nil && !keep(r) {
 			continue
 		}
-		for _, s := range [2]string{r.Path, r.Resolved} {
+		spellings := []string{r.Path, r.Resolved}
+		for _, n := range r.Names {
+			if n.Missing {
+				spellings = append(spellings, n.Path)
+				continue
+			}
+			if filepath.Clean(n.Path) != n.Path || n.Path == "." {
+				tx.scan = true
+				return tx
+			}
+			if _, ok := tx.exact[n.Path]; !ok {
+				tx.exact[n.Path] = i
+				all = append(all, spelled{n.Path, i}) // beneath a rename's source, as every spelling is
+			}
+		}
+		for _, s := range spellings {
 			if s == "" {
 				continue
 			}
@@ -98,6 +116,9 @@ func (tx *targetIndex) lookup(p string, ancestors bool) int {
 	best := -1
 	if p == "." {
 		return best
+	}
+	if i, hit := tx.exact[p]; hit {
+		best = i
 	}
 	for cur, ok := p, true; ok; cur, ok = parent(cur) {
 		if i, hit := tx.at[cur]; hit && (best < 0 || i < best) {

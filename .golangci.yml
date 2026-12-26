@@ -2,20 +2,22 @@
 # they are what keeps the read side and the engine from importing each other, and pkg/spec pure.
 version: "2"
 run:
-  timeout: 5m
+  # No timeout, which is version 2's default: five minutes of wall clock measured how busy the machine was, and a run cut
+  # there reads as a lint failure ("failed to load packages: context deadline exceeded"). CI's jobs have timeout-minutes.
+  timeout: 0s
+  # A second run waits for the first one's lock (it lies in TMPDIR, so runs from two checkouts meet on it too) instead of
+  # failing after 5 s with "parallel golangci-lint is running", which reads as a lint failure.
+  allow-serial-runners: true
   # Lint the integration-tagged files too: without the tag the unused check cannot see a helper that only
-  # an integration test calls, and would report it as dead code. And the tegobpf-tagged files: they are
-  # the tier-2 half of the shipped binary (the objects' loaders) and its privileged tests, and the bpf2go
-  # output they need is committed (CI's bpf-gen job checks it), so they typecheck on a clean tree. And the
-  # tegotesthooks files (ADR 0023 A3): they compile into the binaries the KVM suites run, so the descriptor
-  # and process-start rules hold in them too.
-  # A file that builds only without a tag drops out of this run: internal/bpf's *_stub.go (!tegobpf),
+  # an integration test calls, and would report it as dead code. And the
+  # tegotesthooks files (ADR 0023 A3): the descriptor and process-start rules hold in them too.
+  # A file that builds only without a tag drops out of this run:
   # internal/runtime/enforce/landlock/filter_product_test.go (!tegotesthooks), and the unit builds' files (!integration): the leak-gate TestMains in sys, landlock and
   # launch, and landlock's filter_test_bridge_test.go. CI lints them in a
   # second run, from this file with this line made empty and unused off (ci.yml, build-test), since without
   # the integration tag unused reports every helper only an integration test calls. That step rewrites this
   # exact line, so change the step with it.
-  build-tags: [integration, tegobpf, tegotesthooks]
+  build-tags: [integration, tegotesthooks]
 linters:
   enable:
     - depguard
@@ -52,24 +54,51 @@ linters:
             - slices$
             - strings$
             - time$
+            # What orders the lookup and the tool lists: the broker's compiled lists, and the relay's own decision of
+            # one tool name. Both packages are pure.
+            - github.com/attention-span-ai/tego/pkg/policy/dnspolicy$
+            - github.com/attention-span-ai/tego/pkg/policy/mcptool$
             - github.com/attention-span-ai/tego/pkg/spec/agent$
+            # The tiers' names, which agent's own types carry.
+            - github.com/attention-span-ai/tego/pkg/spec/backend$
         # ADR 0028: the decision core is pure — no I/O, no goroutines, no clock — and imports the contract's
-        # types and the standard library's pure packages only.
+        # types, the pure policy leaves and the standard library's pure packages only. A strict allow list: the
+        # dashboard's binary links this package (ADR 0100 (1a), amendment of 2026-12-17), so a new import is a
+        # reviewed change to this list, to that amendment and to TestControlLinksNoEngine's closure.
         decide-is-pure:
           files: ["**/internal/policy/decide/**", "!$test"]
-          deny:
-            - pkg: os
-              desc: the decision core makes no I/O (ADR 0028)
-            - pkg: syscall
-              desc: the decision core makes no I/O (ADR 0028)
-            - pkg: golang.org/x/sys
-              desc: the decision core makes no I/O (ADR 0028)
-            - pkg: time
-              desc: the decision core reads no clock (ADR 0028)
-            - pkg: sync
-              desc: the decision core runs no goroutines and holds no lock (ADR 0028)
-            - pkg: github.com/attention-span-ai/tego/internal
-              desc: the decision core depends on the contract's types alone (ADR 0028)
+          list-mode: strict
+          allow:
+            - fmt$
+            - net/netip$
+            - path$
+            - path/filepath$
+            - slices$
+            - sort$
+            - strings$
+            - github.com/attention-span-ai/tego/pkg/policy/execmatch$
+            - github.com/attention-span-ai/tego/pkg/policy/fsplan$
+            - github.com/attention-span-ai/tego/pkg/policy/httppolicy$
+            - github.com/attention-span-ai/tego/pkg/policy/socketpolicy$
+            - github.com/attention-span-ai/tego/pkg/spec/agent$
+            - github.com/attention-span-ai/tego/pkg/spec/backend$
+            - github.com/attention-span-ai/tego/pkg/spec/record$
+        # The per-entry facts read verdicts from the decision core for the draft-compile helper (ADR 0100 (1a),
+        # amendment of 2026-12-17): the standard library's pure packages, the core, and the contract's types. Nothing
+        # that reads the machine, the clock or the network: the helper links this package.
+        entryfact-is-pure:
+          files: ["**/internal/policy/entryfact/**", "!$test"]
+          list-mode: strict
+          allow:
+            - fmt$
+            - net/netip$
+            - slices$
+            - strconv$
+            - strings$
+            - github.com/attention-span-ai/tego/internal/policy/decide$
+            - github.com/attention-span-ai/tego/pkg/spec/agent$
+            - github.com/attention-span-ai/tego/pkg/spec/agentdiff$
+            - github.com/attention-span-ai/tego/pkg/spec/backend$
         # ADR 0048 (2): the exec command matcher and its rows are the standard library only and make no I/O; compile,
         # the decision core, the gate and the supervisor hand them copied facts. Its tests probe the installed tools.
         execmatch-is-pure:
@@ -150,6 +179,58 @@ linters:
               desc: the engine never imports source observation (ADR 0153)
             - pkg: github.com/attention-span-ai/tego/internal/contracts
               desc: the engine never imports the contracts catalog (ADR 0144 slice 1)
+        # The engine never imports the command line, the dashboard or the read-side commands above it. Rules of their
+        # own, so that the exceptions leave runtime-never-imports-check whole, and an exception file is exempt from the
+        # one import it makes and from no other.
+        runtime-never-imports-the-commands:
+          files: ["**/internal/runtime/**", "!$test"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal/scan
+              desc: the engine never imports tego scan
+            - pkg: github.com/attention-span-ai/tego/internal/guide
+              desc: the engine never imports the setup guide
+            - pkg: github.com/attention-span-ai/tego/internal/setup
+              desc: the engine never imports tego setup
+            - pkg: github.com/attention-span-ai/tego/internal/cli
+              desc: the engine never imports the command line
+            - pkg: github.com/attention-span-ai/tego/internal/control
+              desc: the engine never imports the dashboard
+        # run_child.go and skips.go read the doctor's held-open list and LSM facts at run start, until those move below
+        # the engine: the two exceptions today.
+        runtime-never-imports-the-doctor:
+          files: ["**/internal/runtime/**", "!$test", "!**/internal/runtime/run_child.go", "!**/internal/runtime/skips.go"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal/doctor
+              desc: the engine never imports the doctor
+        # pkg/ is the public, pure layer and never imports internal/.
+        pkg-never-imports-internal:
+          files: ["**/pkg/**", "!$test", "!**/pkg/policy/evaluate/evaluate.go"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal
+              desc: pkg/ never imports internal/
+        # evaluate.go calls the decision core, internal/policy/decide, and is the one exception today: that package and
+        # no other part of internal/. Lax: an import is allowed when it is on the allow list or on no deny list.
+        pkg-evaluate-imports-only-the-decision-core:
+          files: ["**/pkg/policy/evaluate/evaluate.go"]
+          list-mode: lax
+          allow:
+            - github.com/attention-span-ai/tego/internal/policy/decide
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal
+              desc: pkg/ never imports internal/ but for the decision core in evaluate.go
+        # The platform layer reads the machine and never the run.
+        platform-never-imports-the-engine:
+          files: ["**/internal/platform/**", "!$test"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal/runtime
+              desc: the platform layer never imports the engine
+        # peer.go and self.go judge a peer's and this process's cgroup with runscope, and whereami.go says runscope's
+        # sentences: the three exceptions today.
+        platform-never-imports-run-membership:
+          files: ["**/internal/platform/**", "!$test", "!**/internal/platform/peer/peer.go", "!**/internal/platform/peer/self.go", "!**/internal/platform/whereami/whereami.go"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal/runscope
+              desc: the platform layer never imports run membership
         contractsrc-read-side:
           files: ["**/internal/contractsrc/**", "!$test"]
           list-mode: strict
@@ -165,6 +246,8 @@ linters:
             - github.com/attention-span-ai/tego/internal/registry$
             - github.com/attention-span-ai/tego/internal/contractsrc$
             - github.com/attention-span-ai/tego/internal/ledger/runstart$
+            # The one offline compile definition, shared with nextrun (a leaf over pkg/spec).
+            - github.com/attention-span-ai/tego/internal/offlinecompile$
             - github.com/attention-span-ai/tego/internal/check/compiledview$
             - github.com/attention-span-ai/tego/internal/rulefile$
             - github.com/attention-span-ai/tego/internal/platform/sys$
@@ -383,16 +466,59 @@ linters:
             - github.com/attention-span-ai/tego/internal/runscope
             - github.com/attention-span-ai/tego/internal/platform/sys
             - github.com/attention-span-ai/tego/internal/platform/proc
+            - github.com/attention-span-ai/tego/internal/platform/sockdiag
+            # Where this process is: a refusal's detail says a container's sentence in a container (whereami reads the
+            # WSL marks from wslmarks, not from peer, so this is no cycle).
+            - github.com/attention-span-ai/tego/internal/platform/whereami
+            - github.com/attention-span-ai/tego/internal/platform/wslmarks
             - github.com/attention-span-ai/tego/pkg/spec/identity
+        # The one way to make and open beneath a held folder with no link followed (setup, rulefile, tego init): a leaf
+        # over the descriptor owners, so every layer may use it.
+        platform-beneath-imports:
+          files: ["**/internal/platform/beneath/**", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix
+            - github.com/attention-span-ai/tego/internal/platform/sys
+        # The one sock_diag request, exchange and probe (the forwarder's peer lookup and the peer check's share them).
+        platform-sockdiag-imports:
+          files: ["**/internal/platform/sockdiag/**", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix
+            - github.com/attention-span-ai/tego/internal/platform/sys
         # Where this process is (host, WSL, container), for the words of a refusal; it decides nothing. It reads the
-        # peer package's WSL marks and says the sentences runscope lets a caller replace.
+        # WSL marks and says the sentences runscope lets a caller replace. It must not import peer, which imports it.
         platform-whereami-imports:
           files: ["**/internal/platform/whereami/**", "!$test"]
           list-mode: strict
           allow:
             - $gostd
-            - github.com/attention-span-ai/tego/internal/platform/peer
+            - github.com/attention-span-ai/tego/internal/platform/wslmarks
             - github.com/attention-span-ai/tego/internal/runscope
+        # The WSL marks (kernel release, launcher folder, binfmt_misc entries): a leaf that peer and whereami share.
+        platform-wslmarks-imports:
+          files: ["**/internal/platform/wslmarks/**", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix
+        # The walk that accepts a program tego starts outside a run only when every folder and link to it is root's
+        # alone (the user-scope handoff, the desktop notifier): a leaf, linked into both binaries through the guide.
+        platform-rootpath-imports:
+          files: ["**/internal/platform/rootpath/**", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix
+        # Whether this machine is NixOS, for the words of a fix; it decides nothing and reads one file.
+        platform-nixos-imports:
+          files: ["**/internal/platform/nixos/**", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
         # Layer 3 (ecosystem): an adapter for a particular agent is a client of the contract. It reads and writes
         # that agent's own files and settings and shares the pkg/spec types, and it never reaches the engine, the
         # ledger, the read side, the CLI or BPF (pkg/spec/**, golang.org/x/sys/unix, the standard library and embed
@@ -425,14 +551,17 @@ linters:
           deny:
             - pkg: github.com/cilium/ebpf/rlimit
               desc: its init makes a bpf(2) call in every tego process; lift RLIMIT_MEMLOCK where a program loads (ADR 0063 (7))
-        # The Claude Code adapter is narrower still: the standard library, golang.org/x/sys/unix and the two
-        # contract packages it speaks (the reason file and the harness description).
+        # The Claude Code adapter is narrower still: the standard library, golang.org/x/sys/unix, the two
+        # contract packages it speaks (the reason file and the harness description) and the two platform packages
+        # that hold a descriptor and open beneath it (the hook's state folder).
         claudecode-imports:
           files: ["**/internal/adapters/claudecode/**", "!$test"]
           list-mode: strict
           allow:
             - $gostd
             - golang.org/x/sys/unix
+            - github.com/attention-span-ai/tego/internal/platform/beneath
+            - github.com/attention-span-ai/tego/internal/platform/sys
             - github.com/attention-span-ai/tego/pkg/spec/reason
             - github.com/attention-span-ai/tego/pkg/spec/harness
         # "Rules in force" is a pure view of a compiled table or a contract's text, which the
@@ -482,6 +611,7 @@ linters:
           list-mode: strict
           allow:
             - strings
+            - github.com/attention-span-ai/tego/pkg/spec/record
         # Layer 2 (product): a receipt is built from the ledger and nothing else. It does not reach the engine,
         # the command line, the page, the doctor, the registry, the adapters, BPF or the platform layer, parses no
         # YAML, and does not import the agent contract (it reads what the run recorded, not what the contract says).
@@ -564,15 +694,43 @@ linters:
         # it (TestControlLinksNoEngine), and the tests of these packages reach the engine through its binary too.
         # Two control tests are the exception: the dashboard's answer path against the real ask broker, with its kernel
         # credentials and the root-only floor (internal/control/web/local_roles_broker_test.go, ADR 0154), and the rule
-        # editor held to the decision engine (internal/control/rules/engine_oracle_test.go, ADR 0156); the binary
-        # still links none of the engine.
+        # editor held to the decision engine (internal/control/rules/engine_oracle_test.go, ADR 0156). One file of the
+        # binary is the other: the draft-compile helper reads a verdict from the pure decision core through
+        # internal/policy/entryfact (internal/control/draftcompile/compile.go, the amendment of ADR 0100 proposed
+        # 2026-12-17), which draftcompile-reads-verdicts keeps to that one import; TestControlLinksNoEngine holds the
+        # whole link closure to the two packages decide and entryfact and nothing else of internal/policy.
         control-links-no-engine:
-          files: ["!**/internal/control/web/local_roles_broker_test.go", "!**/internal/control/rules/engine_oracle_test.go", "**/cmd/tego-control/**", "**/internal/control/**"]
+          files: ["!**/internal/control/web/local_roles_broker_test.go", "!**/internal/control/rules/engine_oracle_test.go", "!**/internal/control/draftcompile/compile.go", "**/cmd/tego-control/**", "**/internal/control/**"]
           deny:
             - pkg: github.com/attention-span-ai/tego/internal/runtime
               desc: the dashboard (Layer 2) never imports the engine (Layer 1, ADR 0100 (1a))
             - pkg: github.com/attention-span-ai/tego/internal/policy
               desc: the dashboard (Layer 2) never imports the decision core (Layer 1, ADR 0100 (1a))
+            - pkg: github.com/attention-span-ai/tego/pkg/policy/evaluate
+              desc: the dashboard (Layer 2) never imports the public bridge over the decision core (ADR 0100 (1a))
+            - pkg: github.com/attention-span-ai/tego/internal/bpf
+              desc: the dashboard (Layer 2) never imports BPF (Layer 1, ADR 0100 (1a))
+            - pkg: github.com/attention-span-ai/tego/internal/cli
+              desc: the dashboard (Layer 2) never imports the engine's command line (ADR 0100 (1a))
+            - pkg: github.com/attention-span-ai/tego/internal/doctor
+              desc: the dashboard (Layer 2) never imports the engine's doctor (ADR 0100 (1a))
+            - pkg: github.com/cilium/ebpf
+              desc: the dashboard (Layer 2) never links the BPF library (ADR 0100 (1a))
+            - pkg: github.com/landlock-lsm/go-landlock
+              desc: the dashboard (Layer 2) never links the engine's Landlock library; a child's sandbox is x/sys (ADR 0100 (1a))
+        # The one file the exception above frees from control-links-no-engine: everything stays denied but the import of
+        # internal/policy/entryfact (the pure decision core is reached through it, never imported here).
+        draftcompile-reads-verdicts:
+          files: ["**/internal/control/draftcompile/compile.go"]
+          deny:
+            - pkg: github.com/attention-span-ai/tego/internal/runtime
+              desc: the dashboard (Layer 2) never imports the engine (Layer 1, ADR 0100 (1a))
+            - pkg: github.com/attention-span-ai/tego/internal/policy$
+              desc: the draft-compile helper imports internal/policy/entryfact alone (ADR 0100 (1a), amendment of 2026-12-17)
+            - pkg: github.com/attention-span-ai/tego/internal/policy/decide
+              desc: the draft-compile helper reads the decision core through internal/policy/entryfact, never directly (ADR 0100 (1a), amendment of 2026-12-17)
+            - pkg: github.com/attention-span-ai/tego/pkg/policy/evaluate
+              desc: the dashboard (Layer 2) never imports the public bridge over the decision core (ADR 0100 (1a))
             - pkg: github.com/attention-span-ai/tego/internal/bpf
               desc: the dashboard (Layer 2) never imports BPF (Layer 1, ADR 0100 (1a))
             - pkg: github.com/attention-span-ai/tego/internal/cli
@@ -590,9 +748,10 @@ linters:
         # serve_test.go), a rule change's verdict (ruleparity_test.go), a run's chain verdict (chainparity_test.go), a run's pause (pause_parity_test.go) and
         # the file a contract saved from a run is (saveparity_test.go). One runtime test is with them: the record of a
         # lifted and restored fence, made by the supervisor's own path, read by the dashboard's classifier and run page
-        # (internal/runtime/livefence_recording_test.go).
+        # (internal/runtime/livefence_recording_test.go), and the record of an approved file operation, read the way the
+        # dashboard's line page reads it (internal/runtime/askoutcome_integration_test.go).
         engine-never-imports-control:
-          files: ["$all", "!**/cmd/tego-control/**", "!**/internal/control/**", "!**/tools/**", "!**/test/**", "!**/internal/cli/serve_test.go", "!**/internal/cli/receiptparity_test.go", "!**/internal/cli/ruleparity_test.go", "!**/internal/cli/chainparity_test.go", "!**/internal/cli/pause_parity_test.go", "!**/internal/cli/saveparity_test.go", "!**/internal/runtime/livefence_recording_test.go"]
+          files: ["$all", "!**/cmd/tego-control/**", "!**/internal/control/**", "!**/tools/**", "!**/test/**", "!**/internal/cli/serve_test.go", "!**/internal/cli/receiptparity_test.go", "!**/internal/cli/ruleparity_test.go", "!**/internal/cli/chainparity_test.go", "!**/internal/cli/pause_parity_test.go", "!**/internal/cli/saveparity_test.go", "!**/internal/runtime/livefence_recording_test.go", "!**/internal/runtime/askoutcome_integration_test.go"]
           deny:
             - pkg: github.com/attention-span-ai/tego/internal/control
               desc: the engine (Layer 1) and the shared leaves never import the dashboard (Layer 2, ADR 0100 (1a))
@@ -632,7 +791,7 @@ linters:
               desc: a run's client (Layer 1) never links the BPF library; tego-control links it (ADR 0100 (1a))
         # Layer 2 packages both binaries link: the dashboard's read-side folds.
         linked-into-control-never-imports-engine:
-          files: ["**/internal/check/inforce/**", "**/internal/check/compiledview/**", "**/internal/profilesrc/**", "**/internal/nextrun/**"]
+          files: ["**/internal/check/inforce/**", "**/internal/check/compiledview/**", "**/internal/profilesrc/**", "**/internal/nextrun/**", "**/internal/offlinecompile/**"]
           deny:
             - pkg: github.com/attention-span-ai/tego/internal/runtime
               desc: a package tego-control links (Layer 2) never imports the engine (Layer 1, ADR 0100 (1a))
@@ -793,8 +952,11 @@ linters:
         # The diagnostic builders return *Diagnostic for chaining. Diagnostic has an Error method, so
         # errcheck sees an unchecked error where the caller has in fact already recorded the finding.
         - (*github.com/attention-span-ai/tego/pkg/spec/agent.Diagnostic).fix
+        - (*github.com/attention-span-ai/tego/pkg/spec/agent.Diagnostic).fixByLevels
+        - (*github.com/attention-span-ai/tego/pkg/spec/agent.Diagnostic).ofLevel
         - (*github.com/attention-span-ai/tego/pkg/spec/agent.diags).errorf
         - (*github.com/attention-span-ai/tego/pkg/spec/agent.diags).warnf
+        - (*github.com/attention-span-ai/tego/pkg/spec/agent.compiler).scanOutOfTime
     forbidigo:
       # ADR 0021 (3): internal/platform/proc.Start is the one process start of non-test code (the exclusion below
       # names where these are allowed). With types analysed, a method is matched as package.Type.Method.
@@ -828,6 +990,15 @@ linters:
         - pattern: ^cgroup\.StartHelper(Exec)?$
           pkg: ^github\.com/attention-span-ai/tego/internal/runtime/cgroup$
           msg: "only a reviewed process-start site may start a process (ADR 0021 (6)): give this file an exclusion in .golangci.yml and a row in internal/platform/proc/sites_test.go, each saying when the start runs against proc.Arm; E70's privileged commands start from a helper forked before the marks, never from the launcher"
+        # ADR 0100 (1a), amendment of 2026-12-17: tego-control links the decision core, whose init registers it in
+        # pkg/spec/agent (agent.RegisterDecider), so these deprecated methods answer anywhere in that binary. The
+        # dashboard's own code never calls them: the one reader of verdicts is internal/policy/entryfact.
+        - pattern: ^agent\.RuleTable\.(Evaluate|FSDecider|ListenerOpenRefused|ExecReadGrant)$
+          pkg: ^github\.com/attention-span-ai/tego/pkg/spec/agent$
+          msg: "the dashboard asks no verdict of the registered decision core (ADR 0100 (1a)): read it through internal/policy/entryfact"
+        - pattern: ^agent\.TestTable\.Run$
+          pkg: ^github\.com/attention-span-ai/tego/pkg/spec/agent$
+          msg: "the dashboard asks no verdict of the registered decision core (ADR 0100 (1a)): read it through internal/policy/entryfact"
         # ADR 0023 A4: every primitive that closes, aliases or wraps a descriptor number outside the sys.FD owner.
         # Exempt: the owner's files, tests, internal/testutil, tools, test and internal/bpf/fdborrow.go (A7), and,
         # until each migrates, the packages tools/fdcheck/baseline.txt lists (one exclusion each, below).
@@ -967,9 +1138,6 @@ linters:
         linters: [forbidigo]
         text: ADR 0023
       - path: ^internal/runtime/ask/[^/]+\.go$
-        linters: [forbidigo]
-        text: ADR 0023
-      - path: ^internal/runtime/capture/forwarder/[^/]+\.go$
         linters: [forbidigo]
         text: ADR 0023
       - path: ^internal/runtime/capture/uprobe/[^/]+\.go$
@@ -1139,6 +1307,13 @@ linters:
       - path: ^internal/cli/setup_guide_process\.go$
         linters: [forbidigo]
         text: reviewed process-start site
+      # The registered core's methods are barred in the dashboard's own non-test code only.
+      - path-except: ^(internal/control/|internal/serve/|cmd/tego-control/)
+        linters: [forbidigo]
+        text: the dashboard asks no verdict of the registered decision core
+      - path: _test\.go$
+        linters: [forbidigo]
+        text: the dashboard asks no verdict of the registered decision core
       # The dashboard's forbidigo rules: tests may build expected markup (a trusted template value); the edge's socket ban holds only in the edge's packages,
       # outside their tests and the journeys.
       - path: _test\.go$

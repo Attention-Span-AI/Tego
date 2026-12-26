@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — SPIKE (TIER3-PLAN T0): the guest side. build.sh's output directory, with this file copied into it, goes
 # into a KVM guest as /vm/sw, e.g. (under the shared guest lock):

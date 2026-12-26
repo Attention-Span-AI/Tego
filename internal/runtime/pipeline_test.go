@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -269,4 +269,29 @@ func TestIdlePumpReportsDrops(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("an idle pump left the drops unreported")
+}
+
+// The kernel stamps a task's own cgroup on what it records, which is a leaf of the run's scope; every line of the run
+// names the scope's id, whichever leaf the task was in and whichever source wrote the line (ADR 0161). A cgroup the
+// agent made itself keeps its own id.
+func TestStampRuleMapsTheLeavesToTheScope(t *testing.T) {
+	q := NewQueue(8)
+	sink := &collectSink{}
+	p := newPipeline(q, sink.append, ledger.RedactStage, passthroughStage,
+		runStamp{PID: 11, TID: 12, Cgroup: 99, Leaves: []uint64{201, 202}}, nil, nil, slog.New(slog.DiscardHandler))
+	for _, cg := range []uint64{201, 202, 0, 99, 555} {
+		p.handle(&record.Event{Kind: record.KindFS, Source: record.SourceKernel, Cgroup: cg})
+		p.handle(&record.Event{Kind: record.KindSSLRequest, Source: record.SourceSSL, Cgroup: cg})
+	}
+	want := []uint64{99, 99, 99, 99, 99, 99, 99, 99, 555, 555}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.events) != len(want) {
+		t.Fatalf("%d events, want %d", len(sink.events), len(want))
+	}
+	for i, ev := range sink.events {
+		if ev.Cgroup != want[i] {
+			t.Errorf("event %d (%s) names cgroup %d, want %d", i, ev.Kind, ev.Cgroup, want[i])
+		}
+	}
 }

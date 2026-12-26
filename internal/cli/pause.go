@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -87,6 +87,7 @@ func pauseChange(ctx context.Context, name string, on bool, fs *flag.FlagSet, st
 	if code, refused := refusePause(ctx, name, dir, run, stderr); refused {
 		return code
 	}
+	stdout = saidByName(stdout, fs.Arg(0), filepath.Dir(dir), run)
 	by := liveblock.By("cli")
 	from := eventsSize(dir) // the launcher's line comes after this
 	var changed bool
@@ -135,7 +136,9 @@ func refusePause(ctx context.Context, name, dir, run string, stderr io.Writer) (
 		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s's launcher could not be confirmed (%v); the request is written and "+
 			"only a live launcher answers it. To fix: %s", name, run, cause, runlock.UnknownRecovery), codeLauncherUnknown)
 	}
-	if launcher == runlock.Gone {
+	err = liveblock.CheckPause(liveblock.Target{Run: run, Running: launcher != runlock.Gone, TakesPause: liveblock.TakesControl(dir)})
+	switch {
+	case errors.Is(err, liveblock.ErrNotRunning):
 		if lostWhilePaused(ctx, filepath.Dir(dir), run) {
 			message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is lost: its launcher died, and the last state it recorded "+
 				"was paused. Tego never resumes a run with no launcher, since nothing would decide or record what it does; "+
@@ -145,11 +148,8 @@ func refusePause(ctx context.Context, name, dir, run string, stderr io.Writer) (
 		}
 		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s is not running, so there is nothing to %s", name, run, name), codeNotRunning)
 		return identity.ExitFinding, true
-	}
-	// Only a launcher that marked that it reads a pause gets one (liveblock.TakesControl). One that predates the pause
-	// refuses the whole live-block file once it lists one: the pause would never take, and every later tego block of
-	// the run would stay waiting. Nothing is written for it.
-	if !liveblock.TakesControl(dir) {
+	case err != nil:
+		// An older launcher refuses the whole live-block file once it lists a pause (liveblock.ErrNoPause): nothing is written.
 		message(stderr, "", 0, 0, fmt.Sprintf("tego %s: %s cannot be paused: an older Tego started it, it was adopted, "+
 			"or it has no cgroup of its own; tego session stop %s ends it", name, run, run), codeNoPause)
 		return identity.ExitFinding, true

@@ -1,8 +1,8 @@
-# Retention startup checks owed in a guest
+# Retention startup checks to run in a virtual machine
 
-These checks are **owed in a guest**. They were not run for this fix. Use a disposable full Ubuntu guest
+These checks have **not been run yet**. Use a disposable full Ubuntu guest
 with systemd, a non-root login user with sudo, and this branch's engine installed at
-`/opt/tego-prunebudget/tego`. Run every block below in that user's Bash shell. Build and boot with at most 3 GiB guest RAM; follow [the VM guide](../../test/vm/README.md).
+`/opt/tego-prunebudget/tego`. Run every block below in that user's Bash shell. Build and boot with at most 3 GiB guest RAM; use a guest of your own.
 Keep the guest exit status and console. These commands modify only the disposable guest.
 
 Install the guest tools and make a local ledger root. `findmnt` must report a local disk filesystem

@@ -1,12 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package bpf
 
 import (
-	"os"
-	"path/filepath"
-	"regexp"
-	"strconv"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -127,34 +123,6 @@ func TestSocketAllowedTakesICMPFromTheSocketPolicy(t *testing.T) {
 					t.Errorf("%s: ping family %d protocol %d admitted %v, want %v", c.name, family, protocol, got, c.ping)
 				}
 			}
-		}
-	}
-}
-
-// TestSocketAllowedConstantsAreCommonH holds the Go constants to bpf/include/common.h's, and to socket_allow.h's
-// NETLINK_ROUTE, the numbers the C function compares with.
-func TestSocketAllowedConstantsAreCommonH(t *testing.T) {
-	t.Parallel()
-	b, err := os.ReadFile(filepath.Join("..", "..", "bpf", "include", "common.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	allow, err := os.ReadFile(filepath.Join("..", "..", "bpf", "include", "socket_allow.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b = append(b, allow...)
-	for name, v := range map[string]int{"TEGO_AF_UNIX": afUnix, "TEGO_AF_INET": afInet, "TEGO_AF_INET6": afInet6,
-		"TEGO_AF_NETLINK": afNetlink, "TEGO_NETLINK_ROUTE": netlinkRoute, "TEGO_SOCK_STREAM": sockStream, "TEGO_SOCK_DGRAM": sockDgram,
-		"TEGO_SOCK_TYPE_MASK": sockTypeMask, "TEGO_IPPROTO_ICMP": ipprotoICMP, "TEGO_IPPROTO_TCP": ipprotoTCP,
-		"TEGO_IPPROTO_UDP": ipprotoUDP, "TEGO_IPPROTO_ICMPV6": ipprotoICMPv6} {
-		m := regexp.MustCompile(`(?m)^#define ` + name + ` (0x[0-9a-f]+|[0-9]+)$`).FindSubmatch(b)
-		if m == nil {
-			t.Errorf("common.h and socket_allow.h do not define %s", name)
-			continue
-		}
-		if got, err := strconv.ParseInt(string(m[1]), 0, 32); err != nil || int(got) != v {
-			t.Errorf("%s is %s in common.h, %d here", name, m[1], v)
 		}
 	}
 }

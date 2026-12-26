@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -27,11 +27,15 @@ import (
 )
 
 // edgeProbe runs before each page's own scripts: it records window.scrollY at each of the first 60 animation frames
-// (__ys), and lets the test slow (__delay ms) or stall (__stall, a part of the address) the page's fetches that carry no
+// (__ys) with how far the document could scroll then (__ms), and lets the test slow (__delay ms) or stall (__stall, a part of the address) the page's fetches that carry no
 // header (place.js's view fetches; live.js's region fetches carry one).
 const edgeProbe = `(function () {
-	window.__ys = []; var n = 0;
-	function f() { window.__ys.push(Math.round(window.scrollY)); if (++n < 60) requestAnimationFrame(f); }
+	window.__ys = []; window.__ms = []; var n = 0;
+	function f() {
+		window.__ys.push(Math.round(window.scrollY));
+		window.__ms.push(Math.round(document.documentElement.scrollHeight - window.innerHeight));
+		if (++n < 60) requestAnimationFrame(f);
+	}
 	requestAnimationFrame(f);
 	var F = window.fetch; window.__delay = 0; window.__stall = "";
 	window.fetch = function (u, o) {
@@ -58,24 +62,36 @@ func edgeTab(t *testing.T, c *cdp, name, url string, w, h int) *tab {
 }
 
 // topFrames is how many of the first frames the page painted at the top before it came back to y (±4), and the
-// frames themselves.
+// frames themselves. A frame counts only when the page before it could already scroll to y: a frame of a document
+// still being parsed has no place to restore to, which is the browser's loading and not the page's doing, and a
+// frame whose script ran just before the layout that restored the scroll shows the old place for that one frame.
+// What the count holds is what the page itself once did, taking the browser's own restore away for a few frames
+// (history.scrollRestoration 'manual' on every entry) while the content was there to scroll.
 func topFrames(t *testing.T, tb *tab, y int) (int, string) {
 	t.Helper()
-	raw := strings.Trim(tb.eval(t, `window.__ys.join(" ")`), `"`)
+	both := strings.Trim(tb.eval(t, `window.__ys.join(" ") + "|" + window.__ms.join(" ")`), `"`) // one script task: the probe pushes both together
+	yText, mText, _ := strings.Cut(both, "|")
+	ys, ms := strings.Fields(yText), strings.Fields(mText)
+	if len(ms) != len(ys) {
+		t.Fatalf("%d frames and %d document heights", len(ys), len(ms))
+	}
 	n := 0
-	for _, f := range strings.Fields(raw) {
+	for i, f := range ys {
 		v, err := strconv.Atoi(f)
 		if err != nil {
 			t.Fatalf("frame %q: %v", f, err)
 		}
 		if v >= y-4 && v <= y+4 {
-			return n, raw
+			break
 		}
-		if v == 0 {
-			n++
+		if v == 0 && i > 0 {
+			if room, err := strconv.Atoi(ms[i-1]); err == nil && room >= y {
+				n++
+			}
 		}
 	}
-	return n, raw
+	t.Logf("room to scroll at each frame: %s", strings.Join(ms, " "))
+	return n, strings.Join(ys, " ")
 }
 
 func TestKeepPlaceEdgesInChrome(t *testing.T) {
@@ -261,16 +277,18 @@ func TestKeepPlaceEdgesInChrome(t *testing.T) {
 
 	c.closeTarget(t, mp.target)
 
-	// 8. Model routes: the picker in place.
-	rroot := routesLiveFixture(t)
-	_, raddr, _ := liveServer(t, rroot, 10*time.Second, 120*time.Second)
-	ro := edgeTab(t, c, "routes", "http://"+raddr+"/routes?t=tok123&run="+routesRun, 1280, 800)
-	ro.eval(t, `(function () { var f = document.querySelector("main form.rt-pick"); f.querySelector("select").value = "`+routesRun+`"; f.requestSubmit(); })()`)
-	ro.until(t, "the picked run", `location.search === "?run=`+routesRun+`" && !document.querySelector("main").hasAttribute("aria-busy")`)
-	if ro.eval(t, `window.__tegoMark`) != `"kept"` {
-		t.Error("Model routes' picker loaded the page anew")
+	if routesTest.live != nil {
+		// 8. Model routes: the picker in place.
+		rroot := routesTest.live(t)
+		_, raddr, _ := liveServer(t, rroot, 10*time.Second, 120*time.Second)
+		ro := edgeTab(t, c, "routes", "http://"+raddr+"/routes?t=tok123&run="+routesRun, 1280, 800)
+		ro.eval(t, `(function () { var f = document.querySelector("main form.rt-pick"); f.querySelector("select").value = "`+routesRun+`"; f.requestSubmit(); })()`)
+		ro.until(t, "the picked run", `location.search === "?run=`+routesRun+`" && !document.querySelector("main").hasAttribute("aria-busy")`)
+		if ro.eval(t, `window.__tegoMark`) != `"kept"` {
+			t.Error("Model routes' picker loaded the page anew")
+		}
+		c.closeTarget(t, ro.target)
 	}
-	c.closeTarget(t, ro.target)
 
 	fmt.Println("keep place edges in chrome: reload and Back at their scroll, pager focus, stall, Logs' Filters, typed text, MCP tools and Model routes in place")
 }

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The fuzz targets exist across the tree, but `go test ./...` runs each one only
 # against its committed seed corpus, which finds nothing new. This job is what actually fuzzes them.
@@ -24,10 +24,12 @@ permissions:
 
 env:
   # The exact toolchain (ci.yml says why); a patch bump edits every workflow's GO_VERSION together.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   enumerate:
+    # On its own only in the public repository; a copy of the tree, a fork or a private one, runs it by hand (README.md).
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Attention-Span-AI/Tego'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -37,18 +39,12 @@ jobs:
         with:
           persist-credentials: false
       - id: list
-        # Every Fuzz function in the tree as a {pkg, name} pair. Discovering them rather than keeping a
-        # list means a target added in a new package is fuzzed the night it lands. The leading "./" is
-        # optional in the pattern because not every grep emits it.
+        # Every Fuzz function in the tree as a {pkg, name} pair, found by scripts/fuzz-targets.sh rather than kept in
+        # a list, so a target added in a new package is fuzzed the night it lands. A target in a file that needs a
+        # build tag is left out with its reason in the log, or the step fails: it must not be a row with nothing to fuzz.
         run: |
           set -euo pipefail
-          targets=$(grep -rn --include='*_test.go' -E '^func Fuzz[A-Za-z0-9_]*\(' . \
-            | sed -E 's#^(\./)?(.*)/[^/]*_test\.go:[0-9]+:func (Fuzz[A-Za-z0-9_]*)\(.*#{"pkg":"./\2","name":"\3"}#' \
-            | sort -u | paste -sd, - | sed 's/^/[/;s/$/]/')
-          if [ "$targets" = "[]" ]; then
-            echo "no fuzz targets found; the discovery pattern has drifted from the code" >&2
-            exit 1
-          fi
+          targets=$(scripts/fuzz-targets.sh)
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
   fuzz:
@@ -151,6 +147,8 @@ jobs:
   # skipped unless TEGO_STAGED_DIFF is set, so no push or gate runs it; this is its bounded schedule, nightly beside the
   # fuzz targets. It took 34 s and 250 MB on the development box (one test, no parallelism), so the cap below is generous.
   staged-read-differential:
+    # On its own only in the public repository; a copy of the tree, a fork or a private one, runs it by hand (README.md).
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Attention-Span-AI/Tego'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

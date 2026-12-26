@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package catalog
 
@@ -11,7 +11,7 @@ import (
 func TestEveryDefaultHasCatalogRow(t *testing.T) {
 	rows := Rows()
 	defaults := sig.Default()
-	if len(rows) != 9 || len(rows) != len(defaults) {
+	if len(rows) != 11 || len(rows) != len(defaults) {
 		t.Fatalf("catalog size %d", len(rows))
 	}
 	seen := map[string]bool{}

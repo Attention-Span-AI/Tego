@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # mounts: ADR 0017 space 5, overlayfs (ADR 0025: identity is the inode the domain pins, not a name). The root runner
 # makes the mount in a mount namespace of the run's own before it starts (Fixture.Mounts), so the launcher compiles
 # and prepares the contract against it: a merged tree with a deny_read, a write entry, a listed binary and a library

@@ -7,8 +7,8 @@ path-unresolved	Tego refused open "/home/u/.ssh/id_ed25519": the path could not 
 exec-not-allowed	Tego refused execve "/usr/bin/curl": that program is not allowed to run in this run (rule exec.deny[curl]).
 fs-gate	Tego refused open "/home/u/.ssh/id_ed25519": this run's action gate refused that file operation (rule fs.deny_read[~/.ssh]).
 exec-gate	Tego refused execve "/usr/bin/curl": this run's action gate refused running that program (rule exec.deny[curl]).
-net-not-allowed	Tego refused connect "93.184.216.34:443": that destination is not allowed in this run (rule unmatched).
-net-gate	Tego refused connect "93.184.216.34:443": this run's action gate refused that connection (rule unmatched).
+net-not-allowed	Tego refused connect "93.184.216.34:443": that destination is not allowed in this run.
+net-gate	Tego refused connect "93.184.216.34:443": this run's action gate refused that connection.
 net-http	Tego refused request "POST api.example.com/v1/upload": that HTTP request is not allowed in this run (rule net.http[api.example.com]).
 ask-denied	Tego refused open "/home/u/proj/secrets.txt": it needed a person's approval, and the person declined (rule fs.ask[secrets.txt]).
 ask-timeout	Tego refused open "/home/u/proj/secrets.txt": it needed a person's approval, and no answer came in time (rule fs.ask[secrets.txt]).
@@ -31,5 +31,8 @@ model-route-changed	Tego refused request "POST llm-proxy.corp.example:8443/v1/me
 (no target)	Tego refused execve: that program is not allowed to run in this run (rule exec.allow).
 (nothing)	Tego refused an action: files under that path are not readable in this run.
 (unknown code)	Tego refused open "/x": the reason code is because (rule r).
-(rule with a space)	Tego refused execve "/bin/x": that program is not allowed to run in this run (rule "exec.args[git push]").
+(rule with a space)	Tego refused execve "/bin/x": this run's rules list the names and commands that may start, and this start of that program is not among them (rule "exec.args[git push]").
+(command not listed)	Tego refused exec "/usr/local/bin/kubectl": this run's rules list the names and commands that may start, and this start of that program is not among them (rule exec.args[kubectl]).
+(name not listed)	Tego refused exec "/run/current-system/sw/bin/rm": this run's rules list the names and commands that may start, and this start of that program is not among them (rule exec.args[rm]).
+(the run's own hook grant)	Tego refused exec "/usr/local/bin/tego": this run's rules list the names and commands that may start, and this start of that program is not among them (rule exec.harness-hook[/usr/local/bin/tego]).
 (rule host-sockets)	Tego refused connect "/run/docker.sock": that destination is not allowed in this run (rule host-sockets).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -8,7 +8,9 @@ import (
 )
 
 // helperOperations are fixed handlers registered by the binary's linked packages
-// during initialization. Neither requests nor paths can select another program.
+// during initialization. A request names one of them; no path selects a program. The
+// one that starts a foreign program (the desktop notice) is given it by its caller,
+// which found and checked it.
 var helperOperations = map[string]func(context.Context, []byte) ([]byte, error){}
 
 // RegisterHelperOperation registers a binary-private filesystem operation at init.

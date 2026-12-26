@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package livestatus says, in one word and one sentence, what a live block (internal/liveblock) does to a run right
 // now: in force, waiting for the run to read it, recorded only, partly in force, or ended. Every view that shows a

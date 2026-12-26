@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
+	"github.com/attention-span-ai/tego/internal/platform/sockdiag"
 )
 
 // The peer's socket inode by exact tuple, from the kernel's socket-diagnostics netlink family (sock_diag(7),
@@ -24,15 +27,12 @@ import (
 // without inet_diag, or one that refuses the request; a kernel that answers no TCP socket lookup at all is found
 // once and the run goes straight to it after that (tcpDiag).
 
-// Sizes and offsets of the structures in linux/inet_diag.h and linux/netlink.h. golang.org/x/sys defines the
-// constants but not these structures.
+// Sizes and offsets of the structures in linux/inet_diag.h and linux/netlink.h (platform/sockdiag holds them).
 const (
-	nlmsgHdrLen      = 16                      // struct nlmsghdr
-	inetDiagSockID   = 48                      // struct inet_diag_sockid: sport, dport, src[4], dst[4], if, cookie[2]
-	inetDiagReqV2Len = 8 + inetDiagSockID      // struct inet_diag_req_v2: family, protocol, ext, pad, states, id
-	inetDiagMsgLen   = 4 + inetDiagSockID + 20 // struct inet_diag_msg: ..., id, expires, rqueue, wqueue, uid, inode
-	inetDiagInodeOff = 4 + inetDiagSockID + 16
-	nlmsgErrorType   = 2 // NLMSG_ERROR
+	nlmsgHdrLen      = sockdiag.HdrLen
+	inetDiagMsgLen   = sockdiag.MsgLen
+	inetDiagInodeOff = 4 + sockdiag.SockIDLen + 16
+	nlmsgErrorType   = sockdiag.ErrorType
 )
 
 // errSockDiagMiss is a lookup the kernel answered with no socket for the tuple.
@@ -42,8 +42,7 @@ var errSockDiagMiss = errors.New("sock_diag: no socket for the tuple")
 // NETLINK_SOCK_DIAG protocol, or one where inet_diag or tcp_diag (CONFIG_INET_DIAG, CONFIG_INET_TCP_DIAG) is a module
 // that is not loaded and could not be loaded on demand (a host that forbids module loading, a guest with no
 // modprobe). sock_diag answers the second ENOENT, as it answers a tuple no socket has, so tcpDiagMissing tells the
-// two apart, as internal/platform/peer's does for the dashboard (the runtime may not import the dashboard's
-// packages, nor they the runtime's, so each reads the answer itself).
+// two apart, as the dashboard's peer check does through the same probe (internal/platform/sockdiag).
 var errSockDiagUnsupported = errors.New("sock_diag: the kernel answers no TCP socket lookup (the inet_diag and " +
 	"tcp_diag modules are not loaded)")
 
@@ -91,9 +90,7 @@ func (d *tcpDiag) inode(peer, local netip.AddrPort) (uint64, error) {
 	}
 	d.off.Store(true)
 	d.once.Do(func() {
-		d.logger.Warn("forwarder: the kernel answers no TCP socket lookup, so each connection's peer is looked for in "+
-			"/proc/net/tcp for the rest of the run, at a cost that grows with the host's connections; load the modules "+
-			"(sudo modprobe tcp_diag) for the exact lookup", "err", err)
+		d.logger.Warn(noSockDiagWarning(), "err", err)
 	})
 	return 0, errSockDiagUnsupported
 }
@@ -127,90 +124,27 @@ func sockDiagQuery(family uint8, peer, local netip.AddrPort) (uint64, error) {
 	return parseSockDiagReply(reply, family, peer, local)
 }
 
-// sockDiagExchange sends one sock_diag request on a socket of its own and returns the first datagram of the answer.
-// A socket(2) that refuses the protocol or the family is errSockDiagUnsupported: the kernel has no sock_diag.
+// sockDiagExchange is one exchange with the kernel (sockdiag.Exchange). A socket(2) that refuses the protocol is
+// errSockDiagUnsupported: the kernel has no sock_diag.
 func sockDiagExchange(req []byte) ([]byte, error) {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
-	if err != nil {
-		if errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.EAFNOSUPPORT) {
-			return nil, fmt.Errorf("%w: socket: %w", errSockDiagUnsupported, err)
-		}
-		return nil, fmt.Errorf("sock_diag: socket: %w", err)
+	reply, err := sockdiag.Exchange(req)
+	if errors.Is(err, sockdiag.ErrUnsupported) {
+		return nil, fmt.Errorf("%w: %w", errSockDiagUnsupported, err)
 	}
-	defer func() { _ = unix.Close(fd) }()
-	// The kernel answers an exact lookup inside the sendmsg that asks it, so the receive below finds the answer
-	// already queued; the timeout is for a kernel that somehow does not, which is then the fallback's to answer.
-	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
-		return nil, fmt.Errorf("sock_diag: timeout: %w", err)
-	}
-	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
-		return nil, fmt.Errorf("sock_diag: send: %w", err)
-	}
-	buf := make([]byte, 1024)
-	n, _, err := unix.Recvfrom(fd, buf, 0)
-	if err != nil {
-		return nil, fmt.Errorf("sock_diag: receive: %w", err)
-	}
-	return buf[:n], nil
+	return reply, err
 }
 
-// tcpDiagMissing reports whether the kernel has no TCP socket diagnostics: asked for a dump of the TCP sockets in no
-// state, which lists nothing, a kernel with inet_diag and tcp_diag answers NLMSG_DONE, and one without them ENOENT,
-// the answer its exact lookup gave. Any other answer, or none, is not taken for a missing module: the miss stays one.
-func tcpDiagMissing() bool {
-	any4 := netip.AddrPortFrom(netip.IPv4Unspecified(), 0)
-	req := sockDiagRequest(unix.AF_INET, any4, any4)
-	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
-	binary.NativeEndian.PutUint32(req[nlmsgHdrLen+4:], 0) // no state: the dump lists no socket
-	reply, err := sockDiagExchange(req)
-	return err == nil && probeAnsweredENOENT(reply)
-}
+// tcpDiagMissing is sockdiag.TCPMissing: a kernel with no TCP socket diagnostics, as against a tuple no socket has.
+func tcpDiagMissing() bool { return sockdiag.TCPMissing() }
 
-// probeAnsweredENOENT reads tcpDiagMissing's answer: true for an NLMSG_ERROR, or an NLMSG_DONE whose status is set,
-// carrying ENOENT.
-func probeAnsweredENOENT(msg []byte) bool {
-	ne := binary.NativeEndian
-	if len(msg) < nlmsgHdrLen+4 || int(ne.Uint32(msg[0:])) < nlmsgHdrLen+4 || int(ne.Uint32(msg[0:])) > len(msg) {
-		return false
-	}
-	switch ne.Uint16(msg[4:]) {
-	case nlmsgErrorType, unix.NLMSG_DONE:
-		return unix.Errno(-int32(ne.Uint32(msg[nlmsgHdrLen:]))) == unix.ENOENT
-	}
-	return false
-}
-
-// sockDiagRequest is an nlmsghdr and an inet_diag_req_v2 naming one TCP socket by its tuple, in any state, with
-// no cookie (INET_DIAG_NOCOOKIE). Ports and addresses are in network order; the header is in host order.
+// sockDiagRequest names one TCP socket by its tuple (sockdiag.Request).
 func sockDiagRequest(family uint8, peer, local netip.AddrPort) []byte {
-	req := make([]byte, nlmsgHdrLen+inetDiagReqV2Len)
-	ne := binary.NativeEndian
-	ne.PutUint32(req[0:], uint32(len(req)))
-	ne.PutUint16(req[4:], unix.SOCK_DIAG_BY_FAMILY)
-	ne.PutUint16(req[6:], unix.NLM_F_REQUEST)
-	ne.PutUint32(req[8:], 1) // sequence
-	body := req[nlmsgHdrLen:]
-	body[0], body[1] = family, unix.IPPROTO_TCP
-	ne.PutUint32(body[4:], 0xffffffff) // every TCP state
-	putSockID(body[8:], family, peer, local)
-	binary.NativeEndian.PutUint64(body[8+40:], 0xffffffffffffffff) // cookie: INET_DIAG_NOCOOKIE
-	return req
+	return sockdiag.Request(family, peer, local)
 }
 
-// putSockID writes the tuple part of an inet_diag_sockid: the socket's own end as source, the far end as
-// destination, an AF_INET address in the first four bytes of its sixteen.
+// putSockID writes the tuple part of an inet_diag_sockid (sockdiag.PutTuple).
 func putSockID(id []byte, family uint8, src, dst netip.AddrPort) {
-	binary.BigEndian.PutUint16(id[0:], src.Port())
-	binary.BigEndian.PutUint16(id[2:], dst.Port())
-	if family == unix.AF_INET {
-		s, d := src.Addr().As4(), dst.Addr().As4()
-		copy(id[4:], s[:])
-		copy(id[20:], d[:])
-		return
-	}
-	s, d := src.Addr().As16(), dst.Addr().As16()
-	copy(id[4:], s[:])
-	copy(id[20:], d[:])
+	sockdiag.PutTuple(id, family, src, dst)
 }
 
 // parseSockDiagReply reads the kernel's answer: an inet_diag_msg for the socket, or an NLMSG_ERROR whose errno is
@@ -252,4 +186,12 @@ func parseSockDiagReply(msg []byte, family uint8, peer, local netip.AddrPort) (u
 		return 0, errSockDiagMiss
 	}
 	return ino, nil
+}
+
+// noSockDiagWarning is the log line for a kernel with no TCP socket lookup; the way to load the modules is the
+// machine's own (on NixOS a boot.kernelModules entry, not a file in /etc/modules-load.d).
+func noSockDiagWarning() string {
+	return "forwarder: the kernel answers no TCP socket lookup, so each connection's peer is looked for in " +
+		"/proc/net/tcp for the rest of the run, at a cost that grows with the host's connections; load the modules " +
+		"(" + nixos.Or("sudo modprobe tcp_diag", nixos.DiagModulesHow) + ") for the exact lookup"
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -31,6 +31,11 @@ func (k *compiler) baselineEnvConflicts() {
 		for j, name := range source.Env.Pass {
 			if name == entry.Value {
 				k.baselineConflict(entry, "env.pass."+strconv.Itoa(j), "explicit environment pass of "+name)
+			}
+		}
+		for j, name := range source.Env.Keep {
+			if name == entry.Value {
+				k.baselineConflict(entry, "env.keep."+strconv.Itoa(j), "explicit environment keep of "+name)
 			}
 		}
 		if _, exists := source.Env.Set[entry.Value]; exists {
@@ -102,7 +107,19 @@ func (k *compiler) baselineEnvSurvives(name string) bool {
 	if _, exists := k.rt.Set[name]; exists {
 		return true
 	}
-	return (k.rt.Env == nil || slices.Contains(k.rt.Env, name)) && slices.Contains(k.o.envVariableNames, name)
+	if k.rt.Env == nil && strings.HasPrefix(name, RuntimeReservedPrefix) {
+		return false // the launcher's own TEGO_* names are not inherited (runtime buildEnv)
+	}
+	if !slices.Contains(k.o.envVariableNames, name) {
+		return false
+	}
+	if slices.Contains(k.rt.EnvKeep, name) {
+		return true
+	}
+	if k.rt.Env != nil {
+		return slices.Contains(k.rt.Env, name)
+	}
+	return !k.inheritedCredential(name)
 }
 
 func (k *compiler) baselineEnvProxy() bool {

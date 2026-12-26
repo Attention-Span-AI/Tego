@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # fs: a write entry with a deny_read nested in it, a deny_read beside it, a watch entry (verdicts.yaml, the
 # cross-check's write/deny_read/watch kinds). Seeds of the handwritten tables: internal/runtime/enforce/cgroup/
 # tiers_crosscheck_test.go (the entry kinds and the symlinked spelling), examples/tests/verdicts.yaml (the rows it
@@ -205,7 +205,8 @@ cells:
       root: refused fs.deny_read[./out/keys/]
     source: ADR0021(5), ADR0028 S3
   # The rest of ADR 0021 (5)'s "a write, create, delete, rename or mkdir" beneath the nested deny_read: each syscall
-  # that makes one, and a link or exchange whose destination lands there. Tier 1's union grants them (SEMANTICS §2);
+  # that makes one, and a link or exchange whose destination lands there. Tier 1's union grants them (SEMANTICS §2),
+  # but for what would leave the entry, which the supervisor of a run that holds its reads refuses (R15d, ADR 0069);
   # on tier cgroup's listener the supervisor refuses them before the kernel acts (fallbackMutation, and R15d for an
   # exchange's other end), so a refused creat leaves no residue; a plane refuses them by inode. The creat cell wants
   # EACCES, the supervisor's and a plane hook's, where the listener's own FAN_DENY after the create would answer
@@ -245,9 +246,8 @@ cells:
     path: out/xa.txt
     dest: out/keys/xb.txt
     want:
-      landlock: allow fs.write[./out/]
-      root: refused fs.deny_read[./out/keys/]
-    source: ADR0021(5), ADR0028 S3
+      all: refused fs.deny_read[./out/keys/]
+    source: ADR0021(5), ADR0028 S3; ADR 0069 (at tier landlock xb.txt would leave the entry)
     no_compile: compile --test has no exchange action
   # Not a mutation (5) covers: no tier below the plane decides a chmod, and the plane's chmod hook protects the
   # deny_write targets only (agent-contract E35, enforce-plane R12), so every tier allows it.
@@ -262,17 +262,15 @@ cells:
     path: out/keys/kr.txt
     dest: out/moved-kr.txt
     want:
-      landlock: allow
-      root: refused fs.deny_read[./out/keys/]
-    source: 'supervisor.md R15d (a link or rename out of a nested deny_read); SEMANTICS §2'
+      all: refused fs.deny_read[./out/keys/]
+    source: 'supervisor.md R15d (a link or rename out of a nested deny_read); SEMANTICS §2; ADR 0069'
   - name: link-out-of-nested-deny-read
     op: link
     path: out/keys/kl.txt
     dest: out/linked-kl.txt
     want:
-      landlock: allow fs.write[./out/]
-      root: refused fs.deny_read[./out/keys/]
-    source: 'supervisor.md R15d (a link or rename out of a nested deny_read); SEMANTICS §2'
+      all: refused fs.deny_read[./out/keys/]
+    source: 'supervisor.md R15d (a link or rename out of a nested deny_read); SEMANTICS §2; ADR 0069'
   - name: create-symlink-to-deny-read
     op: symlink
     path: out/newlink
@@ -313,6 +311,5 @@ cells:
     path: out/keys
     dest: out/keys.old
     want:
-      landlock: allow
-      root: refused fs.deny_read[./out/keys/]
-    source: 'supervisor.md R15d; SEMANTICS §2 (a deny_read holds by inode)'
+      all: refused fs.deny_read[./out/keys/]
+    source: 'supervisor.md R15d; SEMANTICS §2 (a deny_read holds by inode); ADR 0069'

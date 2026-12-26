@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/sockdiag"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -143,7 +144,7 @@ func TestProbeAnsweredENOENT(t *testing.T) {
 		{"a length under the header and status", msg(nlmsgErrorType, unix.ENOENT, nlmsgHdrLen), false},
 		{"a short datagram", msg(nlmsgErrorType, unix.ENOENT, full)[:nlmsgHdrLen], false},
 	} {
-		if got := probeAnsweredENOENT(c.msg); got != c.want {
+		if got := sockdiag.ProbeAnsweredENOENT(c.msg); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package relaymux is the framed multiplex the Windows dashboard relay speaks over one long-lived wsl.exe child's
 // standard input and output (docs/adr/0123-dashboard-threat-model.md, "A browser on Windows"). Every browser

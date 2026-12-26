@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // live.js follows the ledger instead of leaving the page stale; a new line moves the region's hash and a region request
 // answers it. The preview pages stay without (a form being checked must not be replaced under the person).
 func TestMCPAndRoutesPagesAreLive(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path, preview string
 		root                func(*testing.T) string
@@ -21,9 +22,12 @@ func TestMCPAndRoutesPagesAreLive(t *testing.T) {
 	}{
 		{"mcp", "/mcp?run=" + harmRun, "/mcp/preview?run=" + harmRun + "&server=files&tool=delete_file&decision=allow", mcpFixture,
 			"mcp", `"rule":"mcp[files]","verdict":"allow","authority":"rule","name":"files","transport":"stdio","tool":"read_file"`, "proxy"},
-		{"routes", "/routes?run=" + harmRun, "/routes/preview?run=" + harmRun + "&endpoint=" + routesEndpoint + "&route=corp", routesFixture,
+		{"routes", "/routes?run=" + harmRun, "/routes/preview?run=" + harmRun + "&endpoint=" + routesEndpoint + "&route=corp", routesTest.fixture,
 			"ssl_request", `"endpoint":"anthropic","method":"POST","path":"/v1/messages","host":"api.anthropic.com","size":120,"route":{"name":"direct","authority":"api.anthropic.com:443"}`, "forwarder"},
 	} {
+		if tc.root == nil {
+			continue // a page this edition leaves out
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			root := tc.root(t)
 			s := newServer(t, root)
@@ -88,6 +92,7 @@ func TestLogsLineCarriesItsRevision(t *testing.T) {
 // (C92): the lines view brings new lines in and keeps an opened row, a grouped view follows only at the top, an older
 // page stays as loaded.
 func TestLogsSaysWhatFollowsTheRecord(t *testing.T) {
+	t.Parallel()
 	root, _ := progFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package harness is the vocabulary of the harness provisioning point (ADR 0062):
 // the contract key harness: (Name, Detect, Resolve), what the launcher tells a provisioner about one run (Run), and

@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 {{/* mcp-tools: the MCP tools page (ADR 0126 §6, mcp_tools.go): a run's MCP servers and live per-tool switches. */}}
 {{define "content"}}<link rel="stylesheet" href="/static/mcp.css">{{with .Data}}<div class="page-interior layer-page">{{$d := .}}
 <div class="head"><div>{{if $.Tour}}<h2>{{else}}<h1>{{end}}MCP tools{{if $.Tour}}</h2>{{else}}</h1>{{end}}<p class="lede"><span data-number="shared.policy">Which tools of each MCP server an agent may call, decided by Tego's relay on every call. A switch applies to the next call and lasts for this run; the contract is not changed.</span></p></div></div>
@@ -8,7 +8,7 @@
 <select id="mcp-run" name="run">{{range .Runs}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Label}}{{if .Live}} · running{{end}}</option>{{end}}</select>
 <button class="btn" type="submit">Show</button></form>
 {{else}}
-<section class="panel"><div class="empty"><div class="glyph">{{template "i" "i-shield"}}</div><h3>{{template "quantity" (quantityZero "mcp.runs-zero" "No run declares an MCP server" $.Numbers)}}</h3><p>Add an <span class="mono">mcp:</span> entry with <span class="mono">tools:</span> to an agent's contract to see its tools here.</p></div></section>
+<section class="panel"><div class="empty"><div class="glyph">{{template "i" "i-shield"}}</div><h2>{{template "quantity" (quantityZero "mcp.runs-zero" "No run declares an MCP server" $.Numbers)}}</h2><p>Add an <span class="mono">mcp:</span> entry with <span class="mono">tools:</span> to an agent's contract to see its tools here.</p></div></section>
 {{end}}
 {{with .Err}}<section class="banner banner-danger" role="alert">{{template "i" "i-triangle-alert"}}<div class="grow"><strong>{{.}}</strong></div></section>{{end}}
 {{with .State}}{{$st := .}}
@@ -23,7 +23,7 @@
 <div class="mcp-table" role="table" aria-label="Tools of {{.Name}}">
 <div class="mcp-row mcp-row-head" role="row"><span role="columnheader">Tool</span><span role="columnheader">Contract says</span><span role="columnheader">Now</span><span role="columnheader" class="num">Calls</span><span role="columnheader" class="num">Refused</span><span role="columnheader" class="num">Asked</span></div>
 {{range .Tools}}{{$t := .}}
-<details class="row-details mcp-tool-details"><summary class="phone-row"><span class="phone-who layer-who">{{.Name}}</span><span class="b b-neutral">{{if eq .Decision "deny"}}Refuse{{else if eq .Decision "ask"}}Ask first{{else}}Allow{{end}}</span><span class="phone-when">{{template "quantity" (quantity "mcp.calls" .Calls $.Numbers)}} calls</span></summary><div class="mcp-row" role="row">
+<details class="row-details mcp-tool-details"><summary class="phone-row"><span class="phone-who layer-who" title="{{.Name}}" aria-hidden="true">{{cutTool .Name}}</span><span class="sr">{{.Name}}</span><span class="b b-neutral">{{if eq .Decision "deny"}}Refuse{{else if eq .Decision "ask"}}Ask first{{else}}Allow{{end}}</span><span class="phone-when">{{template "quantity" (quantity "mcp.calls" .Calls $.Numbers)}} calls</span></summary><div class="mcp-row" role="row">
 <span role="cell" class="mono mcp-tool" title="{{.Rule}}" data-number-exclude="mcp-tools.fact-1">{{.Name}}<span class="mcp-rule detail-value" data-number-exclude="mcp-tools.fact-2">{{.Rule}}</span></span>
 <span role="cell" class="mcp-contract"><span class="mcp-lbl">Contract says </span><span class="mcp-d mcp-d-{{.Contract}}">{{.Contract}}</span></span>
 <span role="cell" class="mcp-now">{{if and $sv.Relayed $st.Running}}<form method="post" action="/mcp/set" class="mcp-switch" aria-label="{{.Name}} on {{$sv.Name}}"><input type="hidden" name="csrf" value="{{$d.CSRF}}"><input type="hidden" name="run" value="{{$st.Run}}"><input type="hidden" name="server" value="{{$sv.Name}}"><input type="hidden" name="tool" value="{{.Name}}">

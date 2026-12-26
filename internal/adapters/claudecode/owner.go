@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -39,6 +39,8 @@ type procStat struct {
 	comm  string
 	ppid  int
 	start uint64
+	// ended is a process that has exited and that its parent has not waited for yet.
+	ended bool
 }
 
 // readProcStat reads /proc/<pid>/stat; ok is false for a process that is gone or a line this cannot parse.
@@ -50,8 +52,8 @@ func readProcStat(pid int) (procStat, bool) {
 	return parseProcStat(string(b))
 }
 
-// parseProcStat reads the comm (between the first "(" and the last ")", which may hold both), the parent pid
-// (field 4) and the start time (field 22) of a stat line.
+// parseProcStat reads the comm (between the first "(" and the last ")", which may hold both), the state (field 3), the
+// parent pid (field 4) and the start time (field 22) of a stat line.
 func parseProcStat(s string) (procStat, bool) {
 	open, closing := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
 	if open < 0 || closing < open {
@@ -69,7 +71,7 @@ func parseProcStat(s string) (procStat, bool) {
 	if err != nil {
 		return procStat{}, false
 	}
-	return procStat{comm: s[open+1 : closing], ppid: ppid, start: start}, true
+	return procStat{comm: s[open+1 : closing], ppid: ppid, start: start, ended: f[0] == "Z" || f[0] == "X"}, true
 }
 
 func identityString(pid int, start uint64) string {
@@ -85,7 +87,7 @@ func identityOf(read func(int) (procStat, bool), pid int) string {
 	return identityString(pid, st.start)
 }
 
-// aliveID reports whether id ("pid:start") names a process that is there now with that start time.
+// aliveID reports whether id ("pid:start") names a process that is there now with that start time and has not ended.
 func aliveID(read func(int) (procStat, bool), id string) bool {
 	p, s, ok := strings.Cut(id, ":")
 	if !ok {
@@ -96,7 +98,7 @@ func aliveID(read func(int) (procStat, bool), id string) bool {
 		return false
 	}
 	st, ok := read(pid)
-	return ok && strconv.FormatUint(st.start, 10) == s
+	return ok && !st.ended && strconv.FormatUint(st.start, 10) == s
 }
 
 // maxHarnessDepth bounds how far up the hook looks for its harness.

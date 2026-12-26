@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -153,7 +153,8 @@ func resolveGoverned(rules []agent.FSRule) []governedPath {
 // which no path comparison can see (E7: identity is the inode, paths are not). It compares against the
 // sealed target entries only. If an enforced denied directory exists, a multiply linked loader could
 // also name an unenumerated child of that directory. Refuse that ambiguous content-selected grant;
-// a single-link loader and a multiply linked loader with only file denials remain supported.
+// a single-link loader and a multiply linked loader with only file denials remain supported, and so does a loader
+// of an optimised Nix store under ADR 0174 D5's conditions (linkedLoader, agent.StoreLoaderRefusal).
 func (bd *builder) holdLoader(r agent.ExecRule, interp string) error {
 	if err := bd.tick(); err != nil {
 		return err
@@ -171,15 +172,99 @@ func (bd *builder) holdLoader(r agent.ExecRule, interp string) error {
 		return fmt.Errorf("%w: %q names loader %q, which is the inode of deny_read %q", ErrLoaderRefused, r.Path, interp, bd.fds.open[i].Path)
 	}
 	if st.Nlink > 1 {
-		for _, denied := range bd.fds.open {
-			if denied.Kind == kindDenyTarget && denied.IsDir {
-				_ = unix.Close(fd)
-				return fmt.Errorf("%w: %q names loader %q with %d hardlinks, whose aliases cannot be excluded from deny_read directory %q; use a dedicated single-link loader outside fs.write and fs.deny_read",
-					ErrLoaderRefused, r.Path, interp, st.Nlink, denied.Path)
-			}
+		if err := bd.linkedLoader(r, interp, fd, &st); err != nil {
+			_ = unix.Close(fd)
+			return err
 		}
 	}
 	bd.fds.add(fd, interp, kindExecLoader, bd.fitAccess(execAccess, &st), &st)
+	return nil
+}
+
+// linkedLoader decides a loader held at fd with more than one link: nil to hold it, else the refusal. With no
+// enforced deny_read directory it is held as any loader is; with one, it is held only under ADR 0174 D5's store
+// exemption (agent.StoreLoaderRefusal), which the run then records (LinkExemptions). Each loader is recorded once, however
+// many binaries name it.
+func (bd *builder) linkedLoader(r agent.ExecRule, interp string, fd int, st *unix.Stat_t) error {
+	var first string
+	var dirs []string
+	devs := map[string]string{} // each held deny_read folder's mount device, read from its descriptor
+	for _, denied := range bd.fds.open {
+		if denied.Kind == kindDenyTarget && denied.IsDir {
+			if first == "" {
+				first = denied.Path
+			}
+			// Where the held folder is, as the kernel names the descriptor, not by its path again; a deny_read folder
+			// that is a link into the store (home-manager's ~/.aws) is placed in the store.
+			at := heldPath(denied.FD)
+			if at == "" {
+				at = resolveTarget(denied.Path)
+			}
+			dirs = append(dirs, at)
+			if d, ok := deniedMountDev(denied.FD); ok {
+				devs[at] = d
+			}
+		}
+	}
+	if first == "" {
+		return nil
+	}
+	path := heldPath(fd)
+	facts := storeLinkFacts(fd, st)
+	facts.UnsearchableParent = agent.StoreParentsSearchable(nixStore, path)
+	// ADR 0174 D5's amendment holds a loader on a store a virtual machine is given only while no deny_read folder lies on
+	// that file system or a layer of it, decided by mount (the folder's from its own descriptor, a layer's from its path),
+	// never by a file's st_dev.
+	facts.DeniedOnFS = agent.DeniedOnStoreFS(facts.MountDev, facts.MountLayers, dirs, func(p string) (string, bool) {
+		if d, ok := devs[p]; ok {
+			return d, true
+		}
+		return pathMountDev(p)
+	})
+	why := agent.StoreLoaderRefusal(nixStore, path, facts, dirs)
+	if path == "" {
+		// Without /proc the descriptor cannot be placed, and a fresh lookup of its path would not be the same object.
+		why = "its path cannot be read from /proc/self/fd"
+	}
+	if why == "" {
+		id := devIno{dev: st.Dev, ino: st.Ino}
+		if !bd.linkExempt[id] {
+			if bd.linkExempt == nil {
+				bd.linkExempt = map[devIno]bool{}
+			}
+			bd.linkExempt[id] = true
+			bd.linkExemptions = append(bd.linkExemptions, agent.LinkExemption{
+				Site: agent.LinkSiteLoader, Path: path, Dev: uint64(st.Dev), Ino: uint64(st.Ino), Nlink: uint64(st.Nlink), UID: facts.UID, Mode: facts.Mode & 0o7777,
+				Mount: mountPoint(facts.MountID), FSType: exemptFSType(facts), ProtectedHardlinks: facts.ProtectedHardlinks,
+			})
+		}
+		return nil
+	}
+	if agent.UnderStore(nixStore, path) {
+		// A store file cannot be replaced by a single-link copy the system would use: say what failed instead.
+		return fmt.Errorf("%w: %q names loader %q with %d hardlinks (an optimised Nix store links identical files), whose aliases cannot be excluded from deny_read directory %q: it is not held because %s",
+			ErrLoaderRefused, r.Path, interp, st.Nlink, first, why)
+	}
+	return fmt.Errorf("%w: %q names loader %q with %d hardlinks, whose aliases cannot be excluded from deny_read directory %q: it is not held because %s; use a dedicated single-link loader outside fs.write and fs.deny_read",
+		ErrLoaderRefused, r.Path, interp, st.Nlink, first, why)
+}
+
+// CheckScripts is the refusal Prepare makes of rt for a script whose interpreter no exec rule grants
+// (ErrInterpreterMissing), nil when it makes none: `tego rules check` asks it before there is a run. It opens no rule,
+// and leaves every other fault to compile's findings and to Prepare.
+func CheckScripts(rt *agent.RuleTable) error {
+	bd := &builder{rt: rt}
+	for _, r := range rt.Exec {
+		if r.IsDir {
+			continue
+		}
+		if _, err := agent.ReadInterp(r.Path); !errors.Is(err, agent.ErrNotELF) {
+			continue
+		}
+		if err := bd.checkScript(r); errors.Is(err, ErrInterpreterMissing) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -199,7 +284,10 @@ func (bd *builder) checkScript(r agent.ExecRule) error {
 	}
 	for _, w := range want {
 		if !bd.covers(w) {
-			return fmt.Errorf("%w: script %q needs %q", ErrInterpreterMissing, r.Path, w)
+			// Compile said why at `tego rules check` (an [interpreter] or [wrapper] finding): no exec.allow entry covers
+			// it, an exec.deny entry keeps it out, or a wrapper's interpreter was not derived (ADR 0174 D3).
+			return fmt.Errorf("%w: script %q needs %q, which no exec rule grants: add it to exec.allow, or take out the exec.deny entry that refuses it",
+				ErrInterpreterMissing, r.Path, w)
 		}
 	}
 	return nil

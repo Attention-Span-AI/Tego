@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command isocheck checks that no test harness in the tree can write the invoking user's own ~/.tego (ADR 0029).
 //

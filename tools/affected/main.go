@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command affected says what a change-scoped precommit run must check: `make precommit-affected BASE=<rev>` and
 // scripts/precommit.sh with TEGO_PRECOMMIT_SINCE=<rev> run what it selects. It is for in-between checks (an agent's
@@ -14,7 +14,7 @@
 //     script outside a Go package, any *_test.sh, a test file that takes its directory on or off the tegotesthooks
 //     list): the FULL gate, with the reason printed;
 //   - Go source of a package: that package and every package whose build or test binary depends on it, in each
-//     build (default, integration, tegobpf, integration+tegobpf, tegotesthooks), from `go list -e -test -json`;
+//     build (default, integration, tegotesthooks), from `go list -e -test -json`;
 //   - a _test.go file: that package's tests;
 //   - an embedded file (go:embed): as a change to the embedding package's source (or its tests, for a test embed);
 //   - testdata or any other file under a package's directory: the owning package's tests (a deleted one: the

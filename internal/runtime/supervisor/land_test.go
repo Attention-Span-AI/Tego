@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -244,7 +244,7 @@ func TestResolveActionFollowsAsTheKernel(t *testing.T) {
 // lands it only by its own walk a component at a time, so LandUnix answers UnixWalkStepwise, and compile then refuses
 // a connect path-unreliable (the relay's errWalkedOnly) and decides a datagram on the socket (no test made LandUnix
 // answer Stepwise, so dropping it, or predictUnix's walked, passed every suite). Unprivileged, the follower is
-// another uid in predictUnix's facts (landFollowFacts), and
+// another uid in predictUnix's facts (followFactsNow), and
 // a socket missing at compile is asked; as root, the link is given another owner and the kernel's own lookup refuses
 // it, so a bound socket is asked too, through unixWalk's fallback walk, with the run's own walk held to the same answer.
 // The link lies in /tmp, a sticky world-writable directory root owns (TestDeputyWalkFollowsLinksAsTheKernelDoes).
@@ -308,8 +308,8 @@ func TestLandUnixStepwise(t *testing.T) {
 	// follower's facts: the answer the kernel gives that follower.
 	if !root {
 		other := lst.Uid + 4242
-		landFollowFacts = func() *followFacts { return &followFacts{fsuid: other, protected: true} }
-		t.Cleanup(func() { landFollowFacts = currentFollowFacts })
+		followFactsNow = func() *followFacts { return &followFacts{fsuid: other, protected: true} }
+		t.Cleanup(func() { followFactsNow = currentFollowFacts })
 	}
 	rt := &agent.RuleTable{Tier: backend.TierLandlock, FS: []agent.FSRule{{Kind: agent.FSWrite, Path: "/", Raw: "/", Resolved: "/",
 		Access: agent.AccessWriteSet}}}
@@ -334,7 +334,7 @@ func TestLandUnixStepwise(t *testing.T) {
 	}
 	// Control: followed by its owner, the link is the kernel's to follow, and the landing a lookup's.
 	if !root {
-		landFollowFacts = currentFollowFacts
+		followFactsNow = currentFollowFacts
 		if l, err := LandUnix(links["missing"]); err != nil || l.Walk != agent.UnixWalkLookup || l.At != filepath.Join(dir, "missing.sock") {
 			t.Errorf("control, its owner follows: LandUnix = %+v, %v; want a lookup", l, err)
 		}

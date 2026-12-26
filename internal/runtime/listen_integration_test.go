@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux
 
@@ -83,7 +83,8 @@ func TestIntegrationListenerAdmission(t *testing.T) {
 		{"an allow-list and no listen", "net:\n  allow: [\"1.1.1.1:443\"]\n", "EACCES", "EACCES", "ok", 2},
 		{"an empty allow-list and no listen", "net:\n  allow: []\n", "EACCES", "EACCES", "ok", 2},
 		{"listen: []", "net:\n  listen: []\n", "EACCES", "EACCES", "EACCES", 2},
-		{"no net: section", "", "listening", "ok", "ok", 0},
+		{"net: {mode: open}", "net: {mode: open}\n", "listening", "ok", "ok", 0},
+		{"no net: section", "", "EACCES", "EACCES", "ok", 2}, // the default section (ADR 0179), as net: {}
 		{"an ephemeral declaration", "net:\n  listen: [\"tcp://127.0.0.1:0\"]\n", "EACCES", "ok", "EACCES", 2},
 		{"an ephemeral wildcard declaration", "net:\n  listen: [\"tcp://0.0.0.0:0\", \"tcp://[::]:0\"]\n", "listening", "ok", "EACCES", 0},
 	} {

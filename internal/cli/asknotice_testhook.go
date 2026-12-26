@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build tegotesthooks
 
@@ -12,7 +12,7 @@ import (
 )
 
 // EnvTestNotifySend names the desktop notifier of a binary built with -tags tegotesthooks: a stand-in the test
-// wrote, run without trustedExecutable's ownership check (a test's file is its own, not root's). A test build fails
+// wrote, run without findNotifier's ownership check (a test's file is its own, not root's). A test build fails
 // closed on it as on its anchor: with the variable unset it has no notifier at all, so a test that drives `tego run`
 // over a contract that asks never shows a notice on the developer's own desktop (the session bus its environment
 // names). Ignored under AT_SECURE, where no environment variable may choose a program the launcher starts.

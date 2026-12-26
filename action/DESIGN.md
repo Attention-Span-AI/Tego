@@ -18,7 +18,7 @@ paths, including empty or absent targets. It defends later consumers; no checkou
 `GITHUB_ENV` requests fixed PATH and private
 HOME for later steps, but the runner may prepend retained `GITHUB_PATH` directories. The collector enforces
 its own fixed PATH and absolute tools. Other actions' post steps rely on the original PATH/tool/configuration
-grant refusals; hosted later-action PATH/HOME behavior remains the owed ADR 0143 T11 measurement.
+grant refusals; hosted later-action PATH/HOME behavior is still to be measured (ADR 0143 T11).
 Later caller steps consume the workspace left by the agent. Keep the agent's job to the agent.
 Compile's `path-shadow` diagnostic is an error. Runner `_diag` is read-denied to hide command-resume markers.
 Before producing a receipt, collection checks runtime-added filesystem writes against the saved pre-launch

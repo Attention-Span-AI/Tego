@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -222,22 +222,32 @@ func TestDeclaredGrantOnADenyNode(t *testing.T) {
 func walkBuilder(t *testing.T) *builder {
 	t.Helper()
 	bd := newBuilder(context.Background(), &agent.RuleTable{Contract: contractWith(true, true)}, Run{}, profileFor(7), &fakeSyscalls{abi: 7})
-	t.Cleanup(func() { _ = bd.fds.closeAll() })
+	t.Cleanup(func() { _ = errors.Join(bd.fds.closeAll(), bd.closeOwnRuleset()) })
 	return bd
 }
 
-// entryFor finds the entry holding path's inode, whatever name held it first.
+// ruledAt is the entry of each inode the walk held or gave a rule, whatever name reached it first, with every right a
+// rule gave it (ruled).
+func ruledAt(bd *builder) map[devIno]openPath {
+	out := map[devIno]openPath{}
+	for _, e := range ruled(bd.fds, bd.sc) {
+		if first, ok := out[e.id]; ok {
+			first.Access |= e.Access
+			e = first
+		}
+		out[e.id] = e
+	}
+	return out
+}
+
+// entryFor finds the entry of path's inode in ruledAt.
 func entryFor(t *testing.T, bd *builder, path string) openPath {
 	t.Helper()
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		t.Fatal(err)
-	}
-	i, ok := bd.fds.ids[devIno{dev: st.Dev, ino: st.Ino}]
+	e, ok := ruledAt(bd)[identityOf(t, path)]
 	if !ok {
-		t.Fatalf("%s is not held", path)
+		t.Fatalf("%s is not held and has no rule", path)
 	}
-	return bd.fds.open[i]
+	return e
 }
 
 // TestWalkLevelIsATargetInode is E32 (d): target T, and a second target whose path runs through a bind
@@ -262,6 +272,7 @@ func TestWalkLevelIsATargetInode(t *testing.T) {
 			if e := entryFor(t, bd, target); e.Kind != kindDenyTarget || e.Access != 0 {
 				t.Errorf("target %s = %+v, want kind deny_read with access 0", target, e)
 			}
+			rules := ruledAt(bd)
 			err := filepath.Walk(target, func(p string, _ os.FileInfo, err error) error {
 				if err != nil {
 					return err
@@ -270,9 +281,8 @@ func TestWalkLevelIsATargetInode(t *testing.T) {
 				if err := unix.Lstat(p, &st); err != nil {
 					return err
 				}
-				if i, ok := bd.fds.ids[devIno{dev: st.Dev, ino: st.Ino}]; ok && bd.fds.open[i].Access != 0 {
-					e := bd.fds.open[i]
-					t.Errorf("%s lies inside the deny_read target yet its inode is held as %s %q with %#x", p, kindName(e.Kind), e.Path, e.Access)
+				if e := rules[devIno{dev: st.Dev, ino: st.Ino}]; e.Access != 0 {
+					t.Errorf("%s lies inside the deny_read target yet its inode has a rule as %s %q with %#x", p, kindName(e.Kind), e.Path, e.Access)
 				}
 				return nil
 			})

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -45,6 +44,16 @@ func holdAdmissionMigration(t *testing.T, f *adoptFixture) (<-chan struct{}, fun
 	release := func() { releaseOnce.Do(func() { _ = lock.Close() }) }
 	t.Cleanup(func() { release(); movesFlock = old })
 	return waiting, release
+}
+
+// adoptContext is the context an adoption of these tests runs under: it ends with the test, or when a test cancels it.
+// It holds no deadline. The work before the migration lock makes durable writes (the adoption's state, the ledger's
+// first lines), whose time is the disk's: a deadline, even one scaled by a probe of the machine, failed these tests on
+// a busy disk. The tests wait on the events they mean (the adopter at the lock, its return); an adopter that never gets
+// there is stopped by the test binary's own timeout, with every goroutine's stack.
+func adoptContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithCancel(t.Context())
 }
 
 func assertAdmissionCleanup(t *testing.T, f *adoptFixture) {
@@ -102,7 +111,7 @@ func TestAdoptFinalAdmissionReloadsConfiguration(t *testing.T) {
 			waiting, release := holdAdmissionMigration(t, f)
 			spec := f.spec(t)
 			spec.Boundary = true
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := adoptContext(t)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { _, err := Adopt(ctx, f.rt, spec, f.deps); done <- err }()
@@ -110,8 +119,6 @@ func TestAdoptFinalAdmissionReloadsConfiguration(t *testing.T) {
 			case <-waiting:
 			case err := <-done:
 				t.Fatalf("did not wait: %v", err)
-			case <-ctx.Done():
-				t.Fatal("did not reach migration lock")
 			}
 			want := "adoption configuration changed before migration"
 			switch mutation {
@@ -160,7 +167,7 @@ func TestAdoptFinalAdmissionRechecksPlaneAfterWait(t *testing.T) {
 	waiting, release := holdAdmissionMigration(t, f)
 	spec := f.spec(t)
 	spec.Boundary = true
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := adoptContext(t)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, err := Adopt(ctx, f.rt, spec, f.deps); done <- err }()
@@ -168,8 +175,6 @@ func TestAdoptFinalAdmissionRechecksPlaneAfterWait(t *testing.T) {
 	case <-waiting:
 	case err := <-done:
 		t.Fatalf("did not wait: %v", err)
-	case <-ctx.Done():
-		t.Fatal("did not reach migration lock")
 	}
 	// Lock contention synchronizes after the first admission check and Arm.
 	admitted.Store(false)
@@ -209,7 +214,7 @@ func TestAdoptFinalAdmissionRechecksAnchorAfterWait(t *testing.T) {
 	waiting, release := holdAdmissionMigration(t, f)
 	spec := f.spec(t)
 	spec.Boundary = true
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := adoptContext(t)
 	// A regressed migration must finish promptly so the refusal assertion,
 	// rather than the test deadline, exposes the missing final check.
 	spec.Started = func(AdoptStarted) { cancel() }
@@ -222,18 +227,12 @@ func TestAdoptFinalAdmissionRechecksAnchorAfterWait(t *testing.T) {
 	defer func() {
 		cancel()
 		release()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("adopter did not finish after cancellation and lock release")
-		}
+		<-done
 	}()
 	select {
 	case <-waiting:
 	case err := <-done:
 		t.Fatalf("did not wait: %v", err)
-	case <-ctx.Done():
-		t.Fatal("did not reach migration lock")
 	}
 	// Only the file changes. The containing directory and trusted configuration
 	// retain their identities while final admission waits for the real flock.
@@ -252,11 +251,7 @@ func TestAdoptFinalAdmissionRechecksAnchorAfterWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("anchor refusal did not finish before the adoption timeout")
-	}
+	err = <-done
 	if !errors.Is(err, ledger.ErrLinkRefused) || !strings.Contains(err.Error(), "adoption chain anchor before migration") {
 		t.Fatalf("Adopt = %v, want product chain-anchor link refusal", err)
 	}

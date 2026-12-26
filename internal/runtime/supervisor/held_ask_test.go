@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -204,6 +204,7 @@ type heldLine struct {
 	AlternateFor string `json:"alternate_for"`
 	GateFacts    string `json:"gate_facts"`
 	FDDelivered  bool   `json:"fd_delivered"`
+	AskID        string `json:"ask_id"`
 }
 
 func decodeHeldLine(t *testing.T, ev *record.Event) heldLine {
@@ -223,7 +224,9 @@ func decodeHeldLine(t *testing.T, ev *record.Event) heldLine {
 func TestHeldGateAskTakesAnAlternate(t *testing.T) {
 	t.Run("approved", func(t *testing.T) {
 		x := newHeldAskFixture(t)
-		l, sink, asked := x.loop(t, func(ask.Request) ask.Decision { return ask.Decision{Approved: true, By: "uid:1 pid:2"} })
+		l, sink, asked := x.loop(t, func(ask.Request) ask.Decision {
+			return ask.Decision{AskID: "q-held-approved", Approved: true, By: "uid:1 pid:2"}
+		})
 		n := x.open(t, l, x.target, unix.O_RDONLY|unix.O_CLOEXEC)
 		if len(*asked) != 1 || (*asked)[0].Target != x.target || (*asked)[0].Alternates == nil {
 			t.Fatalf("requests %+v: want one ask of the pinned target, taking an alternate", *asked)
@@ -235,8 +238,8 @@ func TestHeldGateAskTakesAnAlternate(t *testing.T) {
 		if len(evs) != 1 || evs[0].Authority != record.AuthorityHuman || evs[0].Verdict != record.VerdictAllow {
 			t.Fatalf("lines %+v", evs)
 		}
-		if p := decodeHeldLine(t, evs[0]); p.Path != x.target || p.GateFacts != gateFactsHeld {
-			t.Fatalf("approved line %s: want the target, gate_facts held_object", evs[0].Payload)
+		if p := decodeHeldLine(t, evs[0]); p.Path != x.target || p.GateFacts != gateFactsHeld || p.AskID != "q-held-approved" {
+			t.Fatalf("approved line %s: want the target, gate_facts held_object, the ask's id", evs[0].Payload)
 		}
 	})
 	t.Run("alternate", func(t *testing.T) {
@@ -248,7 +251,9 @@ func TestHeldGateAskTakesAnAlternate(t *testing.T) {
 			if resolved, err := req.Alternates.Check(altOf(t, x.standIn)); err != nil || resolved != x.standIn {
 				t.Errorf("the check refused a good stand-in: %q %v", resolved, err)
 			}
-			return alternateDecision(t, x.standIn)
+			d := alternateDecision(t, x.standIn)
+			d.AskID = "q-held-alternate"
+			return d
 		})
 		n := x.open(t, l, x.target, unix.O_RDONLY|unix.O_CLOEXEC)
 		if len(*asked) != 1 {
@@ -264,8 +269,8 @@ func TestHeldGateAskTakesAnAlternate(t *testing.T) {
 		if len(evs) != 1 || evs[0].Authority != record.AuthorityHuman || evs[0].Verdict != record.VerdictAllow {
 			t.Fatalf("lines %+v", evs)
 		}
-		if p := decodeHeldLine(t, evs[0]); p.Path != x.standIn || p.AlternateFor != x.target || p.GateFacts != gateFactsHeld || !p.FDDelivered {
-			t.Fatalf("the alternate's line %s: want the stand-in for the target, held_object, delivered", evs[0].Payload)
+		if p := decodeHeldLine(t, evs[0]); p.Path != x.standIn || p.AlternateFor != x.target || p.GateFacts != gateFactsHeld || !p.FDDelivered || p.AskID != "q-held-alternate" {
+			t.Fatalf("the alternate's line %s: want the stand-in for the target, held_object, delivered, the ask's id", evs[0].Payload)
 		}
 	})
 	// The gate scores the person's file as the agent's own open of it would be scored (alternateCheck):

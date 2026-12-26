@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -166,8 +166,8 @@ func TestRestoredNameFenceRecordsItsAddresses(t *testing.T) {
 // resolved: the launching user's passwd home for a launch, the agent owner's for an adoption, none when the run has none, and
 // never one a reader could not fold against (relative, or not clean). Below 41 (a test's reserved revision) no home is written (the home needs 41, which 42 includes).
 func TestEveryRunStartIsRevision42(t *testing.T) {
-	if launchMinor != record.MinorAttemptMarks {
-		t.Fatalf("launchMinor %d, want %d", launchMinor, record.MinorAttemptMarks)
+	if launchMinor != record.MinorAskResolverPath {
+		t.Fatalf("launchMinor %d, want %d", launchMinor, record.MinorAskResolverPath)
 	}
 	for _, c := range []struct {
 		name string
@@ -191,7 +191,7 @@ func TestEveryRunStartIsRevision42(t *testing.T) {
 			if err := e.DecodePayload(&p); err != nil {
 				t.Fatal(err)
 			}
-			if p.RecordMinor != record.MinorAttemptMarks || p.Home != c.want {
+			if p.RecordMinor != record.MinorAskResolverPath || p.Home != c.want {
 				t.Errorf("record_minor %d home %q, want 42 and %q", p.RecordMinor, p.Home, c.want)
 			}
 		})
@@ -262,7 +262,7 @@ func TestAdoptionRunStartRecordsTheOwnersHome(t *testing.T) {
 			if err := e.DecodePayload(&p); err != nil {
 				t.Fatal(err)
 			}
-			if p.RecordMinor != record.MinorAttemptMarks || p.Home != c.want {
+			if p.RecordMinor != record.MinorAskResolverPath || p.Home != c.want {
 				t.Errorf("record_minor %d home %q, want 42 and %q", p.RecordMinor, p.Home, c.want)
 			}
 		})

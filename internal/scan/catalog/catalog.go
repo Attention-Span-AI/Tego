@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package catalog
 
@@ -9,7 +9,7 @@ import (
 )
 
 // Revision identifies this immutable catalog in saved observations.
-const Revision = "c3"
+const Revision = "c5"
 
 // Row is one observation rule. Paths are relative to the selected home, never input from a file.
 type Row struct {
@@ -32,6 +32,8 @@ func Rows() []Row {
 		{ID: "gemini-native", Rule: sig.Rule{Name: "gemini", Basename: "gemini"}, Programs: []string{"gemini"}, Install: []string{".local/bin/gemini"}, Settings: []string{".gemini"}},
 		{ID: "gemini-node-bin", Rule: sig.Rule{Name: "gemini", Argv: []string{"node", ".../bin/gemini"}}},
 		{ID: "gemini-node-dist", Rule: sig.Rule{Name: "gemini", Argv: []string{"node", ".../@google/gemini-cli/dist/index.js"}}},
+		{ID: "pi-native", Rule: sig.Rule{Name: "pi", Basename: "pi"}, Programs: []string{"pi"}, Install: []string{".local/bin/pi", ".pi/agent/bin/pi"}, Settings: []string{".pi/agent"}},
+		{ID: "pi-node", Rule: sig.Rule{Name: "pi", Argv: []string{"node", ".../@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}},
 	}
 }
 

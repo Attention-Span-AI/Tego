@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/attention-span-ai/tego/internal/agentknow"
 )
 
 // guideLogin is one way an agent signs in: the variable its token goes in, and whether Tego starts the agent's own
@@ -16,6 +19,13 @@ type guideLogin struct {
 	label, desc, envVar string
 	example             string // the gray example in the field its key is pasted into
 	setupToken          bool
+	// kept names the agentknow.KeptLogin of a login that is a file in a folder of the agent's own, with envVar "": the
+	// agent signs in by itself (setup_guide_kept.go). host, notes and first say what goes with it: guideAgent.host, the
+	// lines under the choice, and guideAgent.first.
+	// yours is what the start screen calls it once it is there.
+	kept, host, first, yours string
+	notes                    []string
+	otherWay                 bool // byTheOtherWay's: signs in the way that does not look like the one for this computer
 }
 
 // guideAgent is one answer to "Which agent do you want to supervise?".
@@ -26,20 +36,57 @@ type guideAgent struct {
 	host    string // the model host its rules reach
 	install string // the line that installs it
 	logins  []guideLogin
-	blurb   string // what the choice says about the agent, before what is on this machine
-	demo    bool   // Tego's own demonstration agent: no program on PATH, no login, no network
+	// savedVars are the variables an earlier tego setup saved for the agent and this one asks for no more. A run whose
+	// rules name one still gets it.
+	savedVars []string
+	kept      string // the guideLogin.kept the person chose
+	blurb     string // what the choice says about the agent, before what is on this machine
+	demo      bool   // Tego's own demonstration agent: no program on PATH, no login, no network
+	first     string // what the person must know to answer the agent's first question, said under the command that starts it
+	// needsLoader says the program its installer fetches is dynamically linked for another system's loader, so it
+	// cannot start on NixOS without nix-ld. Codex's installed build is static, and Pi's installer fetches none.
+	needsLoader bool
+	// node is the oldest Node.js (major.minor) the agent runs on, "" for an agent that brings its own runtime. Where
+	// there is none the guide brings it and installs npmPackage (setup_guide_node.go); nixPackage is its nixpkgs name.
+	node, npmPackage, nixPackage string
 }
 
 var guideAgents = []guideAgent{
-	{label: "Claude Code", harness: "claude-code", command: "claude", host: "Claude's API", blurb: "Anthropic's agent",
+	{label: "Claude Code", harness: "claude-code", command: "claude", host: "Claude's API", blurb: "Anthropic's agent", needsLoader: true,
 		install: "curl -fsSL https://claude.ai/install.sh | bash",
+		first:   `Claude Code first asks if you trust this folder. Choose Yes with the arrow keys, then press Enter: "No, exit" may be selected.`,
 		logins: []guideLogin{
 			{label: "Claude subscription", desc: "Log in with your Claude account in a browser", envVar: "CLAUDE_CODE_OAUTH_TOKEN", setupToken: true},
 			{label: "Anthropic API key", desc: "A key from console.anthropic.com", envVar: "ANTHROPIC_API_KEY", example: "sk-ant-api03-…"},
 		}},
 	{label: "Codex", harness: "codex", command: "codex", host: "OpenAI's API", blurb: "OpenAI's agent",
-		install: "mkdir -p ~/.local/bin && curl -fsSL https://github.com/openai/codex/releases/latest/download/codex-$(uname -m)-unknown-linux-musl.tar.gz | tar -xzO > ~/.local/bin/codex && chmod 0755 ~/.local/bin/codex",
-		logins:  []guideLogin{{label: "OpenAI API key", envVar: "CODEX_API_KEY", example: "sk-…"}}},
+		install: "mkdir -p -m 0755 ~/.local/bin && curl -fsSL https://github.com/openai/codex/releases/latest/download/codex-$(uname -m)-unknown-linux-musl.tar.gz | tar -xzO > ~/.local/bin/codex && chmod 0755 ~/.local/bin/codex",
+		// codex exec reads CODEX_API_KEY; the full-screen program the guide sets up reads no key from a variable.
+		savedVars: []string{"CODEX_API_KEY"},
+		logins: []guideLogin{
+			{label: "ChatGPT plan (Plus, Pro, Business)", desc: "Sign in with your ChatGPT account in a browser", kept: "chatgpt", host: "ChatGPT", yours: "your ChatGPT plan"},
+			{label: "OpenAI API key", desc: "Codex asks for it on its own first screen", kept: "api-key", host: "OpenAI's API", yours: "your API key",
+				notes: []string{
+					"Its full-screen program reads no key from a variable, so Tego does not ask you for one.",
+					"For one task without the full screen, tego rules create --agent codex writes other rules. Those runs read CODEX_API_KEY.",
+				},
+				first: `Codex first asks how to sign in. Choose "Provide your own API key" and paste the key there.`},
+		}},
+	// Pi's installer asks its questions on the terminal itself (/dev/tty). The guide runs an install line in a session
+	// with no terminal (startGuideCommand): there the installer takes its defaults and, where Node.js 22.19 or newer
+	// is missing, stops saying so, which is why the guide looks for Node.js first. It needs no loader: with no terminal
+	// it fetches no program, and Pi runs on the Node.js the machine has.
+	// Its two sign-ins are the ones the rules the guide writes route: Anthropic's. Pi's own
+	// pages say a Claude subscription used through Pi may be billed as paid extra usage, not from the plan, so the
+	// choice says it: the person decides with the cost in front of them.
+	{label: "Pi", harness: "pi", command: "pi", host: "Anthropic's API", blurb: "Earendil Works' agent",
+		install: "curl -fsSL https://pi.dev/install.sh | sh",
+		node:    "22.19", npmPackage: "@earendil-works/pi-coding-agent", nixPackage: "pi-coding-agent",
+		logins: []guideLogin{
+			{label: "Anthropic API key", desc: "A key from console.anthropic.com", envVar: "ANTHROPIC_API_KEY", example: "sk-ant-api03-…"},
+			{label: "Claude subscription token", desc: "The token claude setup-token prints; Pi says its use may be billed as extra usage",
+				envVar: "ANTHROPIC_OAUTH_TOKEN", example: "sk-ant-oat01-…"},
+		}},
 	{label: "Another program", blurb: "Any command, such as a script or a bot"},
 }
 
@@ -55,7 +102,8 @@ const (
 )
 
 // guideState is what this machine has for one agent, as far as it can be told without running the agent's own login:
-// its program is on PATH, and a login Tego can pass to it is set in this shell or saved by tego setup.
+// its program is on PATH, and a login Tego can pass to it is set in this shell or saved by tego setup, or its own folder
+// holds one.
 type guideState struct{ installed, signedIn bool }
 
 func (s guideState) ready() bool { return s.installed && s.signedIn }
@@ -72,31 +120,45 @@ func (s guideState) words() string {
 
 // agentState looks at one agent. It reads the environment and the saved logins (readSavedLogins) and looks for the
 // program; it starts nothing and contacts nothing.
-func agentState(a guideAgent, saved map[string]string) guideState {
+func agentState(a guideAgent, home string, saved map[string]string) guideState {
 	var s guideState
 	if _, err := guideLookPath(a.command); err == nil {
 		s.installed = true
 	}
 	for _, l := range a.logins {
-		if os.Getenv(l.envVar) != "" || saved[l.envVar] != "" {
+		if l.kept != "" {
+			_, err := keptLogin(home, agentknow.ByProgram(a.command).Kept(l.kept))
+			s.signedIn = s.signedIn || err == nil
+		} else if os.Getenv(l.envVar) != "" || saved[l.envVar] != "" {
 			s.signedIn = true
 		}
 	}
 	return s
 }
 
+// savedNames are the variables tego setup saves, or saved, for the agent.
+func (a guideAgent) savedNames() []string {
+	names := slices.Clone(a.savedVars)
+	for _, l := range a.logins {
+		if l.envVar != "" {
+			names = append(names, l.envVar)
+		}
+	}
+	return names
+}
+
 // agentChoices is the first question's items and, in the same order, the agents they stand for. An agent that is
 // installed and signed in comes first. When there is none, the demonstration agent comes first, and why says so in
 // one line; otherwise it comes last, after the choices that existed before it.
 func agentChoices(home string) (items []choice, agents []guideAgent, why string) {
-	saved := readSavedLogins(home, nil)
+	saved, skipped := readSavedLoginsNote(home, nil)
 	var ready, other []guideAgent
 	desc := map[string]string{}
 	for _, a := range guideAgents {
 		if a.harness == "" {
 			continue
 		}
-		st := agentState(a, saved)
+		st := agentState(a, home, saved)
 		desc[a.label] = a.blurb + " · " + st.words()
 		if st.ready() {
 			ready = append(ready, a)
@@ -114,6 +176,9 @@ func agentChoices(home string) (items []choice, agents []guideAgent, why string)
 	}
 	for i, a := range agents {
 		items = append(items, choice{name: a.label, desc: desc[a.label], recommended: i == 0})
+	}
+	if skipped != "" {
+		why = strings.TrimSpace(why + " " + skipped)
 	}
 	return items, agents, why
 }

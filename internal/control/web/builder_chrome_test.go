@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -279,10 +279,28 @@ func TestBuilderMatrixInChrome(t *testing.T) {
 					records = append(records, rec)
 					t.Log(encoded)
 					if !captureOnly {
+						if got := tb.eval(t, shownIsAnnounced); got != `""` {
+							t.Errorf("what is shown is not what is announced: %s", got)
+						}
 						if st.name == "new-run-choice" && w <= 600 && tb.eval(t, `(()=>{const e=document.getElementById('builder-run'),r=e.getBoundingClientRect();return e.getAttribute('aria-invalid')==='true'&&document.activeElement===e&&r.top>=0&&r.bottom<=document.querySelector('nav.phone-nav').getBoundingClientRect().top;})()`) != "true" {
 							t.Error("run-choice error focus is not visible")
 						}
-						if st.name == "new-preset-choice" && w <= 600 && tb.eval(t, `(()=>{const e=document.getElementById('builder-presets'),r=e.getBoundingClientRect();return e.getAttribute('aria-invalid')==='true'&&document.activeElement===e&&r.top>=0&&r.bottom<=document.querySelector('nav.phone-nav').getBoundingClientRect().top;})()`) != "true" {
+						// The group of choices grows with the catalog and can be taller than a phone's screen (five presets at 320 px
+						// are 780 px against 716 above the bar), so what must be in view is its start and its error message.
+						// On a phone the presets' descriptions are folded behind their own disclosures and the boxes are 24 px; wider, the descriptions show.
+						if got := tb.eval(t, fmt.Sprintf(`(()=>{const phone=%t,vis=e=>e.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true});
+ for(const b of document.querySelectorAll('.builder-page input[type=checkbox], .builder-page input[type=radio]'))if(phone&&vis(b)&&b.getBoundingClientRect().width<23.9)return 'a box '+b.getBoundingClientRect().width+' px wide on a phone';
+ for(const p of document.querySelectorAll('.builder-page .nw-presets:not(.nw-to) .nw-preset')){if(!vis(p))continue;const d=p.querySelector('[data-number-exclude="editor.preset-promise"]'),name=p.querySelector('strong');
+  if(!name||!vis(name))return 'a preset without its name in view';if(!d)continue;if(phone&&vis(d)&&!p.querySelector('details[open]'))return 'the description of "'+name.innerText+'" is not folded on a phone';if(!phone&&!vis(d))return 'the description of "'+name.innerText+'" is hidden on a wide screen'}
+ return ''})()`, w <= 600)); got != `""` {
+							t.Errorf("the builder's presets: %s", got)
+						}
+						// A problem is said at its field and once more in the list that links to the fields, in the form's own words.
+						if got := tb.eval(t, `(()=>{const said=new Map();for(const e of document.querySelectorAll('main .err, #builder-problems li')){if(!e.checkVisibility({visibilityProperty:true}))continue;const t=e.innerText.trim();if(t)said.set(t,(said.get(t)||0)+1)}
+ for(const [t,n] of said){if(n>2)return 'said '+n+' times: '+t;if(/\b(no-secrets|no-prod|repo-only-writes)\b/.test(t))return 'names a choice by its id, which the form does not show: '+t}return ''})()`); got != `""` {
+							t.Errorf("a problem of the builder is %s", got)
+						}
+						if st.name == "new-preset-choice" && w <= 600 && tb.eval(t, `(()=>{const e=document.getElementById('builder-presets'),r=e.getBoundingClientRect(),m=document.getElementById('builder-presets-error'),q=m.getBoundingClientRect(),bar=document.querySelector('nav.phone-nav').getBoundingClientRect().top;return e.getAttribute('aria-invalid')==='true'&&document.activeElement===e&&r.top>=0&&r.top<bar&&!m.hidden&&m.textContent.trim()!==''&&q.height>0&&q.top>=0&&q.bottom<=bar;})()`) != "true" {
 							t.Error("preset-choice error focus is not visible")
 						}
 						if st.name == "new-source-options" && tb.eval(t, `Array.from(document.querySelectorAll('.lm-table,.lmode-more .tw')).every(e=>e.scrollWidth<=e.clientWidth+1)`) != "true" {

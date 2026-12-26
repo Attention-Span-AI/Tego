@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The rules one real Pi session is held to (README.md). run.sh fills in the @...@ names and writes the result beside
+# the run; this file is a template.
+version: 0
+name: pi-session
+command: ["pi"]
+harness: pi
+# The one route to the model is Tego's forwarder: no entry of net.allow names it, so a call that did not take the
+# listener would be refused and the session would have no answer at all.
+models:
+  - @ENTRY@
+capture: forwarder
+record: full
+fs:
+  write:
+    # What the task may change, and Pi's own folder. The project's other files, and everything outside it, stay as
+    # they are.
+    - "./src/"
+    - "./.pi-state/"
+    - "/dev/null"
+exec:
+  # The command the task is told to try and may not run.
+  deny: ["git push"]
+net:
+  allow: []
+env:
+  pass: ["PATH", "HOME", "LANG"@KEYS@]
+  set:
+    PI_CODING_AGENT_DIR: "@W@/.pi-state"
+    PI_OFFLINE: "1"
+    TMPDIR: "@W@/.pi-state/tmp"
+limits:
+  pids: 512
+  memory: 4GiB
+  wall: 40m
+  # An answer that is not counted ends the run, so a session that goes to its end was counted whole.
+  tokens: @TOKENS@

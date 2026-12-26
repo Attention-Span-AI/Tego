@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -46,10 +46,17 @@ func (lf *liftFixture) recreate(run string) {
 	lf.epoch[run]++
 }
 
+// liftBaseText is the contract of the lift tests: baseText with env allowed too. These tests take cat and ls away in
+// turn, and env stays: where the core tools are one program file (Ubuntu 25.10 and later), taking that file's last tool
+// away drops its name rule too, a change the comparison cannot order, and a live block is offered only for a change it
+// can.
+var liftBaseText = strings.Replace(baseText, "[sh, cat, ls]", "[sh, cat, ls, env]", 1)
+
 func newLiftFixture(t *testing.T) *liftFixture {
 	t.Helper()
-	lf := &liftFixture{fixture: newFixture(t), overlay: map[string]map[string]liveblock.Own{}, serial: map[string]uint64{},
+	lf := &liftFixture{fixture: realFixture(t), overlay: map[string]map[string]liveblock.Own{}, serial: map[string]uint64{},
 		epoch: map[string]int{}}
+	writeFile(t, lf.contract, liftBaseText)
 	lf.s.block = func(_ context.Context, run, kind, value string) (runact.Blocked, error) {
 		lf.blocks = append(lf.blocks, run+" "+kind+":"+value)
 		k := kind + ":" + value
@@ -134,6 +141,7 @@ func (lf *liftFixture) current(t *testing.T) (ContractRef, HistoryEntry) {
 // to lift that block with its Undo; the lift wants the Undo's acknowledgement, removes exactly that block, and is
 // journaled on the revert with lift set, which History shows and Apply now does not count as placed.
 func TestUndoLiftsLiveBlocks(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -179,17 +187,18 @@ func TestUndoLiftsLiveBlocks(t *testing.T) {
 // fs.write folder and a read block for an added fs.deny_read, are offered and lifted by the change's Undo with their
 // own kinds, as an exec block is.
 func TestUndoLiftsNarrowKinds(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	lf.held = true // the run's reads reach its supervisor, so a read block refuses something
 	ctx := context.Background()
 	c := lf.ref(t, lf.contract)
 	a, err := lf.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base,
-		Edits: []Edit{{"remove", "fs.write", "./out/"}, {"add", "fs.deny_read", "./vault/"}}, AlsoNow: []string{runA2}})
+		Edits: []Edit{{"remove", "fs.write", "./out/"}, {"add", "fs.deny_read", "./secret/"}}, AlsoNow: []string{runA2}})
 	if err != nil || len(a.Live) != 2 || !a.Live[0].OK || !a.Live[1].OK {
 		t.Fatalf("apply: %+v %v", a, err)
 	}
-	write, read := "write:"+filepath.Join(lf.proj, "out"), "read:"+filepath.Join(lf.proj, "vault")
+	write, read := "write:"+filepath.Join(lf.proj, "out"), "read:"+filepath.Join(lf.proj, "secret")
 	if got := lf.keys(runA2); !slices.Equal(got, []string{read, write}) {
 		t.Fatalf("placed %q, want %q and %q", got, read, write)
 	}
@@ -216,6 +225,7 @@ func TestUndoLiftsNarrowKinds(t *testing.T) {
 // TestUndoKeepsLiveBlocks: an Undo without the box lifts nothing and says which blocks stay; a block whose run ended,
 // one removed already, and one another standing change placed too are never offered.
 func TestUndoKeepsLiveBlocks(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -261,6 +271,7 @@ func TestUndoKeepsLiveBlocks(t *testing.T) {
 // one (after the later is undone without its lift, so the file holds the earlier text again) still lifts nothing that
 // the standing one needs; a failed lift is reported and journaled, never a reason to keep the old text.
 func TestUndoLiftHeldByOther(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -296,7 +307,7 @@ func TestUndoLiftHeldByOther(t *testing.T) {
 	if err != nil || r.ID == "" || len(r.Lifted) != 1 || r.Lifted[0].OK || !strings.Contains(r.Lifted[0].Err, "not lifted") {
 		t.Fatalf("failed lift: %+v %v", r, err)
 	}
-	if lf.text(t) != baseText {
+	if lf.text(t) != liftBaseText {
 		t.Error("a failed lift took the Undo back")
 	}
 	es := lf.journal(t)
@@ -308,7 +319,9 @@ func TestUndoLiftHeldByOther(t *testing.T) {
 // TestUndoOfWideningNeedsNoAckToLiftNothing: an Undo that narrows (of a widening) with the lift box and nothing to
 // lift writes without an acknowledgement, as before.
 func TestUndoOfWideningNeedsNoAckToLiftNothing(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
+	lf.useRealCompiler(t) // the undo's direction is read from the compiled comparison
 	ctx := context.Background()
 	c := lf.ref(t, lf.contract)
 	git := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"add", "exec.allow", "git"}}}
@@ -328,6 +341,7 @@ func TestUndoOfWideningNeedsNoAckToLiftNothing(t *testing.T) {
 // page and put the same block back by hand. That block is the person's: the change's Undo must neither offer to lift
 // it nor lift it, whatever its key says.
 func TestUndoKeepsTheBlockAPersonMadeAfterward(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -353,6 +367,7 @@ func TestUndoKeepsTheBlockAPersonMadeAfterward(t *testing.T) {
 // TestUndoKeepsABlockTheChangeFoundHeld: the person had blocked exec:cat before the change asked for it, so
 // the change placed nothing (the overlay already held it). Its Undo must not lift the person's block.
 func TestUndoKeepsABlockTheChangeFoundHeld(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()

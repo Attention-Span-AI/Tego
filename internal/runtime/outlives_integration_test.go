@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -120,7 +121,7 @@ exec /bin/sleep 120
 	})
 	helperPID := pidOf(t, waitForLine(t, outFile, errFile, "helper ready"))
 	forkerPID := pidOf(t, waitForLine(t, outFile, errFile, "forker ready"))
-	scope := cgroupDirOf(t, forkerPID)
+	scope := testutil.RunScopeDir(cgroupDirOf(t, forkerPID)) // pids.max and pids.current are the scope's, not its leaf's
 	if got := readTrim(t, filepath.Join(scope, "pids.max")); got != strconv.Itoa(pidsCap) {
 		t.Fatalf("the run's pids.max is %q, want %d", got, pidsCap)
 	}

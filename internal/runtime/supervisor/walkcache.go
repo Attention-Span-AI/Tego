@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -421,4 +421,10 @@ func (k sysKernel) FinalIsLink(p string) (bool, error) {
 		return false, err
 	}
 	return st.Mode&unix.S_IFMT == unix.S_IFLNK, nil
+}
+
+// Missing reports whether no file has the name p, a dangling symlink not counted.
+func (k sysKernel) Missing(p string) bool {
+	var st unix.Stat_t
+	return errors.Is(unix.Fstatat(unix.AT_FDCWD, p, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
 }

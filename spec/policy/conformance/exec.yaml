@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # exec: exec.allow by path; other spellings of a granted binary, a copy, a script, an exec entry that is a
 # directory inside a deny_read (SEMANTICS §4). exec/exec-unlisted-script's plane answer is tier cgroup's: the exec
 # hook passes a #! stage, but tier 3 installs the Landlock floor as well, whose EXECUTE rule refuses the unlisted

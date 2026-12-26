@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package registry
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -266,7 +267,7 @@ func TestANameThatIsAlsoAFileInTheWorkingDirectoryIsAmbiguous(t *testing.T) {
 	}
 }
 
-func TestAMissingNameIsRefusedWithTheFilesThatWouldHoldIt(t *testing.T) {
+func TestAMissingNameIsRefusedWithTheNamesThereAndWhatToType(t *testing.T) {
 	l := newLayout(t)
 	l.write(l.dir, ProjectFile, "alpha")
 	l.write(l.user, filepath.Join(AgentsDir, "beta.yaml"), "beta")
@@ -276,8 +277,8 @@ func TestAMissingNameIsRefusedWithTheFilesThatWouldHoldIt(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{
-		filepath.Join(l.dir, ProjectDir, AgentsDir, "retriever.yaml"), filepath.Join(l.user, AgentsDir, "retriever.yaml"),
-		"alpha, beta", "give the contract's path",
+		filepath.Join(l.dir, ProjectDir, AgentsDir), filepath.Join(l.user, AgentsDir),
+		"alpha, beta", "tego rules import <file>", "tego setup", "give the contract's path",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal %q does not say %q", msg, want)
@@ -303,30 +304,27 @@ func TestAnEntryWhoseNameIsNotItsFileNameIsRefused(t *testing.T) {
 // The fix an entry refusal gives writes the name quoted: name is a YAML string, so
 // following `write name: 2024` would leave a contract agent.Load refuses as "got integer".
 func TestAnEntryRefusalsFixQuotesTheName(t *testing.T) {
-	for _, tc := range []struct{ what, body string }{
-		{"another name", "writer"},
-		{"no readable name", ""},
+	for _, tc := range []struct{ what, body, fix string }{
+		{"another name", "writer", `write name: "2024" in it`},
+		{"no name", "", `write name: "2024" in it`},
+		{"a slip in the file", "name: [unclosed\n", "agents/2024.yaml opens the file and checks it"},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			l := newLayout(t)
 			p := filepath.Join(l.user, AgentsDir, "2024.yaml")
-			if tc.body == "" {
-				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			l.write(l.user, filepath.Join(AgentsDir, "2024.yaml"), "writer")
+			if tc.body != "writer" {
+				if err := os.WriteFile(p, []byte(cmp.Or(tc.body, "version: 0\n")), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(p, []byte("name: [unclosed\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				l.write(l.user, filepath.Join(AgentsDir, "2024.yaml"), tc.body)
 			}
 			_, err := l.places.Resolve("2024")
 			var e *Error
 			if !errors.As(err, &e) || e.Code != CodeEntry {
 				t.Fatalf("err = %v, want %s", err, CodeEntry)
 			}
-			if !strings.Contains(e.Fix, `write name: "2024" in it`) {
-				t.Errorf("fix %q does not quote the name", e.Fix)
+			if !strings.Contains(e.Fix, tc.fix) {
+				t.Errorf("%s: fix %q does not say %q", e.What, e.Fix, tc.fix)
 			}
 		})
 	}
@@ -389,7 +387,7 @@ func TestAnEntryOthersCouldWriteIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := l.places.Resolve("retriever")
-		if code(err) != CodeUntrusted || !strings.Contains(err.Error(), "chmod go-w") {
+		if code(err) != CodeUntrusted || !strings.Contains(err.Error(), "(chmod go-w "+path+")") {
 			t.Fatalf("err = %v, want %s", err, CodeUntrusted)
 		}
 		// It is a registry entry, not the machine config, and the refusal says what failed.
@@ -534,8 +532,13 @@ func TestAnEntryInsideTegosOwnFilesIsRefused(t *testing.T) {
 	if _, err := p.Resolve("retriever"); code(err) != CodeEntry || !strings.Contains(err.Error(), "R6a") {
 		t.Fatalf("user entry: err = %v, want %s naming R6a", err, CodeEntry)
 	}
-	if _, err := p.Resolve("writer"); code(err) != CodeEntry {
+	_, err := p.Resolve("writer")
+	if code(err) != CodeEntry {
 		t.Fatalf("project entry: err = %v, want %s", err, CodeEntry)
+	}
+	// An entry in the project registry under tego's folder is told the one place a contract goes: the user registry.
+	if want := filepath.Join(l.user, AgentsDir, "writer.yaml"); !strings.Contains(err.Error(), want) {
+		t.Fatalf("project entry: err = %v, want the fix to name %s", err, want)
 	}
 	// Through a link to the same directory.
 	link := filepath.Join(t.TempDir(), "own")

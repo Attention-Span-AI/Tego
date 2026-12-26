@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -79,6 +79,7 @@ func TestDenyFlashLinksToTheRule(t *testing.T) {
 // TestBlockReturnsWithALine: a block of a run that is not running returns to the page with a plain line and no
 // package name; the run page's prefill keys are dropped from the address it returns to.
 func TestBlockReturnsWithALine(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	tok := csrfOf(t, s, c, "/runs/"+harmRun)
@@ -101,6 +102,7 @@ func TestBlockReturnsWithALine(t *testing.T) {
 // refuses it, in liveblock's words, and the overlay the run ended with is left as it was. It used to be rewritten, and
 // the flash said the block was removed and the contract decides again.
 func TestRemoveOnAnEndedRun(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	s := newServer(t, root)
 	c := login(t, s)

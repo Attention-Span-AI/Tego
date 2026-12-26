@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # rule-iso.sh — "make this a rule", end to end, in an isolated tego home: a run reads a fake secret (allowed),
 # `tego rule <run> <seq> --block` is applied from that read's line, and the next run is refused the read by the new

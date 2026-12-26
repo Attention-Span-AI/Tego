@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # control-keyring: control's keyring cells under the contract's opt-in, keyring: true (SEMANTICS §1): the
 # supervisor continues add_key, request_key and keyctl and records each as a gap (keyring-<syscall>), and the
 # plane's key_permission admits every permission check of the run (enforce-plane §2.20), so each is allowed with no

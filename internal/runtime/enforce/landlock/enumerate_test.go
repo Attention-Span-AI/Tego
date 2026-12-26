@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -162,7 +162,7 @@ func TestEnumerateOverlap(t *testing.T) {
 	h, _ := prepare(t, 7, denyTable([]string{filepath.Join(root, "home", ".ssh"), filepath.Join(root, "home", ".aws")}))
 	assertLevel(t, h, filepath.Join(root, "home"), []string{".ssh", ".aws"})
 	n := 0
-	for _, e := range h.fds.open {
+	for _, e := range h.entries() {
 		if e.Path == filepath.Join(root, "home") {
 			n++
 		}
@@ -190,7 +190,7 @@ func TestEnumerateSymlinkedAncestor(t *testing.T) {
 	}
 	h, _ := prepare(t, 7, denyTable([]string{filepath.Join(root, "links", "dir", "secret")}))
 	assertLevel(t, h, filepath.Join(root, "real", "dir"), []string{"secret"})
-	for _, e := range h.fds.open {
+	for _, e := range h.entries() {
 		if strings.Contains(e.Path, "/links/dir/") {
 			t.Errorf("held a path through the symlink: %+v", e)
 		}
@@ -211,7 +211,7 @@ func TestEnumerateSiblingSymlinkNotFollowed(t *testing.T) {
 	if _, held := h.entry(filepath.Join(root, "d", "leak")); held {
 		t.Error("symlink sibling held")
 	}
-	for _, e := range h.fds.open {
+	for _, e := range h.entries() {
 		if e.Kind == kindDenySibling && e.Access&accessReadFile != 0 && strings.HasPrefix(e.Path, filepath.Join(root, "d")+"/") {
 			t.Errorf("unexpected readable entry under d: %+v", e)
 		}
@@ -411,7 +411,7 @@ func FuzzEnumerate(f *testing.F) {
 			t.Fatalf("Prepare on %q: %v", data, err)
 		}
 		h := hh
-		for _, e := range h.fds.open {
+		for _, e := range h.entries() {
 			switch e.Kind {
 			case kindDenyAncestor:
 				if e.Access != accessReadDir {
@@ -494,7 +494,7 @@ func TestEnumerateNestedTargets(t *testing.T) {
 			if !ok || target.Kind != kindDenyTarget || target.Access != 0 {
 				t.Errorf("deny_read target %s = %+v (held %v), want kind deny_read with access 0", outer, target, ok)
 			}
-			for _, e := range h.fds.open {
+			for _, e := range h.entries() {
 				if strings.HasPrefix(e.Path, outer+"/") && e.Access != 0 {
 					t.Errorf("%s lies inside the deny_read target yet holds %#x (%s)", e.Path, e.Access, kindName(e.Kind))
 				}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -139,7 +139,7 @@ func TestAdvisoryDirectoryOpenUnderADenyRead(t *testing.T) {
 		{"/s/secret", dirOpen, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
 		{"/s/secret/sub", dirOpen, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
 		{"/s/secret", unix.O_RDONLY, true, backend.TierLandlock, false, entry, record.VerdictRefused, true},
-		{"/s/secret/a.txt", unix.O_RDONLY, false, backend.TierLandlock, false, entry, record.VerdictRefused, true},
+		{"/s/secret/a.txt", unix.O_RDONLY, false, backend.TierLandlock, false, entry, record.VerdictRefused, false},
 		{"/s/secret", unix.O_PATH | unix.O_DIRECTORY, true, backend.TierLandlock, false, entry + agent.OPathSuffix, record.VerdictAllow, true},
 		{"/s/secret", dirOpen, true, backend.TierLandlock, true, entry, record.VerdictRefused, false},
 		{"/s/secret", dirOpen, true, backend.TierCgroup, false, entry, record.VerdictRefused, false},
@@ -155,8 +155,8 @@ func TestAdvisoryDirectoryOpenUnderADenyRead(t *testing.T) {
 		if rule != tc.rule || verdict != tc.verdict {
 			t.Errorf("open %s flags %#x dir %v at %s held %v: %s by %q, want %s by %q", tc.path, tc.flags, tc.dir, tc.tier, tc.held, verdict, rule, tc.verdict, tc.rule)
 		}
-		if got := DirectoryReadThrough(rt, list, tc.path); got != tc.through {
-			t.Errorf("DirectoryReadThrough(%s) at %s held %v = %v, want %v", tc.path, tc.tier, tc.held, got, tc.through)
+		if got := DirectoryReadThrough(rt, list, tc.path, tc.dir); got != tc.through {
+			t.Errorf("DirectoryReadThrough(%s, dir %v) at %s held %v = %v, want %v", tc.path, tc.dir, tc.tier, tc.held, got, tc.through)
 		}
 	}
 }
@@ -177,11 +177,11 @@ func TestAdvisoryDirectoryOpenBesideOtherReadAnswers(t *testing.T) {
 		if rule, v, _ := AdvisoryFS(rt, list, p, record.FSOpen, dirOpen, true); v != record.VerdictAllow || rule != rt.Exec[0].RuleName() {
 			t.Errorf("open %s beneath an exec directory: %s by %q, want allow by %q", p, v, rule, rt.Exec[0].RuleName())
 		}
-		if DirectoryReadThrough(rt, list, p) {
+		if DirectoryReadThrough(rt, list, p, true) {
 			t.Errorf("DirectoryReadThrough(%s) beneath an exec directory = true, want false", p)
 		}
 	}
-	if !DirectoryReadThrough(rt, list, "/s/secret") {
+	if !DirectoryReadThrough(rt, list, "/s/secret", true) {
 		t.Error("DirectoryReadThrough of the target itself = false, want true")
 	}
 	for _, tc := range []struct {
@@ -202,7 +202,7 @@ func TestAdvisoryDirectoryOpenBesideOtherReadAnswers(t *testing.T) {
 		if rule != tc.rule || v != tc.verdict {
 			t.Errorf("fs.reads %s, open %s: %s by %q, want %s by %q", tc.mode, tc.path, v, rule, tc.verdict, tc.rule)
 		}
-		if got := DirectoryReadThrough(ht, hl, tc.path); got != tc.through {
+		if got := DirectoryReadThrough(ht, hl, tc.path, true); got != tc.through {
 			t.Errorf("fs.reads %s, DirectoryReadThrough(%s) = %v, want %v", tc.mode, tc.path, got, tc.through)
 		}
 	}

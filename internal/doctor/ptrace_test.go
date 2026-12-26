@@ -1,12 +1,15 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
@@ -81,6 +84,37 @@ func TestProbePtraceReadsTheSysctl(t *testing.T) {
 	}
 	if st := probePtrace(write("junk", "sometimes\n")); st.Blocked == "" || st.Fix == "" {
 		t.Errorf("unparsable sysctl must fail closed: %+v", st)
+	}
+}
+
+// TestAFilterThatRefusesPidfdGetfdIsSaid: Docker's default seccomp profile refuses the call in a container without
+// SYS_PTRACE while Yama is fine, and the check said ready for a machine where every run then failed at its first step.
+func TestAFilterThatRefusesPidfdGetfdIsSaid(t *testing.T) {
+	real := getfdOfSelf
+	t.Cleanup(func() { getfdOfSelf = real })
+	if err := real(); err != nil {
+		t.Fatalf("a call on this very process is refused: %v", err)
+	}
+	getfdOfSelf = func() error { return fmt.Errorf("pidfd_getfd(fd=5): %w", unix.EPERM) }
+	dir := t.TempDir()
+	for scope, also := range map[string]string{"1": "", "3": "ptrace_scope=3"} {
+		file := filepath.Join(dir, scope)
+		if err := os.WriteFile(file, []byte(scope+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pt := probePtrace(file)
+		if !strings.Contains(pt.Blocked, "pidfd_getfd") || !strings.Contains(pt.Fix, "SYS_PTRACE") {
+			t.Errorf("scope %s: blocked %q, fix %q", scope, pt.Blocked, pt.Fix)
+		}
+		if !strings.Contains(pt.Blocked, also) || also != "" && !strings.Contains(pt.Fix, yamaBootFix) {
+			t.Errorf("scope %s: Yama's own refusal is not said beside it: blocked %q, fix %q", scope, pt.Blocked, pt.Fix)
+		}
+		st := state(func(st *probeState) { st.ptrace = pt })
+		for _, tier := range []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM} {
+			if missing := strings.Join(st.missingFor(tier), "; "); !strings.Contains(missing, "pidfd_getfd") {
+				t.Errorf("scope %s: tier %s does not name the call: %q", scope, tier, missing)
+			}
+		}
 	}
 }
 

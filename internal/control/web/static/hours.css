@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Refusals by hour (templates/hours.tmpl): tokens only. The chart is a server-side svg of one column for each hour. */
 .hours-page .hr-span { margin-bottom: var(--space-4); }
 .hours-page .hr-tiles { margin-bottom: var(--space-4); }
@@ -21,6 +21,7 @@
 .hr-rows li:last-child { border-bottom: 0; }
 .hr-when { flex: 1 1 auto; min-width: 0; color: var(--c-text); text-decoration: none; font-variant-numeric: tabular-nums; }
 .hr-when:hover { text-decoration: underline; }
+@media (max-width: 600px) { .hr-when { display: flex; align-items: center; min-height: 44px; } }
 .hr-n { font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .hr-more > summary { cursor: pointer; padding: var(--space-3) var(--space-4); border-top: var(--line) solid var(--c-border); color: var(--c-text2); }
 @media (max-width: 600px) {

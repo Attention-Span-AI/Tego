@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -53,6 +53,11 @@ var globalFiles = map[string]string{
 	"examples/lima/tego.yaml": "scripts/precommit_test.sh reads it as a release asset",
 	// The installer's PATH line and the one `tego uninstall` removes are one text: scripts/install_test.sh holds them in step.
 	"internal/cli/uninstall_scan.go": "scripts/install_test.sh reads the PATH line tego uninstall removes",
+	// The flake's two records: scripts/regen_test.sh holds nix/go.sum.sha256 to go.sum, scripts/release_test.sh holds nix/version
+	// to the tag the release names.
+	"nix/go.sum.sha256": "scripts/regen_test.sh reads the go.sum record",
+	"nix/version":       "scripts/release_test.sh reads the version the flake names",
+	"nix/package.nix":   "scripts/precommit_test.sh holds the Go it builds to go.mod's toolchain",
 }
 
 var globalDirs = map[string]string{
@@ -66,7 +71,6 @@ var globalDirs = map[string]string{
 	// The demo safety self-tests copy whole kits, including assets read through shell variables.
 	"examples/demo/":              "scripts/demo-reset_test.sh and scripts/cleanup-guards_test.sh copy it",
 	"examples/supply-chain-demo/": "scripts/demo-credentials_test.sh and scripts/cleanup-guards_test.sh read it",
-	"examples/live-modes-demo/":   "scripts/cleanup-guards_test.sh copies it",
 }
 
 func makePlan(in input) *plan {
@@ -244,6 +248,9 @@ func (in input) classify(f string, src, tests map[string]bool, p *plan) (string,
 		return "go", "source of " + ip
 	}
 	owner := in.owner(path.Dir(f))
+	if pageEntry(f) && owner == "" {
+		return "docs", "an entry a page is made from" + readersNote(readers)
+	}
 	if strings.EqualFold(path.Ext(f), ".md") {
 		if owner == "" || in.exists == nil || in.exists(f) {
 			return "docs", "docs" + readersNote(readers)
@@ -273,6 +280,15 @@ func (in input) classify(f string, src, tests map[string]bool, p *plan) (string,
 		return "read", "read by tests" + readersNote(readers)
 	}
 	return "full", "no package owns it and no test names it"
+}
+
+// pageEntry says whether f is one of the small files a page is assembled from: a changelog entry under changes/, or
+// a .frag file under docs/ (one row of a page there). It is a page's text in another file, so it takes the docs
+// gate as Markdown does. Without this every branch that only adds its changelog entry would take the full gate,
+// since no package owns the file. The checks that assemble the pages are not package tests: regen.sh --check and
+// the export self-tests, which scripts/ready.sh runs whatever the plan says.
+func pageEntry(f string) bool {
+	return strings.HasPrefix(f, "changes/") || (strings.HasPrefix(f, "docs/") && path.Ext(f) == ".frag")
 }
 
 // hooksListDrifts says whether dir's place in the full gate's tegotesthooks list is out of step with the tree: a test
@@ -499,7 +515,7 @@ func (p *plan) writeExplain(w io.Writer) {
 		}
 		return
 	case "docs":
-		fmt.Fprintln(w, "affected: mode docs: Markdown alone changed; rulecheck, check-spdx and the tests that read Markdown")
+		fmt.Fprintln(w, "affected: mode docs: Markdown and page entries alone changed; rulecheck, check-spdx and the tests that read Markdown")
 	default:
 		fmt.Fprintln(w, "affected: mode scoped: the packages the change reaches, the binary closure and the source scanners")
 	}

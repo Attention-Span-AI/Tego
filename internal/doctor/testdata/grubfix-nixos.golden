@@ -1,0 +1,1 @@
+bpf is in NixOS's default list, and a plain security.lsm list is merged with it, so your configuration replaces the list with lib.mkForce (the list active here is lockdown,capability,landlock,yama,apparmor): remove the lib.mkForce line, or end the list with "bpf", then run sudo nixos-rebuild switch and reboot

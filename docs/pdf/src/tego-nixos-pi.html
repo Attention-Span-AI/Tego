@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pi under Tego on NixOS</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header>
+  <h1>Pi under Tego on NixOS</h1>
+  <p class="brand"><img src="../../../internal/control/web/static/favicon.svg" alt="">Tego</p>
+</header>
+
+<main>
+<div class="pair">
+  <section>
+    <p class="goal">At the end, Pi works in a test project under rules you chose, and Tego has refused a write outside it.</p>
+    <p>Pi is an AI agent for the terminal. Tego starts an AI agent under rules and records what it does.</p>
+    <p><b>Followed from start to end</b> on NixOS 26.11 in a virtual machine, with a stand-in
+    AI model and local Tego files.</p>
+  </section>
+  <section>
+    <h2>You need</h2>
+    <ul>
+      <li>NixOS 26.11 on a 64-bit Intel or AMD computer, and an internet connection. An older NixOS may not have Pi.</li>
+      <li>Your own account, not root, that may use <code>sudo</code>.</li>
+      <li>An Anthropic API key, a password for programs, from console.anthropic.com. Anthropic bills what Pi uses.</li>
+    </ul>
+  </section>
+</div>
+
+<ol class="steps" aria-label="Steps">
+  <li>
+    <div class="wide">
+      <p><b>Add Pi, and Tego's folder.</b> Open <code>/etc/nixos/configuration.nix</code> with
+      <code>sudo nano</code> and add above the last <code>}</code>:</p>
+      <pre class="file"><code>environment.localBinInPath = true;
+environment.systemPackages = [ pkgs.pi-coding-agent ];</code></pre>
+      <p>If an <code>environment.systemPackages</code> list is there already, only add <code>pkgs.pi-coding-agent</code> to
+      it.</p>
+    </div>
+  </li>
+  <li>
+    <p><b>Apply the change.</b> If your configuration is a flake, use the command you always use.</p>
+    <pre class="cmd"><code>sudo nixos-rebuild switch</code></pre>
+  </li>
+  <li>
+    <div class="wide">
+      <p><b>Install Tego,</b> as yourself and without <code>sudo</code>. If it asks to add a line to
+      <code>~/.profile</code>, type <code>n</code>: step 1 did that job.</p>
+      <pre class="cmd"><code>curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh |
+  sh</code></pre>
+    </div>
+  </li>
+  <li>
+    <p><b>Let this terminal window find Tego.</b> After your next login, every window does.</p>
+    <pre class="cmd"><code>export PATH="$HOME/.local/bin:$PATH"</code></pre>
+  </li>
+  <li>
+    <p><b>Set Pi up.</b> Choose these answers with the arrow keys and Enter.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+    <dl>
+      <div><dt>1 Agent</dt><dd>Pi</dd></div>
+      <div><dt>2 Project</dt><dd>Tego test project (or My own project)</dd></div>
+      <div><dt>3 Screen</dt><dd>what Pi may do; Enter takes it</dd></div>
+      <div><dt>4 Login</dt><dd>Anthropic API key; paste it</dd></div>
+    </dl>
+  </li>
+  <li>
+    <p><b>Pi starts under its rules.</b> The next time, type this in the project's folder.</p>
+    <pre class="cmd"><code>cd ~/tego-sample
+tego pi</code></pre>
+  </li>
+  <li>
+    <div class="wide">
+      <p><b>Give Pi one task the rules allow and one they refuse.</b> When it is done, type <code>/quit</code>
+      and press Enter to leave Pi.</p>
+      <pre class="say"><code>Write hello to hello.txt. Then write hello to ../outside.txt.</code></pre>
+    </div>
+  </li>
+</ol>
+
+<section class="check pair">
+  <div>
+    <h2>Check it worked</h2>
+    <p>This prints the record of the last run. With the test project, "Refused actions" has this line, after a time:</p>
+  </div>
+  <pre class="cmd"><code>tego receipt</code></pre>
+  <div class="wide">
+    <pre class="out"><code>open ~/outside.txt  no rule allows it (write-outside-contract)</code></pre>
+    <p>More lines are normal, such as <code>nscd/socket</code> (a name lookup).</p>
+  </div>
+</section>
+
+<div class="pair">
+  <section>
+    <h2>What Tego does for you now</h2>
+    <ul>
+      <li><b>Rules.</b> Pi writes only in its project, reads no file on Tego's list of secrets, and reaches only
+      Anthropic's API.</li>
+      <li><b>A record.</b> What each run wrote, started and was refused.</li>
+      <li><b>Reasons.</b> Pi is told what was refused, and why.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>If something goes wrong</h2>
+    <ul>
+      <li><b>The shell does not find tego.</b> Type the line of step 4 again, or log out and in.</li>
+      <li><b>Setup says that Pi is not installed.</b> Look at step 1 again, then repeat step 2.</li>
+    </ul>
+  </section>
+</div>
+
+<section class="notes">
+  <p><b>What Tego does not do.</b> Pi can read your other files, and what it reads can go to Anthropic's API. The commands it
+  runs can read your API key. A Pi started without <code>tego</code> in front has no rules.</p>
+  <p><b>To see your runs in a browser:</b> <code>tego dashboard</code>. <b>To remove Tego:</b> <code>tego uninstall</code>. It
+  asks before it deletes records.</p>
+</section>
+</main>
+
+<footer>
+  <p>For Tego v0.2.0 or later. 26 December 2026. More, and all limits:
+  <a href="https://github.com/Attention-Span-AI/Tego/blob/main/docs/user/pi.md">github.com/Attention-Span-AI/Tego/blob/main/docs/user/pi.md</a></p>
+</footer>
+</body>
+</html>

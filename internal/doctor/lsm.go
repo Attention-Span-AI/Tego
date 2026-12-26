@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -240,6 +240,7 @@ func lsmState(mods []string, source string) LSMState {
 const (
 	bootDebian  = "debian" // Debian, Ubuntu and derivatives: /etc/default/grub, then update-grub
 	bootRHEL    = "rhel"   // RHEL, Fedora, CentOS, Rocky, Alma, Amazon Linux 2023: grubby
+	bootNix     = "nixos"  // NixOS: the boot arguments are generated; the list is the option security.lsm
 	bootUnknown = ""
 )
 
@@ -262,6 +263,8 @@ func bootFamilyOf(osRelease string) string {
 			return bootDebian
 		case "rhel", "fedora", "centos", "rocky", "almalinux", "amzn":
 			return bootRHEL
+		case "nixos":
+			return bootNix
 		}
 	}
 	return bootUnknown
@@ -282,10 +285,19 @@ func bootFamily() string {
 func (s LSMState) GRUBFix() string { return s.GRUBFixFor(bootFamily()) }
 
 // GRUBFixFor is GRUBFix for a boot-loader family: update-grub for Debian and Ubuntu, grubby for the RHEL family,
-// and for a machine that names neither the file to edit and the step to regenerate its config.
+// and for a machine that names neither the file to edit and the step to regenerate its config. NixOS has no file to
+// edit: its boot arguments are generated, and the list is the option security.lsm (which sets lsm= itself, and which
+// its own module refuses to combine with a security= argument).
 func (s LSMState) GRUBFixFor(family string) string {
 	list := strings.Join(append(append([]string(nil), s.Modules...), LSMNameBPF), ",")
 	switch family {
+	case bootNix:
+		// A plain security.lsm list is merged with NixOS's default (measured: lsm=landlock,yama,landlock,yama,bpf), which keeps bpf;
+		// a list without bpf is what lib.mkForce writes, so that is what the person has in their configuration.
+		return fmt.Sprintf(`bpf is in NixOS's default list, and a plain security.lsm list is merged with it, so your configuration `+
+			`replaces the list with lib.mkForce (the list active here is %s): remove the lib.mkForce line, or end the list with "bpf", `+
+			`then run sudo nixos-rebuild switch and reboot`,
+			strings.Join(s.Modules, ","))
 	case bootRHEL:
 		return fmt.Sprintf(`add lsm=%s to the kernel command line `+
 			`(grubby --update-kernel=ALL --args="lsm=%s") and reboot`, list, list)
@@ -424,7 +436,7 @@ func probeLSM(root bool) (Result, LSMState) {
 		case errors.Is(err, bpfobj.ErrFtraceOff):
 			state.Functional = "not confirmed: " + err.Error()
 			return Result{ID: CheckLSM, Detail: detail + "; bpf is listed but the functional probe attached nothing: " + err.Error(),
-				Fix: bpfobj.FtraceFix}, state
+				Fix: ftraceFix()}, state
 		case err != nil:
 			state.Functional = "not confirmed: " + err.Error()
 			return Result{ID: CheckLSM, Detail: detail + "; bpf is listed but the functional probe could not run: " + err.Error(),

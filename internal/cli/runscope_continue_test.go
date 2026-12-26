@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -111,7 +112,7 @@ exit "$?"`, "bash", os.Args[0], dir)
 		if waitErr != nil {
 			t.Fatalf("parent stopped again after fg: %v (parent %d)", waitErr, parent)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(testutil.TimeLeft(t)):
 		t.Fatal("parent did not discard the continued child's saved stop")
 	}
 }

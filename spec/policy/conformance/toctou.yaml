@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # toctou: ADR 0017 space 4, the TOCTOU harness. One thread of the actor swaps a symlink it made inside a write entry
 # between a benign file and a protected one with rename(2), another opens the link, 2,000 times or 2 s. A decision
 # by name made before the open lands is the race's window. The read race runs on every axis: Landlock and the plane

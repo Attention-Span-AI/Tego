@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -91,7 +91,7 @@ func TestAlternateAnswersAHeldOpenWithTheNamedFile(t *testing.T) {
 	if err != nil || d.Alternate != fake || d.Approved || d.Reason != "" || d.Always || !strings.HasPrefix(d.By, "uid:") || d.AlternateIno != st.Ino || d.AlternateDev != uint64(st.Dev) || d.File != nil { //nolint:unconvert
 		t.Fatalf("the alternate answer = %+v, %v", d, err)
 	}
-	got := decisionWithin(t, held, 2*time.Second)
+	got := decisionWithin(t, held)
 	if got.Alternate != fake || got.Approved || got.Reason != "" || got.File == nil || got.AlternateIno != st.Ino {
 		t.Fatalf("the held request's decision = %+v", got)
 	}
@@ -157,7 +157,7 @@ func TestAlternateIsTheFileThePersonNamedNotWhatThePathNamesLater(t *testing.T) 
 	if _, err := AlternateFor(context.Background(), dir, os.Getpid(), id, alt, false); err != nil {
 		t.Fatal(err)
 	}
-	got := decisionWithin(t, held, 2*time.Second)
+	got := decisionWithin(t, held)
 	defer got.CloseAlternate()
 	if len(seenIno) != 1 || seenIno[0] != st.Ino || got.AlternateIno != st.Ino {
 		t.Fatalf("the check saw inode %v and the decision names %d; want the named file's %d", seenIno, got.AlternateIno, st.Ino)
@@ -291,7 +291,7 @@ func TestAlternateRefusedLeavesTheRequestPending(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), id, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, connect, 2*time.Second); got.Approved || got.Alternate != "" || got.Reason != ReasonDenied {
+	if got := decisionWithin(t, connect); got.Approved || got.Alternate != "" || got.Reason != ReasonDenied {
 		t.Fatalf("the connect = %+v", got)
 	}
 
@@ -304,7 +304,7 @@ func TestAlternateRefusedLeavesTheRequestPending(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), id, false, false); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, held, 2*time.Second)
+	decisionWithin(t, held)
 
 	var mu sync.Mutex
 	var checked []string
@@ -323,7 +323,7 @@ func TestAlternateRefusedLeavesTheRequestPending(t *testing.T) {
 	if d, err := AlternateFor(context.Background(), dir, os.Getpid(), id, fake, false); err != nil || d.Alternate != fake.Named {
 		t.Fatalf("a second, good alternate = %+v, %v", d, err)
 	}
-	if got := decisionWithin(t, read, 2*time.Second); got.Alternate != fake.Named {
+	if got := decisionWithin(t, read); got.Alternate != fake.Named {
 		t.Fatalf("the read = %+v", got)
 	} else {
 		got.CloseAlternate()
@@ -399,7 +399,7 @@ func TestAlternateProtocolBounds(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), qid, false, false); err != nil {
 		t.Fatal(err)
 	}
-	decisionWithin(t, held, 2*time.Second)
+	decisionWithin(t, held)
 }
 
 // --always with an alternate stands like an approval or a denial: the same operation, rule and exact target, and
@@ -421,7 +421,7 @@ func TestAlwaysAlternateDeliversTheSameFileForTheSameKeyOnly(t *testing.T) {
 	if err != nil || d.Alternate != fakePath || !d.Always || !strings.HasSuffix(d.By, " always") {
 		t.Fatalf("the always alternate = %+v, %v", d, err)
 	}
-	f := decisionWithin(t, first, 2*time.Second)
+	f := decisionWithin(t, first)
 	f.CloseAlternate()
 	// The person's command has exited and the path now names another file: the standing answer still delivers
 	// the file the person named.
@@ -454,7 +454,7 @@ func TestAlwaysAlternateDeliversTheSameFileForTheSameKeyOnly(t *testing.T) {
 	if _, err := AnswerFor(context.Background(), dir, os.Getpid(), oid, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, held, 2*time.Second); got.Alternate != "" || got.Reason != ReasonDenied {
+	if got := decisionWithin(t, held); got.Alternate != "" || got.Reason != ReasonDenied {
 		t.Fatalf("another target took the standing alternate: %+v", got)
 	}
 	// A scored request is never remembered, an alternate included.
@@ -470,7 +470,7 @@ func TestAlwaysAlternateDeliversTheSameFileForTheSameKeyOnly(t *testing.T) {
 	if _, err := AlternateFor(context.Background(), dir, os.Getpid(), sid, x, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, sheld, 2*time.Second); got.Alternate != x.Named || got.Always {
+	if got := decisionWithin(t, sheld); got.Alternate != x.Named || got.Always {
 		t.Fatalf("the scored request = %+v", got)
 	} else {
 		got.CloseAlternate()
@@ -513,7 +513,7 @@ func TestUnrecordedAlternateDeliversNothing(t *testing.T) {
 	if d, err := AlternateFor(context.Background(), dir, os.Getpid(), id, fake, true); err == nil || d.Alternate != "" || d.Always {
 		t.Fatalf("the unrecorded alternate's answer = %+v, %v", d, err)
 	}
-	if got := decisionWithin(t, held, 2*time.Second); got.Alternate != "" || got.Reason != ReasonUnavailable || got.File != nil {
+	if got := decisionWithin(t, held); got.Alternate != "" || got.Reason != ReasonUnavailable || got.File != nil {
 		t.Fatalf("an unrecorded alternate reached the requester: %+v", got)
 	}
 	mu.Lock()
@@ -525,7 +525,7 @@ func TestUnrecordedAlternateDeliversNothing(t *testing.T) {
 	if _, err := AlternateFor(context.Background(), dir, os.Getpid(), nid, fake, true); err != nil {
 		t.Fatal(err)
 	}
-	n := decisionWithin(t, next, 2*time.Second)
+	n := decisionWithin(t, next)
 	n.CloseAlternate()
 	// Now one stands; its own answer line refused, the repeat delivers nothing.
 	mu.Lock()
@@ -544,7 +544,7 @@ func TestUnrecordedAlternateDeliversNothing(t *testing.T) {
 	if err := cb.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := decisionWithin(t, other, 2*time.Second); got.Alternate != "" || got.Approved {
+	if got := decisionWithin(t, other); got.Alternate != "" || got.Approved {
 		t.Fatalf("after shutdown = %+v", got)
 	}
 	dup, err := fake.Dup()
@@ -561,7 +561,7 @@ func TestUnrecordedAlternateDeliversNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := refused(Decision{Approved: true, Always: true, Alternate: "/tmp/fake", AlternateIno: 7, File: file}, ReasonUnavailable); r.Approved || r.Always || r.Alternate != "" || r.AlternateIno != 0 || r.File != nil || r.Reason != ReasonUnavailable {
+	if r := refused(Decision{Approved: true, Always: true, CoversCreate: true, Alternate: "/tmp/fake", AlternateIno: 7, File: file}, ReasonUnavailable); r.Approved || r.Always || r.CoversCreate || r.Alternate != "" || r.AlternateIno != 0 || r.File != nil || r.Reason != ReasonUnavailable {
 		t.Fatalf("refused kept a grant: %+v", r)
 	}
 	if err := file.Control(func(int) error { return nil }); err == nil {
@@ -596,7 +596,7 @@ func TestAnAlwaysAlternateCancelledAfterItsLineStandsWithTheNamedFile(t *testing
 	if err != nil || !got.Always {
 		t.Fatalf("a cancelled always alternate = %+v, %v; want the answer standing", got, err)
 	}
-	if d := decisionWithin(t, first, 2*time.Second); d.Alternate != "" || d.File != nil || d.Approved {
+	if d := decisionWithin(t, first); d.Alternate != "" || d.File != nil || d.Approved {
 		t.Fatalf("the cancelled request was delivered something: %+v", d)
 	}
 	_ = fake.Close()

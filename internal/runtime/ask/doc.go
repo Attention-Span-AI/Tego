@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package ask coordinates local human approvals. It authenticates each packet's
 // kernel credentials and records a decision before returning it to the caller.

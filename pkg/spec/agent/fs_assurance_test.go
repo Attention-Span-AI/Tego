@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -16,6 +16,7 @@ import (
 // tell which one a run held; and RuleTable.FilesystemAssurance reads the stricter of the compiled value and the
 // contract's, so a hand-built table cannot lose an explicit kernel requirement.
 func TestFSAssuranceKey(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	path := filepath.Join(f.project, "agent.yaml")
 	f.file(path, "version: 0\nname: t\ncommand: [python]\nfs:\n  write: [\"out/\"]\n  assurance: strict\n", 0o644)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -334,55 +333,6 @@ func TestPlaneModeVerdict(t *testing.T) {
 	rows[2].Ran = false
 	if v := planeModeVerdict(bpfobj.PlaneLSM, rows, scoped, passingKnown()); v.OK || !strings.Contains(v.Detail, "failed: "+rows[2].Hook) || v.Fix == "" {
 		t.Errorf("a row that never ran: %+v", v)
-	}
-}
-
-// TestPlaneParamsMatchTheSource holds planeParams, what the prototype check asks of the kernel, to decide.bpf.c's
-// TEGO_PLANE_HOOK parameters, and covers every plane hook.
-func TestPlaneParamsMatchTheSource(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "bpf", "decide.bpf.c"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The step files decide.bpf.c includes carry their own hooks (decide_stepc.h).
-	for _, m := range regexp.MustCompile(`(?m)^#include "(decide_[a-z0-9_]+\.h)"`).FindAllSubmatch(src, -1) {
-		step, err := os.ReadFile(filepath.Join("..", "..", "bpf", string(m[1])))
-		if err != nil {
-			t.Fatal(err)
-		}
-		src = append(src, step...)
-	}
-	for name, fmr := range planeParamsFmodRet {
-		if lsm := planeParams[name]; len(fmr) > len(lsm) || !reflect.DeepEqual(fmr, lsm[:len(fmr)]) {
-			t.Errorf("%s: fmod_ret mode's parameters %v are not a prefix of the program's %v", name, fmr, lsm)
-		}
-	}
-	inv := regexp.MustCompile(`(?m)^TEGO_PLANE_HOOK\(\s*([a-z_]+)\s*,[^(]*\(([^)]*)\)`)
-	param := regexp.MustCompile(`(?:struct|union)\s+([a-z_]+)\s*\*`)
-	seen := map[string]bool{}
-	for _, m := range inv.FindAllStringSubmatch(string(src), -1) {
-		var got []string
-		for _, p := range strings.Split(m[2], ",") {
-			if pm := param.FindStringSubmatch(p); pm != nil {
-				got = append(got, pm[1])
-			} else {
-				typ := strings.Fields(p)[0]
-				switch typ {
-				case "unsigned", "enum":
-					typ = "int"
-				}
-				got = append(got, typ)
-			}
-		}
-		seen[m[1]] = true
-		if !reflect.DeepEqual(got, planeParams[m[1]]) {
-			t.Errorf("%s: decide.bpf.c declares %v, planeParams says %v", m[1], got, planeParams[m[1]])
-		}
-	}
-	for _, h := range bpfobj.PlaneHooks {
-		if !seen[h.Name] {
-			t.Errorf("no TEGO_PLANE_HOOK parameters read for %s", h.Name)
-		}
 	}
 }
 

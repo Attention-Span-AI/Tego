@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package observe is the kernel record: it
 // drains the ring buffer the tracing programs write to. Each run has its own ring at its slot, opened by slot

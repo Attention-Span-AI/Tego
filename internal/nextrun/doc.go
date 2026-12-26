@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package nextrun compiles a contract's text as tego will compile the next run of it: the run's tier, its run
 // command grant, its working directory and the PATH its programs were found on, the machine's profile sources

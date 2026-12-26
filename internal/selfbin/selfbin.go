@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selfbin
 
@@ -23,7 +23,7 @@ const (
 	// Unsafe: the path holds a character that does not print safely.
 	Unsafe = "this tego's path cannot be shown safely, so no sudo line is given."
 	// Untrusted: path ownership or write authority cannot be verified.
-	Untrusted = "cannot verify that only root or you can change this tego's path, so no command is shown; install Tego in a folder only root or you can write."
+	Untrusted = "cannot verify that only root or you can change this tego's path, so no command is shown. To run it as root, type sudo, then the full path that command -v tego prints, then the command."
 	// NoExec: the process, which runs as the account the line is for, cannot execute the file.
 	NoExec = "the account cannot run this copy of tego; install it where it can."
 )
@@ -240,4 +240,17 @@ func Sudo(args string, named func() (string, string)) (command, why string) {
 		return "", Unsafe
 	}
 	return "sudo " + word + " " + args, ""
+}
+
+// Elevate is Sudo's command typed with the tool the person used to become root: doas when viaDoas, else sudo.
+func Elevate(args string, viaDoas bool, named func() (string, string)) (command, why string) {
+	command, why = Sudo(args, named)
+	switch {
+	case !viaDoas:
+	case why == "":
+		command = "doas " + strings.TrimPrefix(command, "sudo ")
+	default:
+		why = strings.Replace(why, "type sudo,", "type doas,", 1)
+	}
+	return command, why
 }

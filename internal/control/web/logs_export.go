@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -200,7 +200,7 @@ func (l *rowLabeler) of(e *ledgerview.Event) *runLabels {
 	if r == nil {
 		r = &runLabels{run: l.snap.Find(e.Run), lists: rulesview.RunLists(l.ledger, e.Run)}
 		if r.run != nil {
-			r.reads = readContextOf(r.run, l.sigs.ownOf(r.run))
+			r.reads = l.sigs.readContext(r.run)
 		}
 		l.runs[e.Run] = r
 	}

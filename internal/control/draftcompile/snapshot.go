@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -89,6 +89,10 @@ func computeBuiltinGrammarFingerprint() (string, error) {
 // functions fail closed. Prepared grammar lookup caches are derived from its
 // exported declaration; actual contract-specific index state is encoded whole.
 // This helper performs no I/O and links no decision evaluator.
+//
+// What is described is each table's review view (agent.RuleTable.ReviewView, ADR 0156): every field, less the rows the
+// compile made of the invoking user's session folders. A pipe or an agent's socket that came or went there since the
+// preview is no change of what was reviewed, and every run takes that inventory again.
 
 func compiledBindingWithGrammar(sources string, before, after *agent.RuleTable, grammarDigest string) ([]byte, error) {
 	needsGrammar := before != nil && (before.ExecCommands != nil || before.Gate != nil) || after != nil && (after.ExecCommands != nil || after.Gate != nil)
@@ -105,11 +109,11 @@ func compiledBindingWithGrammar(sources string, before, after *agent.RuleTable, 
 	} else {
 		grammarDigest = ""
 	}
-	a, err := e.table(before)
+	a, err := e.table(before.ReviewView())
 	if err != nil {
 		return nil, err
 	}
-	b, err := e.table(after)
+	b, err := e.table(after.ReviewView())
 	if err != nil {
 		return nil, err
 	}

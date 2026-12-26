@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcptools
 
@@ -124,7 +124,12 @@ func TestUntrustedRefused(t *testing.T) {
 
 func TestLockSerializesWriters(t *testing.T) {
 	dir := t.TempDir()
-	unlock, err := lock(context.Background(), dir)
+	root, err := openRunDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	unlock, err := lock(context.Background(), root, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,5 +178,40 @@ func TestSeenBounds(t *testing.T) {
 		if !ValidName(name) {
 			t.Fatalf("invalid name %q kept", name)
 		}
+	}
+}
+
+// TestUpdateWritesInTheFolderItLocked: a change is written in the run folder Update holds and locked, not by the
+// folder's path again. While the change is being made, the folder is moved aside and its path pointed at another
+// folder: the other folder gets nothing, and the held folder holds the new file.
+func TestUpdateWritesInTheFolderItLocked(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, other := filepath.Join(base, "run"), filepath.Join(base, "other")
+	for _, d := range []string{dir, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	_, err = Update(context.Background(), dir, "r1", func(o *Overlay) (bool, error) {
+		if err := os.Rename(dir, dir+".moved"); err != nil {
+			return false, err
+		}
+		if err := os.Symlink(other, dir); err != nil {
+			return false, err
+		}
+		return o.Set("files", "delete_file", Allow, By("cli"), at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, _ := os.ReadDir(other); len(names) != 0 {
+		t.Errorf("the folder the path now leads to holds %d entries, want none", len(names))
+	}
+	if _, err := os.Stat(filepath.Join(dir+".moved", FileName)); err != nil {
+		t.Errorf("the folder that was locked does not hold the overlay: %v", err)
 	}
 }

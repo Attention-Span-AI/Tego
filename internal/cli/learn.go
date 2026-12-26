@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/check/learn"
 	"github.com/attention-span-ai/tego/internal/guide"
 	"github.com/attention-span-ai/tego/internal/ledger"
@@ -368,7 +369,7 @@ func runLearn(ctx context.Context, ref string, o learnOptions, stdout, stderr io
 		return code
 	}
 	l := learn.New(learn.Options{Workspace: o.workspace, StateDirs: learnStateDirs(r.Dir(), mc), Hosts: hosts,
-		DeniedResolved: deniedResolved, Now: time.Now()})
+		DeniedResolved: deniedResolved, Now: time.Now(), Admission: learnExecAdmission(ctx, mc)})
 	for e, err := range r.Iter() {
 		if err == nil {
 			err = ctx.Err()
@@ -459,7 +460,15 @@ func proposalRefused(err error, dir string, o learnOptions, mc *machineOnce, std
 // deliverProposal saves, writes or prints the proposal as asked, and returns the line that says what to do next, with
 // the command, and the file it wrote ("" for a printed proposal). A nonzero code is the exit code to return.
 func deliverProposal(ctx context.Context, o learnOptions, p *learn.Proposal, dir string, mc *machineOnce, stdout, stderr io.Writer) (hint, command, file string, code int) {
-	text := p.Contract()
+	text, err := p.Text()
+	if errors.Is(err, learn.ErrTooLarge) {
+		message(stderr, "", 0, 0, "tego learn: "+err.Error()+"; nothing was written", agent.CodeSchema)
+		return "", "", "", identity.ExitFinding
+	}
+	if err != nil {
+		message(stderr, "", 0, 0, "tego learn: "+err.Error()+"; nothing was written", codeBug)
+		return "", "", "", identity.ExitError
+	}
 	m, merr := mc.load()
 	if merr != nil {
 		m = nil // the hint then proposes <name>; --save reports the config itself
@@ -496,7 +505,7 @@ func deliverProposal(ctx context.Context, o learnOptions, p *learn.Proposal, dir
 	hint, command = learnSaveHint, "tego rules learn "+learnRunRef(dir, m)+" --save "+proposedName(m, p.Cwd)+o.shapingFlags()
 	switch {
 	case p.SuggestHosts():
-		hint, command = learnNameHint, command+" --allow-host "+hostPlaceholder
+		hint = learnNameHint
 	case o.reads == "off":
 		hint = "save it as a contract:"
 	}
@@ -527,6 +536,9 @@ func sayProposalNotes(stderr io.Writer, o learnOptions, p *learn.Proposal, file 
 		}
 		fmt.Fprintf(stderr, "tego learn: %s resolves here now to %d %s; what the run reached at %d of them is now allowed by that name: %s%s.\n",
 			n.Host, len(n.Answer), pluralWord(len(n.Answer), "address", "addresses"), reachedAddrs(n), strings.Join(reached, ", "), more)
+	}
+	if p.CommandNote != "" { // a saved file that starts another command than the run's
+		fmt.Fprintf(stderr, "tego learn: warning: %s\n", p.CommandNote)
 	}
 	for _, w := range p.Warnings() {
 		fmt.Fprintf(stderr, "tego learn: warning: %s\n", w)
@@ -606,16 +618,16 @@ func withheldWords(dests []string, file string) string {
 }
 
 // The sentences of learn's next: lines (hints.go's one format): to save a printed proposal, which --save writes with
-// refused reads recorded (learnSaveHint), or, when it allows addresses, with the host name the person gives
+// refused reads recorded (learnSaveHint), or, when it allows addresses, with the option that names a host
 // (learnNameHint); and a record-only watch's, when its run reached addresses (watchNameHint).
 const (
 	learnSaveHint = "save it as a contract, which also records each read it refuses:"
-	learnNameHint = "save it as a contract, with the host name of the addresses it reached:"
-	watchNameHint = "make a contract from what it did, with the host name of its addresses:"
+	learnNameHint = "save it as a contract; --allow-host NAME allows a host by its name:"
+	watchNameHint = "make a contract from what it did; --allow-host NAME allows a host by name:"
 )
 
-// hostPlaceholder is what a hint writes for a host name only the person knows: the one the agent reaches at the
-// addresses the run recorded, which the record does not hold.
+// hostPlaceholder is what a sentence writes for a host name only the person knows: the one the agent reaches at the
+// addresses the run recorded, which the record does not hold. A command to copy never holds it: a shell reads < and >.
 const hostPlaceholder = "<host>"
 
 // maxNamedListed is how many destinations one learn line names; the rest are counted.
@@ -635,7 +647,7 @@ func reachedAddrs(n learn.NamedHost) int {
 
 // runAddresses reports whether learn's proposal from the run res names, in sum's ledger root, should be made with
 // --allow-host (guide.SuggestHosts, learn.Proposal.SuggestHosts: it allows addresses, and no secret may have gone to
-// one): a watch's next: line then names --allow-host, as tego setup's does. It reads the record once more, within
+// one): a watch's next: line then speaks of --allow-host, as tego setup's does. It reads the record once more, within
 // summaryBudget and even after a Ctrl-C ended the run, as the summary does; a record it cannot read reports false.
 func runAddresses(ctx context.Context, sum *endSummary, res tegoruntime.Result) bool {
 	if sum == nil || sum.root == "" || res.RunID == "" {
@@ -752,7 +764,7 @@ func (a saveAttempt) failed(se *registry.SaveError, err error, stderr io.Writer)
 // resolved when the run starts (E18).
 func learnCompileOptions(ctx context.Context, m *config.Machine) []agent.CompileOption {
 	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithEnviron(launchEnviron()),
-		agent.WithClock(time.Now), agent.WithTiers(builtTiers()...)}
+		agent.WithClock(time.Now), agent.WithTiers(builtTiers()...), agent.WithMadeAtStart(agentknow.MadeAtStart)}
 	if m.Home != "" {
 		opts = append(opts, agent.WithHome(m.Home))
 	}

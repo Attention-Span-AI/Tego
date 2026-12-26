@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -235,9 +235,11 @@ func TestJourneyByKeyboardInChrome(t *testing.T) {
 			// 2. Approvals: Allow once on the waiting request, then the request's run.
 			toMain(t, tb, "Approvals")
 			if w <= 600 {
-				tabTo(t, tb, "Approvals", `.ap-compact a`, 10)
+				tabTo(t, tb, "Approvals", `.approval-queue a.phone-row`, 10)
 				tb.press(t, "Enter")
-				arrive(t, tb, "request details", `location.search.includes('ask=ask-7') && !document.querySelector('.ap-compact')`)
+				arrive(t, tb, "request details", `location.search.includes('ask=ask-7') && !document.querySelector('.ap-row-act')`)
+				// The row's link stays focused below the card it opened: start again from the top of the page's content.
+				tb.eval(t, `document.querySelector('main').focus(); ''`)
 			}
 			if tb.eval(t, `document.activeElement.matches('#ask-7 button[value="approve"]')`) != "true" {
 				tabTo(t, tb, "Approvals", `#ask-7 button[value="approve"]`, 10)

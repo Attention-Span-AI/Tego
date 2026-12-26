@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -83,6 +83,38 @@ func TestReusedPidIsTwoProcessesBeforeItsExec(t *testing.T) {
 	// Before B's exec it ran no program of its own the record names: the page says so rather than call it bash.
 	if lv, _ := Explain(x.root, r, s["b11"]); lv.Proc != nil && lv.Proc.HasExec {
 		t.Errorf("b11: process %+v names a program before B's exec", lv.Proc)
+	}
+}
+
+// TestReusedPidLinesBeforeItsExecCarryNoEarlierProgram: the program Logs shows for a line (its Process column, prog:
+// and the Program facet) is not the earlier process's once the later one has started. A pass that had already handed
+// the lines out leaves what it handed out as it was.
+func TestReusedPidLinesBeforeItsExecCarryNoEarlierProgram(t *testing.T) {
+	for _, c := range []struct {
+		start int
+		b     string
+	}{{1008, ""}, {1012, "bash"}} {
+		x, s := reusedPidRun(t, c.start)
+		r := x.write(t)
+		for name, want := range map[string]string{"a3": "bash", "a5": "bash", "b10": c.b, "b11": c.b, "b13": "sed"} {
+			if got := ProgramOf(r, s[name]); got != want {
+				t.Errorf("start %d: %s ran %q, want %q", c.start, name, got, want)
+			}
+		}
+	}
+	x, s := reusedPidRun(t, 1008)
+	evs := x.write(t).AllEvents()
+	before := int(s["b"]) // the lines ahead of B's exec, as a live run's page first reads them
+	p := newProgIndex()
+	p.extend(evs[:before])
+	held := p.of[:before:before]
+	was := held[s["b10"]]
+	p.extend(evs)
+	if was < 0 || held[s["b10"]] != was {
+		t.Errorf("b10 in the slice already handed out: %d, then %d; want the earlier program, kept", was, held[s["b10"]])
+	}
+	if p.of[s["b10"]] != -1 || p.of[s["b11"]] != -1 || p.of[s["a5"]] != was {
+		t.Errorf("after B's exec: a5 %d, b10 %d, b11 %d; want %d, -1, -1", p.of[s["a5"]], p.of[s["b10"]], p.of[s["b11"]], was)
 	}
 }
 

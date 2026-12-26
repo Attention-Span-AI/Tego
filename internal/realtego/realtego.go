@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package realtego names the ~/.tego directories of the accounts a process could reach through the passwd
 // database (and through $HOME for an account it names no home for), and the runtime parents

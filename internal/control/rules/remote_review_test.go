@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -16,6 +16,7 @@ import (
 // Separate request sessions must retain independent, single-use reviews in the
 // serving process even though each path operation reconstructs its helper service.
 func TestRemoteBuilderReviewAcrossRequests(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	m := config.Builtin()
 	m.Home = f.s.Home

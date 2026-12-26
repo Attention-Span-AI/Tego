@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -151,6 +151,8 @@ type checker struct {
 	madeByWhy string
 	// unread is why the record could not be read, which facts repeats; "" when it was read.
 	unread string
+	// computed is the receipt facts computed again from the record, nil when it could not.
+	computed *Receipt
 }
 
 func (k *checker) step(name, result, why string) {
@@ -186,10 +188,11 @@ func Check(ctx context.Context, in CheckInput) *CheckResult {
 			}
 		}
 		k.res.Result = verdict(required, k.res.Ended)
-		if k.res.Result == CheckMatch && !k.res.CoverageComplete {
+		if k.res.Result == CheckMatch && !stepPassed(k.res.Checks, "coverage") {
 			k.res.Result = CheckIncomplete
 		}
-		k.res.Complete = k.res.Result == CheckMatch
+		// complete keeps its meaning of match with coverage.complete true (check-v1.schema.json).
+		k.res.Complete = k.res.Result == CheckMatch && k.res.CoverageComplete
 	}
 	return k.res
 }
@@ -220,11 +223,12 @@ func (k *checker) run(ctx context.Context) {
 	k.facts(ctx, sameBuild, chained)
 	if k.in.RequireEnded {
 		k.endedChecks(ctx, chained)
-		if k.res.CoverageComplete {
-			k.step("coverage", StepPass, "coverage.complete is true; this does not mean every action was observed")
-		} else {
-			k.step("coverage", StepFail, "incomplete: coverage.complete is false")
+		computed := k.computed
+		if !stepPassed(k.res.Checks, "facts") {
+			computed = nil
 		}
+		result, why := coverageStep(k.res.CoverageComplete, computed)
+		k.step("coverage", result, why)
 	}
 }
 
@@ -607,6 +611,7 @@ func (k *checker) facts(ctx context.Context, sameBuild, chained bool) {
 		}
 		taken = append(taken, "time_taken.seconds")
 	}
+	k.computed = rc
 	priced, why := k.reprice(rc)
 	if why != "" {
 		k.step("facts", StepFail, why)
@@ -1007,7 +1012,7 @@ func short(h string) string {
 // does not show. Every string from the files goes through record.Printable.
 func (c *CheckResult) Text(w io.Writer) error {
 	var b strings.Builder
-	if stepPassed(c.Checks, "receipt") && !c.CoverageComplete {
+	if stepPassed(c.Checks, "receipt") && !c.CoverageComplete && !stepPassed(c.Checks, "coverage") {
 		b.WriteString("Incomplete: the record does not support complete coverage.\n")
 	}
 	if c.BindingVersion == 1 {

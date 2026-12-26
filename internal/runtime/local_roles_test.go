@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -79,12 +79,12 @@ func TestLocalRolesFinalStoredAttributionRequired(t *testing.T) {
 
 // Every launch writes revision 41 (ADR 0157), a superset of 37, so a run under the floor carries 41 and the roles
 // fields validate there: the roles writer rule gives 41 for the launch revision the product writes.
-func TestLocalRolesPayloadIsRevision42ForEveryLaunch(t *testing.T) {
-	if got := localRolesMinor(launchMinor); got != record.MinorAttemptMarks || record.MinorAttemptMarks != 42 {
-		t.Fatalf("a launch writing revision %d: roles payload revision %d, want 42", launchMinor, got)
+func TestLocalRolesPayloadIsTheLaunchRevisionForEveryLaunch(t *testing.T) {
+	if got := localRolesMinor(launchMinor); got != record.MinorAskResolverPath || record.MinorAskResolverPath != 43 {
+		t.Fatalf("a launch writing revision %d: roles payload revision %d, want 43", launchMinor, got)
 	}
 	// The line the roles payload sits on must validate at that revision and be supported by the reader.
-	if !record.SupportsMinor(42) || !record.SupportsMinor(record.MinorLocalRoles) {
+	if !record.SupportsMinor(43) || !record.SupportsMinor(record.MinorLocalRoles) {
 		t.Fatal("the reader must support both 37 and 41")
 	}
 	for _, minor := range []int{36, 38} {

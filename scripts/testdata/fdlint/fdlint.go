@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package fdlint is scripts/check-fd_test.sh's golangci-lint fixture (ADR 0023 C3): every primitive ADR 0023 A4
 // forbids, once each, on a line marked "want ADR 0023", so the test can hold .golangci.yml's forbidigo rules to

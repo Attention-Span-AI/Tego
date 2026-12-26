@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package nextrun
 
@@ -112,5 +112,26 @@ func TestCompileLoadedKeepsOneProfileSnapshot(t *testing.T) {
 	rt, err = Compile(t.Context(), m, cc, text)
 	if err != nil || rt.NetLimits.Connections == nil || *rt.NetLimits.Connections != 100 {
 		t.Fatal("a fresh compile did not read the changed profile")
+	}
+}
+
+func TestTierIsTheRunsOnlyWhenARunOrAPinSaysSo(t *testing.T) {
+	for _, c := range []struct {
+		name, run string
+		pin       agent.TierPin
+		got       backend.Tier
+		want      bool
+	}{
+		{"auto, no run: the machine's ceiling, not a tier a run had", "", "", backend.TierBPFLSM, false},
+		{"auto, a run at landlock", "landlock", "", backend.TierLandlock, true},
+		{"auto, a run at landlock, compiled at another tier", "landlock", "auto", backend.TierBPFLSM, false},
+		{"a pin the run kept", "cgroup", "cgroup", backend.TierCgroup, true},
+		{"a pin of another tier than the run's: the next run gets the pin", "landlock", "cgroup", backend.TierCgroup, true},
+		{"a pin the machine could not give", "", "bpflsm", backend.TierCgroup, false},
+		{"a pin, no run", "", "landlock", backend.TierLandlock, true},
+	} {
+		if got := TierIsTheRuns(c.run, c.pin, c.got); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

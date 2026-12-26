@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/attention-span-ai/tego/internal/check/rule"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
 	"github.com/attention-span-ai/tego/internal/setup"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -70,19 +72,39 @@ func setNode(n *yaml.Node, key string, value any) error {
 		}
 		n = child
 	}
-	var v yaml.Node
-	if err := v.Encode(value); err != nil {
+	v, err := valueNode(value)
+	if err != nil {
 		return err
 	}
 	k := parts[len(parts)-1]
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i].Value == k {
-			n.Content[i+1] = &v
+			n.Content[i+1] = v
 			return nil
 		}
 	}
-	n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}, &v)
+	n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}, v)
 	return nil
+}
+
+// valueNode is value as a node. A list in which a string holds a line break or another character that does not print is
+// made here, those strings double-quoted: the library writes them as a block, which does not carry each one whole.
+func valueNode(value any) (*yaml.Node, error) {
+	odd := func(s string) bool { return strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) }
+	list, ok := value.([]string)
+	if !ok || !slices.ContainsFunc(list, odd) {
+		v := &yaml.Node{}
+		return v, v.Encode(value)
+	}
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, s := range list {
+		n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
+		if odd(s) {
+			n.Style = yaml.DoubleQuotedStyle
+		}
+		seq.Content = append(seq.Content, n)
+	}
+	return seq, nil
 }
 
 func (s *Service) builderSource(ctx context.Context, p *NewPlan, req NewReq) *setup.Result {
@@ -257,6 +279,26 @@ func (e *choiceEditor) decideGrants(key string) error {
 	return nil
 }
 
+// writeEntryShown is an fs.write entry as the page spells it: from the project folder dir (./out/) when it lies inside
+// it, and ./ for the folder itself.
+func writeEntryShown(dir, entry string) string {
+	if dir == "" || !filepath.IsAbs(entry) {
+		return entry
+	}
+	rel, err := filepath.Rel(dir, entry)
+	if err != nil || !filepath.IsLocal(rel) {
+		return entry
+	}
+	if rel == "." {
+		return "./"
+	}
+	shown := "./" + filepath.ToSlash(rel)
+	if strings.HasSuffix(entry, "/") {
+		shown += "/"
+	}
+	return shown
+}
+
 // decision is what the page shows for one entry: its sentence, and whether the person dropped it.
 func (e *choiceEditor) decision(key string, v *yaml.Node) Decision {
 	d := Decision{ID: decisionID(key, v.Value), Key: key, Entry: v.Value, Line: v.Line, Address: key == "net.allow" && addressEntry(v.Value)}
@@ -265,15 +307,7 @@ func (e *choiceEditor) decision(key string, v *yaml.Node) Decision {
 	fromRun := e.p.FromRun != ""
 	switch key {
 	case "fs.write":
-		entry := v.Value
-		if e.p.Dir != "" && filepath.IsAbs(entry) {
-			if rel, err := filepath.Rel(e.p.Dir, entry); err == nil && filepath.IsLocal(rel) {
-				entry = "./" + filepath.ToSlash(rel)
-				if strings.HasSuffix(v.Value, "/") {
-					entry += "/"
-				}
-			}
-		}
+		entry := writeEntryShown(e.p.Dir, v.Value)
 		d.Sentence = "May write " + entry
 		if fromRun {
 			d.Sentence = "Wrote files in " + entry
@@ -358,7 +392,8 @@ func (e *choiceEditor) removeDefaultWall() {
 	}
 }
 
-// applyAsk clears net.ask, or sets it to the hosts the person typed.
+// applyAsk clears net.ask, or sets it to the hosts the person typed. One typed with no protocol is asked about for TCP
+// (rule.AskEntry), unless the draft already lists it so.
 func (e *choiceEditor) applyAsk() error {
 	if e.req.DropAsk {
 		if an := nodeAt(&e.doc, "net", "ask"); an != nil && an.Kind == yaml.SequenceNode && len(an.Content) > 0 {
@@ -377,10 +412,16 @@ func (e *choiceEditor) applyAsk() error {
 			have = append(have, entry.Value)
 		}
 	}
-	if slices.Equal(have, e.req.AskHosts) {
+	want := make([]string, len(e.req.AskHosts))
+	for i, h := range e.req.AskHosts {
+		if want[i] = h; !slices.Contains(have, h) {
+			want[i] = rule.AskEntry(h, agent.ProtoTCP)
+		}
+	}
+	if slices.Equal(have, want) {
 		return nil
 	}
-	if err := setNode(&e.doc, "net.ask", e.req.AskHosts); err != nil {
+	if err := setNode(&e.doc, "net.ask", want); err != nil {
 		return err
 	}
 	e.changed = true

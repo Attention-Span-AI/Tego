@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -249,7 +249,7 @@ func readLive(rd *sys.FD, root string) (*sys.FD, []string, error) {
 	if err != nil {
 		// O_DIRECTORY|O_NOFOLLOW refuses a link as ENOTDIR, not ELOOP.
 		if errors.Is(err, unix.ENOTDIR) && isLink(rd, LiveDir) {
-			return nil, nil, fmt.Errorf("ledger: live index: %w: %s", ErrLinkRefused, path)
+			return nil, nil, fmt.Errorf("ledger: live index: %w", linkRefused(path))
 		}
 		return nil, nil, fmt.Errorf("ledger: live index: %w", openError(rd, LiveDir, path, err))
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -54,6 +54,10 @@ func TestMain(m *testing.M) {
 				os.Exit(code)
 			case "garbage": // a child whose answer is no result
 				_, _ = os.Stdout.Write([]byte{readyMark, 'x'})
+				os.Exit(0)
+			case "say-bound": // a child that answers with the bound of its own it was told
+				_, _ = os.Stdout.Write([]byte{readyMark})
+				_ = json.NewEncoder(os.Stdout).Encode(Result{Error: "bound " + r.Bound.String()})
 				os.Exit(0)
 			}
 		}

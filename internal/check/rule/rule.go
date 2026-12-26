@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"strconv"
 	"strings"
 
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/reason"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -40,6 +43,8 @@ type Target struct {
 	Path string
 	// Dest is the destination as net.allow spells it (host:port, ip:port or unix:<path>).
 	Dest string
+	// Proto is the connection's protocol ("tcp", "udp"), when the event states it.
+	Proto string
 	// Op is the event's operation (open, unlink, connect, exec, ...).
 	Op string
 	// Refused is whether the run was refused the action (or held it and did not do it).
@@ -48,6 +53,60 @@ type Target struct {
 	Rule string
 	// Argv is an exec's argument vector, when the event carries it.
 	Argv []string
+	// ArgvCut is the line's argv_truncated: its argv was cut at the recorder's budget, so its last word may be part of
+	// one and it may stop before the command that was decided.
+	ArgvCut bool
+}
+
+// listenEntry is the net.listen entry for what a bind or listen line names.
+func listenEntry(p record.NetPayload) string {
+	if p.Proto == "unix" {
+		return p.Dst
+	}
+	return p.Proto + "://" + p.Dst
+}
+
+// OwnServersHint says that net.own_servers: true may be the rule to write for e, a refused listen or connect of TCP on this
+// computer: a rule for the one port does not fit a server that gets another at its next start. "" for any other line, and
+// for a port the line says a program outside the run listens on, which the key does not open.
+func OwnServersHint(e *record.Event) string {
+	if e == nil || e.Reason != record.ReasonNetNotAllowed || e.Rule != "unmatched" {
+		return ""
+	}
+	var dst, what string
+	switch e.Kind {
+	case record.KindNet:
+		var p record.NetPayload
+		if e.Verdict != record.VerdictRefused || e.DecodePayload(&p) != nil || p.Proto != agent.ProtoTCP {
+			return ""
+		}
+		dst, what = p.Dst, p.What
+	case record.KindRefused:
+		var p record.RefusedPayload
+		if e.DecodePayload(&p) != nil || p.Op != "connect" && p.Op != "bind" && p.Op != "listen" {
+			return ""
+		}
+		dst, what = p.Target, p.What
+	}
+	ap, err := netip.ParseAddrPort(dst)
+	// This line does not name its protocol, and a refused connect to a loopback port 53 is a name lookup over UDP.
+	if lookup := e.Kind == record.KindRefused && ap.Port() == 53; err != nil || what != "" || lookup || !agent.OwnServerBind(ap.Addr()) {
+		return ""
+	}
+	return "if this is a server the agent starts itself, write own_servers: true under net: in the rules file: " +
+		"the agent may then run servers on this computer, on any port, and connect to them " +
+		"(at the Basic level, which needs no root)"
+}
+
+// noListenRule is the answer for a line about a port or a socket the program opened at dst: no rule is made from it, and
+// what a person can write, entry being the one that opens dst alone.
+func noListenRule(e *record.Event, dst, entry string) error {
+	how := "write it into the rules file by hand, under net:, as " + entry
+	if hint := OwnServersHint(e); hint != "" {
+		how = hint + "; to open this port alone, write " + entry + " there"
+	}
+	return fmt.Errorf("%w: the program asked to listen on %s, and Tego makes no rule for that from an event yet; %s",
+		ErrUnsupported, reason.Show(dst), how)
 }
 
 // What is the target as a person reads it: the path, the program or the destination.
@@ -56,6 +115,22 @@ func (t Target) What() string {
 		return t.Dest
 	}
 	return t.Path
+}
+
+// because is why the action was refused, for a sentence's brackets: the rule, or that none allows it.
+func (t Target) because() string {
+	if t.Rule == agent.UnmatchedRule {
+		return "no rule allows it"
+	}
+	return t.Rule
+}
+
+// decider is what decided the action, as a sentence says it after "by".
+func (t Target) decider() string {
+	if t.Rule == agent.UnmatchedRule {
+		return "the contract's default"
+	}
+	return t.Rule
 }
 
 // Verb is the action the event shows, in words ("read", "write to", "run", "connect to").
@@ -83,6 +158,9 @@ const (
 // TargetOf reads the target of e: an fs, exec or net event, or a refusal of one of those.
 func TargetOf(e *record.Event) (Target, error) {
 	t := Target{Rule: e.Rule, Refused: e.Verdict == record.VerdictRefused || e.Verdict == record.VerdictAsk}
+	if e.Reason == record.ReasonLandlockTopology {
+		return t, fmt.Errorf("%w: the run's own boundary refused the action, and no rule opens that", ErrUnsupported)
+	}
 	switch e.Kind {
 	case record.KindFS:
 		var p record.FSPayload
@@ -95,11 +173,14 @@ func TargetOf(e *record.Event) (Target, error) {
 			t.Kind = KindRead
 		}
 	case record.KindExec:
-		var p record.ExecPayload
+		var p struct {
+			record.ExecPayload
+			ArgvTruncated bool `json:"argv_truncated"` // the supervisor's field on an exec line (spec/record/v1)
+		}
 		if err := e.DecodePayload(&p); err != nil {
 			return t, fmt.Errorf("exec event at seq %d: %w", e.Seq, err)
 		}
-		t.Kind, t.Op, t.Path, t.Argv = KindExec, "exec", p.Path, p.Argv
+		t.Kind, t.Op, t.Path, t.Argv, t.ArgvCut = KindExec, "exec", p.Path, p.Argv, p.ArgvTruncated
 	case record.KindNet:
 		var p record.NetPayload
 		if err := e.DecodePayload(&p); err != nil {
@@ -108,7 +189,10 @@ func TargetOf(e *record.Event) (Target, error) {
 		if p.Op == "http_request" {
 			return t, fmt.Errorf("%w: an HTTP request rule (net.http) is not made from an event yet", ErrUnsupported)
 		}
-		t.Kind, t.Op, t.Dest = KindNet, "connect", netDest(p)
+		if p.Op == "bind" || p.Op == "listen" {
+			return t, noListenRule(e, p.Dst, "listen: ["+strconv.Quote(listenEntry(p))+"]")
+		}
+		t.Kind, t.Op, t.Dest, t.Proto = KindNet, "connect", netDest(p), p.Proto
 	case record.KindRefused:
 		var p record.RefusedPayload
 		if err := e.DecodePayload(&p); err != nil {
@@ -125,8 +209,14 @@ func TargetOf(e *record.Event) (Target, error) {
 			record.ReasonMkdirOutsideContract:
 			t.Kind, t.Path = KindWrite, p.Target
 		case record.ReasonExecNotAllowed:
+			if server := reason.RelayedServer(e.Reason, t.Rule); server != "" {
+				return t, fmt.Errorf("%w: Tego carries the calls of tool server %s, so it starts through its entry in the file TEGO_MCP_CONFIG names, whatever exec: allows", ErrUnsupported, reason.Show(server))
+			}
 			t.Kind, t.Path = KindExec, p.Target
 		case record.ReasonNetNotAllowed:
+			if p.Op == "bind" || p.Op == "listen" {
+				return t, noListenRule(e, p.Target, "an entry of listen") // the line does not name its protocol
+			}
 			t.Kind, t.Dest = KindNet, p.Target
 		case record.ReasonAskDenied, record.ReasonAskTimeout, record.ReasonAskUnavailable, record.ReasonAskUnreadable:
 			if err := askedTarget(&t, p); err != nil {
@@ -135,6 +225,8 @@ func TargetOf(e *record.Event) (Target, error) {
 		default:
 			return t, fmt.Errorf("%w: %s %s refusal", ErrUnsupported, article(string(e.Reason)), e.Reason)
 		}
+	case record.KindSSLRequest:
+		return t, fmt.Errorf("%w: a model request's rule is not made from its request line yet", ErrUnsupported)
 	default:
 		return t, fmt.Errorf("%w: %s %s line", ErrUnsupported, article(string(e.Kind)), e.Kind)
 	}
@@ -195,6 +287,16 @@ func netDest(p record.NetPayload) string {
 		return p.Dst
 	}
 	return p.Host + p.Dst[i:]
+}
+
+// AskEntry is the net.ask entry for dest over proto, "tcp" or "udp". An entry with no protocol names both, and a name
+// lookup connects a UDP socket to each address of a host, so a person would be asked once for each of them before the
+// connection itself. A dest that names a protocol or a unix socket, and one whose proto is not known, is its own entry.
+func AskEntry(dest, proto string) string {
+	if proto != agent.ProtoTCP && proto != agent.ProtoUDP || strings.Contains(dest, "://") || strings.HasPrefix(dest, "unix:") {
+		return dest
+	}
+	return proto + "://" + dest
 }
 
 // unzoned is dest without the scope id a line keeps from its connect, which every connect to a link-local address has

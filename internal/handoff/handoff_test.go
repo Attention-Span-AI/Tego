@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package handoff
 
@@ -55,6 +55,9 @@ func TestMain(m *testing.M) {
 		}
 		if os.Getenv(stdinEnv) != "" {
 			reportStdin()
+		}
+		if os.Getenv(fromReportEnv) != "" {
+			fmt.Printf("copied-from=%q\n", CopiedFrom())
 		}
 		os.Exit(0)
 	case roleCaller:
@@ -143,6 +146,8 @@ func reportStdin() {
 const (
 	nofileEnv = "TEGO_HANDOFF_TEST_NOFILE"
 	spawnEnv  = "TEGO_HANDOFF_TEST_SPAWN"
+	// fromReportEnv asks the control role to print CopiedFrom.
+	fromReportEnv = "TEGO_HANDOFF_TEST_FROM"
 )
 
 // reportChildNofile prints "child-soft-nofile=N", the soft RLIMIT_NOFILE a non-Go child of this process starts with.
@@ -337,6 +342,27 @@ func TestHandoffExecsTheVerifiedCopy(t *testing.T) {
 	dir := t.TempDir()
 	pin := plant(t, dir)
 	wantVerified(t, runCaller(t, dir, pin, ""), "serve", "--listen", "x")
+}
+
+// TestHandoffTellsTegoControlWhereItsCopyCameFrom: a sealed copy names no folder, so both handoffs tell tego-control
+// the file they copied it from, in the place of what the caller's environment said of that. The dashboard finds the
+// tego beside it when its service's PATH does not lead there (ADR 0142).
+func TestHandoffTellsTegoControlWhereItsCopyCameFrom(t *testing.T) {
+	dir := t.TempDir()
+	pin := plant(t, dir)
+	want := fmt.Sprintf("copied-from=%q", filepath.Join(dir, Name))
+	for _, how := range []struct {
+		name  string
+		extra []string
+	}{{name: "Exec"}, {name: "Spawn", extra: []string{spawnEnv + "=1"}}} {
+		t.Run(how.name, func(t *testing.T) {
+			extra := append([]string{fromEnv + "=/stale/" + Name, fromReportEnv + "=1"}, how.extra...)
+			out := runCallerAs(t, callerEUID(), dir, pin, "", extra...)
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q, want %s", out, want)
+			}
+		})
+	}
 }
 
 // openPty makes a pseudo-terminal pair: the master a test types at and reads the screen from, and the slave a process

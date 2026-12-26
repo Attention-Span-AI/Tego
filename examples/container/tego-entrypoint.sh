@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # tego-entrypoint.sh: the container image's entrypoint (docs/user/container.md). Started as root, it does the two
 # things only root can do in the container and then runs the command as the image's unprivileged user `tego`:
@@ -335,7 +335,7 @@ main() {
 	own_dir /work "$uid" "$gid"
 	hand_in_lsm_list "${TEGO_LSM_LIST_FILE:-/run/tego-lsm/lsm-list}" /sys/kernel/security/lsm /run/tego-lsm/.securityfs /proc/sys/kernel/random/boot_id "${TEGO_LSM_LIST:-auto}"
 	if [ "$launcher" = root ]; then
-		# Experimental (docs/user/container.md, "Tiers that need root"): tego stays root with the container's
+		# Experimental, for the releases that have the root tiers: tego stays root with the container's
 		# capabilities, which the root tiers need, and runs the agent as the tego user, as `sudo tego run` runs it as
 		# SUDO_UID's (identity-config R19). Nothing is dropped here: whatever the container was given, tego holds.
 		say "TEGO_LAUNCHER=root: tego runs as root with the container's capabilities; the agent as $user ($uid)"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -25,7 +26,17 @@ var passwdFile = "/etc/passwd"
 // would then be read from $HOME/.tego/config.yaml, and R21's "never $HOME" would hang on whether $USER is set. A
 // pure-Go build therefore reads /etc/passwd itself, as os/user's own pure-Go lookup does for
 // every other uid; a libc build (cgo) keeps getpwuid_r and NSS, whose Current reports an unknown uid as an error.
+//
+// The home comes back clean (no trailing or doubled slash), so a caller can test "is this path under the home" by prefix.
 func LookupPasswd(uid int) (*user.User, error) {
+	u, err := lookupPasswdRaw(uid)
+	if err == nil && u.HomeDir != "" {
+		u.HomeDir = filepath.Clean(u.HomeDir)
+	}
+	return u, err
+}
+
+func lookupPasswdRaw(uid int) (*user.User, error) {
 	if libcPasswd {
 		return user.LookupId(strconv.Itoa(uid))
 	}
@@ -49,12 +60,39 @@ func PasswdHome(uid int) (string, error) {
 	return u.HomeDir, nil
 }
 
-// findPasswd is the entry for uid in a passwd-format file, by the rules of os/user's pure-Go parser (which follows
-// glibc's files backend): surrounding blank space and #-comment lines are skipped, a row needs six fields and a
-// numeric gid, and a name starting with + or - (an NIS compat row) never matches. A line longer than 1 MiB is an
-// error, so the lookup fails closed rather than skipping it.
+// LookupPasswdName is the entry of the account called name in the passwd database, found as LookupPasswd finds one by uid:
+// the file's own rows in a pure-Go build, never the environment. An error when the database names no such account.
+func LookupPasswdName(name string) (*user.User, error) {
+	if libcPasswd {
+		return user.Lookup(name)
+	}
+	f, err := os.Open(passwdFile)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	u, err := scanPasswd(f, func(row []string) bool { return row[0] == name })
+	if err == nil && u == nil {
+		return nil, user.UnknownUserError(name)
+	}
+	return u, err
+}
+
+// findPasswd is the entry for uid in a passwd-format file; an error when there is none.
 func findPasswd(r io.Reader, uid int) (*user.User, error) {
 	want := strconv.Itoa(uid)
+	u, err := scanPasswd(r, func(row []string) bool { return row[2] == want })
+	if err == nil && u == nil {
+		return nil, user.UnknownUserIdError(uid)
+	}
+	return u, err
+}
+
+// scanPasswd is the first entry of a passwd-format file that match accepts, nil when none is, by the rules of os/user's
+// pure-Go parser (which follows glibc's files backend): surrounding blank space and #-comment lines are skipped, a row
+// needs six fields and a numeric gid, and a name starting with + or - (an NIS compat row) never matches. A line longer
+// than 1 MiB is an error, so the lookup fails closed rather than skipping it.
+func scanPasswd(r io.Reader, match func(row []string) bool) (*user.User, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 	for sc.Scan() {
@@ -63,7 +101,7 @@ func findPasswd(r io.Reader, uid int) (*user.User, error) {
 			continue
 		}
 		parts := strings.SplitN(line, ":", 7)
-		if len(parts) < 6 || parts[2] != want || parts[0] == "" || parts[0][0] == '+' || parts[0][0] == '-' {
+		if len(parts) < 6 || parts[0] == "" || parts[0][0] == '+' || parts[0][0] == '-' || !match(parts) {
 			continue
 		}
 		if _, err := strconv.Atoi(parts[3]); err != nil {
@@ -75,5 +113,5 @@ func findPasswd(r io.Reader, uid int) (*user.User, error) {
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", passwdFile, err)
 	}
-	return nil, user.UnknownUserIdError(uid)
+	return nil, nil
 }

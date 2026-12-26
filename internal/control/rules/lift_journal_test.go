@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -54,6 +54,7 @@ func (lf *liftFixture) flaky() *flakyWriter {
 // TestUndoWhoseJournalLineFailedLiftsNothing: the contract was written but the journal could not hold the Undo.
 // No lift may be in force that the journal does not show, so no block is lifted; the answer says they stay.
 func TestUndoWhoseJournalLineFailedLiftsNothing(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -73,7 +74,7 @@ func TestUndoWhoseJournalLineFailedLiftsNothing(t *testing.T) {
 	if !strings.Contains(err.Error(), "no live block was lifted") {
 		t.Errorf("the error does not say the blocks stay: %v", err)
 	}
-	if lf.text(t) != baseText {
+	if lf.text(t) != liftBaseText {
 		t.Error("the Undo's text was not left written: the file is what the journal error says it holds")
 	}
 }
@@ -81,6 +82,7 @@ func TestUndoWhoseJournalLineFailedLiftsNothing(t *testing.T) {
 // TestLiftNeedsItsBegunLine: a lift is made only after the journal holds the line that says it was begun; when
 // that line cannot be written no lift is made and the answer says so, and the Undo itself stands.
 func TestLiftNeedsItsBegunLine(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -97,7 +99,7 @@ func TestLiftNeedsItsBegunLine(t *testing.T) {
 	if len(r.Lifted) != 1 || r.Lifted[0].OK || !strings.Contains(r.Lifted[0].Err, "not lifted") {
 		t.Errorf("the answer does not say it was not lifted: %+v", r.Lifted)
 	}
-	if lf.text(t) != baseText {
+	if lf.text(t) != liftBaseText {
 		t.Error("a failed lift took the Undo back")
 	}
 }
@@ -105,6 +107,7 @@ func TestLiftNeedsItsBegunLine(t *testing.T) {
 // TestLiftOutcomeUnrecordedStaysBegun: the lift was made and its outcome line could not be written. The journal
 // then shows the lift as begun with no end, which is the truth, and the answer says the outcome is missing.
 func TestLiftOutcomeUnrecordedStaysBegun(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -130,6 +133,7 @@ func TestLiftOutcomeUnrecordedStaysBegun(t *testing.T) {
 // TestFinishedLiftReplacesItsBegunLine: when both lines are written, History shows the one outcome, not the
 // begun line beside it.
 func TestFinishedLiftReplacesItsBegunLine(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -157,6 +161,7 @@ func TestFinishedLiftReplacesItsBegunLine(t *testing.T) {
 // lifts, a person lifts it and places it again (another writer, as the dashboard and a terminal may be). The lift is
 // bound to the add the change made, so it is refused and the person's block stays.
 func TestUndoLeavesABlockPlacedAgainBetweenOfferAndLift(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -185,6 +190,7 @@ func TestUndoLeavesABlockPlacedAgainBetweenOfferAndLift(t *testing.T) {
 // TestUndoKeepsABlockThePlacementJournalHasNoSerialFor: a block placed before the journal kept who made it (no
 // serial) cannot be shown to be the change's, so an Undo never lifts it; it is said to stay.
 func TestUndoKeepsABlockThePlacementJournalHasNoSerialFor(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -211,6 +217,7 @@ func TestUndoKeepsABlockThePlacementJournalHasNoSerialFor(t *testing.T) {
 // TestRedoPutsBackWhatTheUndoLifted: the Undo of a narrowing lifted its live block; undoing that Undo narrows
 // again and puts the block back on the run, as the Redo's own, which a later Undo of the Redo lifts in turn.
 func TestRedoPutsBackWhatTheUndoLifted(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -249,6 +256,7 @@ func TestRedoPutsBackWhatTheUndoLifted(t *testing.T) {
 // the Undo keeps it as theirs (the Redo adds nothing and claims nothing); and a block the person lifted by hand, with
 // no Undo lift, is not one a Redo restores.
 func TestRedoLeavesAPersonsBlockAndPutsBackOnlyWhatTheUndoLifted(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -291,6 +299,7 @@ func TestRedoLeavesAPersonsBlockAndPutsBackOnlyWhatTheUndoLifted(t *testing.T) {
 // TestRedoWhoseJournalLineFailedPlacesNothing: a placement is made only after the journal holds its begun
 // line, as a lift is.
 func TestRedoWhoseJournalLineFailedPlacesNothing(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -349,6 +358,7 @@ func (lf *liftFixture) dropOwners(t *testing.T, id string) {
 // The overlay file was removed, and the person blocked exec:cat by hand: serial 1 again, in a file of its own. The
 // change's Undo must neither offer nor lift it.
 func TestUndoKeepsAPersonsBlockInARecreatedOverlay(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	id := lf.narrowNow(t, "cat")
@@ -371,6 +381,7 @@ func TestUndoKeepsAPersonsBlockInARecreatedOverlay(t *testing.T) {
 // placed it again: the journal holds two placements of the block on the run. The one that is the overlay's block now
 // decides, so the Undo lifts the block the change made last.
 func TestUndoLiftsTheLatestPlacementOfABlock(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -415,6 +426,7 @@ func TestHeldLineStillHoldsTheBlock(t *testing.T) {
 // same key. The placement finds it held: the Redo records no ownership and says it was already there, and its own Undo
 // offers nothing.
 func TestRedoNeverClaimsAPersonsBlockPlacedInTheWindow(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()
@@ -453,6 +465,7 @@ func TestRedoNeverClaimsAPersonsBlockPlacedInTheWindow(t *testing.T) {
 
 // TestRedoSaysWhatItSkipped: a Redo that does not put a block back says which and why: its run ended.
 func TestRedoSaysWhatItSkipped(t *testing.T) {
+	t.Parallel()
 	lf := newLiftFixture(t)
 	lf.live[runA2] = true
 	ctx := context.Background()

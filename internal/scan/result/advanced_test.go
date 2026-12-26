@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package result
 
@@ -53,9 +53,13 @@ func TestAdvancedCronSharesUnitProgramIDs(t *testing.T) {
 		{"codex", "codex-native"}, {"codex", "codex-node"},
 		{"opencode", "opencode-native"}, {"opencode", "opencode-node"},
 		{"gemini", "gemini-native"}, {"gemini", "gemini-node-bin"}, {"gemini", "gemini-node-dist"},
+		{"pi", "pi-native"}, {"pi", "pi-node"},
 	} {
 		t.Run(tc.program, func(t *testing.T) {
 			s := advancedExample(t)
+			if tc.name == "pi" {
+				s.Catalog = "c6" // c4, the example's, has no row of Pi's
+			}
 			s.Items[8].Name = tc.name
 			s.Items[8].Evidence[0].RuleID = "cron-" + tc.name
 			s.Rules[len(s.Rules)-1] = Rule{ID: "cron-" + tc.name, Name: tc.name, Origin: "catalog"}

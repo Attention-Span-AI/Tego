@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command perfsuite is the tier-3 guest perf suite: it drives `tego run` as root
 // in a KVM guest (test/vm/perf.sh boots one) and measures, in this order,
@@ -327,8 +327,8 @@ func (s *suite) chownTree(root string) error {
 }
 
 // data makes ./data2 hold exactly g00000..g<n-1>, the user's. Exactly: Landlock cannot deny one file of a directory it
-// grants, so tier 1 grants each sibling of a denied file separately, one descriptor each, and a table that denies
-// one file of 4096 opens 4095 of them and hits the launcher's descriptor limit (found by this suite).
+// grants, so tier 1 gives each sibling of a denied file a rule of its own, and files left from a larger table
+// would be rules a smaller one is measured with.
 func (s *suite) data(n int) error {
 	d := filepath.Join(s.proj, "data2")
 	if err := os.MkdirAll(d, 0o755); err != nil {

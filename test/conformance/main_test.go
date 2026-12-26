@@ -1,14 +1,20 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/testutil"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
+
+// binaryDir is this test binary's own temporary directory: what is made once for all tests (buildActor) goes in it, and
+// TestMain removes it.
+var binaryDir string
 
 // TestMain fails the binary when the conformance runs touched the invoking user's real ~/.tego or
 // ~/.bash_history (testutil.GuardedMain, tools/isocheck GO-4): they run the tegotesthooks binary, which keeps
@@ -24,6 +30,8 @@ func TestMain(m *testing.M) {
 	if spec := os.Getenv(mountnsEnv); spec != "" {
 		mountnsMain(spec)
 	}
+	// The suite describes every tier, whichever edition it runs in.
+	backend.RebuildAdvice = cmp.Or(backend.RebuildAdvice, "use a tego built with the BPF objects")
 	parent, err := os.MkdirTemp("", "tego-conformance-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
@@ -33,6 +41,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+	binaryDir = parent
 	code := testutil.GuardedMain(m)
 	_ = os.RemoveAll(parent)
 	os.Exit(code)

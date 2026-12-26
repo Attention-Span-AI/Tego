@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -76,6 +76,7 @@ func replayBackingMountIDs(t *testing.T, table string) {
 }
 
 func TestCompileAbsentPlusFuseBinaryGrantOnFuse(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"ext4", "fuse.bindfs", "fuse.gocryptfs", "ecryptfs"} {
 		t.Run(fs, func(t *testing.T) {
 			f := newFixture(t)
@@ -160,6 +161,7 @@ func TestCompileRelativeLayerFileBind(t *testing.T) {
 }
 
 func TestCompileProtectsEncryptedBackingSource(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"fuse.gocryptfs", "fuse.bindfs", "ecryptfs"} {
 		for _, kind := range []string{"directory", "absent", "file", "relative"} {
 			t.Run(fs+"/"+kind, func(t *testing.T) {
@@ -218,6 +220,7 @@ func TestCompileProtectsEncryptedBackingSource(t *testing.T) {
 // C65: runtime storage on memory backing, also bound under a writable place,
 // receives no backing warning. This is a stated limit, for both backing classes.
 func TestCompileAbsentLayersStorageOnTmpfs(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"docker-small", "docker-many-layers", "podman-fuse-overlayfs"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -292,6 +295,7 @@ func TestCompileBackingFileSnapshotIdentity(t *testing.T) {
 }
 
 func TestCompileProtectsNonExecutableBackingSource(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"ecryptfs", "fuse.gocryptfs"} {
 		t.Run(fs, func(t *testing.T) {
 			f := newFixture(t)
@@ -374,6 +378,7 @@ func TestCompileRelativeFileAliasAfterWarning(t *testing.T) {
 }
 
 func TestCompileOrdinaryMemoryGrantsStayQuiet(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"overlay", "fuse.gocryptfs", "ecryptfs"} {
 		t.Run(fs, func(t *testing.T) {
 			f := newFixture(t)

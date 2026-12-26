@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -131,6 +131,7 @@ func (k *compiler) compileLive() *liveFence {
 			cp.Exec.Deny = dropEntries(cp.origins, "exec.deny", cp.Exec.Deny, removeExec)
 		}
 	}
+	k.written = k.c
 	k.c = &cp
 	k.rt.Live = &LiveTable{Mode: LiveAdjustable, Entries: lf.entries, SHA256: liveDigest(lf.entries)}
 	return lf
@@ -138,13 +139,14 @@ func (k *compiler) compileLive() *liveFence {
 
 // liveTier refuses Adjustable where every run of the table is held at tier landlock (the contract or the machine pins
 // it, or `tego run --tier landlock`) or in an --observe run (LiveTierCheck). A run whose auto tier resolves to
-// landlock is the launcher's to refuse: compile cannot know where it lands.
+// landlock is the launcher's to refuse: compile cannot know where it lands. An edition without the root tiers
+// (backend.RootLevelsHere) runs nothing above landlock, so there every such contract is refused here.
 func (k *compiler) liveTier() {
 	var err error
 	switch {
 	case k.o.observe:
 		err = LiveTierCheck(backend.TierObserve, true)
-	case k.heldAt(backend.TierLandlock) || k.o.tierFlag == backend.TierLandlock:
+	case k.heldAt(backend.TierLandlock) || k.o.tierFlag == backend.TierLandlock || !backend.RootLevelsHere():
 		err = LiveTierCheck(backend.TierLandlock, false)
 	}
 	if err == nil {
@@ -154,7 +156,12 @@ func (k *compiler) liveTier() {
 	if pin := backend.Tier(k.c.Tier); pin == backend.TierLandlock {
 		at = k.pos("tier")
 	}
-	k.ds.errorf(at, CodeLiveTier, "%s", err.Error()).fix("set live.mode: locked, or tier: cgroup")
+	d := k.ds.errorf(at, CodeLiveTier, "%s", err.Error())
+	if backend.RootLevelsHere() {
+		d.fix("set live.mode: locked, or tier: cgroup")
+	} else {
+		d.fix("set live.mode: locked; loosening a running session is now part of %s", backend.ForTeams)
+	}
 }
 
 // related reports whether a is at, beneath or above b.
@@ -347,8 +354,8 @@ func (k *compiler) liveNet(cp *Contract, raw string, pos Pos) (LiveEntry, bool) 
 	}
 	e.Value = v
 	if cp.Net == nil {
-		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.net %q: the contract has no net: section, so every destination is already allowed", raw).
-			fix("add a net: section naming what the agent may reach, or remove the entry")
+		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.net %q: net: {mode: open} allows every destination already", raw).
+			fix("replace net: {mode: open} with a net: section naming what the agent may reach, or remove the entry")
 		return e, false
 	}
 	if a, ok := netAllowed(k.c.Net.Allow, v); ok { // the contract's own entries: a fence entry listed twice is its own finding
@@ -486,28 +493,38 @@ func liveLocal(v string) bool {
 // live layer the name.
 func (k *compiler) liveExec(cp *Contract, raw string, pos Pos) (LiveEntry, []int, bool) {
 	e := LiveEntry{Kind: LiveKindExec, Value: raw, Source: LiveSourceNew, Raw: raw, Pos: pos}
-	if !filepath.IsAbs(raw) || strings.ContainsAny(raw, " \t") {
-		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q is not an absolute program path", raw).
-			fix("name the program by its absolute path, such as /usr/bin/psql")
+	held, store, ok := k.liveExecStore(raw, pos)
+	var v string
+	switch {
+	case store && !ok:
 		return e, nil, false
+	case store:
+		v = held.file
+	default:
+		if !filepath.IsAbs(raw) || strings.ContainsAny(raw, " \t") {
+			k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q is not an absolute program path", raw).
+				fix("name the program by its absolute path: command -v <name> prints it")
+			return e, nil, false
+		}
+		if strings.HasSuffix(raw, "/") {
+			k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names a directory; a fence entry is one program", raw).
+				fix("name each program by its absolute path")
+			return e, nil, false
+		}
+		v = filepath.Clean(raw)
+		e.Value = v
+		if fi, err := os.Stat(v); err != nil || fi.IsDir() {
+			k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names no program file on this machine", raw).
+				fix("name the program by the absolute path it has here (command -v <name>)")
+			return e, nil, false
+		}
+		if rv := k.resolve(v); rv != v {
+			k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names a link or passes through one: it leads to %s, which the kernel layers would run while the live layer refused only the link's name", raw, rv).
+				fix("name the program it leads to: %s", rv)
+			return e, nil, false
+		}
 	}
-	if strings.HasSuffix(raw, "/") {
-		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names a directory; a fence entry is one program", raw).
-			fix("name each program by its absolute path")
-		return e, nil, false
-	}
-	v := filepath.Clean(raw)
 	e.Value = v
-	if fi, err := os.Stat(v); err != nil || fi.IsDir() {
-		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names no program file on this machine", raw).
-			fix("name the program by the absolute path it has here (command -v <name>)")
-		return e, nil, false
-	}
-	if rv := k.resolve(v); rv != v {
-		k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q names a link or passes through one: it leads to %s, which the kernel layers would run while the live layer refused only the link's name", raw, rv).
-			fix("name the program it leads to: %s", rv)
-		return e, nil, false
-	}
 	// A program the agent may write is one it may overwrite in place, keeping the inode and so its Landlock EXECUTE
 	// grant, and rename past the live layer's name check: the fence entry itself would make the writable, runnable
 	// place. Both spellings of every write and ask entry are asked, as for a read entry.
@@ -527,6 +544,16 @@ func (k *compiler) liveExec(cp *Contract, raw string, pos Pos) (LiveEntry, []int
 		}
 	}
 	var deny []int
+	denyNames := []string{filepath.Base(v)}
+	short := filepath.Base(v)
+	if store {
+		if cp.Exec != nil && len(cp.Exec.Deny) > 0 {
+			denyNames = fenceNames(held, k.place) // lists folders: only where a deny entry could name the file
+		}
+		if held.byName {
+			short = raw
+		}
+	}
 	if cp.Exec != nil {
 		for i, d := range cp.Exec.Deny {
 			if execmatch.IsPattern(d) {
@@ -534,7 +561,7 @@ func (k *compiler) liveExec(cp *Contract, raw string, pos Pos) (LiveEntry, []int
 			}
 			// exec.deny entries are names, never paths (Load's [exec-rule]): each matches every file of its name.
 			w := execmatch.Word(d)
-			if w != filepath.Base(v) {
+			if !slices.Contains(denyNames, w) {
 				continue
 			}
 			if file := k.declaredByProfile("exec.deny." + strconv.Itoa(i)); file != "" {
@@ -546,6 +573,11 @@ func (k *compiler) liveExec(cp *Contract, raw string, pos Pos) (LiveEntry, []int
 					fix("remove the entry; lift a profile's refusal by changing the profile, from the next run")
 				return e, nil, false
 			}
+			if peers := toolPeers(w); len(peers) > 0 {
+				k.ds.errorf(pos, CodeLiveFenceEntry, "live.fence.exec %q would take out exec.deny %q, which refuses every program of its tool (%s) while the fence refuses this file and that name: the others would run before any lift", raw, d, listedNames(peers, 4)).
+					fix("keep %q in exec.deny and block nothing in the fence, or list the program in exec.allow and keep it blocked with tego block <run> exec %s until you need it", d, w)
+				return e, nil, false
+			}
 			e.Name = w
 			deny = append(deny, i)
 		}
@@ -555,14 +587,22 @@ func (k *compiler) liveExec(cp *Contract, raw string, pos Pos) (LiveEntry, []int
 	}
 	if cp.Exec == nil || cp.Exec.DenyList() {
 		if len(deny) == 0 {
-			k.ds.errorf(pos, CodeLiveFenceAllowed, "live.fence.exec %q: the contract already lets it run, since it restricts no program but its exec.deny entries", raw).
-				fix("to refuse it for a while use tego block --for; to fence it, add exec.deny: [%s] too", filepath.Base(v))
+			d := k.ds.errorf(pos, CodeLiveFenceAllowed, "live.fence.exec %q: the contract already lets it run, since it restricts no program but its exec.deny entries", raw)
+			if peers := toolPeers(short); len(peers) > 0 {
+				// exec.deny [short] would refuse every program of the tool, and the refusal above stops a fence entry taking it out.
+				d.fix("to refuse it for a while use tego block --for; to fence it, list the programs the run may start in exec.allow instead of exec.deny and name this program in the fence")
+			} else {
+				d.fix("to refuse it for a while use tego block --for; to fence it, add exec.deny: [%s] too", short)
+			}
 			return e, nil, false
 		}
 		return e, deny, true
 	}
 	cp.origins["exec.allow."+strconv.Itoa(len(cp.Exec.Allow))] = pos
 	cp.Exec.Allow = append(cp.Exec.Allow, v)
+	if store {
+		k.fenceHeld = append(k.fenceHeld, fenceHeld{pos: pos, written: raw, file: v, reached: held.reached})
+	}
 	return e, deny, true
 }
 
@@ -687,6 +727,10 @@ func (k *compiler) liveExecMark(e LiveEntry) []string {
 		return nil
 	}
 	var images []string
+	// On a store the entry is a store file, which a rule of another spelling (a name, a link) grants too: compare the
+	// file each rule resolved to as well, or the fence's identity refusal would refuse the contract's own program until
+	// a lift.
+	storeFile := UnderStore(wrapperStore, e.Value)
 	for j := range k.rt.Exec {
 		r := &k.rt.Exec[j]
 		switch {
@@ -706,7 +750,8 @@ func (k *compiler) liveExecMark(e LiveEntry) []string {
 			continue
 		case e.Source == LiveSourceDeny:
 			continue
-		case r.Path == e.Value, r.IsDir && isAncestorOrSelf(r.Path, e.Value):
+		case r.Path == e.Value, r.IsDir && isAncestorOrSelf(r.Path, e.Value),
+			storeFile && (r.Resolved == e.Value || r.IsDir && r.Resolved != "" && isAncestorOrSelf(r.Resolved, e.Value)):
 			k.ds.errorf(e.Pos, CodeLiveFenceAllowed, "live.fence.exec %q: %s already grants it", e.Raw, r.RuleName()).
 				fix("to refuse it for a while use tego block --for")
 			return nil

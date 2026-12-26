@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -489,12 +489,20 @@ func TestSeveralSlowLocalChecksDoNotStarveThePool(t *testing.T) {
 // request's bound, with the disk's words and time left to write the page.
 func TestRealHelperInDiskWaitEndsAtTheRequestsBound(t *testing.T) {
 	requireDiskWait(t)
-	useLocationTimeout(t, 300*time.Millisecond)
 	useRealScheduler(t)
 	useClass(t, true)
-	ctx := WithRequestScope(context.Background(), 1500*time.Millisecond)
-	ctx, closeSession := WithHelperSession(ctx)
+	ctx, closeSession := WithHelperSession(context.Background())
 	defer closeSession()
+	// The session's checker is started and has answered once before the request's bound and the short location budget
+	// begin. A request that is out of time before its checker starts is refused as "did not start in time", and one
+	// whose answer does not come inside the location budget in the mount's words. Both are the product's right answers
+	// on a machine too busy to run the checker, and not what this test holds: the words of a check that waited the
+	// full local bound.
+	if _, err := helperOp(t, ctx, "test-slow-answer", "0s"); err != nil {
+		t.Fatalf("the checker's first answer: %v", err)
+	}
+	useLocationTimeout(t, 300*time.Millisecond)
+	ctx = WithRequestScope(ctx, 1500*time.Millisecond)
 	ctx = WithLocations(ctx, "/data/contracts")
 	begin := time.Now()
 	_, err := helperOp(t, ctx, "test-disk-wait", "6s")

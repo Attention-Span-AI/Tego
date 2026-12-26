@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package testutil holds helpers that the tree's own tests share. Only _test.go files import it, so nothing here
 // reaches a shipped binary.
@@ -35,11 +35,16 @@
 // HeldSyscall goes through unix.Syscall, which the runtime counts as a system call. A test outside this package that
 // calls RawSyscall or Getppid is a finding of tools/rulecheck unless its allow-list names it with a reason.
 //
-// Eventually, EventuallyErr, Never and WaitCeiling are how a test waits: for the event it asserts, never for a time and
-// never with a fixed sleep. A failure names the event, the last state seen and the ceiling. The ceiling is one for the
-// whole tree: WaitCeiling, never under 10 seconds, three times that in a race build, times TEGO_TEST_WAIT_FACTOR
-// (WaitFactorEnv). These helpers never assert how long a wait took. Never is for the claim that something does not
-// happen, over a window the caller names, after the event that shows it could have.
+// Eventually, EventuallyErr, Await and Never are how a test waits: for the event it asserts, never for a time and never
+// with a fixed sleep. Eventually and EventuallyErr poll a state, Await receives from a channel. All three end only at the
+// event or shortly before the test's own deadline (t.Deadline), where the failure names the event and, for the polls,
+// the last state seen; with no deadline (go test -timeout 0) they wait for ever. No ceiling is scaled by a build, a
+// variable or the load. These helpers never assert how long a wait took. Never is for the claim that something does not
+// happen, over a fixed window the caller names, after the event that shows it could have.
+//
+// TimeLeft, Context and BinaryBudget give the code under test a bound that comes from the same deadline (a client's
+// timeout, a check's allowance, a context): the test's time left less a margin, a context that ends with the test, the
+// binary's own timeout for a TestMain.
 //
 // TimingMode, Mode.Measure, Mode.Judge and Mode.JudgeRatio are how a test holds code to an absolute timing budget
 // (docs/BENCHMARKS.md, "Timing budgets in the test suites"). Budget mode (BudgetsEnv=1, set by scripts/timing-budgets.sh
@@ -48,6 +53,10 @@
 // WallCeilingFactor times it, so a wait past a hundred Limits still fails on any machine.
 //
 // BaselineCases supplies raw required-member mutations for independent record readers.
+//
+// RunScopeDir is the run's scope for the cgroup a process of a launched run is in. The process sits in a leaf of the
+// scope (ADR 0161); the limits, the attached programs, the run-set row and the cgroup id the record names are the
+// scope's, so a test that reads one of them beside a member's own cgroup takes the scope from here.
 //
 // Imports: pkg/spec/record, the standard library, golang.org/x/sys/unix and internal/realtego (which imports only the standard
 // library, and is where the test build of tego finds the same homes). Must not import anything else under internal/ or pkg/: a helper

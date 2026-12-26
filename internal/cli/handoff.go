@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -56,6 +56,12 @@ func handOffCommand(n handoff.Noun) func() Command {
 						pos = len(args) - fs.NArg()
 					}
 				}
+				if t, ok := treeOf(n.Name); ok && pos < len(args) {
+					// tego rules also takes a run or a session, whose names no verb is close to.
+					if _, _, session := sessionShape(args[pos]); !session && nearWord(args[pos], t.verbNames()) != "" {
+						return unknownVerb(t, args[pos], stderr)
+					}
+				}
 				if pos < len(args) && !strings.HasPrefix(args[pos], "-") {
 					// A session's name (tego-sample-7f3a), which tego-control does not know, is handed on as its run id.
 					if dir, ok := sessionRunIn(args[pos], &machineOnce{stderr: io.Discard}); ok {
@@ -63,7 +69,7 @@ func handOffCommand(n handoff.Noun) func() Command {
 						args[pos] = filepath.Base(dir)
 					}
 				}
-				return handOff(n.Name, args, stderr)
+				return handOff(ctx, n.Name, args, stderr)
 			},
 		}
 	}
@@ -71,8 +77,20 @@ func handOffCommand(n handoff.Noun) func() Command {
 
 // handOff opens and execs tego-control. It returns only when the handoff was refused or the exec failed: one line on
 // stderr with the reason code, and the code's exit.
-func handOff(noun string, args []string, stderr io.Writer) int {
+//
+// Opening takes seconds on a busy machine, and a SIGTERM or SIGINT caught meanwhile is only in ctx: the exec would drop
+// it, and tego-control would run on until the service manager kills it. So a stop ends the command here. `tego serve`
+// then exits 0, as the dashboard does when it is stopped, and its unit does not count as failed.
+func handOff(ctx context.Context, noun string, args []string, stderr io.Writer) int {
 	b, err := openControl()
+	if err == nil && ctx.Err() != nil {
+		_ = b.Close()
+		if noun == "serve" {
+			return identity.ExitOK
+		}
+		message(stderr, "", 0, 0, "tego "+noun+": interrupted", codeIO)
+		return identity.ExitError // R25: interrupted before it began
+	}
 	if err == nil {
 		err = execControl(b, append([]string{noun}, args...), nil)
 		_ = b.Close()

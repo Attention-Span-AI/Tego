@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # scrub-capture_test.sh — scrub-capture.sh's own test: it plants a home path, a uid, a user name, a host name and an
 # e-mail address in a capture and checks that none survives and that the text around them does.

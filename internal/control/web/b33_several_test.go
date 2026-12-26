@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -65,6 +65,7 @@ func TestEditsOf(t *testing.T) {
 }
 
 func TestSeveralChangesAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)
@@ -120,6 +121,7 @@ func TestSeveralChangesAtOnce(t *testing.T) {
 
 // One bad edit among several writes none of them, and the form says so and keeps what was typed.
 func TestSeveralChangesAreOneTransaction(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)

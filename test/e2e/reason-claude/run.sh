@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — tego's reason channel end to end with the REAL Claude Code (README.md, "End to end"). Each scenario is one
 # `tego run` of `claude -p` at tier landlock under contract.yaml: no network but the forwarder, a dummy key, and the

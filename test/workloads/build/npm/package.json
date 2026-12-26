@@ -2,13 +2,13 @@
   "name": "tego-overhead-npm",
   "version": "1.0.0",
   "private": true,
-  "description": "Pinned dependency set for the EY-071 overhead benchmark's npm-install workload.",
+  "description": "Pinned dependency set for the overhead benchmark's npm-install workload.",
   "dependencies": {
     "express": "4.22.3",
     "chalk": "4.1.2",
     "commander": "11.1.0",
     "lodash": "4.18.1",
     "uuid": "14.0.0",
-    "semver": "7.6.3"
+    "semver": "7.8.6"
   }
 }

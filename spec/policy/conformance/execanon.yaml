@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # execanon: exec: {anonymous: true} (ADR 0017 space 2; SEMANTICS §4): the contract opts out of the memfd arm, so
 # an anonymous image is created, runs and maps executable at every tier, its exec recorded fileless, and compile warns
 # that exec.allow no longer bounds what runs.

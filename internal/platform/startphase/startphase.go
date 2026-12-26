@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package startphase times the phases of `tego run`'s start (the mode probe, Prepare's steps, Arm) for the
 // start-latency budget and a guest perf run. A product build

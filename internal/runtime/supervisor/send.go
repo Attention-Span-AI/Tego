@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -78,7 +78,7 @@ func handleSendTo(l *Loop, n *notif) {
 		}
 		whole := n.args[2] <= sendBytes && uint64(len(payload)) == n.args[2] && !r.failed
 		return sendArgs{payload: payload, flags: int(int32(n.args[3])), whole: whole, addrErr: shortAddrErr(addrlenErr(addrlen), raw, addrlen)}, true
-	})
+	}, func() bool { return bytes.Equal(r.sockaddr(addr, addrlen), raw) })
 }
 
 // sendArgs is what a relayed send needs once the decision is made: the bytes to send and the flags to
@@ -169,7 +169,13 @@ func handleSendMsg(l *Loop, n *notif) {
 	if l.refusesRoute(n, r, int(int32(n.args[0])), d, ctls) {
 		return
 	}
-	l.sendDecisionCtl(n, r, int(int32(n.args[0])), d, raw, control, n.args[2], prepare)
+	l.sendDecisionCtl(n, r, int(int32(n.args[0])), d, raw, control, n.args[2], prepare, func() bool {
+		var now [msgHdrSize]byte
+		if !l.valid(n) || r.read(n.args[1], now[:]) < msgHdrSize || now != hdr || !bytes.Equal(r.sockaddr(name, namelen), raw) {
+			return false
+		}
+		return !control || l.table.Load().netOpen || !l.ctlRoutes(r, ctl) && l.valid(n)
+	})
 }
 
 // sendUnaddressed decides a sendmsg whose header names no destination. Such a send goes to the socket's
@@ -526,6 +532,7 @@ func handleSendMMsg(l *Loop, n *notif) {
 		decisions[i] = l.decide(c, r, d, proto, false, t.guarded)
 		refused = refused || !decisions[i].allowed
 	}
+	l.lookLater(c, t, head, decisions)
 	if !refused {
 		for _, d := range tail {
 			if !l.decide(c, r, d, proto, false, t.guarded).allowed {
@@ -710,8 +717,8 @@ func zeroCopy(flags int) bool { return flags&unix.MSG_ZEROCOPY != 0 }
 func fastOpen(flags uint64) bool { return int(int32(flags))&unix.MSG_FASTOPEN != 0 }
 
 // sendDecision is sendDecisionCtl for a send that carries no ancillary data.
-func (l *Loop) sendDecision(n *notif, r *reader, sockfd int, d dest, raw []byte, flags uint64, prepare func() (sendArgs, bool)) {
-	l.sendDecisionCtl(n, r, sockfd, d, raw, false, flags, prepare)
+func (l *Loop) sendDecision(n *notif, r *reader, sockfd int, d dest, raw []byte, flags uint64, prepare func() (sendArgs, bool), same func() bool) {
+	l.sendDecisionCtl(n, r, sockfd, d, raw, false, flags, prepare, same)
 }
 
 // sendDecisionCtl is the shared body of sendto and sendmsg: resolve the socket, then either decide it
@@ -721,8 +728,9 @@ func (l *Loop) sendDecision(n *notif, r *reader, sockfd int, d dest, raw []byte,
 // refuses, R13b) or record it and continue (any other datagram, a unix one under a gate included, R13b). prepare
 // reads the bytes an allowed send will carry; the send itself is relayed on
 // the duplicate. control says the send carries ancillary data, which a relay cannot reproduce; flags is
-// the syscall's own flags argument.
-func (l *Loop) sendDecisionCtl(n *notif, r *reader, sockfd int, d dest, raw []byte, control bool, flags uint64, prepare func() (sendArgs, bool)) {
+// the syscall's own flags argument. same reads again what the kernel will take the destination from and reports whether
+// it is what was read before; a datagram that waited for a name lookup is asked it before it is continued.
+func (l *Loop) sendDecisionCtl(n *notif, r *reader, sockfd int, d dest, raw []byte, control bool, flags uint64, prepare func() (sendArgs, bool), same func() bool) {
 	c := l.table.Load()
 	if c.passesUnrecorded(r, d, false) {
 		l.respond(n, respContinue())
@@ -764,6 +772,9 @@ func (l *Loop) sendDecisionCtl(n *notif, r *reader, sockfd int, d dest, raw []by
 			return
 		}
 		l.respond(n, respContinue())
+		return
+	}
+	if !l.lookAgain(n, c, r, &t, d, false) || !l.lookAhead(n, c, r, &t, d, false) {
 		return
 	}
 	if t.dec.allowed || t.dec.continued {
@@ -837,6 +848,12 @@ func (l *Loop) sendDecisionCtl(n *notif, r *reader, sockfd int, d dest, raw []by
 			l.refuseNet(n, d, t.proto, t.dec)
 			return
 		}
+		if n.parked && !same() {
+			if !n.gone {
+				l.refuseNet(n, d, t.proto, refuse(ruleSendChanged))
+			}
+			return
+		}
 		// Best-effort: the address was read and admitted, and the kernel sends to its own copy of it, which a
 		// sibling thread can rewrite after this read (R13b, E33). best_effort marks exactly that.
 		l.respond(n, respContinue())
@@ -865,6 +882,9 @@ func (l *Loop) sendDecisionCtl(n *notif, r *reader, sockfd int, d dest, raw []by
 		return
 	}
 	if !t.dec.allowed {
+		if l.sendOwnServer(n, c, r, &t, d, control, flags, prepare) {
+			return
+		}
 		l.refuseNet(n, d, t.proto, t.dec)
 		return
 	}

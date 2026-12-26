@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -68,7 +68,10 @@ func TestLiveWaitingTitleStaysQualifiedInChrome(t *testing.T) {
 	}
 }
 
-func TestApprovalBandActualTabOrderInChrome(t *testing.T) {
+// TestApprovalAnswersActualTabOrderInChrome: Approvals has no band of its own. On a phone the first row of the queue is
+// followed, in the page's actual Tab order, by its own Allow once and Deny; wide, the card of the oldest request comes
+// first, with both answers before the queue's first link.
+func TestApprovalAnswersActualTabOrderInChrome(t *testing.T) {
 	c := placeChrome(t)
 	for _, width := range []int{360, 1280} {
 		for _, theme := range []string{"light", "dark"} {
@@ -77,26 +80,29 @@ func TestApprovalBandActualTabOrderInChrome(t *testing.T) {
 				tb := sweepTab(t, c, t.Name(), width, 900, theme)
 				defer c.closeTarget(t, tb.target)
 				c.call(t, tb.session, "Page.navigate", map[string]any{"url": a1URL(addr, "/approvals")})
-				tb.until(t, "band and queue", `document.readyState==='complete' && !!document.querySelector('.approval-queue a') && !!document.querySelector('#ask-banner button[value="deny"]')`)
-				if tb.eval(t, `(()=>{const q=[...document.querySelectorAll('.approval-queue a[href]')].find(e=>e.checkVisibility()&&e.tabIndex>=0);return ['approve','deny'].every(v=>document.querySelector('#ask-banner button[value="'+v+'"]').compareDocumentPosition(q)&Node.DOCUMENT_POSITION_FOLLOWING)})()`) != "true" {
-					t.Fatal("DOM order places the queue before an answer")
+				answers := map[bool]string{true: ".approval-queue .ap-row-act", false: ".ap-detail"}[width <= 600]
+				tb.until(t, "answers and queue", `document.readyState==='complete' && !!document.querySelector('.approval-queue a') && [...document.querySelectorAll(`+fmt.Sprintf("%q", answers+` button[value="deny"]`)+`)].some(e=>e.checkVisibility())`)
+				stop := func() string {
+					return strings.Trim(tb.eval(t, `(()=>{const e=document.activeElement;if(e===[...document.querySelectorAll('.approval-queue a[href]')].find(a=>a.checkVisibility()&&a.tabIndex>=0))return 'queue';if(e.matches('button[value]')&&e.closest(`+fmt.Sprintf("%q", answers)+`))return e.value;return ''})()`), `"`)
 				}
-				seen := map[string]bool{}
+				var order []string
 				for i := 0; i < 60; i++ {
 					tb.press(t, "Tab")
-					active := strings.Trim(tb.eval(t, `(()=>{const e=document.activeElement;if(e.closest('#ask-banner')&&e.matches('button[value]'))return e.value;if(e===[...document.querySelectorAll('.approval-queue a[href]')].find(a=>a.checkVisibility()&&a.tabIndex>=0))return 'queue';return ''})()`), `"`)
-					seen[active] = true
-					if active == "queue" {
-						break
+					if s := stop(); s != "" {
+						order = append(order, s)
+						if width <= 600 && len(order) == 3 || width > 600 && s == "queue" {
+							break
+						}
 					}
 				}
-				if !seen["queue"] || !seen["approve"] || !seen["deny"] {
-					t.Fatalf("actual Tab order did not reach both answers before the queue: %v", seen)
+				want := map[bool]string{true: "queue approve deny", false: "approve deny queue"}[width <= 600]
+				if got := strings.Join(order, " "); got != want {
+					t.Fatalf("actual Tab order is %q, want %q", got, want)
 				}
 				if out := os.Getenv("FIX3_SHOTS"); out != "" {
 					fix3Shot(t, c, tb, filepath.Join(out, "order"), fmt.Sprintf("band-%d-%s", width, theme), true)
 				}
-				tb.clean(t, "actual band tab order")
+				tb.clean(t, "actual answers tab order")
 			})
 		}
 	}

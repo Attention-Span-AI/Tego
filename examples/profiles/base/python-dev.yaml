@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # base/python-dev — a profile for ordinary development work in a Python project: installing packages and
 # running the tests; a contract adds any other build tool it calls (npm, go, make). A contract takes it with

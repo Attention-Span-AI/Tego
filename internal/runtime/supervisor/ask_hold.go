@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -12,17 +12,12 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
 )
 
-// askHeld releases the human wait when the original notification or run ends.
-// The duplicate socket or pinned file stays owned by its caller throughout.
-func (l *Loop) askHeld(n *notif, req ask.Request) (ask.Decision, error) {
-	return l.askHeldUnless(n, req, nil)
-}
-
-// askHeldUnless is askHeld that also withdraws the request once blocked reports true, which the hold's watcher asks at
-// each of its ticks: a held open that a live block landing while the person decides now refuses
-// (completeHeldAskOpen, heldAsk). It is withdrawn as a notification that went away withdraws it: the broker answers it
-// ask-unavailable by cancelled, so the dashboard's card and `tego ask` drop it and nobody is left asked about an open
-// that no answer could complete. The caller refuses it under the block (liveHeld). blocked runs on the watcher's
+// askHeldUnless releases the human wait when the original notification or run ends; the duplicate socket or pinned
+// file stays owned by its caller throughout. It also withdraws the request once blocked reports true, which the hold's
+// watcher asks at each of its ticks: a held open or change that a live block landing while the person decides now
+// refuses (completeHeldAskOpen, heldAsk, askMutation). It is withdrawn as a notification that went away withdraws it:
+// the broker answers it ask-unavailable by cancelled, so the dashboard's card and `tego ask` drop it and nobody is left
+// asked about something no answer could complete. The caller refuses it under the block. blocked runs on the watcher's
 // goroutine, so it must be safe there and must not block; nil never withdraws.
 func (l *Loop) askHeldUnless(n *notif, req ask.Request, blocked func() bool) (ask.Decision, error) {
 	if l.ask == nil || !l.valid(n) {
@@ -53,6 +48,9 @@ func (l *Loop) askHeldUnless(n *notif, req ask.Request, blocked func() bool) (as
 	}()
 	l.backfill(n)
 	d, err := l.ask(ctx, req)
+	if d.AskID != "" {
+		n.askID = d.AskID // a call asked again is decided by its last question
+	}
 	waitErr := ctx.Err()
 	cancel()
 	<-watchDone

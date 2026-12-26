@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package container holds the container image's files (Dockerfile, compose.yaml, the entrypoint, the machine config,
 // the hello agent and its smoke script; docs/user/container.md) and the tests that hold them to each other and to

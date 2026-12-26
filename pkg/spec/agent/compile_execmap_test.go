@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -20,16 +20,11 @@ func TestIsELFRefusesAFIFO(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Skipf("mkfifo: %v", err)
 	}
-	done := make(chan bool, 1)
-	go func() { done <- isELF(fifo) }()
-	select {
-	case got := <-done:
-		if got {
+	within(t, "isELF of a FIFO named like a shared object", func() {
+		if isELF(fifo) {
 			t.Error("a FIFO read as an ELF file")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("isELF waited on a FIFO named like a shared object")
-	}
+	})
 }
 
 // TestNativeCodeScanBoundedWarns: the scan beneath a write entry is bounded by entries and by time (I6), and says
@@ -88,6 +83,7 @@ func TestNativeCodeScanBoundedWarns(t *testing.T) {
 // known root (.venv, site-packages, node_modules, target, build), else the file's own directory. Tier landlock, which
 // decides no mapping (SEMANTICS §4), a covered tree and a contract with no exec: section say nothing.
 func TestNativeCodeUnderWriteEntryWarns(t *testing.T) {
+	t.Parallel()
 	elf := string(elf64("/lib64/ld-fake.so.2", 3))
 	setup := func(t *testing.T) *fixture {
 		f := newFixture(t)

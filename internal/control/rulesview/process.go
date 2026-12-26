@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -115,7 +115,7 @@ func viewOperation(ctx context.Context, payload []byte) ([]byte, error) {
 	case "inforce":
 		reply.InForce = inForceWithSource(ctx, req.Root, req.Run, o, true, scanned) // InForce, which in the worker reads in place
 	case "learn":
-		reply.Learned = Learn(ctx, req.Root, req.Anchor, req.Run)
+		reply.Learned = Learn(ctx, req.Root, req.Anchor, req.Run, o)
 	case "drift":
 		reply.Drifted = Drift(ctx, req.Root, req.Run, o)
 	case "origin":
@@ -140,21 +140,34 @@ func locationsOperation(ctx context.Context, payload []byte) ([]byte, error) {
 	if err := pathcheck.Decode(payload, &entries); err != nil {
 		return nil, err
 	}
+	// named is each entry's path with its folder's links resolved, the spelling a ref is made of.
+	named := map[string]bool{}
+	file := make([]string, len(entries))
 	for i := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		_, err := os.Lstat(entries[i].Path)
+		_, err := os.Stat(entries[i].Path) // a link to nothing names no file
 		entries[i].Gone = missingLocation(err)
 		if err != nil && !entries[i].Gone {
 			entries[i].Why = pathcheck.LocationError(err).Error()
 		}
-		entries[i].Resolved = ""
+		entries[i].Resolved, entries[i].Same = "", ""
+		spelled := entries[i].Path
 		if d, err := filepath.EvalSymlinks(filepath.Dir(entries[i].Path)); err == nil {
-			resolved := filepath.Join(d, filepath.Base(entries[i].Path))
-			if resolved != entries[i].Path {
-				entries[i].Resolved = resolved
+			spelled = filepath.Join(d, filepath.Base(entries[i].Path))
+			if spelled != entries[i].Path {
+				entries[i].Resolved = spelled
 			}
+		}
+		named[spelled] = true
+		if full, err := filepath.EvalSymlinks(entries[i].Path); err == nil && full != spelled {
+			file[i] = full
+		}
+	}
+	for i, full := range file {
+		if named[full] {
+			entries[i].Same = full
 		}
 	}
 	return pathcheck.Encode(entries)

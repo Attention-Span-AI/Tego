@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -163,11 +163,11 @@ func TestAskByIDArguments(t *testing.T) {
 		args    []string
 		want    string
 	}{
-		{cmdApprove(), []string{"q-bad"}, "an ask id (q- and 32 hex digits)"},
+		{cmdApprove(), []string{"q-bad"}, `"q-bad" is not an ask id (q- and 32 hex digits, or q- and the first 6 or more of them)`},
 		{cmdDeny(), nil, "tego ask lists the pending ones"},
 		{cmdAlternate(), []string{"q-0123456789abcdef0123456789abcdef"}, "and --file"},
 		{cmdAsk(), []string{"a", "b", "c"}, "at most a run id and an ask id"},
-		{cmdApprove(), []string{"r-3f9c2a1b-0dllq06ts7400-k7m2pq", "q-bad"}, `"q-bad" is not an ask id (q- and 32 hex digits); tego ask r-3f9c2a1b-0dllq06ts7400-k7m2pq lists`},
+		{cmdApprove(), []string{"r-3f9c2a1b-0dllq06ts7400-k7m2pq", "q-bad"}, `"q-bad" is not an ask id (q- and 32 hex digits, or q- and the first 6 or more of them); tego ask r-3f9c2a1b-0dllq06ts7400-k7m2pq lists`},
 	} {
 		f := flag.NewFlagSet(tc.command.Name, flag.ContinueOnError)
 		tc.command.Flags(f)

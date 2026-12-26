@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -21,6 +21,7 @@ var tegoConfigKept = []string{".config/tego/agents/a.yaml", ".config/tego/last-p
 // every enforcing tier whether it exists when the contract compiles or not, and the files beside it stay readable.
 // ADR 0067 denied the vendors' own stores and left Tego's copy of the same tokens open to every run.
 func TestBuiltInDenyReadCoversTegoSaveSignIns(t *testing.T) {
+	t.Parallel()
 	for _, present := range []bool{true, false} {
 		name := "absent"
 		if present {

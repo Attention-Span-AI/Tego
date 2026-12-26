@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -201,9 +202,9 @@ echo done > $r/done
 
 // TestIntegrationRunStartNamesTheFrozenDirectories (GAPS A12) at tier landlock through the real binary, under the
 // default record: summary with reads direct, where no read open reaches the supervisor: a directory made beside the
-// deny_read target's parent after the start (in the project, which stands here for $HOME: the test does not write in
+// deny_read target's parent after the start (in the project, which stands here for the home: the test does not write in
 // the invoking user's home), and a file in it, cannot be read, and no line records that refusal. What explains it is
-// run_start's deny_read_frozen, which names the project, each of its ancestors up to /, and so the binary's own $HOME,
+// run_start's deny_read_frozen, which names the project, each of its ancestors up to /, and the account's own home,
 // which the built-in ~/.ssh entry freezes too; and the one note tego run printed before the agent ran, which names
 // them as well.
 func TestIntegrationRunStartNamesTheFrozenDirectories(t *testing.T) {
@@ -236,9 +237,16 @@ func TestIntegrationRunStartNamesTheFrozenDirectories(t *testing.T) {
 			break
 		}
 	}
-	// As root under sudo the run's built-in entries are the invoking user's, whose home this process does not read.
-	if home, err := os.UserHomeDir(); err == nil && os.Geteuid() != 0 && !slices.Contains(frozen.Dirs, filepath.Clean(home)) {
-		t.Errorf("run_start.deny_read_frozen %q does not name the run's $HOME %s", frozen.Dirs, home)
+	// The built-in entries are under the account's home in the passwd database, whatever $HOME says, so a test home
+	// changes nothing here. As root under sudo they are the invoking user's, whose home this test does not look up.
+	if os.Geteuid() != 0 {
+		home, err := config.PasswdHome(os.Getuid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(frozen.Dirs, filepath.Clean(home)) {
+			t.Errorf("run_start.deny_read_frozen %q does not name the account's home %s", frozen.Dirs, home)
+		}
 	}
 	if slices.Contains(frozen.Dirs, filepath.Join(project, "old")) || frozen.Omitted != 0 {
 		t.Errorf("run_start.deny_read_frozen %q (omitted %d) names a sibling or omits one", frozen.Dirs, frozen.Omitted)

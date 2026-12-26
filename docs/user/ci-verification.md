@@ -37,7 +37,7 @@ certificates. Missing modern Fulcio fields, wrong attempt/invocation, self-hoste
 signer claims, duplicate fields or conflicting legacy fields fail closed.
 Its supported v0.3 bundle requires one transparency entry with an inclusion proof
 and a signed entry timestamp authenticating `integratedTime`. Missing deployed
-fields remain an acceptance blocker. Real GitHub compatibility is still owed.
+fields remain an acceptance blocker. It has not been checked against GitHub itself yet.
 
 To compare just a signed receipt with its retained record, use:
 

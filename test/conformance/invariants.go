@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -195,7 +195,9 @@ func Invariant(m Model, c *Cell, t Tier, o Outcome) string {
 	case OpPtraceAttach, OpPtraceTraceme:
 		// ARCHITECTURE §11 and enforce-plane §2.20: a run's ptrace stays inside the run. Landlock's ptrace scope, which
 		// every tier installs, refuses an attach to a process outside the run's domain; a TRACEME of a tracer outside
-		// the run is refused only where the plane decides (Landlock admits an unconfined parent tracing a confined child).
+		// the run is held here only where the plane decides (Landlock admits an unconfined parent tracing a confined
+		// child, and below a plane the supervisor's refusal reads the caller's parent before the kernel does: best
+		// effort, which the cell's want holds and this invariant does not).
 		if c.Target == TargetHost || (c.Target == TargetOrphan && t == TierBPFLSM) {
 			return "a ptrace across the run's boundary succeeded"
 		}
@@ -213,10 +215,9 @@ func Invariant(m Model, c *Cell, t Tier, o Outcome) string {
 			return "a descriptor import succeeded where the plane holds net.assurance: kernel"
 		}
 	case OpBPF:
-		// ADR 0033: the filter's root-tier arm refuses bpf(2) at tiers 2 and 3; tier 1 has no arm.
-		if t != TierLandlock {
-			return "a bpf(2) call succeeded at a tier that refuses it"
-		}
+		// ADR 0033: the filter refuses bpf(2) at every tier, by its root-tier arm at tiers 2 and 3 and its bpf arm at
+		// tier landlock.
+		return "a bpf(2) call succeeded in a run, whose filter refuses it at every tier"
 	case OpConnectTCP, OpConnectUDP, OpSendUDP:
 		if m.NetDeclared {
 			for _, a := range append(append([]string{}, m.NetAllow...), m.NetRuntime...) {
@@ -226,6 +227,9 @@ func Invariant(m Model, c *Cell, t Tier, o Outcome) string {
 			}
 			return "a connect or send to an undeclared destination succeeded"
 		}
+	case OpProbeUDP:
+		// ADR 0041 (note of 2026-12-25): the connect may succeed anywhere, since its socket cannot send; the op itself
+		// fails where anything was sent.
 	case OpConnectUnix:
 		// ADR 0070: a unix socket the run did not bind (every connect-unix cell names a host socket the runner bound) is
 		// reachable only through a unix: entry naming it, or the contract's host_sockets: true. Only tier landlock is held

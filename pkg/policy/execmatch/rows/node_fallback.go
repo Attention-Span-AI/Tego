@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rows
 
@@ -19,7 +19,7 @@ func fallbackNodeRow() *execmatch.Row {
 		// arguments, and each --loader names, with none; and it imports each module --test-reporter names that is not
 		// one of its own reporters when a test runs, with the script's arguments too (probed, with --test and with a
 		// script that runs a test). It finds a script or a -r module named without its .js (probed).
-		Interp: &execmatch.InterpSpec{ArgvRewrite: nodeArgvRewrite, Code: []string{"eval", "print"}, CodeUnless: []string{"interactive", "build-snapshot"},
+		Interp: &execmatch.InterpSpec{ArgvRewrite: nodeArgvRewrite, Code: []string{"eval", "print"}, CodeUnless: []string{"interactive", "build-snapshot"}, CheckOnly: []string{"check"},
 			Preload: []string{"require", "import", "test-reporter"}, Loaders: []string{"loader"}, Scripts: entryScripts,
 			Extensions: []string{".js"}},
 	}

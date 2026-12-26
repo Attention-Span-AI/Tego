@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -12,6 +12,7 @@ import (
 )
 
 func TestReceiptTabShowsPendingAskLimit(t *testing.T) {
+	t.Parallel()
 	root, id := t.TempDir(), "r-aaaaaaaa-0000000000009-asklim"
 	at := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	var lines strings.Builder

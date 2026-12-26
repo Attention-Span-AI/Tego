@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -817,8 +817,9 @@ func recordOnly(rt *agent.RuleTable) *agent.RuleTable {
 }
 
 // adoptContract is the contract of an adoption with no --boundary: the agent's program, the record level, tier
-// cgroup, capture off (the agent's environment cannot be changed), and an empty deny_read, so that no built-in entry
-// is refused by a listener: a record-only adoption refuses nothing.
+// cgroup, capture off (the agent's environment cannot be changed), an empty deny_read, so that no built-in entry
+// is refused by a listener, and net: {mode: open}, since a contract with no net: section refuses connects (ADR
+// 0179): a record-only adoption refuses nothing.
 type adoptContract struct {
 	Version int      `yaml:"version"`
 	Name    string   `yaml:"name"`
@@ -829,6 +830,9 @@ type adoptContract struct {
 	FS      struct {
 		DenyRead []string `yaml:"deny_read"`
 	} `yaml:"fs"`
+	Net struct {
+		Mode string `yaml:"mode"`
+	} `yaml:"net"`
 }
 
 // adoptName is the run's agent name for a process: adopt- and its name as the kernel gives it (comm: a script's own
@@ -849,6 +853,7 @@ func writeAdoptContract(t adopt.Process, record string) (string, func(), error) 
 	c := adoptContract{Version: 0, Name: adoptName(t), Command: []string{t.Exe}, Record: record,
 		Tier: string(backend.TierCgroup), Capture: string(agent.CaptureOff)}
 	c.FS.DenyRead = []string{}
+	c.Net.Mode = agent.NetModeOpen
 	data, err := agent.EncodeYAML(c) // Canonical's writer, so the program loads back as it is (genericContractYAML)
 	if err != nil {
 		return "", nil, err
@@ -995,8 +1000,10 @@ func unenforceableForAdoption(rt *agent.RuleTable) []string {
 	if n := c.Net; n != nil {
 		const socketWhy = "a socket keeps the cgroup it was made in, so a socket the agent made before it was adopted is " +
 			"not governed, and with no supervisor the record cannot tell its connects from a governed one's"
-		for _, a := range n.Allow {
-			add("net.allow %s: %s", a, socketWhy)
+		if !c.NetDefaulted() { // the default section's entries are said below, as the section
+			for _, a := range n.Allow {
+				add("net.allow %s: %s", a, socketWhy)
+			}
 		}
 		for _, a := range n.Ask {
 			add("net.ask %s: an approval needs the supervisor, which a running process does not have", a)
@@ -1004,13 +1011,22 @@ func unenforceableForAdoption(rt *agent.RuleTable) []string {
 		for _, l := range n.Listen {
 			add("net.listen %s: %s", l, socketWhy)
 		}
+		if n.OwnServers {
+			add("net.own_servers: true: the supervisor makes the agent's binds and connects, and a running process has none")
+		}
 		if len(n.HTTP) != 0 || n.Proxy != nil {
 			add("net.http and net.proxy: request rules need the forwarder, which a running process does not use")
 		}
 		if len(n.Ingress) != 0 || n.Limits != nil || n.DNS != nil {
 			add("net.ingress, net.limits and net.dns: %s", socketWhy)
 		}
-		if len(n.Allow)+len(n.Ask)+len(n.Listen) == 0 {
+		switch {
+		case c.NetDefaulted():
+			// The default section is a net: section the person did not write (ADR 0179): say so, and how to adopt anyway.
+			add("net: with no net: section every connect but the models' hosts is refused (ADR 0179), which the run's "+
+				"network programs can hold only on sockets made after the adoption: %s; write net: {mode: open} to adopt "+
+				"with no network rule", socketWhy)
+		case len(n.Allow)+len(n.Ask)+len(n.Listen) == 0:
 			add("net: a net section refuses every connect it does not list, which the run's network programs can hold only "+
 				"on sockets made after the adoption: %s", socketWhy)
 		}

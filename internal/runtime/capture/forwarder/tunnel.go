@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -280,7 +280,7 @@ func (l *Listener) connectTunnel(w http.ResponseWriter, r *http.Request, pid int
 			return
 		}
 		writer := &flushWriter{writer: w, controller: controller}
-		if rule := runDuplex(ctx, tunnel, r.Body, upstream, upstream, writer, bounds, false, l.activity); rule != "" {
+		if rule := l.runDuplex(ctx, tunnel, r.Body, upstream, upstream, writer, bounds, false); rule != "" {
 			l.protocolDecision(r, pid, "connect_tunnel", rule, false)
 		}
 		return
@@ -299,7 +299,7 @@ func (l *Listener) connectTunnel(w http.ResponseWriter, r *http.Request, pid int
 		return
 	}
 	_ = client.SetDeadline(time.Time{})
-	if rule := runDuplex(ctx, tunnel, buffer.Reader, upstream, upstream, client, bounds, false, l.activity); rule != "" {
+	if rule := l.runDuplex(ctx, tunnel, buffer.Reader, upstream, upstream, client, bounds, false); rule != "" {
 		l.protocolDecision(r, pid, "connect_tunnel", rule, false)
 	}
 }
@@ -422,7 +422,7 @@ func (l *Listener) webSocketTunnel(w http.ResponseWriter, r *http.Request, pid i
 		return
 	}
 	_ = client.SetDeadline(time.Time{})
-	if rule := runDuplex(ctx, tunnel, buffer.Reader, upstream, upstream, client, bounds, true, l.activity); rule != "" {
+	if rule := l.runDuplex(ctx, tunnel, buffer.Reader, upstream, upstream, client, bounds, true); rule != "" {
 		l.protocolDecision(r, pid, "websocket", rule, false)
 	}
 }
@@ -482,8 +482,21 @@ func tunnelCopy(dst io.Writer, src io.Reader, budget *tunnelBudget) error {
 	}
 }
 
-func runDuplex(ctx context.Context, tunnel *proxyTunnel, clientRead io.Reader, upstreamWrite io.Writer, upstreamRead io.Reader, clientWrite io.Writer, bounds agent.ProxyBounds, websocket bool, meter *activityMeter) string {
-	budget := &tunnelBudget{max: bounds.MaxTunnelBytes, activity: make(chan struct{}, 1), meter: meter}
+// guardedPump runs one direction of a tunnel on a goroutine net/http does not own, where a panic would end the whole
+// launcher. A panic ends this tunnel instead: it is recorded as notePanic does and the direction ends with the
+// error ifPanic, which for a WebSocket is the framing refusal.
+func (l *Listener) guardedPump(where string, pump func() error, ifPanic error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			l.notePanic(where, p)
+			err = ifPanic
+		}
+	}()
+	return pump()
+}
+
+func (l *Listener) runDuplex(ctx context.Context, tunnel *proxyTunnel, clientRead io.Reader, upstreamWrite io.Writer, upstreamRead io.Reader, clientWrite io.Writer, bounds agent.ProxyBounds, websocket bool) string {
+	budget := &tunnelBudget{max: bounds.MaxTunnelBytes, activity: make(chan struct{}, 1), meter: l.activity}
 	type pumpResult struct {
 		err        error
 		fromClient bool
@@ -492,9 +505,9 @@ func runDuplex(ctx context.Context, tunnel *proxyTunnel, clientRead io.Reader, u
 	pump := func(dst io.Writer, src io.Reader, masked bool) {
 		var err error
 		if websocket {
-			err = websocketFrames(dst, src, masked, bounds.MaxFrameBytes, budget)
+			err = l.guardedPump("websocket frames", func() error { return websocketFrames(dst, src, masked, bounds.MaxFrameBytes, budget) }, errWebSocketFrame)
 		} else {
-			err = tunnelCopy(dst, src, budget)
+			err = l.guardedPump("tunnel copy", func() error { return tunnelCopy(dst, src, budget) }, io.ErrClosedPipe)
 		}
 		if errors.Is(err, io.EOF) {
 			if half, ok := dst.(interface{ CloseWrite() error }); ok {

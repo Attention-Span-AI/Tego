@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
 import (
+	"github.com/attention-span-ai/tego/internal/check/gaps"
 	receiptspec "github.com/attention-span-ai/tego/pkg/spec/receipt"
 )
 
@@ -72,6 +73,12 @@ const (
 type Receipt struct {
 	receiptspec.Receipt
 
+	// GapKinds is, for the coverage codes missed-actions and capture-gap, the kinds of gap their line counts, in words
+	// (gaps.KindsWords), each from the gap line's own reason: "an HTTP/2 exchange that capture cannot read (h2)". The
+	// closing summary and the text receipt print it after the sentence; it is not in the JSON, whose sentence stays as
+	// the releases wrote it, and a receipt read back from JSON has none.
+	GapKinds map[string]string `json:"-"`
+
 	// home is Options.Home, or the home the run recorded, for the text layout only.
 	home string
 	// startBy is the tego build run_start names (tego_version and commit): the build that ran the run, as the record
@@ -86,6 +93,21 @@ type Receipt struct {
 	// built-in refusal of setsockopt(TCP_ULP) (builtInULP): kernel TLS, and any other name. Only the words read them
 	// (RefusalGroups); every count a script reads keeps them as the record does.
 	ulpTLS, ulpOther int
+	// noModels says the record holds that the contract declares no models[] endpoint (whyNoModels) and no other capture
+	// gap: only the check's --require-ended reads it.
+	noModels bool
+	// sysLookupRefusals counts the refusals of Refusals.Total that are routine system lookups (syslookup.IsSocket: the nscd
+	// socket, systemd's userdb and resolved, the D-Bus buses). Only the words read it: a script keeps the total.
+	sysLookupRefusals int
+	// lookupAttempts counts the refusals of Refusals.Total that are a name lookup's address probes (syslookup.LookupAttempt):
+	// the headline says them apart (LookupAttempts). Only the words read it: a script keeps the total.
+	lookupAttempts int
+	// droppedExecs is the seq of each refused exec line that says its program is a file the run wrote itself (the supervisor's
+	// dropped mark, R16b): only the words read it (RefusalIsRunWritten); the receipt's fields stay as they were.
+	droppedExecs map[uint64]bool
+	// commandVia is the command_via of each refused exec line whose rule is an exec.args rule, by seq: only the words read
+	// it (RefusalCommandVia), since a worded allow and the core-tool name rule refuse under the same rule name.
+	commandVia map[uint64]string
 	// sameFile is each refused exec a live block refused as another name of its program's file
 	// (liveblock.SameFileNote), with its count, in the order first seen, at most MaxTop: only the words read it
 	// (SameFile).
@@ -98,4 +120,24 @@ type Receipt struct {
 	// and the largest one of any line, which a live receipt's time taken counts from and must pass (Check).
 	price               pricing
 	startMono, lastMono uint64
+	// noReason is how many gap lines said the agent was given no reason file (gaps.ReasonUnavailable): only
+	// ReasonUnavailableNote reads it, so the closing lines can say it where the receipt's notes are not printed.
+	noReason int
 }
+
+// ReasonUnavailableNote is the note that says the run's agent was given no reason file (gaps.ReasonUnavailableWords), "" when
+// the run's record has no such gap. No action went unrecorded and the coverage is not made partial by it.
+func (rc *Receipt) ReasonUnavailableNote() string {
+	if rc == nil || rc.noReason == 0 {
+		return ""
+	}
+	return gaps.ReasonUnavailableWords(rc.noReason)
+}
+
+// RefusalIsRunWritten reports whether the refused exec at seq is a file the run itself wrote and then started (the supervisor's
+// dropped mark on the line): a run under rules cannot start such a file.
+func (rc *Receipt) RefusalIsRunWritten(seq uint64) bool { return rc.droppedExecs[seq] }
+
+// RefusalCommandVia is the interpretation that read the refused exec at seq (the line's command_via: name, argv0, shebang,
+// loader), for a refusal under an exec.args rule; "" for any other refusal, or a line that does not say.
+func (rc *Receipt) RefusalCommandVia(seq uint64) string { return rc.commandVia[seq] }

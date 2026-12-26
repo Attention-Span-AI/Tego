@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -46,10 +46,15 @@ func (r *Report) addMountWarnings(uid int) {
 	if extra := len(warnings) - maxWarnings; extra > 0 {
 		warnings = append(warnings[:maxWarnings], fmt.Sprintf("and %d more mount warnings", extra))
 	}
-	for i := range r.Results {
-		if r.Results[i].ID == CheckFanotify {
-			r.Results[i].Detail += "; WARNING: " + strings.Join(warnings, "; WARNING: ")
-			return
+	// The root probe of fanotify carries them where it ran. An ordinary user's does not (it needs root and is skipped), yet
+	// the facts are readable without root (/proc/self/mountinfo and the home), and tier landlock, the one that user has,
+	// is the tier the warning is about: they go on the Landlock probe then, so the brief says them too.
+	for _, id := range []CheckID{CheckFanotify, CheckLandlock} {
+		for i := range r.Results {
+			if r.Results[i].ID == id && r.Results[i].OK {
+				r.Results[i].Detail += "; WARNING: " + strings.Join(warnings, "; WARNING: ")
+				return
+			}
 		}
 	}
 }

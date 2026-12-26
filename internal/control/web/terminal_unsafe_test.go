@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -67,6 +67,7 @@ func (f *rulesFix) writeRunQ(t *testing.T, id, source, cwd string, t0 time.Time,
 // page says why in plain text; the line of a folder that prints is unchanged. The page's Content-Security-Policy and its
 // scripts-off behaviour are untouched: the notice is escaped text in the same block, and a Copy copies that text.
 func TestTerminalTwinsShowNoLineForAValueThatCannotBeShown(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	t0 := time.Now().Add(-30 * time.Minute).UTC().Truncate(time.Millisecond)
 	for i, name := range []string{"a\nb", "a\x1b[2Jb", "a\u202eb"} {

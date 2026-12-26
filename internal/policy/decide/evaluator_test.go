@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -11,6 +11,7 @@ import (
 )
 
 func TestIndexedEvaluatorMatchesReference(t *testing.T) {
+	t.Parallel()
 	tiers := []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM, backend.TierObserve}
 	count := genPlaneTables(sampled(func(desc string, rt *agent.RuleTable) {
 		e := NewEvaluator(rt)

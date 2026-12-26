@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
@@ -34,16 +35,17 @@ type walk struct {
 	in                                          io.Reader
 	out                                         io.Writer
 	tty                                         bool   // a person at a terminal (not a test's plain input)
-	accessible                                  bool   // Huh's plain prompts: no terminal drawing (tests, TERM=dumb)
+	accessible                                  bool   // plain prompts: no terminal drawing (tests, TERM=dumb, a terminal without a size)
 	col                                         string // where results and questions start: colStep in the guide
 	dcol                                        string // where detail and command lines start; empty is colDetail, under the guide's step text
 	green, red, yellow, cyan, dim, bold, offEsc string
+	check                                       *machineCheck // the welcome's machine check, until storeCheck stores it
 }
 
 // newWalk talks on in and out. tty is a real terminal: colour and Huh's drawn prompts; otherwise plain prompts that read
 // one line per answer.
 func newWalk(in io.Reader, out io.Writer, tty bool) *walk {
-	g := &walk{startPath: os.Getenv("PATH"), startLogins: make(map[string]string), in: in, out: out, tty: tty, accessible: !tty || os.Getenv("TERM") == "dumb", col: colStep}
+	g := &walk{startPath: os.Getenv("PATH"), startLogins: make(map[string]string), in: in, out: out, tty: tty, accessible: !tty || os.Getenv("TERM") == "dumb" || noSize(out), col: colStep}
 	for _, a := range guideAgents {
 		for _, login := range a.logins {
 			if value, set := os.LookupEnv(login.envVar); set {
@@ -65,10 +67,6 @@ func newWalk(in io.Reader, out io.Writer, tty bool) *walk {
 func (g *walk) line(format string, a ...any) { fmt.Fprintf(g.out, format+"\n", a...) }
 
 func (g *walk) top(s string) { g.line("%s%s", colTop, s) }
-
-func (g *walk) step(n int, title string) {
-	g.line("\n%s%s%d/4  %s%s", colTop, g.bold, n, title, g.offEsc)
-}
 
 func (g *walk) ok(s string) { g.line("%s%s✓%s %s", g.col, g.green, g.offEsc, s) }
 
@@ -103,24 +101,39 @@ func (g *walk) answered(q, a string) {
 // theme is the one look every input shares: drawn at colStep, no border, the input under the question at colInput,
 // > as the cursor in lists and checklists, [x] for a checked item, a gray example in an empty field. The key hint and
 // an error are drawn by hinted, under the input.
+//
+// Huh asks its theme for the styles again for every part of every line it draws, and only reads them, so each shade is
+// built once for a form: building them each time was more than half of the work behind a key press.
 func (g *walk) theme() huh.Theme {
+	build := func(isDark bool) func() *huh.Styles {
+		return sync.OnceValue(func() *huh.Styles { return g.styles(isDark) })
+	}
+	dark, light := build(true), build(false)
 	return huh.ThemeFunc(func(isDark bool) *huh.Styles {
-		t := huh.ThemeBase(isDark)
-		t.Form.Base = lipgloss.NewStyle().MarginLeft(len(g.col))
-		t.Focused.Base = lipgloss.NewStyle()
-		t.Focused.Title = lipgloss.NewStyle()
-		t.Focused.ErrorIndicator = lipgloss.NewStyle()
-		t.Focused.ErrorMessage = lipgloss.NewStyle()
-		t.Focused.SelectSelector = lipgloss.NewStyle().SetString(colInput + "> ")
-		t.Focused.MultiSelectSelector = lipgloss.NewStyle().SetString(colInput + "> ")
-		t.Focused.SelectedOption = lipgloss.NewStyle().Bold(true)
-		t.Focused.UnselectedOption = lipgloss.NewStyle()
-		t.Focused.SelectedPrefix = lipgloss.NewStyle().SetString("[x] ")
-		t.Focused.UnselectedPrefix = lipgloss.NewStyle().SetString("[ ] ")
-		t.Focused.TextInput.Prompt = lipgloss.NewStyle()
-		t.Focused.TextInput.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-		t.Blurred = t.Focused
-		t.Blurred.MultiSelectSelector = lipgloss.NewStyle().SetString(colInput + "  ")
-		return t
+		if isDark {
+			return dark()
+		}
+		return light()
 	})
+}
+
+// styles is theme's look for a dark or a light terminal.
+func (g *walk) styles(isDark bool) *huh.Styles {
+	t := huh.ThemeBase(isDark)
+	t.Form.Base = lipgloss.NewStyle().MarginLeft(len(g.col))
+	t.Focused.Base = lipgloss.NewStyle()
+	t.Focused.Title = lipgloss.NewStyle()
+	t.Focused.ErrorIndicator = lipgloss.NewStyle()
+	t.Focused.ErrorMessage = lipgloss.NewStyle()
+	t.Focused.SelectSelector = lipgloss.NewStyle().SetString(colInput + "> ")
+	t.Focused.MultiSelectSelector = lipgloss.NewStyle().SetString(colInput + "> ")
+	t.Focused.SelectedOption = lipgloss.NewStyle().Bold(true)
+	t.Focused.UnselectedOption = lipgloss.NewStyle()
+	t.Focused.SelectedPrefix = lipgloss.NewStyle().SetString("[x] ")
+	t.Focused.UnselectedPrefix = lipgloss.NewStyle().SetString("[ ] ")
+	t.Focused.TextInput.Prompt = lipgloss.NewStyle()
+	t.Focused.TextInput.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	t.Blurred = t.Focused
+	t.Blurred.MultiSelectSelector = lipgloss.NewStyle().SetString(colInput + "  ")
+	return t
 }

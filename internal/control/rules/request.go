@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -36,10 +36,7 @@ func (s *RequestService) Current(ref string) (*Current, error) {
 
 // History reads a source's change history within this request's bound.
 func (s *RequestService) History(ref string) ([]HistoryEntry, error) {
-	if !s.remote() {
-		return s.Service.History(ref)
-	}
-	return remoteService[[]HistoryEntry](s.Service, s.ctx, "History", struct{ Ref string }{ref})
+	return s.history(s.ctx, ref, true)
 }
 
 // Feed reads change history within this request's bound.

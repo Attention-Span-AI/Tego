@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -17,6 +17,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/check/status"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -84,12 +85,19 @@ func TestBlockCrossRunRefused(t *testing.T) {
 		if n := blocks(dirB, idB); n != 1 {
 			t.Errorf("run B holds %d blocks, want 1", n)
 		}
+		// The record says the block came from inside the run, not from a terminal.
+		if o, err := liveblock.Read(dirB, idB); err != nil || len(o.Blocks) != 1 || !strings.HasSuffix(o.Blocks[0].By, " cli inside run "+idB) {
+			t.Errorf("the block's by is not the governed caller's: %+v, %v", o, err)
+		}
 	})
 	t.Run("outside every run: allowed", func(t *testing.T) {
 		outsideEveryRun(t)
 		callerRun(t, "", errors.New("must not be read outside a run"))
 		if code, out, errs := run(t, "block", idB, "net", "example.com:443"); code != identity.ExitOK || !strings.Contains(out, idB+": blocked") {
 			t.Errorf("exit %d stdout %q stderr %q", code, out, errs)
+		}
+		if o, err := liveblock.Read(dirB, idB); err != nil || len(o.Blocks) == 0 || !strings.HasSuffix(o.Blocks[len(o.Blocks)-1].By, " cli") {
+			t.Errorf("a block from outside every run is not by a plain cli: %+v, %v", o, err)
 		}
 	})
 	t.Run("own run unknown: refused", func(t *testing.T) {
@@ -176,14 +184,8 @@ func liveRunWithGaps(t *testing.T, gaps []record.GapPayload) (dir, id string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			return dir, id
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stand-in launcher never took the lock")
-		}
-	}
+	testutil.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, "the stand-in launcher takes the lock")
+	return dir, id
 }
 
 // pauseGap is the launcher's line for a pause or a resume of serial.

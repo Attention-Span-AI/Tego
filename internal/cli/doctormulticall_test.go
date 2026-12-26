@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +122,42 @@ func TestDoctorMulticallGolden(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("doctor's multicall line differs from %s:\ngot:\n%s\nwant:\n%s", golden, got, want)
 		}
+	}
+}
+
+// TestDoctorMulticallGNUFile: on a host whose ls leads to GNU's single coreutils file (NixOS, coreutils-single images),
+// doctor's line says an exec.allow entry admits its own name only (ADR 0174 D18), not every program the file holds.
+func TestDoctorMulticallGNUFile(t *testing.T) {
+	var b bytes.Buffer
+	c := &multicallCheck{Name: "ls", Path: "/run/current-system/sw/bin/ls", GNU: true,
+		MulticallFile: agent.MulticallFile{Resolved: "/nix/store/x-coreutils-full-9.12/bin/coreutils", Links: 1, Dispatcher: true}}
+	if err := writeMulticallCheck(&b, c); err != nil {
+		t.Fatal(err)
+	}
+	got := b.String()
+	if strings.Contains(got, "any of its names admits every program") || !strings.Contains(got, "GNU's core tools as one program file") ||
+		!strings.Contains(got, "an allow-list run starts it only under the names its contract grants") ||
+		!strings.Contains(got, "best effort where the run's start line lists exec.rules/argv") {
+		t.Errorf("line %q: want GNU's file named, its names admitted one by one in an allow-list run, and the best-effort clause", got)
+	}
+}
+
+// TestDoctorMulticallRustFile: on a host whose ls leads to the Rust core tools' one file (Ubuntu 25.10 and later), doctor's
+// line says an allow-list run starts it only as the tools its contract grants (ADR 0174 D23), not that an entry for one
+// name admits the file by any name.
+func TestDoctorMulticallRustFile(t *testing.T) {
+	var b bytes.Buffer
+	c := &multicallCheck{Name: "ls", Path: "/usr/bin/ls", Rust: true,
+		MulticallFile: agent.MulticallFile{Resolved: "/usr/lib/cargo/bin/coreutils/ls", Links: 115}}
+	if err := writeMulticallCheck(&b, c); err != nil {
+		t.Fatal(err)
+	}
+	got := b.String()
+	if strings.Contains(got, "by any name") || strings.Contains(got, "admits that name's link") ||
+		!strings.Contains(got, "the Rust core tools as one program file") ||
+		!strings.Contains(got, "an allow-list run starts it only as the tools its contract grants") ||
+		!strings.Contains(got, "best effort where the run's start line lists exec.rules/argv") ||
+		!strings.Contains(got, "an entry for coreutils itself admits every program it holds") {
+		t.Errorf("line %q: want the Rust file named, its tools admitted one by one in an allow-list run, and the best-effort clause", got)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuilderLeakingRunRenderedFormSavesUnchanged(t *testing.T) {
+	t.Parallel()
 	root := sysFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)

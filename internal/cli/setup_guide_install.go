@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,8 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
+
+// nixLDMissing says this machine is NixOS and a program built for another system cannot start on it. A test replaces it.
+var nixLDMissing = func() bool { return nixos.Is() && !nixLDActive() }
 
 // installed checks the agent's program by absolute path or on PATH, offering to install a known agent.
 func (g *walk) installed(ctx context.Context, a guideAgent, name, program, home string) (int, error) {
@@ -30,6 +34,13 @@ func (g *walk) installed(ctx context.Context, a guideAgent, name, program, home 
 		}
 		return identity.ExitFinding, nil
 	}
+	notes := notFoundNotes([]string{program})
+	if a.node != "" {
+		notes = notes[:1] // the NixOS ways after it speak of nix-ld, which an agent on Node.js does not need (nodeWaysNixOS)
+	}
+	for _, note := range notes {
+		g.detail(note)
+	}
 	if a.install == "" {
 		g.bad(program + " isn't installed. Install it, then run tego setup again.")
 		return identity.ExitFinding, nil
@@ -39,6 +50,9 @@ func (g *walk) installed(ctx context.Context, a guideAgent, name, program, home 
 		g.cmd(a.install)
 		return identity.ExitFinding, nil
 	}
+	if code, handled, err := g.nodeFor(ctx, a, name, home); handled || err != nil {
+		return code, err
+	}
 	g.detail("This fetches and runs the current upstream installer with your permissions:")
 	g.cmd(a.install)
 	if code, err := g.askAndInstall(ctx, a, name, home); code != identity.ExitOK || err != nil {
@@ -47,25 +61,57 @@ func (g *walk) installed(ctx context.Context, a guideAgent, name, program, home 
 	return g.programOnPath(ctx, name, program, home)
 }
 
-// askAndInstall asks to run the agent's installer and runs it, as often as the person leaves it and asks again. A
-// refusal, or an installer that failed, ends with the line to type instead.
+// askAndInstall asks to run the agent's own installer. Where the program that installer fetches cannot start (NixOS
+// without nix-ld), not running it is the first choice, and a refusal ends with the two NixOS ways.
 func (g *walk) askAndInstall(ctx context.Context, a guideAgent, name, home string) (int, error) {
+	runFirst := !(a.needsLoader && nixLDMissing())
+	return g.askInstall(ctx, installQuestion{
+		ask: "Install " + name + " now?", yes: "Runs " + name + "'s own installer", no: "Shows the install line instead",
+		name: name, runFirst: runFirst,
+		run: func(c context.Context) bool { return g.installAgent(c, a, home) },
+		declined: func() {
+			if !runFirst {
+				// The vendor's line cannot start the program here: the two NixOS ways are the answer, last on the screen.
+				g.todo("Install " + name + " one of the two NixOS ways, then run tego setup again.")
+				g.detail(nixosAgentWays)
+				return
+			}
+			g.todo("Install " + name + " with this line, then run tego setup again:")
+			g.cmd(a.install)
+		},
+	})
+}
+
+// installQuestion is one offer to install something: the question, what Yes and No say, what is being installed, whether
+// Yes comes first, the installer (it says why it failed) and what a No is answered with.
+type installQuestion struct {
+	ask, yes, no, name string
+	runFirst           bool
+	run                func(context.Context) bool
+	declined           func()
+}
+
+// askInstall asks q and installs, as often as the person leaves the installer and asks again.
+func (g *walk) askInstall(ctx context.Context, q installQuestion) (int, error) {
+	run := 0 // the index of "Yes": yesNoItems puts the recommended choice first
+	if !q.runFirst {
+		run = 1
+	}
 	for {
-		pick, err := g.chooseOne("Install "+name+" now?", yesNoItems("Runs "+name+"'s own installer", "Shows the install line instead", true))
+		pick, err := g.chooseOne(q.ask, yesNoItems(q.yes, q.no, q.runFirst))
 		if err != nil {
 			return 0, err
 		}
-		if pick != 0 {
-			g.todo("Install " + name + " with this line, then run tego setup again:")
-			g.cmd(a.install)
+		if pick != run {
+			q.declined()
 			return identity.ExitFinding, nil
 		}
-		g.detail("Installing " + name + "…")
+		g.detail("Installing " + q.name + "…")
 		if g.tty {
 			g.detail("Press Ctrl-C to stop the installer and come back to the question above.")
 		}
 		ok := false
-		left, err := g.leavable(ctx, func(c context.Context) { ok = g.installAgent(c, a, home) })
+		left, err := g.leavable(ctx, func(c context.Context) { ok = q.run(c) })
 		if err != nil {
 			return 0, err // Ctrl-C while it installed, with the guide's own context: the same ending as at a question
 		}
@@ -83,20 +129,20 @@ func (g *walk) askAndInstall(ctx context.Context, a guideAgent, name, home strin
 // programOnPath checks that the installed program can be found now. The installers put it in ~/.local/bin, which this
 // shell's PATH may not have yet: the guide's own PATH gets it, and the recap tells the person how to add it to theirs.
 func (g *walk) programOnPath(ctx context.Context, name, program, home string) (int, error) {
-	localBin := filepath.Join(home, ".local", "bin")
-	_ = os.Setenv("PATH", localBin+":"+os.Getenv("PATH"))
+	bin := filepath.Join(home, localBin)
+	_ = os.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	resolved, err := guideLookPath(program)
 	if err != nil {
 		g.bad(name + " was installed, but " + program + " isn't on your PATH")
 		return identity.ExitFinding, nil
 	}
-	if filepath.Dir(resolved) == localBin {
+	if filepath.Dir(resolved) == bin {
 		present := false
 		for _, entry := range filepath.SplitList(g.startPath) {
-			present = present || filepath.Clean(entry) == localBin
+			present = present || filepath.Clean(entry) == bin
 		}
 		if !present {
-			g.pathExport = localBin
+			g.pathExport = bin
 		}
 	}
 	g.ok(strings.TrimSpace("Installed " + name + " " + guideVersion(ctx, program)))
@@ -123,9 +169,14 @@ func (g *walk) leavable(ctx context.Context, step func(context.Context)) (left b
 	return false, nil
 }
 
-// installAgent runs a's install line with its output in ~/.tego/setup-install.log; on failure it shows the log's last
-// lines and where the whole log is.
+// installAgent runs a's install line.
 func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool {
+	return g.logged(ctx, home, a.label, func(log io.Writer) error { return guideInstall(ctx, a.install, log) })
+}
+
+// logged runs install, which installs what name says, with its output in ~/.tego/setup-install.log; on failure it shows
+// the log's last lines and where the whole log is.
+func (g *walk) logged(ctx context.Context, home, name string, install func(log io.Writer) error) bool {
 	if learnEUID() == 0 {
 		g.bad("An agent installer cannot run as root.")
 		return false
@@ -138,14 +189,21 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 	}
 	defer func() { _ = f.Close() }()
 	stop := g.swim()
-	err = guideInstall(ctx, a.install, f)
+	err = install(f)
 	stop()
 	if err != nil {
 		if ctx.Err() != nil {
 			return false
 		}
-		g.bad(a.label + " didn't install: " + err.Error())
-		if _, err := f.Seek(0, io.SeekStart); err == nil {
+		why, todo := downloadCause(err)
+		if why == "" {
+			why = err.Error()
+		}
+		g.bad(name + " didn't install: " + why)
+		if todo != "" {
+			// The cause is known, so curl's own lines are left in the log.
+			g.detail(todo)
+		} else if _, err := f.Seek(0, io.SeekStart); err == nil {
 			if b, err := io.ReadAll(f); err == nil {
 				lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 				if len(lines) > 5 {
@@ -157,6 +215,9 @@ func (g *walk) installAgent(ctx context.Context, a guideAgent, home string) bool
 			}
 		}
 		g.detail("The full log is in " + tildeHome(logPath, home))
+		if nixos.Is() {
+			g.detail(agentWaysHere())
+		}
 		return false
 	}
 	return true

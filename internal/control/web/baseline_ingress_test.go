@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -25,21 +25,17 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// Each entry exercises a consumer, rather than merely testing the shared validator.
-// The fixture commitments stay unchanged. A reader must refuse the original raw
-// shape even when encoding/json would restore a committed zero value.
-func TestBaselineRawEvidenceIngresses(t *testing.T) {
-	data, err := os.ReadFile("../../../spec/record/v1/fixtures/baseline/applied.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	line := bytes.Split(data, []byte{'\n'})[0]
-	event, err := record.Decode(line)
-	if err != nil {
-		t.Fatal(err)
-	}
+// baselineIngress is one consumer of a recorded run_start line.
+type baselineIngress struct {
+	name string
+	read func(*record.Event) error
+}
+
+// baselineIngresses are the consumers, reading a ledger of their own that holds only run's folder dir.
+func baselineIngresses(t *testing.T, run string) (dir string, _ []baselineIngress) {
+	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, event.Run)
+	dir = filepath.Join(root, run)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -51,10 +47,7 @@ func TestBaselineRawEvidenceIngresses(t *testing.T) {
 		defer r.Close()
 		return f(r)
 	}
-	ingresses := []struct {
-		name string
-		read func(*record.Event) error
-	}{
+	return dir, []baselineIngress{
 		{"record-decoder-and-exporters", func(_ *record.Event) error {
 			raw, err := os.ReadFile(filepath.Join(dir, ledger.EventsFile))
 			if err != nil {
@@ -101,36 +94,51 @@ func TestBaselineRawEvidenceIngresses(t *testing.T) {
 		{"drift", func(_ *record.Event) error {
 			return withReader(func(r *ledger.Reader) error { _, err := drift.ComputeCtx(context.Background(), r, nil); return err })
 		}},
-		{"rulesview-run-start", func(_ *record.Event) error { _, err := rulesview.RunStart(root, event.Run); return err }},
+		{"rulesview-run-start", func(_ *record.Event) error { _, err := rulesview.RunStart(root, run); return err }},
 		{"historical-rulesview", func(_ *record.Event) error {
-			c := rulesview.Load(context.Background(), root, event.Run, rulesview.Options{})
+			c := rulesview.Load(context.Background(), root, run, rulesview.Options{})
 			return errors.New(c.Err)
 		}},
 		{"builder-learn", func(_ *record.Event) error {
-			return errors.New(rulesview.Learn(context.Background(), root, "", event.Run).Err)
+			return errors.New(rulesview.Learn(context.Background(), root, "", run, rulesview.Options{}).Err)
 		}},
 		{"in-force-comparison", func(_ *record.Event) error {
-			v := rulesview.InForce(context.Background(), root, event.Run, rulesview.Options{})
+			v := rulesview.InForce(context.Background(), root, run, rulesview.Options{})
 			return errors.New(v.Err)
 		}},
 		{"in-force-cached-run", func(_ *record.Event) error {
-			v := rulesview.InForce(context.Background(), root, event.Run, rulesview.Options{Run: &ledgerview.Run{ID: event.Run}})
+			v := rulesview.InForce(context.Background(), root, run, rulesview.Options{Run: &ledgerview.Run{ID: run}})
 			return errors.New(v.Err)
 		}},
 		{"metadata-projection", func(e *record.Event) error { _, err := runstart.Project(e.Payload); return err }},
 		{"dashboard-receipt", func(_ *record.Event) error {
-			v := loadReceipt(context.Background(), root, event.Run, ledgerview.Sensitive{}, ledgerview.Pricing{})
+			v := loadReceipt(context.Background(), root, run, ledgerview.Sensitive{}, ledgerview.Pricing{})
 			if v.Err == "" {
 				return nil
 			}
 			return errors.New(v.Err)
 		}},
 		{"dashboard-receipt-loader", func(_ *record.Event) error {
-			_, err := ledgerview.LoadReceipt(context.Background(), root, event.Run)
+			_, err := ledgerview.LoadReceipt(context.Background(), root, run)
 			return err
 		}},
 	}
+}
 
+// Each entry exercises a consumer, rather than merely testing the shared validator.
+// The fixture commitments stay unchanged. A reader must refuse the original raw
+// shape even when encoding/json would restore a committed zero value.
+func TestBaselineRawEvidenceIngresses(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../../../spec/record/v1/fixtures/baseline/applied.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := bytes.Split(data, []byte{'\n'})[0]
+	event, err := record.Decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases, err := testutil.BaselineCases(line)
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +154,8 @@ func TestBaselineRawEvidenceIngresses(t *testing.T) {
 			continue
 		}
 		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			dir, ingresses := baselineIngresses(t, event.Run)
 			if err := os.WriteFile(filepath.Join(dir, ledger.EventsFile), append(tc.Line, '\n'), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -11,6 +11,7 @@ import (
 )
 
 func TestBaselineProtectedSocketMatrix(t *testing.T) {
+	t.Parallel()
 	f := newSocketFixture(t, "home/.tego/runs/ask.sock")
 	m := baselineMachine(t, f, "  env: {deny: [TOKEN]}\n")
 	runtime := filepath.Join(f.root, "r")

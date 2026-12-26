@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -7,11 +7,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/askclient"
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 )
 
-var alternateErrors = []error{ErrBadRun, ErrBadAsk, ErrBadAlternate}
+var alternateErrors = []error{ErrBadRun, ErrBadAsk, ErrBadAlternate, ErrNoAnswer}
 
 type alternateRequest struct {
 	Root, Run, Ask, Path string
@@ -44,12 +45,16 @@ func init() {
 		return pathcheck.Encode(reply)
 	})
 }
+
+// alternateCall is the exchange, a variable so a test can lose the reply to an answer that was given.
+var alternateCall = pathcheck.Call
+
 func alternateRemote(ctx context.Context, root, run, ask, path string, always bool) (Answered, error) {
 	ctx, cancel := pathcheck.Bound(ctx)
 	defer cancel()
 	var reply alternateReply
-	if err := pathcheck.Call(pathcheck.WithLocations(ctx, root, path), "control.alternate", alternateRequest{Root: root, Run: run, Ask: ask, Path: path, Always: always}, &reply); err != nil {
-		return Answered{}, err
+	if err := alternateCall(pathcheck.WithLocations(ctx, root, path), "control.alternate", alternateRequest{Root: root, Run: run, Ask: ask, Path: path, Always: always}, &reply); err != nil {
+		return Answered{}, pathcheck.NoAnswer(err)
 	}
 	if reply.Error != "" {
 		var causes []error
@@ -100,12 +105,16 @@ func init() {
 		return pathcheck.Encode(reply)
 	})
 }
+
+// blockCall is the exchange, a variable so a test can lose the answer of a write that was made.
+var blockCall = pathcheck.Call
+
 func blockRemote(ctx context.Context, req blockRequest) (Blocked, error) {
 	ctx, cancel := pathcheck.Bound(ctx)
 	defer cancel()
 	var reply blockReply
-	if err := pathcheck.Call(pathcheck.WithLocations(ctx, req.Root), "control.block", req, &reply); err != nil {
-		return Blocked{}, err
+	if err := blockCall(pathcheck.WithLocations(ctx, req.Root), "control.block", req, &reply); err != nil {
+		return Blocked{}, pathcheck.NoAnswer(err)
 	}
 	if reply.Error != "" {
 		var causes []error
@@ -117,6 +126,20 @@ func blockRemote(ctx context.Context, req blockRequest) (Blocked, error) {
 		return reply.Blocked, &remoteBlockError{RemoteError: &pathcheck.RemoteError{Message: reply.Error, Causes: causes}, terminal: reply.Terminal}
 	}
 	return reply.Blocked, nil
+}
+
+// ErrNoAnswer (pathcheck.ErrNoAnswer) is a change of a run's live blocks, or an answer to a held request, that was asked
+// for and not answered in time: it may have been made. The caller must not say that nothing was done. The run's overlay
+// says which blocks are there (Live), and its record which requests were answered.
+var ErrNoAnswer = pathcheck.ErrNoAnswer
+
+// noReply is an answer's error e from the run's ask broker: ErrNoAnswer when the call ended before the broker replied,
+// since the broker may have taken the answer.
+func noReply(e error) error {
+	if askclient.GaveUp(e) {
+		return pathcheck.NoAnswer(e)
+	}
+	return e
 }
 
 // The helper preserves the same refusal's terminal words as well as its page

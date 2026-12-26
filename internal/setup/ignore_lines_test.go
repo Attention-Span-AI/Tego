@@ -1,14 +1,80 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 )
+
+// TestGitSeesNoneOfWhatAnAgentKeeps: with IgnoreFile there, git shows of .tego/ only what a person put into it, for an
+// agent set up later too. A file, or a link, of the person's at the name stays as it is.
+func TestGitSeesNoneOfWhatAnAgentKeeps(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "safe.directory=*"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init", "-q")
+	res, err := Compose(Options{Presets: []string{"repo-only-writes"}, Agent: "claude-code", Name: "shop", Dir: dir, Writes: []string{dir + "/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := beneath.Root(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := CreateAt(t.Context(), root, res, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := IgnoreAt(t.Context(), root, dir, res.Ignore); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"claude/projects/s.jsonl", "cache/npm/x", "tmp/x", "pi/auth.json", "agents/claude/shop.yaml"} {
+		p := filepath.Join(dir, ".tego", f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := git("status", "--porcelain", "--untracked-files=all"), "?? .tego/agents/claude/shop.yaml\n"; got != want {
+		t.Errorf("git sees %q, want %q", got, want)
+	}
+
+	path, theirs := filepath.Join(dir, IgnoreFile), filepath.Join(dir, "theirs")
+	for name, put := range map[string]func() error{
+		"a file": func() error { return os.WriteFile(path, []byte("mine\n"), 0o600) },
+		"a link": func() error { return os.Symlink(theirs, path) },
+	} {
+		if err := errors.Join(os.Remove(path), put()); err != nil {
+			t.Fatal(err)
+		}
+		if err := IgnoreAt(t.Context(), root, dir, res.Ignore); err != nil {
+			t.Errorf("%s at the name: %v", name, err)
+		}
+		if b, err := os.ReadFile(path); (err == nil && string(b) != "mine\n") || exists(theirs) {
+			t.Errorf("%s at the name was written to: %q", name, b)
+		}
+	}
+}
 
 // Every folder the contract makes under .tego/ is covered by a .gitignore line, and the lines are each named once with
 // none that another line already covers: what a page tells a person to add and what init adds are the same short list.

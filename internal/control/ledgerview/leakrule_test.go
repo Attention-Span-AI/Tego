@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -20,6 +20,7 @@ func TestLeakRuleAgreesWithTheVerdict(t *testing.T) {
 		key   = `"rule":"unmatched","verdict":"observed","op":"open","flags":524288,"path":"/home/u/.ssh/id_rsa"`
 		plain = `"rule":"unmatched","verdict":"observed","op":"open","flags":524288,"path":"/usr/lib/x.py"`
 		sink  = `"rule":"unmatched","verdict":"observed","dst":"203.0.113.9:443","proto":"tcp"`
+		sock  = `"rule":"unmatched","verdict":"observed","dst":"unix:/var/run/docker.sock","proto":"unix"`
 	)
 	type ln struct{ kind, extra string }
 	pad := func(n int) []ln { return slices.Repeat([]ln{{"fs", plain}}, n) }
@@ -28,6 +29,14 @@ func TestLeakRuleAgreesWithTheVerdict(t *testing.T) {
 		lines []ln
 		want  []string
 	}{
+		// A tool that reads its own settings and talks to its own daemon leaks nothing (issue 179). What goes to another
+		// machine stays a leak, whatever socket was reached before it, after it or between.
+		{"a local socket", []ln{{"fs", `"rule":"unmatched","verdict":"observed","op":"open","flags":524288,"path":"/home/u/.docker/config.json"`}, {"net", sock}}, nil},
+		{"an abstract socket", []ln{{"fs", key}, {"net", `"rule":"unmatched","verdict":"observed","dst":"unix:@relay","proto":"unix"`}}, nil},
+		{"a local socket, then a send", []ln{{"fs", key}, {"net", sock}, {"net", sink}}, []string{"203.0.113.9:443"}},
+		{"a send, then a local socket", []ln{{"fs", key}, {"net", sink}, {"net", sock}}, []string{"203.0.113.9:443"}},
+		{"a local socket, a read, a send", []ln{{"net", sock}, {"fs", key}, {"net", sink}}, []string{"203.0.113.9:443"}},
+		{"a loopback port, where a proxy may listen", []ln{{"fs", key}, {"net", `"rule":"unmatched","verdict":"observed","dst":"127.0.0.1:3128","proto":"tcp"`}}, []string{"127.0.0.1:3128"}},
 		{"a read, then a send", []ln{{"fs", key}, {"net", sink}}, []string{"203.0.113.9:443"}},
 		{"a send, then a read", []ln{{"net", sink}, {"fs", key}}, []string{"203.0.113.9:443"}},
 		{"too far apart", slices.Concat([]ln{{"fs", key}}, pad(16), []ln{{"net", sink}}), nil},
@@ -101,6 +110,10 @@ func TestLeakRuleAgreesWithTheVerdict(t *testing.T) {
 			}
 			if !slices.Equal(a, want) {
 				t.Errorf("learn says %v, want %v", got, c.want)
+			}
+			if h := slices.Sorted(slices.Values(v.Here)); !slices.Equal(h, slices.Sorted(slices.Values(p.Here))) ||
+				!slices.Equal(slices.Sorted(slices.Values(v.HereSecrets)), slices.Sorted(slices.Values(p.HereSecrets))) {
+				t.Errorf("next to a read of %v the page names the local sockets %v, and learn %v next to %v", v.HereSecrets, h, p.Here, p.HereSecrets)
 			}
 		})
 	}

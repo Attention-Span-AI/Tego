@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/internal/watch/adopt"
 	"golang.org/x/sys/unix"
 )
@@ -73,14 +73,10 @@ os._exit(int(sys.argv[3]))
 			}
 			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 			comm := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "comm")
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-				if b, err := os.ReadFile(comm); err == nil && strings.TrimSpace(string(b)) == "agent" {
-					break // it runs the script
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the agent did not start")
-				}
-			}
+			testutil.Eventually(t, func() bool {
+				b, err := os.ReadFile(comm)
+				return err == nil && strings.TrimSpace(string(b)) == "agent" // it runs the script
+			}, "the agent starts")
 			p := adoptProc()
 			root, err := adopt.Identify(p, cmd.Process.Pid)
 			if err != nil {
@@ -90,14 +86,10 @@ os._exit(int(sys.argv[3]))
 			defer w.stop()
 			if tc.mode == "first" {
 				openWrite(t, goMain)
-				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-					if st, err := p.Stat(root.PID); err == nil && st.LeaderExited() {
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatal("its main thread did not exit")
-					}
-				}
+				testutil.Eventually(t, func() bool {
+					st, err := p.Stat(root.PID)
+					return err == nil && st.LeaderExited()
+				}, "its main thread exits")
 			}
 			openWrite(t, goThread)
 			var ee *exec.ExitError
@@ -159,16 +151,12 @@ threading.Event().wait()
 		}
 		pid := cmd.Process.Pid
 		p := adoptProc()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		testutil.Eventually(t, func() bool {
 			st, err := p.Stat(pid)
-			if b, err2 := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm")); err == nil && err2 == nil &&
-				strings.TrimSpace(string(b)) == "agent" && st.NumThreads >= 2 {
-				break // it runs the script, its worker thread started
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the agent did not start")
-			}
-		}
+			b, err2 := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+			// It runs the script, its worker thread started.
+			return err == nil && err2 == nil && strings.TrimSpace(string(b)) == "agent" && st.NumThreads >= 2
+		}, "the agent starts")
 		root, err := adopt.Identify(p, pid)
 		if err != nil {
 			t.Fatal(err)

@@ -1,11 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
@@ -123,15 +125,11 @@ func TestLoginCancellationStopsSystemScriptChild(t *testing.T) {
 		t.Fatal("script did not stop")
 	}
 	// script sends SIGKILL before returning; the kernel can still be completing the child's exit.
-	exitDeadline := time.Now().Add(15 * time.Second)
-	for {
+	testutil.EventuallyErr(t, func() error {
 		st, err := proc.New().Stat(pid)
 		if errors.Is(err, proc.ErrGone) || (err == nil && st.State == 'Z') {
-			break
+			return nil
 		}
-		if time.Now().After(exitDeadline) {
-			t.Fatalf("login child %d survived cancellation (%c): %v", pid, st.State, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Errorf("login child %d is still there (state %c): %v", pid, st.State, err)
+	}, "the login child ends after cancellation")
 }

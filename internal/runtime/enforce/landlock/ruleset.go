@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -9,23 +9,18 @@ import (
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
-// createRuleset builds the kernel object: one landlock_create_ruleset with the ABI's handled masks
-// (R2, I4: the write side is always handled), then exactly one landlock_add_rule per held path with
-// rights (I3) and one per net port rule (R6/R22). flags is always 0 (R20). A failure reports the
-// offending entry (E21) and closes the ruleset fd, if it is still the ruleset (below).
-//
-// The kernel takes a path rule by descriptor number, so the rule lands on whatever file that number
-// names during the call. Once every rule is in, each held number is checked to still name the file it
-// was opened on (fdSet.owns), and a ruleset any of them fails is closed and never returned:
-// a number some other code in the process closed and the kernel handed to its next open would have put
-// that file's inode into the ruleset with the entry's rights. The ruleset's own number is then probed
-// (rulesetStill), so no Handle carries a number that stopped naming a ruleset. The same checks run when a
-// rule is refused, since the refusal may be the first sign of a lost number, and the ruleset number is
-// closed on any failure only while it still answers as a ruleset (closeRuleset, I12).
-func (bd *builder) createRuleset() (int, error) {
+// openRuleset makes the kernel object on first use: one landlock_create_ruleset with the ABI's handled masks
+// (R2, I4: the write side is always handled). The deny_read enumeration is its first user (ruleSibling);
+// createRuleset is, in a run that enumerates nothing. The builder owns the number until build hands it to a
+// Handle, and closes it on a failed build (closeOwnRuleset).
+func (bd *builder) openRuleset() (int, error) {
+	if bd.rulesetOpen {
+		return bd.rulesetFD, nil
+	}
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: uint64(bd.profile.FS), Scoped: uint64(bd.profile.Scope)}
 	if bd.netRestricted {
 		attr.Handled_access_net = uint64(bd.profile.Net)
@@ -34,27 +29,93 @@ func (bd *builder) createRuleset() (int, error) {
 	if err != nil {
 		return -1, fmt.Errorf("%w: landlock_create_ruleset(fs=%#x net=%#x scope=%#x): %w", ErrRulesetBuild, attr.Handled_access_fs, attr.Handled_access_net, attr.Scoped, err)
 	}
-	for _, p := range bd.fds.open {
-		if p.Access == 0 {
+	bd.rulesetFD, bd.rulesetOpen = fd, true
+	return fd, nil
+}
+
+// closeOwnRuleset closes the ruleset of a failed build, if one was made and its number still names it.
+func (bd *builder) closeOwnRuleset() error {
+	if !bd.rulesetOpen {
+		return nil
+	}
+	bd.rulesetOpen = false
+	return closeRuleset(bd.sc, bd.rulesetFD)
+}
+
+// addPathRule gives the ruleset fd the one landlock_add_rule of e (I3); flags is always 0 (R20). A failure
+// reports the entry (E21).
+func (bd *builder) addPathRule(fd int, e *openPath) error {
+	pa := unix.LandlockPathBeneathAttr{Allowed_access: uint64(e.Access), Parent_fd: int32(e.FD)}
+	if err := bd.sc.AddPathRule(fd, &pa, 0); err != nil {
+		return fmt.Errorf("%w: landlock_add_rule(%s %q, access %#x): %w", ErrRulesetBuild, kindName(e.Kind), e.Path, e.Access, err)
+	}
+	return nil
+}
+
+// ruleSibling gives the ruleset the rule of an enumerated sibling the run need not hold (mustHold), and closes its
+// descriptor: the kernel takes a rule through the descriptor only during landlock_add_rule and keeps its own
+// reference on the inode, so the run needs the number for that one call. Held until the run ended, a directory of
+// 70,000 names cost the launcher 70,000 descriptors and about 24 MB of entries, paths and index maps nothing read.
+// The run keeps the inode's identity for the Snapshot (granted). A later stage that holds the same inode adds its own
+// rule, and the kernel unions the rights of the rules on one inode.
+//
+// The check createRuleset makes of every held number after the last rule is release's here, before the close: a number
+// that no longer names its file fails the build. The set takes the entry of a failed rule or check, so closeAll
+// decides what becomes of the number as it does for any other (I12).
+func (bd *builder) ruleSibling(e openPath) error {
+	fd, err := bd.openRuleset()
+	if err == nil {
+		if err = bd.addPathRule(fd, &e); err != nil {
+			err = errors.Join(err, bd.fds.ownsEntry(&e))
+		} else if err = bd.fds.release(&e); err != nil {
+			err = fmt.Errorf("%w: the number a sibling's rule went in through: %w", ErrRulesetBuild, err)
+		}
+	}
+	if err != nil {
+		bd.fds.open = append(bd.fds.open, e)
+		return err
+	}
+	bd.granted = append(bd.granted, e.id)
+	return nil
+}
+
+// createRuleset completes the ruleset: exactly one landlock_add_rule per held path with rights (I3; the
+// enumerated siblings have theirs, ruleSibling) and one per net port rule (R6/R22). A failure leaves the
+// ruleset to build, which closes it.
+//
+// The kernel takes a path rule by descriptor number, so the rule lands on whatever file that number
+// names during the call. Once every rule is in, each held number is checked to still name the file it
+// was opened on (fdSet.owns), and a ruleset any of them fails is closed and never returned:
+// a number some other code in the process closed and the kernel handed to its next open would have put
+// that file's inode into the ruleset with the entry's rights. The ruleset's own number is then probed
+// (rulesetStill), so no Handle carries a number that stopped naming a ruleset. The held numbers are checked
+// too when a rule is refused here, since the refusal may be the first sign of a lost one (a refused sibling's rule
+// checks that sibling's, and closeAll the rest before it closes them), and the ruleset number is
+// closed on any failure only while it still answers as a ruleset (closeRuleset, I12).
+func (bd *builder) createRuleset() (int, error) {
+	fd, err := bd.openRuleset()
+	if err != nil {
+		return -1, err
+	}
+	for i := range bd.fds.open {
+		if bd.fds.open[i].Access == 0 {
 			continue
 		}
-		pa := unix.LandlockPathBeneathAttr{Allowed_access: uint64(p.Access), Parent_fd: int32(p.FD)}
-		if err := bd.sc.AddPathRule(fd, &pa, 0); err != nil {
-			addErr := fmt.Errorf("%w: landlock_add_rule(%s %q, access %#x): %w", ErrRulesetBuild, kindName(p.Kind), p.Path, p.Access, err)
-			return -1, errors.Join(addErr, bd.fds.verify(), closeRuleset(bd.sc, fd))
+		if err := bd.addPathRule(fd, &bd.fds.open[i]); err != nil {
+			return -1, errors.Join(err, bd.fds.verify())
 		}
 	}
 	for _, n := range bd.net {
 		na := netPortAttr{AllowedAccess: uint64(n.Access), Port: uint64(n.Port)}
 		if err := bd.sc.AddNetPortRule(fd, &na, 0); err != nil {
-			addErr := fmt.Errorf("%w: landlock_add_rule(net port %d, access %#x): %w", ErrRulesetBuild, n.Port, n.Access, err)
-			return -1, errors.Join(addErr, closeRuleset(bd.sc, fd))
+			return -1, fmt.Errorf("%w: landlock_add_rule(net port %d, access %#x): %w", ErrRulesetBuild, n.Port, n.Access, err)
 		}
 	}
 	if err := bd.fds.verify(); err != nil {
-		return -1, errors.Join(fmt.Errorf("%w: a rule may have landed on another file: %w", ErrRulesetBuild, err), closeRuleset(bd.sc, fd))
+		return -1, fmt.Errorf("%w: a rule may have landed on another file: %w", ErrRulesetBuild, err)
 	}
 	if err := rulesetStill(bd.sc, fd); err != nil {
+		bd.rulesetOpen = false // the number is another owner's, or unknown
 		return -1, fmt.Errorf("%w: %w, so it is not closed again here", ErrRulesetBuild, err)
 	}
 	return fd, nil
@@ -94,8 +155,9 @@ func closeRuleset(sc landlockSyscalls, fd int) error {
 	return nil
 }
 
-// Handle is the prepared, run-scoped state (§2): it owns the ruleset fd and every O_PATH fd until
-// Close; the kernel domain the child installs from the ruleset lives on independently. Its method
+// Handle is the prepared, run-scoped state (§2): it owns the ruleset fd and every O_PATH fd Prepare held (every one it
+// opened but those of the siblings it let go, ruleSibling) until Close; the kernel domain the child installs
+// from the ruleset lives on independently. Its method
 // set is api.Handle plus enforce.Reporter; enforce hands it out behind those interfaces.
 type Handle struct {
 	builtin     bool
@@ -114,7 +176,12 @@ type Handle struct {
 	ask        bool
 	listenHeld map[string]int
 	snapshot   *Snapshot // the deny_read enumeration as Prepare froze it, nil when none (DenyReadSnapshot)
+	linkExempt []agent.LinkExemption
 }
+
+// LinkExemptions are the files the ruleset holds although they have several names, under ADR 0174 D5's store
+// exemption: run_start.link_exemptions. nil when there are none.
+func (h *Handle) LinkExemptions() []agent.LinkExemption { return h.linkExempt }
 
 // LandlockRuleset returns the ruleset fd for landlock_restrict_self; ok is always true for this tier
 // and fd is -1 after Close.
@@ -150,8 +217,10 @@ func (h *Handle) NetworkGuarantees() backend.NetworkGuarantees {
 // PlaneFilter is SeccompFilter less the notifications the run's decision plane decides in the kernel, for a tier
 // whose plane loaded and attached hooks, named as bpf.PlaneHook.Name names them:
 // an fs mutation whose every form a loaded hook decides, the open family's write arm when
-// file_open and path_mknod are loaded, and truncate(2) when path_truncate is. dropped names what was left out
-// (the table's syscall names, with "open-write" and "truncate" for the two arms), empty when nothing was, and
+// file_open and path_mknod are loaded, truncate(2) when path_truncate is, and the attribute families a deny_write set
+// has notified when every attribute hook is, and a TRACEME when ptrace_traceme is. dropped names what was left out
+// (the table's syscall names, with "open-write", "truncate", "attributes" and "ptrace-traceme" for the four arms),
+// empty when nothing was, and
 // then prog is SeccompFilter's own. Nothing is left out with an fs ask entry, and under record: full the open
 // family is kept (planeSkips).
 // The caller decides whether the plane is live for this run; hooks it did not load keep their notifications.
@@ -183,6 +252,12 @@ func (h *Handle) PlaneFilter(hooks map[string]bool) (prog []bpf.RawInstruction, 
 	}
 	if skip.truncate && h.filterOpts.abi >= minTruncateABI {
 		dropped = append(dropped, "truncate")
+	}
+	if skip.attrs && h.filterOpts.guardAttrs && !h.filterOpts.gateWrite {
+		dropped = append(dropped, "attributes")
+	}
+	if skip.traceme && h.filterOpts.traceme {
+		dropped = append(dropped, "ptrace-traceme")
 	}
 	return prog, dropped, nil
 }

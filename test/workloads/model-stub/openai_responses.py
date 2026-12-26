@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A local stand-in for the OpenAI Responses API (POST /v1/responses), scripted like server.py is for the Anthropic
 Messages API, for running the real Codex CLI (and anything else that speaks Responses) offline.
 

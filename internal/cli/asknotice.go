@@ -1,24 +1,29 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/internal/platform/rootpath"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -34,14 +39,41 @@ import (
 // askAnswerLine is the one line `tego run` (cmd, or tego watch --boundary) prints, once the run exists and before its
 // agent starts, when the contract can ask: the run id `tego ask` takes and the exact commands that answer. desktop
 // says whether a desktop notice will also say when an ask waits.
-func askAnswerLine(cmd string, run identity.RunID, desktop bool) string {
+func askAnswerLine(cmd string, run identity.RunID, desktop, viaSudo bool) string {
 	id := string(run)
-	line := fmt.Sprintf("%s: %s can hold an operation for your approval; answer from another terminal: tego ask %s, "+
-		"then tego approve %s <ask_id> (or deny), or on the dashboard's Approvals page", cmd, id, id, id)
+	list, why := typedFor(viaSudo, "ask "+id)
+	approve, _ := typedFor(viaSudo, "approve "+id+" <ask_id>")
+	line := fmt.Sprintf("%s: %s can hold an operation for your approval; answer from another terminal: %s, "+
+		"then %s (or deny), or on the dashboard's Approvals page", cmd, id, list, approve)
+	if why != "" {
+		line += " (" + strings.TrimSuffix(why, ".") + ")"
+	}
 	if desktop {
 		line += "; a desktop notice says when one waits"
 	}
 	return record.Printable(line) + "\n"
+}
+
+// typedFor is a tego command as the person types it in another terminal for this run: with sudo when the run is root's,
+// which their own tego does not find. why is "" unless a root command cannot name this tego (sudoSelf).
+func typedFor(viaSudo bool, args string) (command, why string) {
+	if !viaSudo {
+		return "tego " + args, ""
+	}
+	if command, why = sudoSelf(args); why != "" {
+		command = "tego " + args + " as root"
+	}
+	return command, why
+}
+
+// keptAnswersLine is the one line a run prints when it started with standing answers its agent's earlier runs left (ask.remember):
+// how many, from which run, for how long answers stand, and the two commands that list and take them back.
+func keptAnswersLine(cmd string, s tegoruntime.StartedRun, viaSudo bool) string {
+	id := string(s.ID)
+	list, _ := typedFor(viaSudo, "ask standing "+id)
+	forget, _ := typedFor(viaSudo, "ask forget "+id+" <ask_id>")
+	return record.Printable(fmt.Sprintf("%s: %s starts with %d standing %s kept from earlier runs of this agent (ask.remember %s; the newest from %s): "+
+		"%s lists them, %s (or --all) takes them back", cmd, id, s.Kept, pluralWord(s.Kept, "answer", "answers"), askproto.SpanWords(s.KeptFor), s.KeptFrom, list, forget)) + "\n"
 }
 
 // askNotices says which notices a run gives: the answer line when the contract can ask and ask.notify holds cli, and
@@ -73,13 +105,22 @@ func askNoticesFor(rt *agent.RuleTable, m *config.Machine, tier backend.Tier, cm
 			if rt.Contract != nil {
 				name = rt.Contract.Name
 			}
-			n := newDesktopNotice(bin, notifierEnv(os.Environ()), name)
+			n := newDesktopNotice(bin, notifierEnv(os.Environ()), name, func(err error) {
+				ownLogger(m).Info("run: a desktop notice was not given", "why", err.Error())
+			})
 			askPending, stop = n.tell, n.stop
 		}
 	}
-	if line {
+	if line || (rt != nil && rt.AskConfig != nil && rt.AskConfig.Remember > 0) {
+		_, viaSudo := config.InvokingUID()
 		started = func(s tegoruntime.StartedRun) error {
-			_, _ = io.WriteString(stderr, askAnswerLine(cmd, s.ID, desktop)) // a line that cannot be written does not end the run
+			// A line that cannot be written does not end the run.
+			if line {
+				_, _ = io.WriteString(stderr, askAnswerLine(cmd, s.ID, desktop, viaSudo))
+			}
+			if s.Kept > 0 {
+				_, _ = io.WriteString(stderr, keptAnswersLine(cmd, s, viaSudo))
+			}
 			return nil
 		}
 	}
@@ -93,24 +134,25 @@ var notifierPath = findNotifier
 // errNoNotifier is a PATH with no trusted notify-send.
 var errNoNotifier = errors.New("no notify-send owned by root and writable by root alone on PATH")
 
-// findNotifier is the first notify-send on path (absolute entries only) that trustedExecutable accepts, by its real
-// path, so the file run later is the one checked now, before the agent starts.
-func findNotifier(path string) (string, error) {
+// findNotifier is the first notify-send on path (absolute entries only) that rootpath.Walk accepts: every folder and
+// link from / to the file is root's alone (the store as the walk admits it), so a link in a folder the person, and so
+// the agent, can write is no notifier wherever it points. It returns the file the walk ended at, and that file is the
+// one started later, never the name looked up.
+func findNotifier(path string) (string, error) { return findNotifierIn(path, rootpath.Real) }
+
+// findNotifierIn is findNotifier over fsys, which a test lays out.
+func findNotifierIn(path string, fsys rootpath.FS) (string, error) {
 	var why []string
 	for _, dir := range filepath.SplitList(path) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		p := filepath.Join(dir, "notify-send")
-		if _, err := os.Lstat(p); err != nil {
+		bin, err := rootpath.Walk(fsys, filepath.Join(dir, "notify-send"))
+		if errors.Is(err, rootpath.ErrNoFile) {
 			continue
 		}
-		real, err := filepath.EvalSymlinks(p)
 		if err == nil {
-			err = trustedExecutable(real)
-		}
-		if err == nil {
-			return real, nil
+			return bin, nil
 		}
 		why = append(why, err.Error())
 	}
@@ -118,38 +160,6 @@ func findNotifier(path string) (string, error) {
 		return "", fmt.Errorf("%w (%s)", errNoNotifier, strings.Join(why, "; "))
 	}
 	return "", errNoNotifier
-}
-
-// trustedExecutable accepts a regular executable file that the run's agent cannot have written or replaced: it and
-// every directory above it are owned by root and writable by no group or other. tego runs it outside the run, so a
-// notify-send in a folder of the person's own (~/.local/bin, which a contract may let the agent write) is refused.
-func trustedExecutable(p string) error {
-	st, err := os.Lstat(p)
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("%s is not an executable regular file", p)
-	}
-	for at := p; ; at = filepath.Dir(at) {
-		if at != p {
-			if st, err = os.Lstat(at); err != nil {
-				return err
-			}
-		}
-		if !ownedByRoot(st) || st.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("%s is not owned by root and writable by root alone", at)
-		}
-		if at == "/" {
-			return nil
-		}
-	}
-}
-
-// ownedByRoot reports whether st's owner is root.
-func ownedByRoot(st fs.FileInfo) bool {
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && sys.Uid == 0
 }
 
 // notifierEnv is the part of tego's own environment a desktop notifier needs to reach the session bus and show text:
@@ -165,8 +175,24 @@ func notifierEnv(environ []string) []string {
 	return env
 }
 
-// notifierTimeout bounds one notifier: one still running after it is killed.
-const notifierTimeout = 5 * time.Second
+// notifierTimeout bounds one notifier: one still running after it is killed. A variable so a test can leave the
+// notifier's end to its caller's.
+var notifierTimeout = 5 * time.Second
+
+// notifyOperation is the helper operation that runs one notifier. The notifier is not a child of the launcher: a check
+// helper of this program starts it, and a helper ends with its caller (ADR 0144, "A worker ends with its caller"), so a
+// notifier that hangs does not outlive a launcher that was killed.
+const notifyOperation = "cli.desktop-notice"
+
+// noticeStart is what the launcher hands the helper: the notifier it found and checked, what to run it with, and how
+// long it may take.
+type noticeStart struct {
+	Bin       string
+	Argv, Env []string
+	Within    time.Duration
+}
+
+func init() { contracts.RegisterHelperOperation(notifyOperation, runNotifier) }
 
 // desktopNotice sends a desktop notice for each held request of one run, from tego's own process, outside the run.
 // tell never waits: at most one notifier runs and one request waits behind it, and a request told while one waits is
@@ -177,12 +203,14 @@ type desktopNotice struct {
 	queue      chan tegoruntime.AskPending
 	cancel     context.CancelFunc
 	done       sync.WaitGroup
+	// lost is told why a notice was not given because no helper ran it; nil tells nobody.
+	lost func(error)
 }
 
 // newDesktopNotice starts the notice's worker for notifier bin (an absolute path), run with env, naming agent.
-func newDesktopNotice(bin string, env []string, agent string) *desktopNotice {
+func newDesktopNotice(bin string, env []string, agent string, lost func(error)) *desktopNotice {
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &desktopNotice{bin: bin, agent: agent, env: env, queue: make(chan tegoruntime.AskPending, 1), cancel: cancel}
+	n := &desktopNotice{bin: bin, agent: agent, env: env, queue: make(chan tegoruntime.AskPending, 1), cancel: cancel, lost: lost}
 	n.done.Go(func() { n.work(ctx) })
 	return n
 }
@@ -195,7 +223,8 @@ func (n *desktopNotice) tell(p tegoruntime.AskPending) {
 	}
 }
 
-// stop ends the worker, killing a notifier still running, and waits for it.
+// stop ends the goroutine that sends the notices and waits for it. A notifier still running is then ended by its
+// helper, which sees that the caller has given up: stop does not wait for that.
 func (n *desktopNotice) stop() {
 	n.cancel()
 	n.done.Wait()
@@ -213,21 +242,68 @@ func (n *desktopNotice) work(ctx context.Context) {
 	}
 }
 
-// send runs the notifier for p and waits for it, at most notifierTimeout or until ctx ends.
+// send runs the notifier for p in a helper and waits for it, at most notifierTimeout or until ctx ends.
 func (n *desktopNotice) send(ctx context.Context, p tegoruntime.AskPending) {
 	summary := "Tego: approval waiting"
 	body := fmt.Sprintf("%s waits for your answer (%s). Run: tego ask %s", markupText(n.agent), markupText(p.Op), markupText(string(p.Run)))
-	cmd, err := startNotifier(n.bin, []string{"-a", "tego", "--", summary, body}, n.env)
+	payload, err := json.Marshal(noticeStart{Bin: n.bin, Argv: []string{"-a", "tego", "--", summary, body}, Env: n.env, Within: notifierTimeout})
 	if err != nil {
+		return // strings and a number: they marshal
+	}
+	reply, err := contracts.HelperExchange(ctx, notifyOperation, payload)
+	if err != nil {
+		// A notice that could not be given is not the run's failure. One lost while the run goes on is said.
+		if ctx.Err() == nil && n.lost != nil {
+			n.lost(err)
+		}
 		return
 	}
+	// The launcher is a child subreaper while its run goes, so the helper's worker is its child once the helper's own
+	// launcher has ended: it is waited for, or it stays a zombie until the run ends. ECHILD in a process that is none.
+	if pid, err := strconv.Atoi(string(reply)); err == nil && pid > 0 {
+		var status syscall.WaitStatus
+		_, _ = syscall.Wait4(pid, &status, 0, nil)
+	}
+}
+
+// runNotifier is the helper's half of send. It runs the notifier until it ends, has had its time, or the caller has
+// gone, and answers the helper's own pid, for the caller to wait for. It answers that for a notifier that could not
+// start too: the caller has no use for the reason, and the helper is its child either way.
+func runNotifier(ctx context.Context, payload []byte) ([]byte, error) {
+	var req noticeStart
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return nil, err
+	}
+	// The helper stays while it has a child: ctx is cancelled when the caller goes, and the child is killed here.
+	release, err := contracts.KeepWorker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// A notifier touches no location, so the location's clock does not run while it does.
+	ctx, resume := contracts.PauseLocation(ctx, req.Within+time.Second)
+	defer resume()
+	// The helper is in the launcher's process group, so what the terminal sends that group (Ctrl-C, Ctrl-\, a terminal
+	// that closes) reaches it, and not the notifier, which has a session of its own. The helper holds the notifier's
+	// only timer and kill, so it takes those signals and goes on for as long as it has that child.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	if cmd, err := startNotifier(req.Bin, req.Argv, req.Env); err == nil {
+		awaitNotifier(ctx, cmd, req.Within)
+	}
+	return []byte(strconv.Itoa(os.Getpid())), nil
+}
+
+// awaitNotifier waits for the notifier cmd until it ends, has run for within, or ctx ends, and leaves it ended and
+// waited for.
+func awaitNotifier(ctx context.Context, cmd *proc.Cmd, within time.Duration) {
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	timer := time.NewTimer(notifierTimeout)
+	timer := time.NewTimer(within)
 	defer timer.Stop()
 	select {
 	case <-exited:
-		return
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -243,9 +319,8 @@ func markupText(s string) string {
 
 // startNotifier starts the notifier: argv only, no shell; no standard stream of tego's (the null device), so it can
 // neither write into the agent's terminal nor read from it; and a session of its own, outside the terminal's
-// foreground group, so a Ctrl-C meant for the agent does not reach it. It runs only in a tier-landlock run of a
-// non-root launcher (askNotices), whose process places no fanotify mark; proc.Start refuses it with ErrArmed while
-// any exists.
+// foreground group, so a Ctrl-C meant for the agent does not reach it. It runs only for a tier-landlock run of a
+// non-root launcher (askNotices), whose process places no fanotify mark.
 func startNotifier(bin string, argv, env []string) (*proc.Cmd, error) {
 	cmd := proc.Command(bin, argv...)
 	cmd.Env = env

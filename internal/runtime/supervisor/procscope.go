@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -6,6 +6,7 @@ package supervisor
 
 import (
 	"errors"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 
@@ -33,6 +34,9 @@ const (
 	nrARMSchedSetattr      = 274
 	nrARMSetpriority       = 140
 	nrARMIoprioSet         = 30
+	// ptrace(2), which reaches this loop for its PTRACE_TRACEME request alone (enforce-landlock tracemeTest).
+	nrX86Ptrace = 101
+	nrARMPtrace = 117
 )
 
 // The which values of setpriority(2) (PRIO_*) and ioprio_set(2) (IOPRIO_WHO_*).
@@ -116,7 +120,7 @@ func (l *Loop) answerProcScope(n *notif, op string) {
 // a task of the caller's own thread group is inside with no cgroup read.
 func (l *Loop) procTargetInside(n *notif, t *sigTarget) (bool, error) {
 	if l.table.Load().pol.Cgroup == "" {
-		return false, errors.New("the run's cgroup is unknown")
+		return false, errNoRunCgroup
 	}
 	if t.pid > 0 {
 		if t.pid == n.pid {
@@ -130,13 +134,56 @@ func (l *Loop) procTargetInside(n *notif, t *sigTarget) (bool, error) {
 	return l.targetInside(n, t)
 }
 
-// addProcScope adds the process-scope arm's entries for arch: decision kinds, since a handler that cannot finish
-// must not let a change leave the run.
+// opTraceme is the op of a refused TRACEME's line, the name the decision plane's ptrace_traceme hook writes.
+const opTraceme = "ptrace_traceme"
+
+// handleTraceme decides a ptrace(PTRACE_TRACEME), the one ptrace request the filter notifies (landlock.tracemeTest):
+// it makes the caller's parent its tracer, and Landlock's ptrace scope admits that of a parent outside the domain.
+// Continued when the parent is a process of the run (a debugger's child asking the debugger); refused with R10's
+// errno, the plane's for the same request, and recorded under process-scope with the parent as the target when the
+// parent is outside it (the launcher above the run's first process, the subreaper an orphan was handed to) or cannot
+// be read. The parent is the one /proc names when this loop reads it: one that exits before the kernel runs the call
+// leaves the caller with another, which this decision did not see.
+func handleTraceme(l *Loop, n *notif) {
+	if l.observing() {
+		l.respond(n, respContinue())
+		return
+	}
+	// R2: the reads below are keyed by the bare tid the notification carried, as answerSignal's are.
+	if !l.valid(n) {
+		return
+	}
+	parent, _, err := l.k.ProcStat(n.pid)
+	inside := false
+	if err == nil {
+		inside, err = l.inRun(parent)
+	}
+	if !l.valid(n) {
+		return
+	}
+	if err == nil && inside {
+		l.respond(n, respContinue())
+		return
+	}
+	if err != nil {
+		l.log.Warn("supervisor: a TRACEME's parent is unreadable, refused", "err", err)
+	}
+	l.respond(n, respErrno(refusalErrno))
+	ev := l.event(n, record.KindRefused, record.SourceSupervisor)
+	ev.Rule, ev.Reason = ruleProcessScope, record.ReasonLandlockTopology
+	l.emitFor(n, ev, record.RefusedPayload{Op: opTraceme, Target: strconv.Itoa(parent), Reason: record.ReasonLandlockTopology,
+		Rule: ruleProcessScope})
+}
+
+// addProcScope adds the process-scope arm's entries for arch, and the TRACEME arm's ptrace: decision kinds, since a
+// handler that cannot finish must not let a change leave the run.
 func addProcScope(arch uint32, add func(int32, entry)) {
 	e := func(name string) entry {
 		return entry{name: name, fn: func(l *Loop, n *notif) { l.answerProcScope(n, name) }}
 	}
+	traceme := entry{name: "ptrace", fn: handleTraceme}
 	if arch == auditArchARM {
+		add(nrARMPtrace, traceme)
 		add(nrARMPrlimit64, e("prlimit64"))
 		add(nrARMSchedSetparam, e("sched_setparam"))
 		add(nrARMSchedSetscheduler, e("sched_setscheduler"))
@@ -146,6 +193,7 @@ func addProcScope(arch uint32, add func(int32, entry)) {
 		add(nrARMIoprioSet, e("ioprio_set"))
 		return
 	}
+	add(nrX86Ptrace, traceme)
 	add(nrX86Prlimit64, e("prlimit64"))
 	add(nrX86SchedSetparam, e("sched_setparam"))
 	add(nrX86SchedSetscheduler, e("sched_setscheduler"))

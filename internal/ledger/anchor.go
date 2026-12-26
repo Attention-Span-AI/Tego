@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -282,4 +282,58 @@ func AnchoredRuns(path string) ([]string, error) {
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// AnchorLine is one complete line of chain.log: a run and the head anchored for it. Repeated says the run has another line
+// with the same head further on. At is the place of its first line among the complete lines of the file (0 for the first),
+// LastAt the place of its last one (At when it is not repeated), so a reader can tell where in the file a repeat lies.
+type AnchorLine struct {
+	Run, Head  string
+	Repeated   bool
+	At, LastAt int
+}
+
+// AnchorLines returns the complete lines of the chain anchor at path in the order they were appended: chain.log is
+// append-only and nothing removes a line. That order is the order the lines were written in, which is not always the order
+// the runs ended in: a run whose launcher died inside Close has its line appended by a later sweep, after the lines of runs
+// that ended after it. A run named twice with the same head is listed once, at its first line, and marked Repeated; no later
+// line moves a run, and a caller that reads order from the lines treats a repeated line as a doubt. Two heads for one run,
+// or a line that is no anchor line, are ErrCorruptLedger. A torn last line has never committed an anchor and is left out. An
+// anchor that does not exist has no lines.
+func AnchorLines(path string) ([]AnchorLine, error) {
+	f, err := openAnchor(filepath.Dir(path), filepath.Base(path), unix.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var lines []AnchorLine
+	first := map[string]int{}
+	at := -1
+	for l, err := range scanLines(f) {
+		if err != nil {
+			return nil, fmt.Errorf("ledger: read anchor: %w", err)
+		}
+		if !l.terminated {
+			break
+		}
+		r, h, ok := bytes.Cut(l.data, []byte{' '})
+		if !ok || !IsRunID(string(r)) || !record.IsID(string(h)) {
+			return nil, fmt.Errorf("%w: invalid anchor line", ErrCorruptLedger)
+		}
+		run, head := string(r), string(h)
+		at++
+		if i, seen := first[run]; seen {
+			if lines[i].Head != head {
+				return nil, fmt.Errorf("%w: chain.log holds two heads for %s", ErrCorruptLedger, run)
+			}
+			lines[i].Repeated, lines[i].LastAt = true, at
+			continue
+		}
+		first[run] = len(lines)
+		lines = append(lines, AnchorLine{Run: run, Head: head, At: at, LastAt: at})
+	}
+	return lines, nil
 }

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Chain vectors
 
@@ -7,7 +7,7 @@ files and the answer the spec gives for them, written by hand (ADR 0017: no expe
 implementation). Two Go runners read them: the pure check (`pkg/spec/record/chaincheck`,
 `TestSharedChainVectors`) and the reader over real files (`internal/ledger`, `TestSharedChainVectorsOnDisk`).
 `vectors.go` embeds them for these runners. Go remains the only enforcer; this release extracts pure chain
-checking and publishes shared vectors. A second, independent checker is planned, not shipped.
+checking and publishes shared vectors. There is no second, independent checker.
 
 ## A vector
 
@@ -42,7 +42,7 @@ None open. Closed:
   a refused timestamp cannot hide the final record as a torn tail. Vectors 106 through 129 retain a closed final
   value with trailing garbage, an opened second object or JSON whitespace, with no anchor, an empty anchor and a
   populated anchor. They include refused timestamps and stale/recomputed whitespace digests. Vectors 127 through
-  129 retain the closed zero prefix before another digit. The suite has 156 vectors: the 133 of one-file run directories, and the 23 of §1a (134 to 156).
+  129 retain the closed zero prefix before another digit. The suite has 162 vectors: the 133 of one-file run directories, the 23 of §1a (134 to 156), 157, a run_start with members a later build added (ADR 0174), 158, a run_start with `builtin_rows` and the omitted counts of `link_exemptions` and `derived_execs`, whose members are the bytes the real Writer writes (`internal/ledger`, `TestSharedChainVectorWithBuiltInRowsIsWhatTheWriterWrites`), 159, a run_start with `root_only_places` and `packages` (ADR 0174 D16 and D12), 160, a run_start with `resolvers` and `exec_path` (revision 43), 161, an fs line that carries the `ask_id` of the held open it records (revision 43), and 162, an `ssl_request` line that carries the `ask_id` of the model request a person approved (revision 43), whose members are the bytes the real Writer writes (`internal/ledger`, `TestSharedChainVectorOfAnAskedModelRequestIsWhatTheWriterWrites`). Both Go runners and the Rust runner read every `NNN-*.json` of the folder, so a new vector needs no change in any of them.
 - Attribution names use the released Go reader's Unicode simple case folding (080, 081, 086). U+0130 and U+0131
   stay unknown member names; U+017F can name the `s` of `step`.
 - The version gate reads signed 64-bit integers (082 to 085); values 2 through 2^63-1 are newer versions, and

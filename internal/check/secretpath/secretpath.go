@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package secretpath
 
@@ -20,13 +20,14 @@ const (
 // asks to read, that did not fail, and that did not make the file. Anything else on a file line (a write-only open, a
 // path-only open, a create, an unlink, a rename) read nothing, and so does a listing of a deny_read folder, which tier
 // landlock lets through with its rule marked: namesOnly, the caller's record.NamesOnly of the line's rule (it read the
-// folder's names, no file's contents). Whether the line was refused or held is the caller's to check: such a line never
-// went through. A watched line carries no return, so true there means the run opened the file or tried to.
-func ReadOpen(op string, flags, errno int, created, namesOnly bool) bool {
+// folder's names, no file's contents). failed is what the line itself says of its end: an errno, a negative return, or that
+// no file had the name (record.FSPayload.Absent). Whether the line was refused or held is the caller's to check: such a
+// line never went through. A line that says nothing of its end gives true: the run opened the file or tried to.
+func ReadOpen(op string, flags int, failed, created, namesOnly bool) bool {
 	// pathOnly is Linux's O_PATH: the descriptor names the file (for stat, or as a directory to resolve from) and no
 	// read works on it. Its access-mode bits are zero, the same as a read-only open's.
 	const accMode, writeOnly, pathOnly = 0o3, 0o1, 0o10000000
-	return op == "open" && flags&accMode != writeOnly && flags&pathOnly == 0 && errno == 0 && !created && !namesOnly
+	return op == "open" && flags&accMode != writeOnly && flags&pathOnly == 0 && !failed && !created && !namesOnly
 }
 
 // publicCertDirs hold certificate bundles every program reads; a .pem there is public, not a secret.
@@ -46,8 +47,32 @@ var secretFiles = map[string]bool{"id_rsa": true, "id_dsa": true, "id_ecdsa": tr
 // keyExts are the file extensions of private keys and key stores.
 var keyExts = []string{".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".jks"}
 
+// Public reports whether p is a file in a secret folder that holds no secret: ~/.ssh/known_hosts and known_hosts.old
+// hold public host keys and host names. Programs read them without being asked (curl, where it is built with libssh2),
+// so a read is no finding. A rule that guards ~/.ssh still refuses the read; Guards leaves such a refusal out of the
+// findings too.
+func Public(p string) bool {
+	if p == "" {
+		return false
+	}
+	if !clean(p) {
+		p = path.Clean(p)
+	}
+	return publicInSecretDir(p, p[strings.LastIndexByte(p, '/')+1:])
+}
+
+// publicInSecretDir is Public for a clean p with its last name, base.
+func publicInSecretDir(p, base string) bool {
+	if base != "known_hosts" && base != "known_hosts.old" {
+		return false
+	}
+	dir := strings.TrimSuffix(p[:len(p)-len(base)], "/")
+	return dir[strings.LastIndexByte(dir, '/')+1:] == ".ssh"
+}
+
 // Is reports whether p names a file or directory that holds secrets: SSH, cloud and GPG credentials, private keys,
-// .env files, token files (.config/<app>/token), and directories named confidential or secrets. It looks at the name
+// .env files, token files (.config/<app>/token), and directories named confidential or secrets; not ~/.ssh/known_hosts
+// and known_hosts.old, which hold public host keys (Public). It looks at the name
 // only, so it is a guess a person reads, not a verdict; a path the run's own rules guard (fs.deny_read, fs.ask_read)
 // is a secret to that run whatever its name (GuardRule).
 //
@@ -66,8 +91,8 @@ func Is(p string) bool {
 		}
 	}
 	base := p[strings.LastIndexByte(p, '/')+1:]
-	if strings.HasSuffix(base, ".pub") {
-		return false // a public key
+	if strings.HasSuffix(base, ".pub") || publicInSecretDir(p, base) {
+		return false // a public key, or the list of hosts
 	}
 	// The segments of p as strings.Split(p, "/") gives them, walked in place; configAt is the index of the first
 	// ".config" among all but the last, last the index of the last.
@@ -138,4 +163,20 @@ func clean(p string) bool {
 // write to, not a secret.
 func GuardRule(rule string) bool {
 	return strings.HasPrefix(rule, "fs.deny_read[") || strings.HasPrefix(rule, "fs.ask_read[")
+}
+
+// Guards is GuardRule for the file the line is about: a rule that guards a folder does not make a public file in it
+// (Public) a secret, and a rule that names that file itself does.
+func Guards(rule, p string) bool {
+	if !GuardRule(rule) {
+		return false
+	}
+	named, _ := strings.CutSuffix(rule[strings.IndexByte(rule, '[')+1:], "]")
+	return !Public(p) || NamesFile(named, p)
+}
+
+// NamesFile reports whether entry, a rule's or a sensitive list's path as written, names the file p itself rather
+// than a folder above it or a pattern: its last name is p's. A person who names ~/.ssh/known_hosts guards that file.
+func NamesFile(entry, p string) bool {
+	return entry != "" && path.Base(entry) == path.Base(p) && !strings.HasSuffix(entry, "/")
 }

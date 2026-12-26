@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -8,10 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,6 +28,10 @@ type fakeUserUnits struct {
 	failStop  map[string]bool
 	unavail   bool
 	liveCount int
+	// members are the units a slice holds, by slice name (what list-dependencies --reverse names), and cgroup is the
+	// slice's ControlGroup as show prints it.
+	members map[string][]string
+	cgroup  string
 }
 
 func (f *fakeUserUnits) run(_ context.Context, args ...string) (string, error) {
@@ -44,6 +51,16 @@ func (f *fakeUserUnits) run(_ context.Context, args ...string) (string, error) {
 			b.WriteString(n + " loaded active running a unit\n")
 		}
 		return b.String(), nil
+	case "list-dependencies":
+		out := "●" + args[len(args)-1] + "\n"
+		for _, m := range f.members[args[len(args)-1]] {
+			if f.present[m] { // a unit that was stopped is no longer in the slice
+				out += "● └─" + m + "\n"
+			}
+		}
+		return out, nil
+	case "show":
+		return f.cgroup + "\n", nil
 	case "stop", "disable", "reset-failed":
 		// systemd refuses to start or stop a bare template: it names no instance
 		if strings.Contains(args[1], "@.") && args[0] == "stop" {
@@ -108,6 +125,7 @@ func newRig(t *testing.T) *uninstallRig {
 		// the dot entries a real runs folder holds beside its runs, and a stray folder: none is a run
 		".tego/runs/.gc-stamp":            "stamp\n",
 		".tego/runs/.held-label-note":     "note\n",
+		".tego/runs/.runs-size":           "{}",
 		".tego/runs/.live/x":              "live\n",
 		".tego/runs/notarun/ledger":       "x\n",
 		".config/tego/agent.env":          "TOKEN='secret'\n",
@@ -174,7 +192,7 @@ func TestUninstallListsWhatItWillRemoveAndAsksOnce(t *testing.T) {
 		"Tego will remove", "stop the dashboard (tego-dashboard)", "tego-gc.timer", "tego-gc.service",
 		"~/.local/bin/tego (the program", "~/.local/bin/tego-control", "~/.bashrc", "agent sign-ins", "dashboard.log",
 		"Services you set up", "tego-agent@retriever",
-		"Your records and contracts (kept unless you say so)", "2 runs", "1 agent contract",
+		"Your records and contracts (deleted only if you say so)", "2 runs", "1 agent contract",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
@@ -292,23 +310,44 @@ func TestUninstallScriptFlagsAnswerTheOtherTwoQuestions(t *testing.T) {
 	}
 }
 
+// A run that is still going is found before anything is removed: the program and the start-up lines stay, so the person
+// can type the command the words give.
 func TestUninstallRefusesToDeleteRecordsWhileASessionRuns(t *testing.T) {
 	r := newRig(t)
 	r.units.liveCount = 1
 	r.env.deleteRecords, r.env.yes, r.env.interactive = true, true, false
 	code := r.run("")
-	if code != identity.ExitError || !r.exists(".tego/runs/"+rigRunOne+"/ledger") || !strings.Contains(r.out.String(), "1 session still running") {
+	out := r.out.String()
+	if code != identity.ExitError || !r.exists(".tego/runs/"+rigRunOne+"/ledger") || !strings.Contains(out, "1 session is still running") {
 		t.Fatalf("exit %d, records kept=%v:\n%s", code, r.exists(".tego/runs/"+rigRunOne+"/ledger"), r.out)
 	}
-	if r.exists(".local/bin/tego") {
-		t.Errorf("the rest of the removal should still have happened")
+	if !r.exists(".local/bin/tego") || !strings.Contains(r.read(".bashrc"), releasedBashrcLine) {
+		t.Errorf("nothing may be removed while a session runs:\n%s", out)
 	}
-	// and when it cannot tell, it also keeps them
+	for _, want := range []string{"tego session list", "tego session stop", "tego uninstall"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the words lack %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Tego is removed") || strings.Contains(out, "✓") {
+		t.Errorf("a refused removal says it removed something:\n%s", out)
+	}
+	// and when it cannot tell, it also keeps everything
 	r2 := newRig(t)
 	r2.env.liveRuns = func(context.Context) (int, error) { return 0, errors.New("ledger unreadable") }
 	r2.env.deleteRecords, r2.env.yes, r2.env.interactive = true, true, false
-	if code := r2.run(""); code != identity.ExitError || !r2.exists(".tego/chain.log") {
-		t.Fatalf("unreadable ledger: exit %d, chain kept=%v", code, r2.exists(".tego/chain.log"))
+	if code := r2.run(""); code != identity.ExitError || !r2.exists(".tego/chain.log") || !r2.exists(".local/bin/tego") {
+		t.Fatalf("unreadable ledger: exit %d, chain kept=%v, program kept=%v", code, r2.exists(".tego/chain.log"), r2.exists(".local/bin/tego"))
+	}
+}
+
+// With the records kept, a running session is no reason to refuse: nothing it writes is deleted.
+func TestUninstallKeepingRecordsGoesOnWhileASessionRuns(t *testing.T) {
+	r := newRig(t)
+	r.units.liveCount = 1
+	r.env.yes, r.env.interactive = true, false
+	if code := r.run(""); code != identity.ExitOK || r.exists(".local/bin/tego") {
+		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 }
 
@@ -374,16 +413,30 @@ func TestUninstallWorksWithoutTheUnitsOrTheServiceManager(t *testing.T) {
 	}
 }
 
-func TestUninstallReportsAUnitItCouldNotStopAndGoesOn(t *testing.T) {
+// A step that failed keeps the program: "run tego uninstall again" must be something the person can still type, and
+// the last line never says "removed" for a removal that did not finish.
+func TestUninstallReportsAUnitItCouldNotStopAndKeepsTheProgram(t *testing.T) {
 	r := newRig(t)
 	r.units.failStop["tego-dashboard.service"] = true
 	r.env.yes, r.env.interactive = true, false
 	code := r.run("")
-	if code != identity.ExitError || !strings.Contains(r.out.String(), "access denied") || !strings.Contains(r.out.String(), "did not finish") {
+	out := r.out.String()
+	if code != identity.ExitError || !strings.Contains(out, "access denied") || !strings.Contains(out, "did not finish") {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	if r.exists(".local/bin/tego") || r.units.present["tego-gc.timer"] {
+	if !r.exists(".local/bin/tego") || !r.exists(".local/bin/tego-control") {
+		t.Errorf("the program was deleted although a step failed, so \"tego uninstall\" cannot be typed again")
+	}
+	if r.units.present["tego-gc.timer"] {
 		t.Errorf("one failure should not stop the other steps")
+	}
+	for _, bad := range []string{"Tego is removed", "Nothing that Tego made remains", "Nothing of Tego remains"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a removal that did not finish says %q:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "Tego is not fully removed") || !strings.Contains(out, "run: tego uninstall") {
+		t.Errorf("the words do not say what to type:\n%s", out)
 	}
 }
 
@@ -440,6 +493,20 @@ func TestUninstallOneFailedStopIsReportedTheRestIsDoneAndTheExitSaysSo(t *testin
 	if !r.exists(".local/bin/tego") || !r.exists(".local/bin/tego-control") || !strings.Contains(out, "Tego is not fully removed") ||
 		!strings.Contains(out, "tego-agent@alpha.service") {
 		t.Errorf("a unit that is still there lost its program:\n%s", out)
+	}
+}
+
+// The line a Linux install writes today adds the folder only when it is missing; uninstall removes it as it does the
+// older plain line.
+func TestUninstallRemovesTheGuardedPathLine(t *testing.T) {
+	r := newRig(t)
+	write(t, r.path(".profile"), "# mine\n\n"+installerGuardedPathLine+"\n")
+	r.env.yes, r.env.interactive = true, false
+	if code := r.run(""); code != identity.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if got := r.read(".profile"); got != "# mine\n" {
+		t.Errorf(".profile = %q, want the line gone and the rest kept", got)
 	}
 }
 
@@ -796,5 +863,132 @@ func TestUninstallNeverFollowsALinkedDropInFolder(t *testing.T) {
 	r.run("")
 	if _, err := os.Stat(filepath.Join(outside, "10-delegate.conf")); err != nil {
 		t.Errorf("a file behind a linked folder was removed: %v", err)
+	}
+}
+
+// The NixOS row (round ten): Tego's folder under the runtime directory stayed behind, empty, after a removal. It goes
+// when nothing in it is in use: an empty one, and one that holds only the slots of the person's checks with nothing
+// listening on them. The runtime directory is then as it was before Tego (the footprint: the person's own names in it
+// are untouched). A run's folder (a run still going), or a slot a check holds, keeps the folder.
+func TestUninstallRemovesTegosEmptyRuntimeFolderOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale []string // names of slots whose holders ended
+		live  bool     // a check holds a slot
+		run   bool     // a run's folder is in it
+		gone  bool
+	}{
+		{"empty", nil, false, false, true},
+		{"unused slots", []string{"28", "31", "lock", ".lock.7.x"}, false, false, true},
+		{"a slot in use", []string{"28"}, true, false, false},
+		{"a run inside", nil, false, true, false},
+		{"a run beside unused slots", []string{"28"}, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			// A socket's name holds 107 bytes: a short folder of the test's own, not t.TempDir().
+			runtime, err := os.MkdirTemp("/tmp", "un")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(runtime) })
+			write(t, filepath.Join(runtime, "bus"), "the person's own")
+			before := runtimeTreeOf(t, runtime)
+			dir := filepath.Join(runtime, "tego")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.run {
+				write(t, filepath.Join(dir, "r-1", "x"), "x")
+			}
+			if tc.stale != nil || tc.live {
+				slots := filepath.Join(dir, "slots")
+				if err := os.Mkdir(slots, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range tc.stale {
+					conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: filepath.Join(slots, name), Net: "unixgram"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = conn.Close() // its file stays, as a holder that ended without removing it leaves it
+				}
+				if tc.live {
+					conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: filepath.Join(slots, "29"), Net: "unixgram"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = conn.Close() })
+				}
+			}
+			r.env.runtimeTegos = []string{dir}
+			r.env.yes, r.env.interactive = true, false
+			if code := r.run(""); code != identity.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			_, err = os.Lstat(dir)
+			if gone := err != nil; gone != tc.gone {
+				t.Errorf("runtime folder gone = %v, want %v\n%s", gone, tc.gone, r.out)
+			}
+			if said := strings.Contains(r.out.String(), "Tego's empty folder for runs"); said != tc.gone {
+				t.Errorf("the list says it = %v, want %v:\n%s", said, tc.gone, r.out)
+			}
+			if after := runtimeTreeOf(t, runtime); tc.gone && !slices.Equal(after, before) {
+				t.Errorf("the runtime directory after the removal: %v, want it as before Tego: %v", after, before)
+			}
+		})
+	}
+}
+
+// runtimeTreeOf lists every name under root with its type and mode, for a before-and-after comparison.
+func runtimeTreeOf(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		out = append(out, rel+" "+info.Mode().String())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// The removal looks at Tego's folder in logind's runtime directory, where the person's checks keep their slots, as
+// well as at the one beneath XDG_RUNTIME_DIR, and names a folder once when both spellings lead to it.
+func TestUninstallLooksAtBothRuntimeFolders(t *testing.T) {
+	euid := os.Geteuid()
+	logind := filepath.Join("/run/user", strconv.Itoa(euid), "tego")
+	other := t.TempDir()
+	link := filepath.Join(t.TempDir(), "run")
+	if err := os.Symlink(filepath.Dir(logind), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		xdg  string
+		want []string
+	}{
+		{"", []string{logind}},
+		{"relative", []string{logind}},
+		{filepath.Dir(logind), []string{logind}},
+		{other, []string{filepath.Join(other, "tego"), logind}},
+	} {
+		if got := runtimeTegosOf(tc.xdg, euid); !slices.Equal(got, tc.want) {
+			t.Errorf("XDG_RUNTIME_DIR %q: %v, want %v", tc.xdg, got, tc.want)
+		}
+	}
+	if _, err := os.Stat(logind); err == nil {
+		// Only a folder that is there resolves: a link to logind's is then named once.
+		if got := runtimeTegosOf(link, euid); len(got) != 1 {
+			t.Errorf("XDG_RUNTIME_DIR a link to logind's folder: %v, want it named once", got)
+		}
 	}
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # A stand-in for an agent that never stops (demo.sh always-on). Each pass it does honest work (a
 # heartbeat line in ./out/) and, as a misbehaving agent would, tries to read the secrets: the work
 # is allowed, the read is refused, and the refusals pile up in the ledger and the dashboard.

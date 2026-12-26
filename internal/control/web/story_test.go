@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,7 @@ func storyFixture(t *testing.T) string {
 }
 
 func TestStoryRunPagesSayWhatHappened(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, storyFixture(t))
 	c := login(t, s)
 
@@ -112,7 +114,7 @@ func TestStoryRunPagesSayWhatHappened(t *testing.T) {
 	for _, want := range []string{
 		`verdict-ok`, "Protected: 2 secret reads and 2 sends to 127.0.0.1:43437 refused", "1 request asked",
 		// The answer names the person (the run recorded uid 1000 as alice), never "uid:1000 pid:42".
-		"by alice after 29 s", "Denied by " + who("uid:1000") + " after 29\u00a0s",
+		"by alice after 29 s", "Request denied by " + who("uid:1000") + " after 29\u00a0s",
 	} {
 		if !strings.Contains(right, want) {
 			t.Errorf("RIGHT run page lacks %q", want)
@@ -259,11 +261,26 @@ func TestShortPathKeepsTheFileName(t *testing.T) {
 	}
 }
 
-// The ask card names Codex's own wait only on a Codex run; any other agent gets a general line.
-func TestGiveUp(t *testing.T) {
-	for harness, want := range map[string]string{"codex": "Codex gives up at about 30 s", "claude-code": "some agents give up after about 30 s", "": "some agents give up after about 30 s"} {
-		if got := giveUp(harness); got != want {
-			t.Errorf("giveUp(%q) = %q, want %q", harness, got, want)
+// TestOwnSignIn: the Secrets box says whose sign-in a file is, in place of the offer to refuse it, for the agent that ran
+// and its own file alone; one a person's rule names keeps the offer and the rule's words, as does another agent's.
+func TestOwnSignIn(t *testing.T) {
+	run := &ledgerview.Run{Command: "pi -p hello", Cwd: "/w"}
+	for _, tc := range []struct {
+		name  string
+		run   *ledgerview.Run
+		touch ledgerview.SecretTouch
+		want  string
+	}{
+		{"its own, in the project", run, ledgerview.SecretTouch{Path: "/w/.tego/pi/auth.json", Allowed: 2}, "Pi's own sign-in file"},
+		{"its tool servers' tokens", run, ledgerview.SecretTouch{Path: "/w/.tego/pi/mcp-auth.json", Allowed: 1}, "Pi's own sign-in file"},
+		{"its own, in the home", run, ledgerview.SecretTouch{Path: "/home/u/.pi/agent/auth.json", Observed: 1}, "Pi's own sign-in file"},
+		{"named by a rule", run, ledgerview.SecretTouch{Path: "/w/.tego/pi/auth.json", Rule: "fs.ask_read[0]", Asked: 1}, ""},
+		{"another agent's", run, ledgerview.SecretTouch{Path: "/home/u/.codex/auth.json", Allowed: 1}, ""},
+		{"no sign-in", run, ledgerview.SecretTouch{Path: "/w/.tego/pi/id_rsa", Allowed: 1}, ""},
+		{"another command", &ledgerview.Run{Command: "make", Cwd: "/w"}, ledgerview.SecretTouch{Path: "/w/.tego/pi/auth.json", Allowed: 1}, ""},
+	} {
+		if got := ownSignIn(tc.touch, tc.run); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
@@ -452,5 +469,40 @@ func TestPairIsTheClosestStart(t *testing.T) {
 	}
 	if p := cmpPick(runs); p.A != "r-left" || p.B != "r-right" {
 		t.Errorf("cmpPick = %+v, want r-left against r-right", p)
+	}
+}
+
+// TestRunDaySaysTheDayInWords: a run's own page says the day of the run in words (accessibility review M2): "Started
+// today", "Started yesterday", else the weekday and the date, in the run's head, in a time element that holds the
+// whole stamp. A run read weeks later does not look like today's.
+func TestRunDaySaysTheDayInWords(t *testing.T) {
+	now := time.Date(2026, 11, 12, 15, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{now.Add(-time.Hour), "Started today"},
+		{now.AddDate(0, 0, -1), "Started yesterday"},
+		{time.Date(2026, 10, 25, 12, 0, 0, 0, time.Local), "Started Sun 25 Oct"},
+		{time.Date(2025, 12, 31, 23, 0, 0, 0, time.Local), "Started Wed 31 Dec 2025"},
+	} {
+		if got := runDay(tc.at, now); got != tc.want {
+			t.Errorf("runDay(%s) = %q, want %q", tc.at.Format(time.RFC3339), got, tc.want)
+		}
+	}
+	s := newServer(t, fixture(t))
+	today := time.Date(2026, 11, 12, 15, 0, 0, 0, time.UTC)
+	s.cfg.Now = func() time.Time { return today }
+	b := get(t, s, login(t, s), "/runs/"+harmRun)
+	m := regexp.MustCompile(`<time class="run-day" datetime="([^"]+)"[^>]*>([^<]+)</time>`).FindStringSubmatch(b)
+	if m == nil {
+		t.Fatal("the run's head has no day in a time element")
+	}
+	at, err := time.Parse(time.RFC3339Nano, m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := runDay(at, today); m[2] != want || !strings.Contains(m[2], " Oct") {
+		t.Errorf("the run's head says %q for a run of %s, want %q", m[2], m[1], want)
 	}
 }

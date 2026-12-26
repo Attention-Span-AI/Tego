@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -50,6 +50,7 @@ func TestLogsChangeTerm(t *testing.T) {
 
 // TestLogsChangeTermPage (C97): the page for kind:change lists the rule change and no event line.
 func TestLogsChangeTermPage(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	page := do(s, "GET", "/logs?where="+url.QueryEscape("kind:change"), "127.0.0.1:8484", c).Body.String()
@@ -62,6 +63,7 @@ func TestLogsChangeTermPage(t *testing.T) {
 // TestLogsChangesWithoutEventRows (C98): a filtered page with no event line in its window still shows the rule changes
 // made in it.
 func TestLogsChangesWithoutEventRows(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	es, ok := s.cfg.Rules.(ChangeFeed)
@@ -85,6 +87,7 @@ func TestLogsChangesWithoutEventRows(t *testing.T) {
 // the journal does and not otherwise, and a Logs page names the revision its change rows were read at; so the page asks
 // for its rows again when a rule changes, with no ledger line and no new loop.
 func TestLiveStateMovesWithRuleChange(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	crev := func() string {
@@ -115,6 +118,7 @@ func TestLiveStateMovesWithRuleChange(t *testing.T) {
 // TestLogsChangesFragment (C99): GET /logs/changes is the search's rule-change rows, as the page writes them, with the
 // revision they were read at; a search that shows none gets none.
 func TestLogsChangesFragment(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	w := do(s, "GET", "/logs/changes", "127.0.0.1:8484", c)

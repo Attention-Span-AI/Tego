@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt5-ask.sh — kill test 5 (docs/FEATURES.md "Kill test 5 (R7)": "the contract declares one `fs.ask` and one
 # `net.ask` entry the workload never touches; compared with the same contract without them, the run is slower by

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A small tool-using agent on system Python and the Anthropic Python SDK, for kill test 7's half (b)
 (docs/FEATURES.md "Kill test 7": "one open-source Python agent on system Python + the Anthropic SDK with
 `capture: uprobe`", which completes "a real local task" with "at least one `refused` event and no code

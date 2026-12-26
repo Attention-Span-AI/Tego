@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -24,6 +24,8 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
 	"github.com/attention-span-ai/tego/internal/control/runact"
 	"github.com/attention-span-ai/tego/internal/liveblock"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -108,9 +110,12 @@ var funcs = template.FuncMap{
 	"agentScanWord":  agentScanWord,
 	"agentScanClass": agentScanClass,
 	"agentTime":      agentTime,
+	"agentSub":       agentSub,
+	"agentsNext":     agentsNextSentence,
 	"agCopy":         agCopy,
 	"agDetail":       agDetail,
 	"layerNav":       layerNav,
+	"rootLevels":     backend.RootLevelsHere, // what needs Plus or Max is offered only where this edition has them
 	"layerLinks":     layerLinks,
 	"layerRouteNote": layerRouteNote,
 	// sevLevels and sevGroups lay a run's refusal groups out by severity, High first (routine ones are folded apart).
@@ -145,20 +150,7 @@ var funcs = template.FuncMap{
 	"logsByTarget": logsByTarget,
 	"portSpans":    portSpans,
 	"someOf":       someOf,
-	// presetLabel names a built-in preset by its outcome (ADR 0068's promises, as labels).
-	"presetLabel": func(name string) string {
-		switch strings.TrimPrefix(name, "tego/") {
-		case "no-secrets":
-			return "Keep secrets out"
-		case "no-prod":
-			return "Only hosts I list"
-		case "repo-only-writes":
-			return "Only write in the project"
-		case "ci":
-			return "CI job guard"
-		}
-		return name
-	},
+	"presetLabel":  presetLabel,
 	"clock": func(t time.Time) string {
 		if t.IsZero() {
 			return "—"
@@ -172,14 +164,17 @@ var funcs = template.FuncMap{
 		}
 		return t.Local().Format("2006-01-02 15:04:05.000 MST")
 	},
-	"iso": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
-	"day": func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
+	"iso":    func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
+	"day":    func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
+	"runDay": runDay,
 	// tz names the zone the page shows times in: the machine's local zone, as the person reading it expects.
-	"tz":   func() string { return time.Now().Format("MST") },
-	"dur":  human,
-	"rid":  shortRun,
-	"cut":  cutMiddle,
-	"tier": tierWord,
+	"tz":          func() string { return time.Now().Format("MST") },
+	"dur":         human,
+	"rid":         shortRun,
+	"cut":         cutMiddle,
+	"cutTool":     cutTool,
+	"moreCurrent": moreCurrent,
+	"tier":        tierWord,
 	// ckOf is a run's duration for the "ck" template (a ticking clock while it has no end line); runsQuery a Runs
 	// page's address.
 	"ckOf":      ckOf,
@@ -218,6 +213,7 @@ var funcs = template.FuncMap{
 	"queryEsc":          url.QueryEscape,
 	"contractFilterURL": contractFilterURL,
 	"phoneRuleName":     phoneRuleName,
+	"phoneRuleEntry":    phoneRuleEntry,
 	"acts":              rowActsOf,
 	"answerChip":        answerChip,
 	"tl":                tlOf,
@@ -231,16 +227,25 @@ var funcs = template.FuncMap{
 	},
 	"askVerb":  askVerb,
 	"bandVerb": bandVerb,
+	// askTarget is the target of a request or an answer with the host its rule names (AskTargetWords). A template prints
+	// such a target through it (TestEveryTemplateNamesTheHost).
+	"askTarget": record.AskTargetWords,
+	// coversCreate is what a yes to a request covers beside it, in the sentence every surface shows.
+	"coversCreate": record.CoversCreateWords,
 	// card hands the askcard template one waiting request, the form token, whether to name its run, what is known of
 	// the run (an askMeta from chrome.AskMeta, or its bare harness name: the note on how long the request waits and
 	// the home its path is shortened against) and the time the page was read (for "asked 8 s ago").
 	"card": func(a ledgerview.Ask, csrf string, show bool, run any, now time.Time) map[string]any {
 		m := metaOf(run)
 		return map[string]any{"V": a, "CSRF": csrf, "Show": show, "Harness": m.Harness, "Home": m.Home, "Cwd": m.Cwd,
-			"Wait": waitOf(m, a.TS, now), "Now": now}
+			"Wait": waitOf(m, a, now), "Now": now}
 	},
-	// wait is a waiting request's note on how long it is held (askWait), for the banner's rows.
-	"wait":        waitOf,
+	"sharedWait": sharedWait,
+	// bandCard is a banner row's card that leaves its wait note to the banner's one note (sharedWait).
+	"bandCard": func(card map[string]any, shared *askWait) map[string]any {
+		card["SharedWait"] = shared != nil
+		return card
+	},
 	"askObject":   askObject,
 	"tilde":       tilde,
 	"who":         who,
@@ -249,6 +254,8 @@ var funcs = template.FuncMap{
 	"splitAsks":   splitAsks,
 	"shownOp":     shownOp,
 	"eventAction": eventAction,
+	"opWords":     opWords,
+	"heldWords":   heldWords,
 	"dayStart": func(t time.Time) string {
 		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()).Format(time.RFC3339)
 	},
@@ -259,6 +266,7 @@ var funcs = template.FuncMap{
 	"blockWhat":        blockWhat,
 	"logsURL":          logsURL,
 	"secretWhy":        secretWhy,
+	"ownSignIn":        ownSignIn,
 	"tail":             tailCut,
 	// firstPart is a rule label up to its " · " detail (the full label goes in a title).
 	"firstPart": func(s string) string { a, _, _ := strings.Cut(s, " · "); return a },
@@ -325,6 +333,15 @@ func shortRun(id string) string {
 	}
 	return id
 }
+
+// phoneToolRunes is the room of a tool's name on the phone's row: one line of the row's name at the narrowest
+// phone, beside the mark of its fold.
+const phoneToolRunes = 24
+
+// cutTool is a tool's name for the phone's row, where it has one line. A name longer than the line is shortened in
+// its middle, so that both its ends are read: the tools of one server differ at either end, and a name cut at its
+// end can be another tool's. The row's title has the name whole, and so has the opened row.
+func cutTool(name string) string { return cutMiddle(name, phoneToolRunes) }
 
 func cutMiddle(s string, n int) string {
 	r := []rune(s)
@@ -459,8 +476,8 @@ func reasonText(code string) string {
 	case "ask-unavailable", "ask-unreadable":
 		return "The question could not be asked"
 	case "landlock-topology":
-		// A mount, a new namespace or a nested sandbox (SEMANTICS §10), or a signal, limit or priority change aimed at
-		// a process outside the run (rules signal-scope, process-scope).
+		// A mount, a new namespace or a nested sandbox (SEMANTICS §10), or a signal, a limit or priority change or the
+		// open of a private /proc file aimed at a process outside the run (rules signal-scope, process-scope).
 		return "Run boundary"
 	case "limit-tokens", "limit-cost", "limit-wall", "limit-stall", "limit-repeats":
 		return "A run limit was reached"
@@ -510,6 +527,9 @@ type chrome struct {
 	Asks []ledgerview.Ask
 	// AskKeys includes every pending request, even beyond the compact banner, for one polite arrival announcement.
 	AskKeys []string
+	// AskWords is, for each of those keys, the request in the banner's words (who wants to do what to which target, cut as
+	// the banner cuts it): the polite announcement of a new request names it.
+	AskWords map[string]string
 	// AskMeta holds each waiting run's harness, home and ask timeout. The band and cards shorten paths against
 	// the run's home and explain how long the request is held.
 	AskMeta map[string]askMeta
@@ -560,14 +580,29 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, c chrome
 			c.ManualRefresh = false
 		}
 	}
-	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
-	// Agents has its own place in the main navigation wherever the dashboard can read the user's state.
-	c.AgentsNav = s.cfg.Agents != nil || s.cfg.Guide != nil
+	s.shell(&c)
 	c.BaselineNotice = s.baselineNotice()
 	if fw, ok := w.(*flashWriter); ok {
 		c.Flash = fw.flash
 	}
 	renderPage(w, status, s.pages[name], name, page{chrome: c, Data: data})
+}
+
+// AskWordsJSON is AskWords for the navigation's data-ask-words, which place.js reads.
+func (c chrome) AskWordsJSON() string {
+	if len(c.AskWords) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(c.AskWords)
+	return string(b)
+}
+
+// shell fills what the frame of every page shows and no ledger read decides: the computer's name, the CSRF token and
+// the navigation. A page that calls renderPage itself must call it too, or its bottom bar differs from every other page's.
+func (s *Server) shell(c *chrome) {
+	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
+	// Agents has its own place in the main navigation wherever the dashboard can read the user's state.
+	c.AgentsNav = s.cfg.Agents != nil || s.cfg.Guide != nil
 }
 
 // renderPage writes page name of template set t: the page, or, for a region request (fragWriter), its changed live
@@ -650,7 +685,13 @@ func (s *Server) chromeOf(snap *ledgerview.Snapshot, title, nav string) chrome {
 	c.Asks = snap.Pending()
 	c.Pending = len(c.Asks)
 	for _, a := range c.Asks {
-		c.AskKeys = append(c.AskKeys, url.QueryEscape(a.Run+"/"+a.AskID))
+		key := url.QueryEscape(a.Run + "/" + a.AskID)
+		c.AskKeys = append(c.AskKeys, key)
+		if c.AskWords == nil {
+			c.AskWords = map[string]string{}
+		}
+		v := requestOf(a, nil)
+		c.AskWords[key] = v.Band.Agent + " wants to " + bandVerb(a.Op, a.Rule, a.Hold) + " " + v.Band.Target
 	}
 	c.AskMeta = s.askMetas(snap, c.Asks)
 	if len(c.Asks) > maxBanner {
@@ -667,6 +708,26 @@ func (s *Server) chromeOf(snap *ledgerview.Snapshot, title, nav string) chrome {
 		c.banner("window")
 	}
 	return c
+}
+
+// askFirst puts the waiting requests of run ahead of every other agent's in what the banner offers (the oldest of them
+// first, then the others, oldest first): a person on a run's page answers that run's request, not a stranger's. A
+// run with none leaves the banner as every other page has it. The count and the navigation still cover every request.
+func (s *Server) askFirst(c *chrome, snap *ledgerview.Snapshot, run string) {
+	var own, rest []ledgerview.Ask
+	for _, a := range snap.Pending() {
+		if a.Run == run {
+			own = append(own, a)
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(own) == 0 {
+		return
+	}
+	asks := slices.Concat(own, rest)
+	c.AskMeta = s.askMetas(snap, asks)
+	c.Asks = asks[:min(len(asks), maxBanner)]
 }
 
 // builderGetRoutes registers every read route of the contract builder. The
@@ -728,8 +789,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.investigate(w, r)
 	case strings.HasPrefix(p, "/runs/") && strings.Contains(p, "/lines/"):
 		s.eventDetail(w, r)
-	case strings.HasPrefix(p, "/runs/") && strings.HasSuffix(p, "/lift"):
-		s.liftPreview(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/runs/"), "/lift"))
+	case isFenceChange(p):
+		s.liftPreview(w, r, fenceRunOf(p))
 	case strings.HasPrefix(p, "/runs/"):
 		s.run(w, r, strings.TrimPrefix(p, "/runs/"))
 	case p == "/logs":
@@ -819,12 +880,17 @@ func (s *Server) chromeFromLedger(title, nav string) chrome {
 // leaves it alone, and a region request of its address would only answer status again), and carries none of chromeOf's
 // notes about runs or lines left out, since it lists none. An unreadable root keeps global presence and waiting unknown.
 func (s *Server) fail(w http.ResponseWriter, status int, heading, text string) {
-	s.failPage(w, status, heading, text, false)
+	s.failPage(w, status, "", heading, text, false)
+}
+
+// failIn is fail for a page that belongs to a section of the navigation, which it marks (nav).
+func (s *Server) failIn(w http.ResponseWriter, status int, nav, heading, text string) {
+	s.failPage(w, status, nav, heading, text, false)
 }
 
 // failPage is fail with the text shown on the page itself when visible (a refusal that says what to do and why).
-func (s *Server) failPage(w http.ResponseWriter, status int, heading, text string, visible bool) {
-	c := s.chromeFromLedger(heading, "")
+func (s *Server) failPage(w http.ResponseWriter, status int, nav, heading, text string, visible bool) {
+	c := s.chromeFromLedger(heading, nav)
 	c.Sig, c.Rev, c.Notes = "", "", nil
 	c.RunLimit, c.CandidateRuns = 0, 0
 	s.render(w, status, "error", c, errorData{Heading: heading, Text: text, Technical: status >= 500 && !visible, Visible: visible})
@@ -846,10 +912,13 @@ type overviewData struct {
 	RefusedTodayLower bool
 	RefusalRecords    []*ledgerview.Run
 	RefusalUnreadable bool
-	Now               time.Time
-	SysRefuse         int
-	Chain             ledgerview.LedgerChain
-	MaxChain          int
+	// ReadsNote is the receipt's sentence for a run whose refused reads leave no line, beside today's count
+	// (ledgerview.ReceiptRefusedWordsRuns), "" when every run records them.
+	ReadsNote string
+	Now       time.Time
+	SysRefuse int
+	Chain     ledgerview.LedgerChain
+	MaxChain  int
 	// V is each run's verdict. Leaked counts recorded leaks; Watched counts runs with actual
 	// sensitive reads that are not routine own-login reads. Matter and BgTotal
 	// split the refused lines the way the run pages do (ledgerview.Signal: the ones that matter, the background ones).
@@ -919,6 +988,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	d := overviewData{AttentionSource: attentionSourceOf(snap), Now: s.cfg.Now(), Total: len(snap.Runs), Pending: snap.Pending()}
 	d.RefusedToday, d.RefusedTodayLower, d.RefusalRecords = dailyRefusals(snap, d.Now)
+	d.ReadsNote = ledgerview.ReceiptRefusedWordsRuns(snap.Runs, d.RefusedToday)
 	for _, r := range d.RefusalRecords {
 		d.RefusalUnreadable = d.RefusalUnreadable || r.Bad > 0 || r.ReadError != ""
 	}
@@ -988,6 +1058,8 @@ type runsData struct {
 	// next page's ("" when this is the last), and From, To and Rest place the page among the Rest others (1-based).
 	Before, Older  string
 	From, To, Rest int
+	// Room says how much disk the runs take and how to remove old ones, "" where that is little or not counted yet.
+	Room string
 }
 
 // runsPage is how many runs other than the running ones a page of Runs lists; "Older runs" pages back by run id.
@@ -1090,6 +1162,7 @@ func (s *Server) runs(w http.ResponseWriter, r *http.Request) {
 		d.Older = rest[end-1].ID
 	}
 	d.V = s.verdicts(snap.Runs, slices.Concat(d.Live, d.Runs))
+	d.Room = ledgerview.Open(s.cfg.Ledger).RunsRoom(d.Now).Line()
 	c := s.chromeOf(snap, "Runs", "runs")
 	if d.State != "" && d.State != "ended" {
 		c.Numbers.Selection = worse(c.Numbers.Selection, c.Numbers.Live)
@@ -1237,7 +1310,7 @@ func (s *Server) fillRunTab(ctx context.Context, d *runData) {
 		d.Receipt = loadReceipt(ctx, s.cfg.Ledger, id, s.sensitiveOf(rulesview.RunLists(s.cfg.Ledger, id), run), s.receiptPricing())
 		d.Receipt.Gap = readGap(run)
 	case "least-privilege":
-		d.Learn = rulesview.Learn(ctx, s.cfg.Ledger, s.cfg.Anchor, id)
+		d.Learn = rulesview.Learn(ctx, s.cfg.Ledger, s.cfg.Anchor, id, rulesview.Options{Machine: s.cfg.Machine, Profiles: s.cfg.Profiles})
 		if run.Tier != "observe" {
 			d.Drift = rulesview.Drift(ctx, s.cfg.Ledger, id, rulesview.Options{Machine: s.cfg.Machine, Anchor: s.cfg.Anchor})
 			d.Keep, d.Cut = keepOf(rulesview.RunLists(s.cfg.Ledger, id)), cutOf(d.Drift)
@@ -1307,6 +1380,7 @@ func (s *Server) fillRunSignal(d *runData, snap *ledgerview.Snapshot, view *ledg
 	d.Signal = s.signalOf(snap.Runs, run)
 	d.Reads = readContextOf(view, s.signalOf(snap.Runs, view))
 	d.Story, d.Home = ledgerview.RunVerdict(run, d.Signal), ledgerview.RunHome(run)
+	d.Reads.verdict = d.Story
 	if d.Tab == "least-privilege" && d.Learn != nil && d.Learn.Err == "" && d.Story.Kind == ledgerview.VerdictLeak {
 		// A contract made from a run that leaked never allows where its secrets went (QA PW-1). Learned is the
 		// shared cache's value, so the withheld text goes on a copy.
@@ -1317,17 +1391,17 @@ func (s *Server) fillRunSignal(d *runData, snap *ledgerview.Snapshot, view *ledg
 	blocks := blockLabels(run)
 	for i := range d.Signal.Groups {
 		g := &d.Signal.Groups[i]
-		g.Label = ruleLabel(g.Event, lists)
+		g.Label = rowRuleLabel(g.Event, lists)
 		if l, ok := blocks[g.Rule]; ok {
 			g.Label = l
 		}
 	}
 	for i := range rows {
-		rows[i].Label = ruleLabel(rows[i].Event, lists)
+		rows[i].Label = rowRuleLabel(rows[i].Event, lists)
 		watchLabel(&rows[i], run)
 	}
 	for i := range d.Refusals {
-		d.Refusals[i].Label = ruleLabel(d.Refusals[i].Event, lists)
+		d.Refusals[i].Label = rowRuleLabel(d.Refusals[i].Event, lists)
 	}
 	relabelLive(rows, func(string) *ledgerview.Run { return run })
 	ledgerview.GroupSteps(rows, run)
@@ -1343,6 +1417,7 @@ func (s *Server) runChrome(snap *ledgerview.Snapshot, d runData) chrome {
 		title = run.ID
 	}
 	c := s.chromeOf(snap, title+" · run", "runs")
+	s.askFirst(&c, snap, run.ID)
 	// The run's own numbers follow its own record; the waiting count in the navigation and title stays the queue's.
 	numbers := runNumbers(run)
 	numbers.Queue = c.Numbers.Queue
@@ -1383,6 +1458,8 @@ type approvalsData struct {
 	// Homes is the home of each run Recent and Lost list, and Cwds its working directory, so their paths read ~/… and
 	// ./… as the cards' do. (The cards' harness, home and timeout come from chrome.AskMeta.)
 	Homes, Cwds map[string]string
+	// Standing is each live run's standing answers where its contract keeps them across the agent's restarts.
+	Standing []standingRun
 	// Tab is "" (Waiting) or "history"; Sessions is History's answers by run, newest run first, and Answers how many.
 	Tab      string
 	Sessions []answerSession
@@ -1415,6 +1492,9 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	}
 	d := approvalsData{AttentionSource: attentionSourceOf(snap), Pending: snap.Pending(), Now: s.cfg.Now(), Recent: answersOf(snap, recentAnswers), Lost: snap.Lost(),
 		Homes: map[string]string{}, Cwds: map[string]string{}}
+	if r.URL.Query().Get("tab") != "history" {
+		d.Standing = s.standingRuns(r.Context(), snap)
+	}
 	roots := func(run string) {
 		r := snap.Find(run)
 		d.Homes[run] = ledgerview.RunHome(r)
@@ -1540,6 +1620,9 @@ func rowActsOf(e ledgerview.Event, live, contract bool) rowActs {
 		kind, what = liveblock.KindExec, "program"
 		value = e.Argv0()
 	case "net":
+		if e.Op == "bind" || e.Op == "listen" {
+			return a // a live block names a place to connect to, not a port the program opens
+		}
 		kind, what, value = liveblock.KindNet, "destination", e.Target
 		if m := hostDst.FindStringSubmatch(e.Target); m != nil {
 			// A named destination reads "host (ip:port)": block the host on that port.
@@ -1661,7 +1744,7 @@ func (s *Server) labelRows(rows []ledgerview.Row) {
 			l = rulesview.RunLists(s.cfg.Ledger, e.Run)
 			lists[e.Run] = l
 		}
-		rows[i].Label = ruleLabel(e, l)
+		rows[i].Label = rowRuleLabel(e, l)
 	}
 }
 
@@ -1679,4 +1762,37 @@ func ruleLabel(e ledgerview.Event, l rulesview.Lists) string {
 		}
 	}
 	return ruleName(e.Rule)
+}
+
+// rowRuleLabel is ruleLabel for a row of a list (the run page's refusals, the Refusals page, Live): a refused host
+// socket the built-in list names carries what reaching it would have given the run, as the line page, tego events and
+// the receipt do, so a person who does not know Nix sees what "Host socket" was.
+func rowRuleLabel(e ledgerview.Event, l rulesview.Lists) string {
+	label := ruleLabel(e, l)
+	if what := hostSocketWhat(e); what != "" {
+		return label + ": " + what
+	}
+	return label
+}
+
+// hostSocketWhat is what the well-known daemon socket a host-sockets line names would give an agent that reaches it
+// (agent.HostSocketWhat), "" for any other line. A net line carries it (`what`); the refused line that mirrors it does not,
+// so the destination names it again, with the runtime directory read from the path itself.
+func hostSocketWhat(e ledgerview.Event) string {
+	if e.Rule != "host-sockets" && e.Rule != "unmatched" {
+		return ""
+	}
+	var p struct {
+		What string `json:"what"`
+	}
+	if json.Unmarshal([]byte(e.Raw), &p) == nil && p.What != "" {
+		return mask(p.What)
+	}
+	path := strings.TrimPrefix(e.Target, "unix:")
+	runtimeDir := ""
+	if rest, ok := strings.CutPrefix(path, "/run/user/"); ok {
+		uid, _, _ := strings.Cut(rest, "/")
+		runtimeDir = "/run/user/" + uid
+	}
+	return mask(agent.HostSocketWhat(path, runtimeDir))
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package container
 
@@ -318,7 +318,7 @@ func TestReleaseSigningInputs(t *testing.T) {
 			if name != "missing-sums" {
 				write(filepath.Join(assets, "tego_0.1.0_checksums.txt"), []byte(checksumText))
 			}
-			annotations := map[string]string{"source": "https://github.com/Attention-Span-AI/Tego", "revision": "tagged-commit", "version": "0.1.0", "licenses": "Apache-2.0"}
+			annotations := map[string]string{"source": "https://github.com/Attention-Span-AI/Tego", "revision": "tagged-commit", "version": "0.1.0", "licenses": "AGPL-3.0-only"}
 			if _, ok := annotations[name]; ok {
 				annotations[name] = "wrong"
 			}
@@ -364,5 +364,106 @@ func TestReleaseSigningInputs(t *testing.T) {
 				t.Fatalf("verification error = %v: %s", err, out)
 			}
 		})
+	}
+}
+
+// TestReproduceCoversEveryProgram runs the comparison and the vulnerability scan of the reproduce job on inert bytes. Both
+// must see the Windows program too, which people run on Windows itself, and a program nobody taught the comparison about
+// must fail it.
+func TestReproduceCoversEveryProgram(t *testing.T) {
+	job := readReleaseWorkflow(t).Jobs["reproduce"]
+	built := map[string]string{ // released name: where goreleaser build leaves it
+		"tego_0.2.0_linux_amd64":         "tego_linux_amd64_v1/tego",
+		"tego_0.2.0_linux_arm64":         "tego_linux_arm64_v8.0/tego",
+		"tego-control_0.2.0_linux_amd64": "tego-control_linux_amd64_v1/tego-control",
+		"tego-control_0.2.0_linux_arm64": "tego-control_linux_arm64_v8.0/tego-control",
+		"tego_0.2.0_windows_amd64.exe":   "tego-windows_windows_amd64_v1/tego.exe",
+		"tego_0.2.0_windows_arm64.exe":   "tego-windows_windows_arm64_v8.0/tego.exe",
+	}
+	run := func(t *testing.T, step, changed, extra string) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		write := func(name, body string, mode os.FileMode) {
+			t.Helper()
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sums := extra + strings.Repeat("0", 64) + "  tego_0.2.0_linux_amd64.sbom.json\n"
+		for name, file := range built {
+			sums += fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("inert "+name)), name)
+			body := "inert " + name
+			if name == changed {
+				body = "changed"
+			}
+			write(filepath.Join("dist", file), body, 0o700)
+		}
+		write("published/tego_0.2.0_checksums.txt", sums, 0o600)
+		write("bin/goreleaser", "#!/bin/sh\n[ \"$*\" = 'build --clean' ]\n", 0o700)
+		write("bin/go", "#!/bin/sh\nfor f; do :; done\necho \"scanned $f\"\n", 0o700)
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", releaseStepNamed(t, job, step).Run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "TAG=v0.2.0", "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	const compare = "rebuild and compare with the release's checksums"
+	if out, err := run(t, compare, "", strings.Repeat("0", 64)+"  tego-verify_EXPERIMENTAL_0.2.0_linux_amd64\n"); err != nil {
+		t.Errorf("the same bytes: %v\n%s", err, out)
+	}
+	if out, err := run(t, compare, "", strings.Repeat("0", 64)+"  tego_0.2.0_darwin_arm64\n"); err == nil || !strings.Contains(out, "::error::tego_0.2.0_darwin_arm64 is released and was not rebuilt here") {
+		t.Errorf("a program the comparison does not know: %v\n%s", err, out)
+	}
+	scan, err := run(t, "govulncheck the binaries being released", "", "")
+	if err != nil {
+		t.Errorf("the scan: %v\n%s", err, scan)
+	}
+	for name, file := range built {
+		if out, err := run(t, compare, name, ""); err == nil || !strings.Contains(out, "::error::"+name+": released ") {
+			t.Errorf("changed %s: %v\n%s", name, err, out)
+		}
+		if !strings.Contains(scan, "scanned dist/"+file+"\n") {
+			t.Errorf("%s is not scanned:\n%s", name, scan)
+		}
+	}
+}
+
+// TestAnOlderLineIsNotReleased runs the first job's check of the tag with a gh that knows the repository's tags. A release
+// becomes the latest one when it is published, whatever its number, and the install line gives the latest to everybody.
+func TestAnOlderLineIsNotReleased(t *testing.T) {
+	steps := readReleaseWorkflow(t).Jobs["gate"].Steps
+	i := slices.IndexFunc(steps, func(s releaseStep) bool { return strings.Contains(s.Run, "is not a release tag") })
+	if i < 0 {
+		t.Fatal("the first job does not check the tag's name")
+	}
+	bin := t.TempDir()
+	const gh = `#!/bin/sh
+for a; do
+	case $a in
+	*/git/ref/tags/*) echo tag; exit ;;
+	*/compare/*) echo identical; exit ;;
+	*/runs*) echo 1; exit ;;
+	*/matching-refs/tags/v) printf 'refs/tags/%s\n' v0.1.3 v0.2.0-rc.7 v0.9.1 v0.10.0 vault "$TAG"; exit ;;
+	esac
+done
+echo "gh was asked for something else: $*" >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for tag, older := range map[string]bool{
+		"v0.10.0": false, "v0.10.1": false, "v0.11.0": false, "v1.0.0": false, "v0.9.2-rc.1": false, "v0.9.2": true, "v0.1.4": true,
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps[i].Run)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TAG="+tag, "SHA=tagged-commit", "GITHUB_REPOSITORY=Attention-Span-AI/Tego")
+		out, err := cmd.CombinedOutput()
+		if said := strings.Contains(string(out), "::error::"+tag+" is older than v0.10.0"); (err != nil) != older || said != older {
+			t.Errorf("%s: %v, want refused %v\n%s", tag, err, older, out)
+		}
 	}
 }

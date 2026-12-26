@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # A LangChain or LangGraph agent in a Python virtual environment: the rules a person can start from. Tego sees a
 # LangGraph agent as any other Linux process (it has no adapter for the library): what the agent does to files, to
@@ -22,8 +22,8 @@
 #     recorded and counted, and limits.tokens ends the run at the budget. Anthropic's Messages API and, for a models: entry
 #     with provider: openai, OpenAI's Chat Completions and Responses APIs are counted; a chat model whose answers state no
 #     usage Tego reads (a streamed ChatOpenAI call whose client did not ask for it, an API of another provider) ends a
-#     run under `tokens` at that answer (exit 125, saying why), so leave `tokens` out of a contract that calls one
-#     (README, "Limits seen");
+#     run under `tokens` at that answer (exit 125, saying why). A streaming ChatOpenAI asks with stream_usage=True;
+#     leave `tokens` out of a contract whose agent calls an API Tego does not read (README, "Limits seen");
 #   - the one other host the agent may reach is in net.allow (CHANGE it to the API your tools call); every other
 #     connection is refused and recorded;
 #   - one program besides the interpreter may run, git; any other is refused and recorded (CHANGE the list to the
@@ -35,8 +35,8 @@
 #     which langchain-mcp-adapters takes as its stdio connection; TEGO_MCP_RELAY is the relay's address, which the
 #     shim reads, so the agent passes it in that connection's env (the MCP SDK starts a server with only a short
 #     list of variables of its own).
-#     At a root tier (sudo ... run) the file is in /run/tego-agent/<run id>/, readable by your account only
-#     (docs/user/mcp-tools.md).
+#     docs/user/mcp-tools.md says where the run keeps that file and how rules for single tools of a server are
+#     written.
 #
 # Before the first compile (examples/agents/README.md has the commands):
 #   1. create the environment in the project and install your agent's packages into it:
@@ -51,7 +51,7 @@
 # `limits.cost_usd` is left out so that no price table is needed; add it as the other examples do to cap the spend.
 #
 # Run it:  tego run langgraph.yaml                           (the command, or any other after `--`)
-#          sudo "$(command -v tego)" run --tier cgroup langgraph.yaml     (tier cgroup, for the stronger record)
+#          tego rules check langgraph.yaml                (what these rules hold on this machine, before a run)
 # Watch a first run without rules:  tego watch -- ./.venv/bin/python agent.py     then `tego learn` for a first draft.
 version: 0
 name: langgraph

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -166,7 +166,7 @@ func FuzzParseLSMLog(f *testing.F) {
 // golden per family.
 func TestGRUBFixPerFamily(t *testing.T) {
 	s := LSMState{Modules: []string{"lockdown", "capability", "landlock", "yama", "apparmor"}}
-	for fam, name := range map[string]string{bootDebian: "debian", bootRHEL: "rhel", bootUnknown: "unknown"} {
+	for fam, name := range map[string]string{bootDebian: "debian", bootRHEL: "rhel", bootNix: "nixos", bootUnknown: "unknown"} {
 		checkGolden(t, "grubfix-"+name+".golden", s.GRUBFixFor(fam)+"\n")
 	}
 	if strings.Contains(s.GRUBFixFor(bootRHEL), "update-grub") || !strings.Contains(s.GRUBFixFor(bootRHEL), "grubby --update-kernel=ALL --args") {
@@ -186,6 +186,7 @@ func TestBootFamilyOf(t *testing.T) {
 		"ID=fedora\n":                                    bootRHEL,
 		"ID=\"amzn\"\nID_LIKE=\"fedora\"\n":              bootRHEL,
 		"ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n": bootRHEL,
+		"NAME=NixOS\nID=nixos\n":                         bootNix,
 		"ID=alpine\n":                                    bootUnknown,
 		"":                                               bootUnknown,
 	}

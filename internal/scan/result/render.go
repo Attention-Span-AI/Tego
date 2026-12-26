@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package result
 
@@ -13,7 +13,9 @@ import (
 )
 
 // Render writes the snapshot and required limitations. live must come from a
-// current record probe, never from the snapshot being rendered.
+// current record probe, never from the snapshot being rendered. The text form carries the footer itself; errs gets it
+// too, so a person who sends the text elsewhere still sees it. A nil errs is for a caller whose standard output and
+// standard error are one stream: the footer is then printed once.
 func Render(out, errs io.Writer, s Snapshot, asJSON, verbose bool, live map[string]bool) error {
 	var err error
 	if asJSON {
@@ -21,7 +23,10 @@ func Render(out, errs io.Writer, s Snapshot, asJSON, verbose bool, live map[stri
 	} else {
 		err = renderText(out, s, verbose, live)
 	}
-	footerErr := Footer(errs, s, false)
+	var footerErr error
+	if errs != nil {
+		footerErr = Footer(errs, s, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -232,6 +237,10 @@ func writeSource(b *strings.Builder, src Source) {
 	}
 	if src.AccountRepair != "" {
 		fmt.Fprintf(b, "; %s", src.AccountRepair)
+	}
+	if src.Reason == "symlink" && src.Locator != nil && strings.HasPrefix(*src.Locator, "/etc/systemd/") {
+		b.WriteString("; a link, which the scan does not follow: on NixOS the system's and users' units are links into the Nix store, " +
+			"so none of them is looked at (docs/user/nixos.md)")
 	}
 	if src.Reason == "owner" {
 		b.WriteString("; use a file or folder owned by you or root; ask its owner to copy it or correct its ownership")

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -27,9 +27,9 @@ func cmdTest() Command {
 	return Command{
 		Name:    "test",
 		Summary: "self-check: four harmless actions on decoys, refused under tego run",
-		Usage:   "[--json] [--tier auto|landlock|cgroup|bpflsm]",
+		Usage:   "[--json] [--tier " + tierChoices() + "]",
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&asJSON, "json", false, "print the report as one JSON object (schema tego.selftest/v1)")
+			fs.BoolVar(&asJSON, "json", false, "print the report as one JSON object (schema tego.selftest/v1); its verdict tells an inconclusive report from a test that did not run, which share exit 125")
 			fs.StringVar(&tier, "tier", "", "pin the tier of each run, as tego run --tier does")
 		},
 		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package askclient is the client of a run's ask broker (ADR 0008, ADR 0057, ADR 0100 (7)): it finds the run's live
 // launcher through the run's lock (Launcher), dials <run>/ask.sock, refuses a server whose SO_PEERCRED pid is not

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -57,10 +58,20 @@ func (e *UntrustedError) Fix() string {
 			"or replace it with a copy (cp -p %[1]s %[1]s.new && mv %[1]s.new %[1]s).", e.Path)
 	}
 	if e.system {
-		return "Use a root-owned regular system file readable by governed users (normally 0644), with root-owned placement and no group/other write bits on its ancestors."
+		fix := "Use a root-owned regular system file readable by governed users (normally 0644), with root-owned placement and no group/other write bits on its ancestors."
+		if e.Path == nixStoreDir || strings.HasPrefix(e.Path, nixStoreDir+"/") {
+			// The Nix store is root:nixbld 1775. NixOS's environment.etc makes /etc/<name> a link into it unless the
+			// option asks for a copy (measured on NixOS 26.11: every run of every user stopped here).
+			fix += " On NixOS the file is a link into the Nix store (" + e.Path + "): deliver it as a real file, with " +
+				`environment.etc."tego/config.yaml".mode = "0644"; (a real file, not a link), then sudo nixos-rebuild switch.`
+		}
+		return fix
 	}
 	return "Make it a regular file owned by root or you, chmod g-w,o-w on it and its directory."
 }
+
+// nixStoreDir is the Nix store, whose group-writable mode makes a link into it an untrusted placement.
+const nixStoreDir = "/nix/store"
 
 // groupOtherWrite are the mode bits R20 forbids.
 const groupOtherWrite = syscall.S_IWGRP | syscall.S_IWOTH

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -740,5 +741,80 @@ func TestTheReasonFileCarriesTheLineagePostedWithARefusal(t *testing.T) {
 		if bytes.Contains(b, []byte("300:30")) || bytes.Contains(b, []byte("lineage")) || line.Lineage != "" {
 			t.Fatalf("the ledger holds the lineage: %s", b)
 		}
+	}
+}
+
+// netRefusal is a refused net line to target, as the supervisor writes one.
+func netRefusal(op, target, rule string) *record.Event {
+	e := &record.Event{Kind: record.KindRefused, Source: record.SourceSeccomp, PID: 5, TID: 5,
+		Reason: record.ReasonNetNotAllowed, Rule: rule}
+	_ = e.SetPayload(record.RefusedPayload{Op: op, Target: target})
+	return e
+}
+
+// TestTheReasonFileLeavesOutRefusedUserDatabaseSockets: the C library's connect to the name-service socket (nscd,
+// SSSD's pipe) is one the model did not ask for and cannot act on, so the reason file neither lists it nor counts it
+// (its refusals count is the refusals told); a refused DNS query, an ordinary refused connect and a refused open of
+// the same path are told. The ledger holds every line, and a resumed writer applies the same rule to the lines it
+// finds.
+func TestTheReasonFileLeavesOutRefusedUserDatabaseSockets(t *testing.T) {
+	w, dir, anchor := openTestWriter(t)
+	startRun(t, w, 0)
+	for _, e := range []*record.Event{
+		netRefusal("net", "unix:/var/run/nscd/socket", "unmatched"),
+		netRefusal("net", "unix:/var/lib/sss/pipes/nss", "unmatched"),
+		netRefusal("net", "example.com:53", "net.resolver"),
+		netRefusal("net", "203.0.113.9:443", "unmatched"),
+		netRefusal("net", "unix:/run/dbus/system_bus_socket", "unmatched"),
+		netRefusal("net", "unix:/run/user/1000/bus", "unmatched"),
+		netRefusal("net", "unix:/run/systemd/resolve/io.systemd.Resolve", "unmatched"),
+		refusedEvent("/var/run/nscd/socket"), // a file open of the same path is no lookup
+		netRefusal("net", "unix:/var/run/nscd/socket", "unmatched"),
+	} {
+		if err := w.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"example.com:53", "203.0.113.9:443", "unix:/run/dbus/system_bus_socket", "unix:/run/user/1000/bus",
+		"unix:/run/systemd/resolve/io.systemd.Resolve", "/var/run/nscd/socket"}
+	check := func(f *reason.File) {
+		t.Helper()
+		var got []string
+		for _, e := range f.Recent {
+			got = append(got, e.Target)
+		}
+		if f.Refusals != 6 || !slices.Equal(got, want) || f.Target != want[5] {
+			t.Fatalf("refusals %d, listed %q, latest %q; want 6, %q", f.Refusals, got, f.Target, want)
+		}
+	}
+	f, _ := waitReason(t, dir, func(f *reason.File) bool { return f.Refusals >= 6 && f.Target == want[5] })
+	check(f)
+	w.flushRefusal(true)
+	_ = w.events.Close()
+	_ = w.lock.Close()
+	w2, err := Open(dir, testRef, WithAnchor(anchor))
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if err := w2.Append(netRefusal("net", "unix:/run/nscd/socket", "unmatched")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Append(netRefusal("net", "unix:/run/systemd/userdb/io.systemd.Multiplexer", "unmatched")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Close(record.RunEndPayload{Reason: record.RunEndStopped}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, LastRefusalFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = reason.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(f)
+	if n := len(refusedLines(t, dir)); n != 11 {
+		t.Errorf("the ledger holds %d refused lines, want all 11", n)
 	}
 }

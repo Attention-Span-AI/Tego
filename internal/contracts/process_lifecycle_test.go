@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build linux && amd64
 
@@ -11,11 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,12 +54,15 @@ func lifecycleOptions(base, cwd string) Options {
 // (the production one is StartTimeout): it must end, measured from this call and not from the process's start, as a
 // start-up refusal that names the slots and says only that they are alive (their holders are another process's:
 // nothing here knows whether they are busy or stuck), and does not say the location did not answer, because the
-// location was never asked. It returns 0, or the exit code of what went wrong (40, 41, 42).
+// location was never asked. It returns 0, or the exit code of what went wrong (40, 41).
+//
+// That the refusal ends at the start-up budget and not at the location budget is held without a stopwatch: the
+// location budget is made as long as the hang guard here, so a call that waited it out would not return before the
+// parent kills the command (assertFreshCommandLimit, the tracer's loop), and the test fails by that.
 func refusedForWantOfASlot(path string) int {
 	startTimeout = time.Second * raceScale
-	began := time.Now()
+	locationTimeout = hangGuard
 	_, err := PlacePath(context.Background(), path)
-	waited := time.Since(began)
 	switch {
 	case err == nil || !strings.Contains(err.Error(), "4 filesystem helpers"):
 		fmt.Printf("slot refusal: %v\n", err)
@@ -66,14 +71,26 @@ func refusedForWantOfASlot(path string) int {
 		strings.Contains(err.Error(), "very busy") || !strings.Contains(err.Error(), "cannot tell whether they are busy or stuck"):
 		fmt.Printf("slot refusal in the wrong words: %v\n", err)
 		return 41
-	case waited > CheckTimeout:
-		fmt.Printf("slot refusal took %v\n", waited)
-		return 42
 	}
 	return 0
 }
 
 func lifecycleChild(stage, base, blocked string) int {
+	if stage == "threads" {
+		// Four threads of its own, each held in a read, until the tracer closes stdin: the runtime starts more.
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runtime.LockOSThread()
+				var b [1]byte
+				_, _ = os.Stdin.Read(b[:])
+			}()
+		}
+		wg.Wait()
+		return 0
+	}
 	// Exercise exhaustion with four traced workers instead of thirty-two. Both
 	// caller processes use the same smaller synthetic budget; production uses 32.
 	if stage == "limit" || stage == "cross-limit" {
@@ -181,15 +198,10 @@ func lifecycleChild(stage, base, blocked string) int {
 			return 25
 		}
 		// The released worker finishes its pathname call and frees its slot when the machine lets it: the wait is for that
-		// event, ended at the tree's one wait ceiling (a fixed 3 s was the machine's speed, not the product's).
-		timer := time.NewTimer(testutil.WaitCeiling())
-		defer timer.Stop()
+		// event, so it has no time of its own: the test that started this process ends it if the slot is never freed
+		// (a fixed 3 s was the machine's speed, not the product's).
 		for range cap(processWorkers) {
-			select {
-			case processWorkers <- struct{}{}:
-			case <-timer.C:
-				return 26
-			}
+			processWorkers <- struct{}{}
 		}
 		for range cap(processWorkers) {
 			<-processWorkers
@@ -211,6 +223,10 @@ func lifecycleChild(stage, base, blocked string) int {
 // without changing the product or replacing its filesystem calls. It exposes a
 // waiting parent or a worker thread retained in the command. It is not an
 // uninterruptible kernel wait: the dead-FUSE recipe remains owed in a guest.
+// A worker whose caller has gone ends its own process, and such a stop does not
+// survive that as a kernel wait would. So from the held call on, every other
+// thread of the worker is held at its next stop too: the process stands still
+// as one that cannot end does.
 func TestRecordedPathProcessExit(t *testing.T) {
 	for _, stage := range []string{"place", "registry", "source", "cwd", "compile", "limit", "late"} {
 		t.Run(stage, func(t *testing.T) { traceRecordedPath(t, stage) })
@@ -274,33 +290,51 @@ func traceRecordedPath(t *testing.T, stage string) {
 	leader := cmd.Process.Pid
 	live := map[int]bool{leader: true}
 	lastTask := 0
-	held := map[int]bool{}
+	held := map[int]bool{}    // every thread this loop keeps stopped
+	heldCall := map[int]int{} // by process, its thread with a held pathname call
 	completed := map[int]bool{}
 	released := false
 	allHeld := false
+	// resumeHeld lets the held workers go on. The pathname calls go first and must still be there. The other threads may
+	// be gone by their turn: a worker whose caller has gone ends as soon as its threads run.
+	resumeHeld := func() {
+		for _, tid := range heldCall {
+			if err := syscall.PtraceCont(tid, 0); err != nil {
+				t.Fatalf("ptrace recover held worker %d: %v", tid, err)
+			}
+			delete(held, tid)
+		}
+		for tid := range held {
+			if err := syscall.PtraceCont(tid, 0); err != nil && !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("ptrace recover thread %d of a held worker: %v", tid, err)
+			}
+		}
+		clear(held)
+	}
 	defer func() {
 		// Kill only tasks this test traced. Drain their exits on every failure.
 		for pid := range live {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			_ = syscall.PtraceCont(pid, int(syscall.SIGKILL))
 		}
-		deadline := time.Now().Add(3 * time.Second)
-		for len(live) > 0 && time.Now().Before(deadline) {
-			var status syscall.WaitStatus
-			pid, err := syscall.Wait4(-1, &status, syscall.WALL|syscall.WNOHANG, nil)
-			if err != nil {
-				break
+		testutil.Eventually(t, func() bool {
+			for len(live) > 0 {
+				var status syscall.WaitStatus
+				pid, err := syscall.Wait4(-1, &status, syscall.WALL|syscall.WNOHANG, nil)
+				if err != nil {
+					return true
+				}
+				if pid == 0 {
+					return false
+				}
+				if status.Exited() || status.Signaled() {
+					delete(live, pid)
+				} else {
+					_ = syscall.PtraceCont(pid, int(syscall.SIGKILL))
+				}
 			}
-			if pid == 0 {
-				time.Sleep(time.Millisecond)
-				continue
-			}
-			if status.Exited() || status.Signaled() {
-				delete(live, pid)
-			} else {
-				_ = syscall.PtraceCont(pid, int(syscall.SIGKILL))
-			}
-		}
+			return true
+		}, "every traced task's exit is reaped")
 		// Wait4 above owns reaping; Release only releases the Go handle.
 		_ = cmd.Process.Release()
 	}()
@@ -319,19 +353,34 @@ func traceRecordedPath(t *testing.T, stage string) {
 		t.Fatalf("ptrace start command %d: %v", leader, err)
 	}
 	// A guard against a hang, not a claim about speed: the traced workers are released only after the command has
-	// exited, so a command that waited for them would never exit at all, however long this waits. What a busy
-	// machine needs to start four helpers is its own.
+	// exited, so a command that waited for them would never exit at all, however long this waits. Every system
+	// call of every process the command starts is stopped and stepped by this loop, so how long a stage takes in all
+	// is the machine's (a whole stage outran one 60 s bound at a load of 20, after the command had printed its last
+	// line). The bound is therefore on silence: it starts again at each traced event, and the test fails when
+	// nothing at all has happened for the guard, which is what a command waiting for a held worker looks like. A dead
+	// thread the tracer was never told of would look the same, and is adopted when the loop is idle (adoptDeadTasks).
 	bound := hangGuard
+	tracer := syscall.Gettid()
+	lastAdopt := time.Now()
 	deadline := time.Now().Add(bound)
 	commandExited := false
 	observed := 0
 	for len(live) > 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("command or recovered helper did not exit in bound; stage=%s held=%v live=%v output=%s", stage, held, live, readLifecycleOutput(output.Name()))
+			t.Fatalf("command or recovered helper did not exit in bound; stage=%s held=%v live=%v output=%s\nlive tasks:\n%s", stage, held, live, readLifecycleOutput(output.Name()), describeLiveTasks(live))
 		}
 		pid, status, err := waitLifecycleTask(live, &lastTask)
 		if err != nil {
 			t.Fatalf("wait traced task: %v; exited=%v observed=%d held=%v live=%v output=%s", err, commandExited, observed, held, live, readLifecycleOutput(output.Name()))
+		}
+		if pid != 0 {
+			deadline = time.Now().Add(bound)
+		}
+		if pid == 0 && time.Since(lastAdopt) > 50*time.Millisecond {
+			lastAdopt = time.Now()
+			if adopted := adoptDeadTasks(live, completed, tracer); len(adopted) > 0 {
+				t.Logf("%s: adopted dead traced tasks (thread: process) %v, whose creators died before their clone events were read; command %d, parents %s", stage, adopted, leader, parentsOf(adopted))
+			}
 		}
 		if pid == 0 {
 			if stage != "limit" && stage != "place" && stage != "cross-limit" && !released && !allHeld && observed == 1 {
@@ -347,12 +396,8 @@ func traceRecordedPath(t *testing.T, stage string) {
 					t.Fatal(err)
 				}
 			}
-			if stage == "late" && !released && len(held) == 1 && strings.Contains(readLifecycleOutput(output.Name()), "RESULT ") {
-				for tid := range held {
-					if err := syscall.PtraceCont(tid, 0); err != nil {
-						t.Fatalf("ptrace recover held worker %d: %v", tid, err)
-					}
-				}
+			if stage == "late" && !released && observed == 1 && strings.Contains(readLifecycleOutput(output.Name()), "RESULT ") {
+				resumeHeld()
 				released = true
 				if _, err := signal.Write([]byte{1}); err != nil {
 					t.Fatal(err)
@@ -389,10 +434,8 @@ func traceRecordedPath(t *testing.T, stage string) {
 						if !live[tid] {
 							t.Fatalf("blocked task %d exited before recovery", tid)
 						}
-						if err := syscall.PtraceCont(tid, 0); err != nil {
-							t.Fatalf("ptrace recover held worker %d: %v", tid, err)
-						}
 					}
+					resumeHeld()
 					released = true
 					// The command met its exit bound. Give recovery its own
 					// bound, and stop tracing irrelevant compiler syscalls.
@@ -424,6 +467,10 @@ func traceRecordedPath(t *testing.T, stage string) {
 			if !completed[int(child)] {
 				live[int(child)] = true
 			}
+		}
+		if !released && len(heldCall) > 0 && heldCall[processOf(pid)] != 0 {
+			held[pid] = true
+			continue
 		}
 		if status.StopSignal() == syscall.Signal(int(syscall.SIGTRAP)|0x80) && !released {
 			var regs syscall.PtraceRegs
@@ -472,6 +519,7 @@ func traceRecordedPath(t *testing.T, stage string) {
 					t.Fatalf("helper credentials %+v differ from caller %+v", worker, caller)
 				}
 				held[pid] = true
+				heldCall[processOf(pid)] = pid
 				observed++
 				continue
 			}
@@ -497,6 +545,15 @@ func traceRecordedPath(t *testing.T, stage string) {
 		t.Fatal("late response was not checked")
 	}
 	t.Logf("%s: command printed and exited with %d pathname syscall(s) held; matching credentials; all traced helper tasks exited after recovery", stage, observed)
+}
+
+// processOf is the process the thread tid belongs to, 0 when the thread has gone.
+func processOf(tid int) int {
+	status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	_, rest, _ := strings.Cut(string(status), "\nTgid:")
+	line, _, _ := strings.Cut(rest, "\n")
+	pid, _ := strconv.Atoi(strings.TrimSpace(line))
+	return pid
 }
 
 // exit_group can remove an unheld runtime thread after Wait4 reported its stop
@@ -613,4 +670,206 @@ func waitLifecycleTask(live map[int]bool, after *int) (int, syscall.WaitStatus, 
 		}
 	}
 	return 0, 0, nil
+}
+
+// parentsOf names the parent of each process in adopted (thread to process), for the log of an adoption: the command
+// itself for the launchers it started, another process for the workers they left behind.
+func parentsOf(adopted map[int]int) string {
+	var out []string
+	for _, tgid := range adopted {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tgid))
+		if err != nil {
+			out = append(out, fmt.Sprintf("%d:%v", tgid, err))
+			continue
+		}
+		// The command name is in parentheses and may hold spaces: the fields count from the last one.
+		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+		out = append(out, fmt.Sprintf("%d:%s", tgid, fields[1]))
+	}
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), " ")
+}
+
+// adoptDeadTasks adds to live the dead threads, still waiting to be reaped by this tracer, of live tasks' processes.
+// A thread's pid reaches the tracer only through its creator's clone event, and a creator killed while it is stopped at
+// that event (its process exits at that moment) takes the pid with it: the new thread is auto-attached, killed with
+// its group, and stays a zombie nobody waits for. Its group leader is then never reported either (a leader's exit is
+// reported after its last thread's), so the stage would wait out its whole guard for a process that is already dead.
+// Wait4(-1) would find such a thread, and was dropped for starving known ones (waitLifecycleTask), so the group's own
+// list in /proc is read instead. tracer is the thread that traces the stage.
+func adoptDeadTasks(live, completed map[int]bool, tracer int) map[int]int {
+	found := map[int]int{}
+	for tgid := range live {
+		entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", tgid))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			tid, err := strconv.Atoi(entry.Name())
+			if err != nil || live[tid] || completed[tid] {
+				continue
+			}
+			status, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/status", tgid, tid))
+			if err != nil {
+				continue
+			}
+			zombie, traced := false, false
+			for _, line := range strings.Split(string(status), "\n") {
+				if value, ok := strings.CutPrefix(line, "State:"); ok {
+					zombie = strings.HasPrefix(strings.TrimSpace(value), "Z")
+				}
+				if value, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+					traced = strings.TrimSpace(value) == strconv.Itoa(tracer)
+				}
+			}
+			if zombie && traced {
+				found[tid] = tgid
+			}
+		}
+	}
+	for tid := range found {
+		live[tid] = true
+	}
+	return found
+}
+
+// A thread whose creator dies while it is stopped at the clone event is never reported by that event, and its group's
+// leader is not reported until it is gone: the stage's own loop adopts such a thread from /proc (adoptDeadTasks), or
+// it waits out its whole hang guard for a process that is dead. The creator is killed here at its first clone event,
+// before its message is read, as the exit of a helper does when a runtime thread is being started.
+func TestTracerAdoptsAThreadWhoseCreatorDiedAtItsCloneEvent(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	input, signal, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer signal.Close()
+	cmd := exec.Command(os.Args[0], "--contracts-lifecycle-child", "threads", "", "")
+	cmd.Stdin = input
+	cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	leader := cmd.Process.Pid
+	live := map[int]bool{leader: true}
+	completed := map[int]bool{}
+	defer func() {
+		for pid := range live {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		_ = cmd.Process.Release()
+	}()
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(leader, &status, 0, nil); err != nil || !status.Stopped() {
+		t.Fatalf("initial wait: %v %v", status, err)
+	}
+	if err := syscall.PtraceSetOptions(leader, syscall.PTRACE_O_TRACECLONE); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.PtraceCont(leader, 0); err != nil {
+		t.Fatal(err)
+	}
+	tracer := syscall.Gettid()
+	last := 0
+	deadline := time.Now().Add(testutil.TimeLeft(t))
+	killed := false
+	adopted := map[int]int{}
+	for len(live) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("traced tasks still alive after the creator's death: live=%v adopted=%v\n%s", live, adopted, describeLiveTasks(live))
+		}
+		pid, st, err := waitLifecycleTask(live, &last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pid == 0 {
+			if killed {
+				maps.Copy(adopted, adoptDeadTasks(live, completed, tracer))
+			}
+			runtime.Gosched()
+			continue
+		}
+		if st.Exited() || st.Signaled() {
+			completed[pid] = true
+			delete(live, pid)
+			continue
+		}
+		if !killed && st.TrapCause() == syscall.PTRACE_EVENT_CLONE {
+			// The creator stays stopped at the event and is killed with its process; its message is never read.
+			killed = true
+			if err := syscall.Kill(leader, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if killed {
+			continue
+		}
+		sig := 0
+		if st.StopSignal() != syscall.SIGTRAP && st.StopSignal() != syscall.SIGSTOP {
+			sig = int(st.StopSignal())
+		}
+		if err := syscall.PtraceCont(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Fatal(err)
+		}
+	}
+	if !killed {
+		t.Fatal("the child never made a thread")
+	}
+	t.Logf("adopted %v", adopted)
+}
+
+// describeLiveTasks says what each still-live traced task is, for the failure message of a hang guard: its command
+// line, state, parent, tracer and wait channel, its open descriptors and its threads.
+func describeLiveTasks(live map[int]bool) string {
+	var out strings.Builder
+	for pid := range live {
+		fmt.Fprintf(&out, "pid %d:\n", pid)
+		for _, name := range []string{"cmdline", "wchan", "stat", "status"} {
+			b, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", pid, name))
+			if err != nil {
+				fmt.Fprintf(&out, "  %s: %v\n", name, err)
+				continue
+			}
+			text := strings.ReplaceAll(strings.TrimSpace(string(b)), "\x00", " ")
+			if name == "status" {
+				var keep []string
+				for _, line := range strings.Split(text, "\n") {
+					for _, key := range []string{"Name:", "State:", "Tgid:", "Pid:", "PPid:", "TracerPid:", "Threads:", "SigPnd:", "ShdPnd:", "SigBlk:"} {
+						if strings.HasPrefix(line, key) {
+							keep = append(keep, strings.Join(strings.Fields(line), " "))
+						}
+					}
+				}
+				text = strings.Join(keep, "; ")
+			}
+			fmt.Fprintf(&out, "  %s: %s\n", name, text)
+		}
+		if entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid)); err == nil {
+			for _, e := range entries {
+				target, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name()))
+				fmt.Fprintf(&out, "  fd %s -> %s\n", e.Name(), target)
+			}
+		}
+		if entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid)); err == nil {
+			for _, e := range entries {
+				b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, e.Name()))
+				w, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/wchan", pid, e.Name()))
+				st, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/status", pid, e.Name()))
+				var keep []string
+				for _, line := range strings.Split(string(st), "\n") {
+					for _, key := range []string{"State:", "PPid:", "TracerPid:"} {
+						if strings.HasPrefix(line, key) {
+							keep = append(keep, strings.Join(strings.Fields(line), " "))
+						}
+					}
+				}
+				sc, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/syscall", pid, e.Name()))
+				fmt.Fprintf(&out, "  task %s wchan=%s children=%q %s syscall=%q\n", e.Name(), strings.TrimSpace(string(w)), strings.TrimSpace(string(b)), strings.Join(keep, "; "), strings.TrimSpace(string(sc)))
+			}
+		}
+	}
+	return out.String()
 }

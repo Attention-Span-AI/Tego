@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -23,6 +23,7 @@ import (
 )
 
 func TestRulesPageSourceReadUnavailableDisablesChanges(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	unreadable := testutil.EIOFile(t) // not /proc/self/mem: the undumpable helper cannot open its own
 	if st, err := os.Lstat(unreadable); err != nil || !st.Mode().IsRegular() {
@@ -58,6 +59,7 @@ func (p unavailableNewProfile) Resolve(string) (string, []byte, error) {
 }
 
 func TestNotRunProfileReadUnavailableDisablesStart(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []error{syscall.EIO, syscall.ENOTCONN, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			f := newRulesFix(t)
@@ -126,6 +128,7 @@ func (s recordedRefusalSetup) Contracts() ([]rules.ContractRef, error) {
 }
 
 func TestRulesChooserKeepsRecordedRefusal(t *testing.T) {
+	t.Parallel()
 	for _, service := range []string{"setup", "rules"} {
 		t.Run(service, func(t *testing.T) {
 			f := newRulesFix(t)
@@ -185,6 +188,7 @@ func (mixedPageProfiles) Resolve(name string) (string, []byte, error) {
 	return unavailableNewProfile{syscall.ENOTCONN}.Resolve(name)
 }
 func TestRulesPageChecksEveryProfileDiagnostic(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"missing, offline", "offline, missing"} {
 		t.Run(order, func(t *testing.T) {
 			f := newRulesFix(t)

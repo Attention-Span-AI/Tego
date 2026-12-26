@@ -2,8 +2,8 @@
 
 The reusable workflow runs any AI agent under a Tego contract, retains its record and checks its receipt
 on a fresh runner. A second, separately called workflow signs the exact receipt and manifest with public
-Sigstore keyless cosign when requested. The signer never runs caller code. The implementation has offline tests; real GitHub acceptance,
-beginning with C0 certificate dumps, remains open. This is ready for lab review, not an accepted signing service.
+Sigstore keyless cosign when requested. The signer never runs caller code. **It has been tested offline only, not on GitHub
+itself:** try it, and do not lean on its signature yet.
 
 The `tego/ci@1` preset, receipt binding 2 and the teardown status this page uses are new in v0.2.0. v0.1.3 does not have them.
 
@@ -24,8 +24,8 @@ agent_receipt:
     sign: 'false'
 ```
 
-No compatible published release pin is assumed. Replace the placeholder only with a reviewed release commit
-containing these interfaces. Configure independent repository variables:
+Read that workflow first, then put the full commit of the release you use, `v0.2.0` or newer, in place of
+`<TEGO_RELEASE_COMMIT>`. Set these repository variables:
 
 | Variable | Required value |
 |---|---|
@@ -106,13 +106,15 @@ configuration and pre-launch include files. It refuses broad parents, known reso
 diagnostics. The agent cannot commit because Git metadata is protected. The error names the grant and path.
 `setuid:true`, `keep_descendants:true` and `record:off` are refused after merging. Runtime-added filesystem grants
 are checked against the same list before collection; this check happens after launch and cannot undo effects.
-The no-prod preset restricts destinations; tego/ci alone does not. An allowed host is a data path out.
+A contract with no `net:` section, tego/ci alone included, refuses every destination but the `models:` hosts (ADR
+0179); the no-prod preset says so in the file and cannot be opened with `net: {mode: open}`. Name the hosts the
+job needs under `net.allow`. An allowed host is a data path out.
 
 | Input | Default | Meaning |
 |---|---|---|
 | `contract`, `run` | required | Repository contract and intentional shell command |
 | `runner` | `ubuntu-24.04` | This image or `ubuntu-24.04-arm` |
-| `use-sudo` | `false` | Require landlock; true requires cgroup with an unprivileged agent; no fallback |
+| `use-sudo` | `false` | Leave it `false`: Tego runs at landlock. `true` asks for a level this edition does not have, and the job stops |
 | `matrix-key` | `single` | Pass `${{ toJSON(matrix) }}`; canonicalized and hashed |
 | `on-refusal` | `warn` | `fail` returns 1 for recorded refusals after reporting if the agent succeeded |
 | `sign` | `false` in receipt; `auto` in signer | Eligible public auto or explicit true requests signing; false disables it |
@@ -168,8 +170,8 @@ the agent result only after comparison. The handoff is emitted before checks as 
 The compiled contract hash is separate from its YAML SHA-256; merged defaults and runtime grants are not
 reconstructed from YAML alone. Runtime/command grants and best-effort notes remain record assertions.
 Cross-architecture facts comparison, hosted image/tier behavior, certificate mappings, process/token/socket
-canaries and T11 later-action PATH/HOME behavior remain unmeasured on GitHub. Lifecycle checks are
-[owed in a guest](../../spec/run-status/v1/README.md#guest-lifecycle-checks-owed).
+canaries and T11 later-action PATH/HOME behavior remain unmeasured on GitHub. The lifecycle checks have not been run
+in a virtual machine ([the list](../../spec/run-status/v1/README.md#lifecycle-checks-to-run-in-a-virtual-machine)).
 
 At landlock the agent and collector share a uid; 0700/0600 modes do not separate them. The collector checks
 pre-launch copies and exact action inventories, uses absolute system tools, `/bin/bash -p`, fixed PATH/private

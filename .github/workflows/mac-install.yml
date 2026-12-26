@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 name: mac-install
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  GO_VERSION: '1.27.4' # keep in step with ci.yml/release.yml
+  GO_VERSION: '1.27.5' # keep in step with ci.yml/release.yml
 jobs:
   mac-tools:
     name: mac-tools (${{ matrix.runner }})
@@ -58,13 +58,16 @@ jobs:
           echo 'CHECK template contracts on the Mac'
           set -o pipefail
           go test -count=1 ./examples/lima/... 2>&1 | tee "$RUNNER_TEMP/mac-tools-raw/template-test.log"
-      - name: validate this template with Homebrew Lima
-        run: |
-          echo 'CHECK Homebrew Lima version and actual validation (no VM boot here)'
-          brew install lima
-          limactl --version
-          set -o pipefail
-          limactl validate examples/lima/tego.yaml 2>&1 | tee "$RUNNER_TEMP/mac-tools-raw/validate.log"
+      - name: the Lima the installer pins, and this template in it
+        env:
+          MAC_CI_LOGS: ${{ runner.temp }}/mac-tools-raw
+        run: test/hosted/mac/mac-install-ci.sh lima
+      # Homebrew has this Lima ready-made for Apple chips only; on Intel it would build it from source.
+      - name: Homebrew's Lima, this template in it, and the installer beside it
+        if: matrix.runner == 'macos-15'
+        env:
+          MAC_CI_LOGS: ${{ runner.temp }}/mac-tools-raw
+        run: test/hosted/mac/mac-install-ci.sh homebrew
       - name: scrub diagnostics
         if: always()
         env:
@@ -129,6 +132,9 @@ jobs:
       - name: Mac command, guide, tunnel, rerun and stopped VM
         timeout-minutes: 20
         run: test/hosted/mac/mac-install-ci.sh exercise
+      - name: tego uninstall, with the VM and the Lima the installer brought
+        timeout-minutes: 6
+        run: test/hosted/mac/mac-install-ci.sh uninstall
       - name: preserve scrubbed installer, Lima and serial logs before removal
         if: always()
         run: test/hosted/mac/mac-install-ci.sh collect

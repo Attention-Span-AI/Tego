@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/runtime/cgroup"
@@ -57,6 +58,9 @@ type Result struct {
 	// noManager is D3 failed because no user manager runs for the uid (cgroup.ErrNoUserManager): starting one that
 	// runs without a login cures it (Report.NoUserManager).
 	noManager bool
+	// headsUp is a sentence for the plain report (Report.Warnings) about a probe that passed: what is not available here
+	// and so what a run is refused for. The full report says the same in the probe's own detail and keeps its "ok".
+	headsUp string
 }
 
 // btfPath is the kernel's own BTF (D2). A variable so the test can point D2 at a symlink; nothing in a
@@ -247,7 +251,7 @@ func probeCgroupResolved(fs *cgroup.FS, err error, ceilings []config.Value, thro
 }
 
 func probeDelegatedCgroup(fs *cgroup.FS, ceilings []config.Value) Result {
-	fix := whereami.CgroupCure(delegateFix)
+	fix := whereami.CgroupCure(nixos.Or(delegateFix, nixos.DelegateFix))
 	root := fs.Root()
 	for _, name := range []string{"cgroup.procs", "cgroup.subtree_control"} {
 		if err := unix.Access(filepath.Join(root, name), unix.W_OK); err != nil {
@@ -338,6 +342,17 @@ func controllersResult(root, fix string, privileged bool, ceilings []config.Valu
 		}
 		offered, _ := cgroup.Offered(root) // nil, not known, when unreadable: EnableFix says so
 		detail += "; to allow those limits, " + cgroup.EnableFix(missing, root, privileged, offered)
+		// The plain report says it in one line (Report.Warnings): nothing is enforced less, but a run whose contract sets
+		// one of these limits does not start, which a person finds out at their first limit unless told here (NixOS row,
+		// round thirteen: "Ready ... Max" and nothing else).
+		names := strings.Join(missing, " and ")
+		warn := fmt.Sprintf("%s limits are not switched on here, so a run whose contract sets %s is refused at start (tego machine check --verbose has the fix)",
+			names, strings.Join(limits, " or "))
+		if len(set) > 0 {
+			warn = fmt.Sprintf("%s limits are not switched on here and the machine config sets %s, so every run is refused at start (tego machine check --verbose has the fix)",
+				names, strings.Join(set, ", "))
+		}
+		return Result{ID: CheckCgroupV2, OK: true, Detail: detail, headsUp: warn}
 	}
 	return Result{ID: CheckCgroupV2, OK: true, Detail: detail}
 }
@@ -366,7 +381,19 @@ func detectFailure(err error) (detail, fix string) {
 	if errors.Is(err, cgroup.ErrNotCgroup2) {
 		return err.Error(), "boot with systemd.unified_cgroup_hierarchy=1 (cgroup v2)"
 	}
-	return err.Error(), whereami.CgroupCure(delegateFix)
+	return err.Error(), whereami.CgroupCure(nixos.Or(delegateFix, nixos.DelegateFix))
+}
+
+// landlockListFix is the fix for a kernel that has Landlock but leaves it out of its LSM list.
+func landlockListFix() string {
+	return nixos.Or("add landlock to the kernel's lsm= line (or CONFIG_LSM) and reboot",
+		`landlock is in NixOS's default security.lsm list, so your configuration has replaced the list (lib.mkForce): `+
+			`remove that line, or add "landlock" to security.lsm, then run sudo nixos-rebuild switch and reboot`)
+}
+
+// ftraceFix is bpf.FtraceFix with the NixOS form of its sysctl.
+func ftraceFix() string {
+	return bpfobj.FtraceFix + nixos.SysctlHow("kernel.ftrace_enabled", "1")
 }
 
 // probeLandlockABI is D4 with the ABI number the tier derivation needs.
@@ -375,7 +402,7 @@ func probeLandlockABI() (Result, int) {
 	if err != nil {
 		fix := "boot a kernel >= 5.13 with CONFIG_SECURITY_LANDLOCK=y"
 		if errors.Is(err, unix.EOPNOTSUPP) {
-			fix = "add landlock to the kernel's lsm= line (or CONFIG_LSM) and reboot"
+			fix = landlockListFix()
 		}
 		return Result{ID: CheckLandlock, Detail: fmt.Sprintf("landlock_create_ruleset: %v (tier landlock unavailable)", err), Fix: fix}, 0
 	}

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: chrome-matrix
+# The eleven browser matrix tests (every page at every width, theme and script setting; about 40 minutes between them)
+# that ci.yml's chrome-tests job and the gate leave out so a pull request does not wait for them. They run here every
+# week, and by hand before a release: Actions > chrome-matrix > Run workflow, or locally
+# `scripts/chrome-tests.sh --full` (in `make precommit`: TEGO_PRECOMMIT_CHROME=full). scripts/precommit_test.sh fails
+# when no scheduled workflow runs that command.
+on:
+  schedule:
+    - cron: '23 5 * * 0'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # The exact toolchain (ci.yml says why); a patch bump edits every workflow's GO_VERSION together.
+  GO_VERSION: '1.27.5'
+jobs:
+  chrome-matrix:
+    # On its own only in the public repository; a copy of the tree, a fork or a private one, runs it by hand (README.md).
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Attention-Span-AI/Tego'
+    runs-on: ubuntu-24.04
+    # The matrix tests took 39.5 minutes on the development box; a hosted runner is slower, and the other 131 browser
+    # tests take 12 more. The first run's time is the number to read before trusting this ceiling.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: download the modules, retried
+        shell: bash
+        run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (try $i), retrying" >&2; sleep $((i * 15)); done; exit 1
+      # As ci.yml's chrome-tests job: the browser keeps its sandbox, the setting that stops Ubuntu 24.04 from making its
+      # user namespace is lifted for this job's machine only, and the version is printed.
+      - name: google-chrome, with its sandbox
+        shell: bash
+        run: |
+          google-chrome --version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The layout bounds were measured in Noto Sans (ci.yml's chrome-tests job says why); the job fails when system-ui
+      # does not resolve to it.
+      - name: the font the layout bounds were measured in
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-core
+          fc-match system-ui
+          fc-match sans-serif
+          fc-match system-ui | grep -q '"Noto Sans"' || { echo "::error::system-ui does not resolve to Noto Sans: the design's layout bounds would not be asserted"; exit 1; }
+      - name: browser tests, with the matrix (-tags chrome)
+        env:
+          TEGO_CHROME_TIMEOUT: 110m
+        run: ./scripts/chrome-tests.sh --full

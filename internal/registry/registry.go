@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package registry resolves an agent's name to its contract file, which makes
 // `tego run retriever` and `tego compile retriever` mean the contract of the agent named retriever.
@@ -12,7 +12,8 @@
 // The project registry answers a name the user registry does not hold, and the user registry one the project does not
 // hold. Resolution is deterministic and fails closed. A name both registries hold, the project registry holds twice,
 // or that is also a file in the working directory, is refused as ambiguous: a project entry never silently replaces
-// the user's, since a run of the user's entry may write the working directory. A name no registry holds is refused
+// the user's, since a run of the user's entry may write the working directory. In the folder the user registry links a
+// name to (project.go) the user's entry answers it, whatever the folder holds. A name no registry holds is refused
 // with the files that would hold it; an entry whose name: is not its file's name, that is not a regular file, that
 // someone other than the invoking user or root could have written, or that has a second name (config.CheckTrusted, the
 // rule profiles follow) is refused. An entry is read through its agents/ directory, and no link leads out of it, so
@@ -90,12 +91,16 @@ type Places struct {
 	User string
 	// UID is the invoking user, whose files (and root's) are trusted.
 	UID int
+	// Home is what "~/" stands for in the user registry's rules, "" for nothing (OtherWork).
+	Home string
 	// Own are tego's own paths, which every run read-denies: its own directory, the ledger
 	// root, the profiles directory. A contract's directory is one a run needs, and Compile lifts that deny from a
 	// directory that holds one, so an entry inside any of them is refused rather than resolved, unless the working
 	// directory is inside it too: the run needs the working directory as well, which lifts the deny whatever
 	// contract runs (and Compile warns ledger-readable, as for a contract given by its path).
 	Own []string
+
+	once *workOnce // ReadOnce
 }
 
 // Entry is a name resolved to its contract.
@@ -110,6 +115,17 @@ type Entry struct {
 	Data []byte
 	// file is that descriptor's stat, which says whether another registry's entry is this same file (notInUser).
 	file fs.FileInfo
+}
+
+// Program is the name of the program the file's own command: starts, "" when the file writes none.
+func (e *Entry) Program() string {
+	var c struct {
+		Command []string `yaml:"command"`
+	}
+	if config.GuardYAML(func() error { return yaml.Unmarshal(e.Data, &c) }) != nil || len(c.Command) == 0 {
+		return ""
+	}
+	return filepath.Base(c.Command[0])
 }
 
 // Error is a refused resolution: what is wrong, the diagnostic code and the fix.
@@ -145,7 +161,8 @@ func IsName(arg string) bool {
 // Resolve finds the contract of the agent named name in the one registry that holds it: the project registry is looked
 // in first, then the user registry, and a name both hold (as two files) is agent-ambiguous, never the project's,
 // as is a name the project holds twice or a file of that name in the working
-// directory.
+// directory. In the folder the user's own registry links the name to, the user's entry is the answer: a program that
+// go build names after the folder, or rules an agent writes there, neither replace it nor stop it.
 func (p Places) Resolve(name string) (*Entry, error) {
 	if !IsName(name) {
 		return nil, &Error{Code: CodeNotFound, What: fmt.Sprintf("%q is not an agent name ([a-z0-9-]{1,40})", name),
@@ -154,6 +171,13 @@ func (p Places) Resolve(name string) (*Entry, error) {
 	p, perr := p.placed()
 	if perr != nil {
 		return nil, perr
+	}
+	if p.linkedHere(name) {
+		if e, err := entryIn(p.User, name, User, p.UID); err != nil {
+			return nil, err
+		} else if e != nil {
+			return p.notOwn(e)
+		}
 	}
 	// A file of the name could be the contract a path means; a directory (often the agent's own code) could not.
 	if fi, err := os.Stat(filepath.Join(p.Dir, name)); p.Dir != "" && err == nil && !fi.IsDir() {
@@ -203,7 +227,22 @@ func (p Places) Resolve(name string) (*Entry, error) {
 			return p.notOwn(e)
 		}
 	}
-	return nil, p.notFound(name, userPath)
+	return nil, p.notFound(name)
+}
+
+// linkedHere reports whether the user registry links name to the working directory. A link that cannot be read or
+// trusted is none.
+func (p Places) linkedHere(name string) bool {
+	project, err := p.ProjectOf(name)
+	if err != nil || project == "" || p.Dir == "" {
+		return false
+	}
+	there, err := os.Stat(project)
+	if err != nil {
+		return false
+	}
+	here, err := os.Stat(p.Dir)
+	return err == nil && os.SameFile(here, there)
 }
 
 // placed is p with Dir and User spelled where the kernel's walk of each lands (agent.WalkedPath): filepath.Clean's
@@ -368,8 +407,12 @@ func entryIn(root, name, registry string, uid int) (*Entry, error) {
 	}
 	got, err := nameOf(data)
 	if err != nil {
-		return nil, &Error{Code: CodeEntry, Path: path, What: fmt.Sprintf("%s holds no readable name: %v", path, err),
+		e := &Error{Code: CodeEntry, Path: path, What: fmt.Sprintf("%s holds no readable name: %v", path, err),
 			Fix: fmt.Sprintf("write name: %q in it, or give the contract's path", name), Err: err}
+		if !errors.Is(err, errNoName) {
+			e.What, e.Fix = fmt.Sprintf("%s has a slip in it: %v", path, err), "repair that line; tego rules edit "+path+" opens the file and checks it"
+		}
+		return nil, e
 	}
 	if got != name {
 		return nil, &Error{Code: CodeEntry, Path: path,
@@ -390,10 +433,20 @@ func (p Places) notOwn(e *Entry) (*Entry, error) {
 			return nil, &Error{Code: CodeEntry, Path: e.Path,
 				What: fmt.Sprintf("%s is inside %s, which holds tego's own files and is read-denied to every run (agent-contract.md R6a); "+
 					"a contract there would make it readable to the agent", e.Path, o),
-				Fix: "move the file, or the registry (registry: in the machine config), outside it"}
+				Fix: p.moveOutOf(e, o)}
 		}
 	}
 	return e, nil
+}
+
+// moveOutOf is the fix for an entry inside tego's own path o: the user registry's place for it when that is outside o,
+// else the general advice.
+func (p Places) moveOutOf(e *Entry, o string) string {
+	if p.User != "" && !within(o, p.User) {
+		return fmt.Sprintf("move the file to %s, or the registry (registry: in the machine config) outside %s",
+			filepath.Join(p.User, AgentsDir, e.Name+".yaml"), o)
+	}
+	return "move the file, or the registry (registry: in the machine config), outside it"
 }
 
 // within says whether dir is ancestor or itself, compared as written and as the links of each resolve.
@@ -429,7 +482,7 @@ func readEntry(r *os.Root, rel, path, inside string) (*os.File, fs.FileInfo, []b
 		}
 		return nil, nil, nil, &Error{Code: CodeEntry, Path: path, What: fmt.Sprintf("%s cannot be read: %v", path, err),
 			Fix: fmt.Sprintf("a registry entry is a file inside %s, or a relative link that stays inside %[1]s; copy the contract there, "+
-				"or give the contract's path", inside), Err: err}
+				"or give the contract's path", inside) + storeLinkNote(path), Err: err}
 	}
 	fi, err := f.Stat()
 	if err == nil && !fi.Mode().IsRegular() {
@@ -462,18 +515,26 @@ func kind(m fs.FileMode) string {
 	return "special file"
 }
 
-// nameOf is a contract's top-level name:, read without loading the contract: the name is the top-level file's own
-// (an extends: profile cannot set it), and the full load is the caller's, on the same bytes.
+var errNoName = errors.New("it has no name field")
+
+// nameOf is NameIn for an entry, which must have a name.
 func nameOf(data []byte) (string, error) {
+	name, err := NameIn(data)
+	if err == nil && name == "" {
+		err = errNoName
+	}
+	return name, err
+}
+
+// NameIn is a contract's top-level name:, "" when it has none, read without loading the contract: the name is the
+// top-level file's own (an extends: profile cannot set it), and the full load is the caller's, on the same bytes.
+func NameIn(data []byte) (string, error) {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	var doc struct {
 		Name string `yaml:"name"`
 	}
 	if err := config.GuardYAML(func() error { return yaml.Unmarshal(data, &doc) }); err != nil {
 		return "", err
-	}
-	if doc.Name == "" {
-		return "", errors.New("it has no name field")
 	}
 	return doc.Name, nil
 }
@@ -484,7 +545,7 @@ func nameOf(data []byte) (string, error) {
 func untrustedError(what, path string, err error) *Error {
 	text := what + " untrusted: " + err.Error()
 	fix := "a registry entry, and its registry's directories, must be owned by you or root and not group- or other-writable; " +
-		"fix the owner or mode (chmod go-w), or give the contract's path"
+		"fix the owner or mode (chmod go-w " + path + "), or give the contract's path"
 	var ue *config.UntrustedError
 	if errors.As(err, &ue) {
 		text = fmt.Sprintf("%s untrusted: %s uid=%d mode=%04o (%s)", what, ue.Path, ue.Owner, ue.Mode&fs.ModePerm, ue.Reason)
@@ -496,12 +557,9 @@ func untrustedError(what, path string, err error) *Error {
 	return &Error{Code: CodeUntrusted, Path: path, What: text, Fix: fix, Err: err}
 }
 
-// notFound is the refusal of a name no registry holds: the files that would hold it, and the names that are there.
-func (p Places) notFound(name, userPath string) *Error {
-	where := []string{filepath.Join(p.Dir, ProjectDir, AgentsDir, name+".yaml")}
-	if userPath != "" {
-		where = append(where, userPath)
-	}
+// notFound is the refusal of a name no registry holds: the names that are there, and the commands that save rules under
+// one. It does not say to write the file by hand: where the umask is 002 such a file is group-writable and refused.
+func (p Places) notFound(name string) *Error {
 	names := p.Names()
 	what := fmt.Sprintf("no agent named %s in the project registry (%s, %s) or the user registry", name,
 		filepath.Join(p.Dir, ProjectFile), filepath.Join(p.Dir, ProjectDir, AgentsDir))
@@ -515,16 +573,26 @@ func (p Places) notFound(name, userPath string) *Error {
 		what += "; the names there: " + strings.Join(names, ", ")
 	}
 	return &Error{Code: CodeNotFound, What: what,
-		Fix: "create " + strings.Join(where, " or ") + " with name: " + name + ", or give the contract's path", Err: fs.ErrNotExist}
+		Fix: "save your rules file, its name: " + name + ", with tego rules import <file>; make new rules with tego setup; or give the contract's path",
+		Err: fs.ErrNotExist}
 }
 
 // maxNames bounds the names a not-found refusal lists.
 const maxNames = 20
 
-// Names lists the names the registries hold, sorted, at most maxNames: the project's agent.yaml's name and the
-// entries of both agents/ directories. It is for a refusal's fix, so it reads names only from file names, and the
-// project file's name: as Resolve does; nothing it lists is checked or resolved.
+// Names is AllNames for a refusal's fix: at most maxNames, then "...".
 func (p Places) Names() []string {
+	out := p.AllNames()
+	if len(out) > maxNames {
+		out = append(out[:maxNames], "...")
+	}
+	return out
+}
+
+// AllNames lists the names the registries hold, sorted: the project's agent.yaml's name and the entries of both
+// agents/ directories. It reads names only from file names, and the project file's name: as Resolve does; nothing it
+// lists is checked or resolved.
+func (p Places) AllNames() []string {
 	var out, dirs []string
 	p, perr := p.placed()
 	if perr != nil {
@@ -557,9 +625,5 @@ func (p Places) Names() []string {
 		}
 	}
 	slices.Sort(out)
-	out = slices.Compact(out)
-	if len(out) > maxNames {
-		out = append(out[:maxNames], "...")
-	}
-	return out
+	return slices.Compact(out)
 }

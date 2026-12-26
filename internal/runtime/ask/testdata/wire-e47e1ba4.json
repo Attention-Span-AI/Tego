@@ -84,10 +84,10 @@
    },
    {
     "dir": "s2c",
-    "data": "{\"pending\":[{\"score\":87,\"gate_rule\":\"gate.rules[2]\",\"ask_id\":\"q-00000000000000000000000000000002\",\"op\":\"http_request\",\"target\":\"api.example.com POST /v1/messages?key=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"rule\":\"net.ask[rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"hold\":\"request\",\"pid\":4242,\"tid\":4243,\"target_truncated\":true,\"rule_truncated\":true}]}"
+    "data": "{\"pending\":[{\"score\":87,\"gate_rule\":\"gate.rules[2]\",\"ask_id\":\"q-00000000000000000000000000000002\",\"op\":\"http_request\",\"target\":\"api.example.com POST /v1/messages?key=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"rule\":\"net.ask[rrrrrrrrrrrr…rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr]\",\"hold\":\"request\",\"pid\":4242,\"tid\":4243,\"target_truncated\":true,\"rule_truncated\":true}]}"
    }
   ],
-  "result": "[{\"score\":87,\"gate_rule\":\"gate.rules[2]\",\"ask_id\":\"q-00000000000000000000000000000002\",\"op\":\"http_request\",\"target\":\"api.example.com POST /v1/messages?key=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"rule\":\"net.ask[rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"hold\":\"request\",\"pid\":4242,\"tid\":4243,\"target_truncated\":true,\"rule_truncated\":true}]"
+  "result": "[{\"score\":87,\"gate_rule\":\"gate.rules[2]\",\"ask_id\":\"q-00000000000000000000000000000002\",\"op\":\"http_request\",\"target\":\"api.example.com POST /v1/messages?key=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"rule\":\"net.ask[rrrrrrrrrrrr…rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr]\",\"hold\":\"request\",\"pid\":4242,\"tid\":4243,\"target_truncated\":true,\"rule_truncated\":true}]"
  },
  {
   "name": "detail-full",

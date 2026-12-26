@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 // compile must reject it rather than leave the run to fail at Prepare. It is judged on the resolved path, so a
 // symlink to / is refused too.
 func TestDenyReadRootIsACompileError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	link := filepath.Join(f.project, "to-root")
 	if err := os.Symlink("/", link); err != nil {

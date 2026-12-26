@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package doctor checks the machine and reports in plain sentences. It runs the nine probes of R27 in their fixed order
 // and derives the highest reachable tier, what each tier above it is missing, and the one line that would fix it, built

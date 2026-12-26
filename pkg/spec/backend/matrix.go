@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package backend
 
@@ -31,7 +31,7 @@ var capabilityTitles = map[Capability]string{
 	CapGateNetCompletion:        "gate net completion",
 	CapProtectedWriteTargets:    "protected write targets",
 	CapSocketFamilies:           "sockets outside the net rules' families refused",
-	CapHostSocketsRefused:       "host daemon sockets refused with no net: section",
+	CapHostSocketsRefused:       "host daemon sockets refused under net: {mode: open}",
 	CapReadDenyNested:           "deny read nested in a write entry",
 	CapReadDenyCreatedLater:     "deny read of a secret made during the run",
 	CapReadDenyMoved:            "deny read of a nested secret moved or hard-linked",
@@ -62,7 +62,7 @@ var matrix = map[Tier]map[Capability]cell{
 		CapUnixSockets:              {true, "seccomp connect; `RESOLVE_UNIX` on ABI ≥ 9"},
 		CapAsk:                      {true, "yes (seccomp; file reads too, `fs.ask_read`)"},
 		CapRecordExecOpenNet:        {true, "yes (seccomp supervisor, advisory against a hostile process)"},
-		CapRecordReads:              {true, "only with `record: full` (slow)"},
+		CapRecordReads:              {true, "reads only with `record: full` (slow); a chmod, chown or xattr change under `summary` too"},
 		CapCaptureModel:             {true, "forwarder"},
 		CapLogAllowed:               {true, "seccomp-visible kinds only"},
 		CapAdoptedContainers:        {false, "no: boundary events, API record, gaps"},
@@ -75,7 +75,7 @@ var matrix = map[Tier]map[Capability]cell{
 		CapGateFSMutationCompletion: {false, "best-effort (unlink, rename, link, symlink, mkdir, mknod, truncate, chmod, chown and xattr changes, ACLs included, scored on copied names and continued; timestamps are not scored; no kernel layer evaluates a gate predicate)"},
 		CapGateExecCompletion:       {false, "best-effort (copied image path and argv, continued; an ask-range score is refused)"},
 		CapGateNetCompletion:        {true, "yes on IP-domain sockets (performed on the duplicate with the scored address); addressed unix datagrams remain best-effort; enforcing Unix stream connects use the held-inode relay (ADR 0113)"},
-		CapProtectedWriteTargets:    {false, "best-effort (the supervisor refuses write-opens and mutations on copied pathnames, not chmod, chown or xattr changes; `fs.assurance: kernel` refuses the run)"},
+		CapProtectedWriteTargets:    {false, "best-effort (the supervisor refuses write-opens, mutations and chmod, chown and xattr changes on copied pathnames; `fs.assurance: kernel` refuses the run)"},
 		CapSocketFamilies:           {true, "yes, under a `net:` section (seccomp allowlist on socket(2) and socketpair(2), `TCP_ULP` refused on setsockopt(2); io_uring refused)"},
 		CapHostSocketsRefused:       {true, "yes, by the supervisor (every connect relayed; a datagram it cannot relay is best effort below Landlock ABI 9, `host_sockets/datagram`)"},
 		CapReadDenyNested:           {true, "enforced (held), including launch-pinned targets under another name"},

@@ -179,6 +179,54 @@ Init therefore selects print mode; it does not seed onboarding or login state. F
 the full-screen interface, use examples/agents/claude-code-interactive.yaml, whose
 direct model connection is allowed and whose model bytes are not captured.
 
+### Amendment 2026-12-24: Codex's own login in `tego setup`
+
+**Before.** The guide offered Codex one login, an OpenAI API key, which it kept as `CODEX_API_KEY` and passed to
+`codex --sandbox danger-full-access`. The full-screen Codex reads no key from a variable
+(test/poc/interactive-codex/README.md), and without `--no-daemon` it stops at its first step under rules. A ChatGPT plan
+was an example contract to edit by hand.
+
+**Now.** The guide offers two logins, and both are a file of Codex's in a folder of its own under Tego's data folder,
+mode 0700, listed for `tego uninstall`: `~/.local/share/tego/codex-chatgpt` and `~/.local/share/tego/codex-api-key`.
+
+- ChatGPT plan: the guide runs `codex login` before the run and outside its rules, since the sign-in listens on a local
+  port that a run refuses. It never starts in the kept folder: a run may write anything there, and Codex loads a `.env`,
+  settings and hooks from its folder, so a program outside every rule would start from what a run chose. The sign-in works
+  in a new folder, `~/.tego/agent-sign-in-*`, which no run can read or write (R6a), with Tego's own `config.toml`
+  (`cli_auth_credentials_store = "file"`: the login is a file whatever the machine's settings say). Tego then writes the
+  login into the kept folder over whatever has its name there, a link too, and removes the new folder; one a computer that
+  went off left behind goes at the next sign-in or at `tego uninstall`.
+- What counts is an `auth.json` of the caller's own holding a JSON object that is not empty, whatever the exit status was.
+  A sign-in that leaves none changes nothing: the login from before stays.
+- Where no browser of the person's reaches this computer (over SSH, a console), the guide runs `codex login --device-auth`
+  ([Codex authentication](https://developers.openai.com/codex/auth)): a link and a code for any device. It needs device code
+  login switched on in ChatGPT's security settings, which the guide says. A sign-in that left no login adds the other way to
+  the choices, since a workspace may allow no codes and a terminal opened at the desk may be used from another computer.
+- API key: the guide asks for none and says so. Codex asks on its own first screen, inside the first run, and keeps the
+  key in the folder. "Log in again" removes the old key first, since Codex asks only where it finds none.
+- Only a folder the guide made itself is in Tego's list, so a removal never takes one the person made by hand; it names it.
+  Without the line in the list no login is made. A plain `tego uninstall` takes the login; the settings and sessions beside
+  it are the person's to give up (ADR 0172), and go with its last question or `--everything`.
+- The command is `codex --no-daemon --sandbox danger-full-access`. `net.allow` holds the hosts of the chosen login only.
+  The files of `~/.codex` that hold history, sessions and settings are in `fs.deny_read` when they are there
+  (`~/.codex/auth.json` is in the built-in list).
+- The two kept folders are rows of the built-in list (ADR 0067, amendment 2026-12-25), which only a contract file's own
+  `fs.write` entry for the folder opens. So no other agent of the account reads the login.
+- All projects share the folder. What Codex only reads there (`AGENTS.md`, `AGENTS.override.md`, which it reads in place of
+  the first, `agents/`, `.env`, `hooks.json`, `hooks/`) is in `fs.deny_write`. Its settings, skills and saved approvals it
+  writes itself, so one run can leave some for the next (GAPS C108). Where its settings then look for the login in another
+  place, the next `tego setup` changes that one line back, or Codex would ask for a login at every start.
+- The table is `internal/agentknow` (`KeptLogins`, `Private`). `TestChatGPTPlanRulesAreOne` holds
+  examples/agents/codex-chatgpt.yaml and the Mac guide's page to it. The example keeps its own choices beyond the login:
+  its programs, `./work/` and `./held/`, its `ask` and its limits. Setup's come from the rules the person picks there.
+
+**Rejected.** Signing in in the kept folder after removing what is known to matter there (`.env`, `config.toml`): the list
+of what Codex loads is Codex's to change. One folder per project with a sign-in each: the person would sign in for every
+project; a folder per project that shares the login alone is the better end, and is a debt entry.
+
+**An older contract** keeps working unchanged, and `codex exec` contracts still get a saved `CODEX_API_KEY`. Rules that an
+earlier `tego setup` wrote for the full-screen Codex could not start it; run `tego setup` again to replace them.
+
 Generated env.set paths use `${TEGO_PROJECT_DIR}`. At compile time this exact token
 expands to the absolute working directory, the same base used by relative fs entries.
 No other shell or environment expression is expanded, and the source contract and its
@@ -196,6 +244,24 @@ settings source is an informational compile note (also visible with run -v), rat
 than an actionable warning on every start. Overrides of actual runtime-owned values
 remain warnings. Init leaves informational notes to the compile command it prints as
 its next step, and keeps errors and warnings about weakened enforcement visible.
+
+### Amendment 2026-12-09: the Nix dev shell preset (ADR 0174 D14)
+
+The catalog gains a fifth preset, `tego/nix-dev-shell`, revision 1 in `v1/nix-dev-shell.yaml`, also served as `tego/nix-dev-shell@1`; it is
+new, so no released file changes, and its first release adds its hash to `released` by D3's release check. Promise: a Nix dev shell's
+compiler and build settings reach the run; its temporary folder, scripts and derivation attributes do not. It sets only `env.pass`, so D4's
+allow list gains no key, and `env.pass` stays the one key through which a preset widens a contract: each of its 29 names is held to
+`credentialShaped` (`TestNixDevShellRevisionOne`) and the review that admits them is this amendment's (an adversarial review signed all 29 and struck none on security
+grounds). The names, each with its reason, are in the file; the 26 a build reads plus the three wrapper role names of each of the
+two systems Tego builds for (`env.pass` takes no pattern, and a pattern is rejected: it passes names nobody reviewed and
+`TestEnvPassNeverWidens` could not check it). It is used beside `tego/no-secrets`, whose list it does not repeat (the two are disjoint,
+`TestNixDevShellDisjointFromNoSecrets`); alone it names no `PATH` and compile says so. Left out, with the reason: `TMPDIR`, `TMP`, `TEMP`,
+`TEMPDIR` (they point into `/tmp/nix-shell.*`, which a run cannot write, and `gcc` stops; `TestNixDevShellLeavesTempNames` holds them out of every
+revision), the script texts `shellHook` and `buildPhase`, `out`, `outputs`, `NIX_BUILD_TOP`, `NIX_GCROOT`, the derivation's attributes, `HOST_PATH`, `NIX_CC`,
+`NIX_BINTOOLS` and `NIX_STORE`. A temporary folder is not a preset's to set (a preset sets no `env.set` and no write entry): the contract
+does, with an absolute path. What it allows that is refused today: a launcher's `NIX_CFLAGS_COMPILE` reaches the compiler (a `-B` helper is an
+exec the allow-list refuses; a `-fplugin=` is a `dlopen` the agent can already ask of `gcc` on its own command line), and the record
+shows the preset in `run_start.profiles` and never a value.
 
 ### Amendment 2026-11-11: the CI preset (B1-1)
 

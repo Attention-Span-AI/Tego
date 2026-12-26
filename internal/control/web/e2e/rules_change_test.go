@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -78,7 +78,7 @@ func TestRulesChangeJourney(t *testing.T) {
 	cmd.Env = w.env
 	run := start(t, cmd)
 	var id string
-	until(t, "the agent's first ls", 30*time.Second, func() bool {
+	until(t, "the agent's first ls", hangGuard(t), func() bool {
 		if run.over() {
 			t.Fatalf("tego run ended first: %v\n%s", run.err, run.out.String())
 		}
@@ -112,7 +112,7 @@ func TestRulesChangeJourney(t *testing.T) {
 	case tokenURL = <-first:
 	case <-srv.done:
 		t.Fatalf("tego-control serve ended first: %v\n%s", srv.err, srv.out.String())
-	case <-time.After(30 * time.Second):
+	case <-time.After(hangGuard(t)):
 		t.Fatal("tego-control serve printed no URL")
 	}
 	b := newBrowser(t, tokenURL)
@@ -162,7 +162,7 @@ func TestRulesChangeJourney(t *testing.T) {
 	if strings.Contains(readTrim(contract), "/bin/ls") {
 		t.Error("the rules file still allows /bin/ls")
 	}
-	until(t, "the live-block-added line", 20*time.Second, func() bool {
+	until(t, "the live-block-added line", hangGuard(t), func() bool {
 		for _, g := range kindsOf(ledgerOf(t, w.ledger, id), "gap") {
 			if strings.Contains(g.Raw, "live-block-added") {
 				return true
@@ -171,13 +171,13 @@ func TestRulesChangeJourney(t *testing.T) {
 		return false
 	})
 	write(t, filepath.Join(w.proj, "out", "go"), "", 0o644)
-	until(t, "the agent's second ls", 20*time.Second, func() bool { return out("rc2") != "" })
+	until(t, "the agent's second ls", hangGuard(t), func() bool { return out("rc2") != "" })
 	if out("rc2") == "0" {
 		t.Errorf("the second ls ran after the change applied now (%s)", out("err2.txt"))
 	}
 	// The new rules still allow /bin/sleep, so the block placed now must not refuse it, even where it is the same
 	// program file as /bin/ls.
-	until(t, "the agent's sleep after the change", 20*time.Second, func() bool { return out("rc3") != "" })
+	until(t, "the agent's sleep after the change", hangGuard(t), func() bool { return out("rc3") != "" })
 	if out("rc3") != "0" {
 		t.Errorf("/bin/sleep, which the new rules allow, exited %q after the change applied now (%s)", out("rc3"), out("err3.txt"))
 	}
@@ -185,7 +185,7 @@ func TestRulesChangeJourney(t *testing.T) {
 	// ("what a reader may rely on"), so the line can land after the agent saw the refusal and
 	// wrote rc2. In a gate run under load one read made as soon as rc2 appeared found no refused line, and the run's
 	// ledger held it when the test ended (the second ls, refused 40 ms after the block landed).
-	until(t, "an exec line refused by the live block", 20*time.Second, func() bool {
+	until(t, "an exec line refused by the live block", hangGuard(t), func() bool {
 		for _, l := range kindsOf(ledgerOf(t, w.ledger, id), "exec") {
 			if l.Verdict == "refused" && strings.HasPrefix(l.Rule, "live.block[exec:") {
 				return true
@@ -232,7 +232,7 @@ func TestRulesChangeJourney(t *testing.T) {
 		if next.err != nil {
 			t.Fatalf("next run: %v %s", next.err, next.out.String())
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(hangGuard(t)):
 		t.Fatal("next run did not finish")
 	}
 	if rc := out("next-ls-rc"); rc == "" || rc == "0" || out("next-sleep-rc") != "0" {
@@ -288,7 +288,7 @@ func TestRulesChangeJourney(t *testing.T) {
 	write(t, filepath.Join(w.proj, "out", "end"), "", 0o644)
 	select {
 	case <-run.done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(hangGuard(t)):
 		t.Fatalf("tego run did not end\n%s", run.out.String())
 	}
 }

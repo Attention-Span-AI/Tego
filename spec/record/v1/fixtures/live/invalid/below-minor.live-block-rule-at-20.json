@@ -1,0 +1,11 @@
+{
+  "kind": "refused",
+  "minor": 20,
+  "rule": "live.block[path:/home/u/proj/.env]",
+  "payload": {
+    "op": "open",
+    "target": "/home/u/proj/.env",
+    "reason": "read-denied",
+    "rule": "live.block[path:/home/u/proj/.env]"
+  }
+}

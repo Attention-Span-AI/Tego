@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package guide works out which step of Tego's six a machine is on and the one step that comes next, from facts
 // already on disk (ADR 0142). `tego setup` (internal/cli) prints the object Compute returns;
@@ -19,7 +19,8 @@
 //   - record: a run that enforced nothing (tier observe: `tego watch`, `--observe`) has ended, and its record checks
 //     out now against its chain anchor (ledger.VerifyRunDir).
 //   - contract: a contract in the project or the user registry (internal/registry) compiles now (internal/nextrun),
-//     with no tier named for an auto contract that no run used, so it resolves to the machine's ceiling.
+//     with no tier named for an auto contract that no run used, so it resolves to the machine's ceiling; one no run
+//     used is compiled in the project tego setup linked its agent to, where tego run <name> runs it.
 //   - enforce: a run under a contract has ended, and its record checks out now against its chain anchor, the check
 //     `tego receipt --verify` makes (ledger.VerifyRunDir).
 //
@@ -47,7 +48,7 @@
 // These are best effort bounds between filesystem reads, not kernel IO deadlines.
 //
 // Imports: internal/agentid, the standard library, golang.org/x/sys/unix and internal/platform/sys (check.json is opened beneath ~/.tego
-// without following a link, through owned descriptors), internal/check/learn (whether the learn step names
+// without following a link, through owned descriptors), internal/platform/rootpath (the root-only way to systemd-run), internal/check/learn (whether the learn step names
 // --allow-host, SuggestHosts), internal/ledger, internal/nextrun, internal/registry, internal/runscope,
 // internal/selfbin (checked own-binary paths and safe command text), internal/shellword, internal/scan/result,
 // pkg/spec/{backend,config,record,record/chaincheck}.

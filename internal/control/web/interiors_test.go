@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 )
 
 func TestContractsListAndRuleRecovery(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	_, list := f.get(t, "/rules")
 	for _, want := range []string{`class="phone-row contract-row"`, "rules-demo", "other-agent", "2 contracts", `href="/rules?c=`} {
@@ -60,7 +61,7 @@ func TestGlossaryNativeSearchAndAliases(t *testing.T) {
 		}
 	}
 	b := get(t, s, c, "/glossary")
-	for _, id := range []string{"policy", "blocked", "basic", "fence", "mcp", "model-route", "watched", "passed-through"} {
+	for _, id := range []string{"policy", "blocked", "basic", "fence", "mcp", "watched", "passed-through"} {
 		if !strings.Contains(b, `id="`+id+`"`) {
 			t.Errorf("missing anchor %s", id)
 		}
@@ -94,6 +95,14 @@ func TestMachineHistoryUsesOnlyExactRuns(t *testing.T) {
 				if !strings.Contains(summary[:end], ">"+want+"</span>") {
 					t.Errorf("%s with only a %s run: want %q in summary %s", level, tier, want, summary[:end])
 				}
+				// The text under the badge agrees with it: a level no run used is not "recorded in a run" (PW-13).
+				text := summary[end:]
+				if next := strings.Index(text, "</details>"); next >= 0 {
+					text = text[:next]
+				}
+				if level != tier && strings.Contains(text, "Recorded in a run") {
+					t.Errorf("%s is %q but its text says a run recorded it: %s", level, want, text)
+				}
 			}
 		})
 	}
@@ -119,6 +128,7 @@ func TestRecoveryPagesHaveMainHeading(t *testing.T) {
 }
 
 func TestLiveRuleDetailKeepsExactRemoval(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	if _, err := liveblock.Update(context.Background(), filepath.Join(f.root, rulesRunB), rulesRunB, func(o *liveblock.Overlay) (bool, error) {
 		_, ok, err := o.Add(liveblock.KindExec, "/usr/bin/curl", "uid:1000 pid:42 dashboard", time.Now())

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # link: entries declared through symlinks (the cross-check's /l -> /w/a spelling): both spellings of a declared
 # entry resolve to it; a symlink the contract does not declare does not.
 version: 2

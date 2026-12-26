@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -45,6 +47,29 @@ func resolveContract(arg string, generated bool, m *config.Machine) (contractRef
 		return contractRef{}, re
 	}
 	return contractRef{arg: arg, entry: e}, nil
+}
+
+// otherWork gives the compile the folders that agents under the person's other rules may change, so that a link in one
+// counts as one an agent may have made.
+func (c contractRef) otherWork(m *config.Machine) agent.CompileOption {
+	return agent.WithOtherWork(func() []agent.WorkPlace {
+		return userPlaces(m).OtherWork(savedName(m, c.label()))
+	})
+}
+
+// savedName is the name the person's own registry keeps the rules file at path under, "" for a file elsewhere.
+func savedName(m *config.Machine, path string) string {
+	file, err := filepath.Abs(path)
+	if err != nil || !sameDir(filepath.Dir(file), filepath.Join(m.Registry.Value, registry.AgentsDir)) {
+		return ""
+	}
+	return strings.TrimSuffix(filepath.Base(file), ".yaml")
+}
+
+// userPlaces is the person's own registry.
+func userPlaces(m *config.Machine) registry.Places {
+	uid, _ := config.InvokingUID()
+	return registry.Places{User: m.Registry.Value, UID: uid, Home: m.Home}
 }
 
 // enterProject changes into the project tego setup linked to the agent arg names, so a run, a check or an edit by name
@@ -94,7 +119,7 @@ func enterRunProject(arg string, stderr io.Writer) (int, bool) {
 	}
 	dir, rerr := enterProject(arg, m)
 	if rerr != nil {
-		printRefusedName(stderr, "tego run", rerr)
+		printRefusedName(stderr, "tego run", arg, m, rerr)
 		return identity.ExitError, true
 	}
 	if dir != "" {
@@ -108,23 +133,116 @@ func enterRunProject(arg string, stderr io.Writer) (int, bool) {
 func registryPlaces(m *config.Machine) (registry.Places, *registry.Error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return registry.Places{}, &registry.Error{Code: codeIO, What: "the working directory: " + err.Error(),
-			Fix: "give the contract's path", Err: err}
+		what := folderGone()
+		if what == "" {
+			return registry.Places{}, &registry.Error{Code: codeIO, What: "the working directory: " + err.Error(),
+				Fix: "give the contract's path", Err: err}
+		}
+		return registry.Places{}, &registry.Error{Code: codeIO, What: what, Err: err}
 	}
-	uid, _ := config.InvokingUID()
-	p := registry.Places{Dir: wd, User: m.Registry.Value, UID: uid, Own: []string{m.LedgerRoot.Value, m.Profiles.Value}}
+	p := userPlaces(m)
+	p.Dir, p.Own = wd, []string{m.LedgerRoot.Value, m.Profiles.Value}
 	if a, err := anchorPath(m); err == nil {
 		p.Own = append(p.Own, filepath.Dir(a))
 	}
 	return p, nil
 }
 
-// printRefusedName prints a refused name under its own code, naming the file it is about.
-func printRefusedName(stderr io.Writer, cmd string, e *registry.Error) {
+// printRefusedName prints the refusal of arg, the name cmd was given, under its own code, naming the file it is about.
+// Where the name is a program's, it says what to type instead.
+func printRefusedName(stderr io.Writer, cmd, arg string, m *config.Machine, e *registry.Error) {
+	if e.Code == registry.CodeNotFound {
+		if what, lines := programNamed(cmd, arg, m); len(lines) > 0 {
+			message(stderr, "", 0, 0, cmd+": "+what, e.Code)
+			for _, l := range lines {
+				fmt.Fprintln(stderr, record.Printable(l))
+			}
+			return
+		}
+	}
 	message(stderr, e.Path, 0, 0, cmd+": "+e.Error(), e.Code)
 	if e.Code == registry.CodeNotFound && cmd == "tego run" {
-		fmt.Fprintln(stderr, "To create an agent contract: tego rules create --agent claude-code (or --agent codex), then tego run agent.yaml")
+		fmt.Fprintln(stderr, "To create an agent contract: tego rules create --agent claude-code (or --agent codex, --agent pi), then tego run agent.yaml")
 	}
+}
+
+// maxStarting bounds the rules programNamed lists.
+const maxStarting = 5
+
+// programNamed is the refusal of a person who typed a program's name where a rules file's belongs, and the lines that
+// say what to type instead: tego setup names the rules after the project's folder, so tego run claude is a likely
+// first try. The rules that start the program come first; where there are none, how to make some. It has no lines for a
+// name that is no program here, and none for a command that takes no name in this place.
+func programNamed(cmd, arg string, m *config.Machine) (what string, lines []string) {
+	places, rerr := registryPlaces(m)
+	if rerr != nil || !slices.Contains([]string{"tego run", "tego rules check", "tego rules edit"}, cmd) {
+		return "", nil
+	}
+	program, label, harness := arg, arg, ""
+	for _, a := range guideAgents {
+		if a.harness != "" && (a.harness == arg || a.command == arg) {
+			program, label, harness = a.command, a.label, a.harness
+		}
+	}
+	what = fmt.Sprintf("no rules are named %s (looked in ./%s, ./%s", arg, registry.ProjectFile, filepath.Join(registry.ProjectDir, registry.AgentsDir))
+	if places.User != "" {
+		what += " and " + tildeHome(filepath.Join(places.User, registry.AgentsDir), m.Home)
+	}
+	what += ")"
+	if lines = listRulesFor(places, cmd, program, label, m.Home); len(lines) > 0 {
+		return what, lines
+	}
+
+	asks := stdinIsTerminal() && stderrIsTerminal()
+	switch _, err := guideLookPath(program); {
+	case harness != "" && asks:
+		lines = []string{"To set up " + label + ": tego setup"}
+	case harness != "":
+		lines = []string{"To make rules for " + label + " without questions: tego rules create --agent " + harness + ", then tego run agent.yaml"}
+	case err == nil && asks:
+		lines = []string{"To make rules for " + label + ": tego setup, then choose Another program"}
+	default:
+		return "", nil
+	}
+	if names := places.Names(); len(names) > 0 {
+		what += "; the names there: " + strings.Join(names, ", ")
+	}
+	return what, lines
+}
+
+// listRulesFor is a title and the first maxStarting of rulesThatStart, nil when there are none.
+func listRulesFor(places registry.Places, cmd, program, label, home string) []string {
+	found := rulesThatStart(places, cmd, program, home)
+	if len(found) == 0 {
+		return nil
+	}
+	if n := len(found) - maxStarting; n > 0 {
+		found = append(found[:maxStarting], fmt.Sprintf("  and %d more: tego contracts", n))
+	}
+	return append([]string{"These rules start " + label + ":"}, found...)
+}
+
+// rulesThatStart is a line for each of the rules whose own command starts program: the folder they belong to, then cmd
+// with their name. This folder's come first.
+func rulesThatStart(places registry.Places, cmd, program, home string) []string {
+	var here, others []string
+	places = places.ReadOnce()
+	for _, n := range places.AllNames() {
+		e, err := places.Resolve(n)
+		if err != nil || e.Program() != program {
+			continue
+		}
+		dir, _ := places.ProjectOf(n) // a link that cannot be read is said when the name is used
+		switch line := cmd + " " + n; {
+		case e.Registry == registry.Project, sameDir(dir, places.Dir):
+			here = append(here, "  this folder: "+line)
+		case dir != "":
+			others = append(others, "  "+tildeHome(dir, home)+": "+line)
+		default:
+			others = append(others, "  "+line)
+		}
+	}
+	return append(here, others...)
 }
 
 // load is agent.Load of the file: for a name, the bytes the registry read through the descriptor it checked, labelled

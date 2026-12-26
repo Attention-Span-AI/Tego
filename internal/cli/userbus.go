@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -63,6 +63,12 @@ func classifyUserBus(f userBusFacts) userBusProblem {
 		return userBusProblem{
 			Why: "your user service manager has no message bus (D-Bus), and Tego's dashboard runs in it; Debian and Ubuntu cloud images leave out the package that gives it one",
 			Fix: []string{"sudo apt install dbus-user-session", "then log out and log in again"},
+			Alt: foregroundDashboard,
+		}
+	case !f.Bus && f.Distro == "nixos":
+		return userBusProblem{
+			Why: "your user service manager has no message bus (D-Bus), and Tego's dashboard runs in it; NixOS starts one for each user from services.dbus, which is on unless your configuration turned it off",
+			Fix: []string{"set services.dbus.enable = true; in your NixOS configuration", "sudo nixos-rebuild switch", "then log out and log in again"},
 			Alt: foregroundDashboard,
 		}
 	case !f.Bus:

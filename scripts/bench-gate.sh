@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # bench-gate.sh — the hot paths' benchmarks of this checkout against a base commit's, decided by benchstat
 # (ADR 0028 S1: "CI runs benchstat against the parent commit with a threshold wider than measured noise").
@@ -114,11 +114,21 @@ noisy='Feed FeedExchange BuildRuleMaps SendMMsgTail IterFullRun SeccompNotifyRou
 # two runners' figures went from +31% to +79% on the same code), and is still a ceiling: a larger step fails, and an
 # allocation, which the same gate never accepts, fails at once. The v0.1.3 entries stay: bench-gate_test.sh holds the
 # mechanism with them, and they expire by themselves.
+# v0.2.0 (against public main 61e6b0e91199, v0.2.0-rc.7): a connect's decision allocates as often as before (24 times where
+# it is allowed, 11 where it is refused), and three of the structures it allocates are larger: the notification carries the
+# id of the question a person was asked about it (record revision 43) and where its handler is, for a pause that waits for
+# it; the decision carries what a fresh lookup of a missed name came to and the address a server of the run got (ADR 0206).
+# Each crosses a size class of the allocator (240 to 288 bytes, 160 to 208, 256 to 288). The hosted runner measured B/op
+# +10.6% (allowed) and +11.1% (refused), p=0.000 n=10, and sec/op inside the gate. The ceiling, +15%, is less than one more
+# size class in each of the three.
 accepted='
 f8efe5ca2ab899598df2173c05119686b4c2cd57  internal/runtime/supervisor  ExecCommandCost/script   B/op  25  v0.1.3 decides a guarded exec with two readers of the command rules (ADR 0048)
 f8efe5ca2ab899598df2173c05119686b4c2cd57  internal/runtime/supervisor  ExecCommandCost/args16   B/op  25  v0.1.3 decides a guarded exec with two readers of the command rules (ADR 0048)
 f8efe5ca2ab899598df2173c05119686b4c2cd57  internal/runtime/supervisor  ExecCommandCost/args128  B/op  25  v0.1.3 decides a guarded exec with two readers of the command rules (ADR 0048)
 a2263f548514b072565668f25a2b0b7a6d9d13f8  internal/runtime/limits  Tick  sec/op  120  the watcher samples the clock before any activity snapshot or callback (GAPS C73), and its fields lie 8 bytes further on since the limits window (ADR 0165)
+61e6b0e91199f04746211fa408f12a2f3deb1c24  internal/runtime/supervisor  NotificationRoundTrip/connect_allow   B/op  15  a decision carries the id of a question, the end of a fresh lookup and the address of a server of the run (ADR 0206)
+61e6b0e91199f04746211fa408f12a2f3deb1c24  internal/runtime/supervisor  NotificationRoundTrip/connect_refuse  B/op  15  a decision carries the id of a question, the end of a fresh lookup and the address of a server of the run (ADR 0206)
+61e6b0e91199f04746211fa408f12a2f3deb1c24  internal/runtime/supervisor  NotificationRoundTrip/execve_miss     B/op  15  a decision carries the id of a question, the end of a fresh lookup and the address of a server of the run (ADR 0206)
 '
 
 GO=${GO:-go}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command fakeclaude is a stand-in for the Claude Code CLI for tests of anything that sits beside it: a hook, a
 // settings file, a launcher. It models the harness side of Claude Code's public protocol and nothing else: it reads

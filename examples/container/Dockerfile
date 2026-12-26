@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The Tego container image (docs/user/container.md): tego and tego-control, static, on a small Debian base with the
 # tools an agent usually needs as an option. Build it from the repository's root:
@@ -21,13 +21,13 @@
 #                   stamp to fall back on (.git is not sent to the build) and prints "dev".
 #
 # The base images are pinned by digest (an index digest, so every architecture), resolved from the registry
-# (Debian on 2026-10-27, Go on 2026-11-10), and written out in the FROM lines, where Dependabot's docker ecosystem
+# (Debian and Go on 2026-12-25), and written out in the FROM lines, where Dependabot's docker ecosystem
 # proposes the updates. The Go image is go.mod's toolchain (compose_test.go holds the two equal).
 
 # Local builds compile the source below. release.yml selects verified instead, with a named `release` context
 # containing the signed release's exact binaries for each architecture; no second Go build can change their bytes.
 ARG BINARY_SOURCE=build
-FROM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS build
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -35,16 +35,15 @@ COPY . .
 ARG VERSION=""
 ARG COMMIT=""
 ARG DATE=""
-# make build's pair, with the release's version stamps: tego-control first, then tego with the tier-2 BPF objects
-# (-tags tegobpf; the bpf2go output is committed, so no clang) and tego-control's SHA-256 pinned in it (ADR 0100
-# (1b)). Static and not PIE, as the release builds them, so they run on any base. check-control-pin.sh then checks
+# make build's pair, with the release's version stamps: tego-control first, then tego with tego-control's SHA-256
+# pinned in it (ADR 0100 (1b)). Static and not PIE, as the release builds them, so they run on any base. check-control-pin.sh then checks
 # the pin; it does not run the binaries as root, which tego-control refuses.
 RUN set -eu; \
 	mod=$(go list -m); \
 	x="-X $mod/internal/buildinfo.version=$VERSION -X $mod/internal/buildinfo.commit=$COMMIT -X $mod/internal/buildinfo.date=$DATE"; \
 	CGO_ENABLED=0 go build -buildmode=exe -trimpath -ldflags "-s -w $x" -o /out/tego-control ./cmd/tego-control; \
 	pin=$(sha256sum /out/tego-control | cut -d' ' -f1); \
-	CGO_ENABLED=0 go build -buildmode=exe -tags tegobpf -trimpath \
+	CGO_ENABLED=0 go build -buildmode=exe -trimpath \
 		-ldflags "-s -w $x -X $mod/internal/handoff.controlSHA256=$pin" -o /out/tego ./cmd/tego; \
 	./scripts/check-control-pin.sh /out/tego /out/tego-control
 
@@ -58,7 +57,7 @@ FROM ${BINARY_SOURCE} AS selected
 FROM scratch AS binaries
 COPY --from=selected /out/tego /out/tego-control /usr/local/bin/
 
-FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG EXTRA_PACKAGES=""
 ARG TEGO_UID=10001
 ARG TEGO_GID=10001

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -12,8 +12,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
 	"github.com/attention-span-ai/tego/internal/runtime/cgroup"
@@ -167,10 +170,61 @@ func TestHarnessHookOtherNamesAreNotGranted(t *testing.T) {
 	if err := os.Link(exe, filepath.Join(ws, "tego-copy")); err != nil {
 		t.Fatal(err)
 	}
-	writable("a hard link under the write entry", admitHook(rt, backend.TierLandlock, exe, hook(exe), noMounts),
+	// Who owns the file decides it (ADR 0174 D5's exemption for the hook): a second name the launcher cannot list is
+	// harmless only when the agent cannot change the file by any name, which the file's mode says when root owns it and
+	// the agent cannot be root. The owner is stood in through the stat seam, so both halves run in the unit set and as
+	// root in a guest (the root suites run with SUDO_UID set, so the agent is that user, as a root `tego run` makes it).
+	owned := func(uid uint32) hookHost {
+		h := noMounts
+		h.stat = func(p string, st *unix.Stat_t) error {
+			if err := unix.Stat(p, st); err != nil {
+				return err
+			}
+			st.Uid, st.Mode = uid, st.Mode&^0o022
+			return nil
+		}
+		h.initialNS = func() bool { return true }
+		return h
+	}
+	writable("a hard link under the write entry, the file the agent's user owns", admitHook(rt, backend.TierLandlock, exe, hook(exe), owned(4242)),
 		"exec."+agent.HarnessHookGrant, exe+" has 2 links")
-	writable("a hard link, the machine's own mount table", AdmitHook(rt, backend.TierLandlock, exe, hook(exe)),
-		"exec."+agent.HarnessHookGrant, exe+" has 2 links")
+	restore := agent.UseHookFacts(func(p string, st *syscall.Stat_t) error {
+		if err := syscall.Stat(p, st); err != nil {
+			return err
+		}
+		st.Uid, st.Mode = 0, st.Mode&^0o022
+		return nil
+	}, func() bool { return true })
+	rootOwned := admitHook(rt, backend.TierLandlock, exe, hook(exe), owned(0))
+	restore()
+	if d := rootOwned; rt.AgentMayBeRoot() {
+		writable("a hard link of a root-owned file, the agent may be root", d, "exec."+agent.HarnessHookGrant, exe+" has 2 links")
+	} else if !d.Granted || len(d.LinkExemptions) != 1 || d.LinkExemptions[0].Site != agent.LinkSiteHarnessHook || d.LinkExemptions[0].Path != exe {
+		// The grant binds to the hook's own file, held by its name in bin/, which no entry writes: the agent may remove or
+		// replace the second name in the write entry, which changes neither the file's bytes (root's, no write bit) nor
+		// what the hook's name leads to.
+		t.Errorf("a hard link of a root-owned file, the agent not root: %+v, want the grant with its harness_hook exemption", d)
+	}
+	setuid := harnessContract(harness.ClaudeCode, &agent.ExecSection{Allow: []string{"/bin/sh"}})
+	setuid.FS, setuid.Setuid = &agent.FSSection{Write: []string{ws}}, true
+	rtSetuid := compileTable(t, setuid)
+	restore = agent.UseHookFacts(func(p string, st *syscall.Stat_t) error {
+		if err := syscall.Stat(p, st); err != nil {
+			return err
+		}
+		st.Uid, st.Mode = 0, st.Mode&^0o022
+		return nil
+	}, func() bool { return true })
+	setuidDecision := admitHook(rtSetuid, backend.TierLandlock, exe, hook(exe), owned(0))
+	restore()
+	hookWritable(t, rtSetuid)("a hard link of a root-owned file, setuid: true", setuidDecision, "exec."+agent.HarnessHookGrant, exe+" has 2 links")
+	// The machine's own stat: as the test's user the file is the user's and is refused; as root in a guest it is root's,
+	// and the agent (SUDO_UID) is not root, so it is granted and recorded.
+	if d := AdmitHook(rt, backend.TierLandlock, exe, hook(exe)); os.Geteuid() != 0 || rt.AgentMayBeRoot() {
+		writable("a hard link, the machine's own mount table", d, "exec."+agent.HarnessHookGrant, exe+" has 2 links")
+	} else if !d.Granted || len(d.LinkExemptions) != 1 {
+		t.Errorf("a hard link, the machine's own mount table, as root with the agent not root: %+v, want the grant", d)
+	}
 
 	// The loader: an ELF whose PT_INTERP names a file with a second link under the write entry.
 	ld := filepath.Join(lib, "ld.so")
@@ -182,7 +236,7 @@ func TestHarnessHookOtherNamesAreNotGranted(t *testing.T) {
 	if err := os.WriteFile(dyn, elfInterp(ld), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writable("a loader with a hard link", admitHook(rt, backend.TierLandlock, dyn, hook(dyn), noMounts),
+	writable("a loader with a hard link, the agent's user owns it", admitHook(rt, backend.TierLandlock, dyn, hook(dyn), owned(4242)),
 		"exec."+agent.HarnessHookGrant, ld+" has 2 links")
 }
 
@@ -513,4 +567,80 @@ func sameHarnessPolicy(a, b *agent.RuleTable) bool {
 		copy.Builtins = &boundary
 	}
 	return reflect.DeepEqual(&copy, b)
+}
+
+// TestHarnessHookRootOwnedLinks is ADR 0174 D5 at the launcher's hook check: a tego in an optimised Nix store has two
+// names, and so has its loader. A file the agent cannot change by any name (root-owned, no group or other write
+// bit, the agent not root) is granted although its other names cannot be listed, and the grant is recorded for
+// run_start.link_exemptions; the mount and the layers beneath it are still held to the entries. The stat stands in a
+// root-owned file, which a test cannot make; the link count is the real file's.
+func TestHarnessHookRootOwnedLinks(t *testing.T) {
+	src, err := filepath.EvalSymlinks("/bin/true")
+	if err != nil {
+		t.Skip(err)
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, ws := filepath.Join(base, "merged"), filepath.Join(base, "ws")
+	for _, d := range []string{filepath.Join(merged, "bin"), ws} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(merged, "bin", "tego")
+	copyFile(t, src, exe)
+	if err := os.Link(exe, filepath.Join(merged, "bin", ".links-twin")); err != nil {
+		t.Fatal(err)
+	}
+	hook := &harness.Hook{Argv: []string{exe, "hook", "claude-code", "--reason", "/run/r/last-refusal.json"}}
+	block := fakeBlock(t)
+	rootOwned := func(h hookHost, uid uint32, mode uint32, initial bool) hookHost {
+		h.stat = func(p string, st *unix.Stat_t) error {
+			if err := unix.Stat(p, st); err != nil {
+				return err
+			}
+			st.Uid, st.Mode = uid, unix.S_IFREG|mode
+			return nil
+		}
+		h.initialNS = func() bool { return initial }
+		return h
+	}
+	table := func(setuid bool) *agent.RuleTable {
+		ct := harnessContract(harness.ClaudeCode, &agent.ExecSection{Allow: []string{"/bin/sh"}})
+		ct.FS = &agent.FSSection{Write: []string{ws}}
+		ct.Setuid = setuid
+		return compileTable(t, ct)
+	}
+	rt := table(false)
+	plain := onTable(block, rootMount)
+	// WithHarnessHook asks the same question of the file again.
+	asRoot := func(p string, st *syscall.Stat_t) error {
+		if err := syscall.Stat(p, st); err != nil {
+			return err
+		}
+		st.Uid, st.Mode = 0, syscall.S_IFREG|0o555
+		return nil
+	}
+	t.Cleanup(agent.UseHookFacts(asRoot, func() bool { return true }))
+	d := admitHook(rt, backend.TierLandlock, exe, hook, rootOwned(plain, 0, 0o555, true))
+	if !d.Granted || len(d.LinkExemptions) != 1 {
+		t.Fatalf("a root-owned 0555 tego with two links: %+v, want the grant and one exemption", d)
+	}
+	if e := d.LinkExemptions[0]; e.Site != agent.LinkSiteHarnessHook || e.Path != exe || e.Nlink != 2 || e.UID != 0 || e.Mode != 0o555 ||
+		e.FSType == "" || e.Mount == "" || !(e.Mount == "/" || strings.HasPrefix(exe, e.Mount+"/")) {
+		t.Errorf("exemption %+v, want the hook's program, 2 links, uid 0, mode 0555, and its real mount and file system", e)
+	}
+	writable := hookWritable(t, rt)
+	writable("owned by the user", admitHook(rt, backend.TierLandlock, exe, hook, rootOwned(plain, 1000, 0o555, true)),
+		"exec."+agent.HarnessHookGrant, "not owned by root")
+	writable("seen from a nested user namespace", admitHook(rt, backend.TierLandlock, exe, hook, rootOwned(plain, 0, 0o555, false)),
+		"exec."+agent.HarnessHookGrant, "initial user namespace")
+	writable("an overlay layer under the write entry beneath it",
+		admitHook(rt, backend.TierLandlock, exe, hook, rootOwned(onTable(block, rootMount+"3 1 0:50 / "+merged+" rw - overlay overlay rw,lowerdir=/l,upperdir="+ws+"/u,workdir="+ws+"/w\n"), 0, 0o555, true)),
+		"fs.write["+ws+"]", ws+"/u")
+	suid := table(true)
+	hookWritable(t, suid)("setuid: true", admitHook(suid, backend.TierLandlock, exe, hook, rootOwned(plain, 0, 0o555, true)),
+		"exec."+agent.HarnessHookGrant, "the agent may run as root")
 }

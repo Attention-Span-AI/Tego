@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -39,6 +39,13 @@ func BuildFilterSourceRoute(arch Arch) ([]bpf.Instruction, error) {
 // Prepare installs in every enforcing run, exposed only to the integration harness.
 func BuildFilterWatch(arch Arch) ([]bpf.Instruction, error) {
 	return buildFilter(arch, filterOpts{abi: minTruncateABI, unixBinds: true, watches: true})
+}
+
+// BuildFilterAttrGuard is the plain filter of BuildFilterMemfd with no memfd arm, plus the notifications of the
+// chmod, xattr and chown families Prepare installs for a run whose table has a deny_write set
+// (filterOpts.guardAttrs), under record: summary, exposed only to the integration harness.
+func BuildFilterAttrGuard(arch Arch) ([]bpf.Instruction, error) {
+	return buildFilter(arch, filterOpts{abi: minTruncateABI, unixBinds: true, guardAttrs: true})
 }
 
 // BuildFilterGate is BuildFilterMemfd for a run whose gate scores fs actions (ADR 0041 Stage B): the read gate's arm

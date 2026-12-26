@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The container image (examples/container, docs/user/container.md): built from the commit, then, inside it and with
 # compose.yaml's settings, `tego doctor --require landlock`, the image's smoke script (tego test and a short tego run
@@ -106,21 +106,14 @@ jobs:
           docker exec tego-exec cat /proc/1/cgroup
           docker exec tego-exec tego-entrypoint tego run /usr/local/share/tego/hello.yaml
       # Report-only: what the image says on Docker's defaults (no capability added, Docker's seccomp and AppArmor
-      # profiles, a read-only cgroup mount), and in a privileged container through the entrypoint's experimental root
-      # launcher (TEGO_LAUNCHER=root): the tier-2 and tier-3 probes need root and CAP_BPF, and whether a root tego in a
-      # container's cgroup namespace runs tier cgroup is not claimed anywhere yet.
-      - name: report-only, the image on Docker's defaults and in a privileged container with a root launcher
+      # profiles, a read-only cgroup mount).
+      - name: report-only, the image on Docker's defaults
         continue-on-error: true
         shell: bash
         run: |
           echo "--- docker run, defaults"
           docker run --rm "$TEGO_IMAGE" tego doctor --verbose || echo "exit $?"
           docker run --rm "$TEGO_IMAGE" tego run /usr/local/share/tego/hello.yaml || echo "exit $?"
-          echo "--- docker run --privileged --cgroupns=private, TEGO_LAUNCHER=root"
-          root=(docker run --rm --privileged --cgroupns=private -e TEGO_LAUNCHER=root "$TEGO_IMAGE")
-          "${root[@]}" tego doctor --verbose --require cgroup || echo "exit $?"
-          "${root[@]}" tego run --tier cgroup /usr/local/share/tego/hello.yaml || echo "exit $?"
-          "${root[@]}" tego run --tier bpflsm /usr/local/share/tego/hello.yaml || echo "exit $?"
       - name: logs and cleanup
         if: ${{ always() }}
         shell: bash

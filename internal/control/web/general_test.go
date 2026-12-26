@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -79,11 +79,13 @@ func generalServer(t *testing.T) (*Server, *http.Cookie, string) {
 }
 
 func TestGeneralContractsSourceAndLockedBaseline(t *testing.T) {
+	t.Parallel()
 	s, c, path := generalServer(t)
 	// The independently specified canonical bytes include the secret canary.
-	// Matching this digest proves that the real parser saw it before projection.
-	const canonical = "version: 0\nname: shared\ncommand:\n  - \"true\"\nenv:\n  set:\n    TOKEN: secret-canary-general\n"
-	const canonicalHash = "2a34b742833a2e507d26f0c8a998508fc94edfbf088922f5e12c294a7ef01edb"
+	// Matching this digest proves that the real parser saw it before projection. net: {} is the default section of a
+	// contract with none (ADR 0179).
+	const canonical = "version: 0\nname: shared\ncommand:\n  - \"true\"\nnet: {}\nenv:\n  set:\n    TOKEN: secret-canary-general\n"
+	const canonicalHash = "243b106b683247c0cd249d44ff1ebcb63228d80d40eced83f51d6c8b54a7a16b"
 	const sourceHash = "b2d4b3ad9bba7c8db877511c26d094d011c9b45bb741489b7ea4cef3db6f6235"
 	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(canonical))); got != canonicalHash {
 		t.Fatalf("independent canonical fixture digest = %s, want %s", got, canonicalHash)
@@ -105,7 +107,7 @@ func TestGeneralContractsSourceAndLockedBaseline(t *testing.T) {
 	if parsed.State != "loaded" || parsed.Hash != canonicalHash || len(parsed.Sources) != 2 || parsed.Sources[1].SHA256 != sourceHash {
 		t.Fatalf("handler did not parse fixture source: %+v", parsed)
 	}
-	for _, word := range []string{"Source loaded; general launch not built yet", "Canonical general hash:", canonicalHash, "Source SHA-256:", sourceHash, "Machine baseline · Locked", "Existing own contracts keep their rules", "Your agents on this machine", "home-&lt;script&gt;alert(1)"} {
+	for _, word := range []string{contractsrc.LoadedNote, "Canonical general hash:", canonicalHash, "Source SHA-256:", sourceHash, "Machine baseline · Locked", "Existing own contracts keep their rules", "Your agents on this machine", "home-&lt;script&gt;alert(1)"} {
 		if !strings.Contains(body, word) {
 			t.Errorf("missing %q", word)
 		}

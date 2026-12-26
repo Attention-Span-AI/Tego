@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -113,5 +113,38 @@ tier: landlock
 		if got := newModel(after, resolver{"/p/proj", "/h"}).readAt(token); got != refusedDeny {
 			t.Errorf("level 0: after the change readAt(token) = %v, want refusedDeny; text:\n%s", got, res.Text)
 		}
+	}
+}
+
+// TestNeverAllowTwiceOnAnAskEntryDoesNotReadAsAProfile: a Never allow that took an ask entry out of the file, reopened
+// from an older line the entry once decided, is refused for an entry the file no longer spells: the words must not
+// read as if the contract had a profile. They name both causes, a profile's entry
+// or one an earlier change removed.
+func TestNeverAllowTwiceOnAnAskEntryDoesNotReadAsAProfile(t *testing.T) {
+	for name, e := range map[string]*record.Event{
+		"held write": ev(t, record.KindRefused, "", "fs.ask[./held/]", record.ReasonAskDenied,
+			record.RefusedPayload{Op: "open", Target: "/p/proj/held/x.md"}),
+		"asked connect": ev(t, record.KindRefused, "", "net.ask[api.example.com:443]", record.ReasonAskDenied,
+			record.RefusedPayload{Op: "connect", Target: "api.example.com:443"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := Request{Contract: []byte(askBase), ContractPath: "/p/proj/agent.yaml", Cwd: "/p/proj", Home: "/h",
+				Event: e, Action: Block, Level: 1, Date: "2026-10-27"}
+			if name == "asked connect" {
+				req.Level = 0
+			}
+			res, err := Apply(req)
+			if err != nil {
+				t.Fatalf("first change: %v", err)
+			}
+			req.Contract = res.Text
+			_, err = Apply(req)
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("second change: %v, want a refusal", err)
+			}
+			if msg := err.Error(); !strings.Contains(msg, "an earlier change removed") || strings.Contains(msg, "(a profile's entry)") {
+				t.Errorf("the refusal reads %q", msg)
+			}
+		})
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -85,7 +85,7 @@ func deputyPin(q deputy.PinQuery, f *followFacts, deputyTgid int) (deputy.Pinned
 	whole := !named || strings.HasSuffix(q.Path, "/")
 	if q.Excl && !whole {
 		parent := pq
-		parent.path, parent.nofollow, parent.create = dir, false, false
+		parent.path, parent.nofollow, parent.create = folderPart(dir), false, false
 		pp, err := walkAs(parent, q.TGID, false, f, deputyTgid)
 		if err != nil {
 			return none, err
@@ -120,7 +120,7 @@ func deputyPin(q deputy.PinQuery, f *followFacts, deputyTgid int) (deputy.Pinned
 // name's own ENOENT or ENOTDIR, or pin a directory the reopen then opens.
 func trailingSlashCreate(q pathQuery, dir, base string, tgid int, f *followFacts, deputyTgid int) error {
 	parent := q
-	parent.path, parent.nofollow, parent.create = dir, false, false
+	parent.path, parent.nofollow, parent.create = folderPart(dir), false, false
 	pp, err := walkAs(parent, tgid, false, f, deputyTgid)
 	if err != nil {
 		return err

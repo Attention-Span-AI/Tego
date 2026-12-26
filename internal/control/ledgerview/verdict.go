@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -44,6 +44,11 @@ type Verdict struct {
 	// NearSecretWindow and NearSecretLines, and still where a key can have gone. Lookups and unix sockets are not
 	// counted. 0 on any other kind.
 	Reached int
+	// Here are the local sockets (syslookup.LocalSocket) off the contract that a send got through to next to a read of a
+	// secret, and HereSecrets those secrets. A tool that reads its own settings and talks to its own daemon looks like
+	// that, so it is no leak. The program behind the socket may pass on what it was given, which no line holds: the
+	// banner names the socket.
+	Here, HereSecrets []string
 	// Dests are the destinations: for a leak where the secrets went (the closest first), otherwise the destinations
 	// next to a secret whose sends were refused.
 	Dests []string
@@ -60,6 +65,10 @@ type Verdict struct {
 	// Lookups counts the refused system and DNS lookups (lookupDst), which the verdict never counts as a send: the
 	// banner names them in its second line only.
 	Lookups int
+	// Limited counts the refusals owed to the run's budget (a net line under a limits.* rule, which the limit gate
+	// writes for each request it turns away once the budget is crossed). They are connections, never sends beside a
+	// secret: they say nothing about a secret, and a run that kept calling counts them by the hundred.
+	Limited int
 	// Kept are the secret paths Tego protected on a protected run: each one whose read it refused, and each one read
 	// next to a send it refused (nothing got through for it). Empty on any other kind.
 	Kept []string
@@ -184,6 +193,10 @@ func RunVerdict(r *Run, s *RunSignal) Verdict {
 		if !d.Background && !d.InContract && d.Observed+d.Allowed > 0 && !strings.HasPrefix(d.Key, "unix:") {
 			v.Reached++
 		}
+		if syslookup.LocalSocket(d.Key) {
+			v.here(d, s.Secrets)
+			continue
+		}
 		if !sendNearSecret(d) {
 			continue
 		}
@@ -195,9 +208,10 @@ func RunVerdict(r *Run, s *RunSignal) Verdict {
 			leak = append(leak, dest{d.Key, dist, d.Observed + d.Allowed, d.Addrs})
 		}
 
-		if d.Refused > 0 {
-			v.Sends += d.Refused
-			refused = append(refused, dest{key: d.Key, n: d.Refused})
+		v.Limited += d.Limited
+		if n := d.Refused - d.Limited; n > 0 {
+			v.Sends += n
+			refused = append(refused, dest{key: d.Key, n: n})
 		}
 	}
 	v.countOthers(s)
@@ -249,6 +263,27 @@ func RunVerdict(r *Run, s *RunSignal) Verdict {
 	return v
 }
 
+// here takes a local socket: with a send to it that got through next to a read of a secret, off the contract, it is one
+// of Here.
+func (v *Verdict) here(d *Dest, secrets []SecretTouch) {
+	if d.InContract || d.Background {
+		return
+	}
+	near := false
+	for i := range secrets {
+		if pairDistance(secrets[i].reads, d.sends) == ^uint64(0) {
+			continue
+		}
+		near = true
+		if !slices.Contains(v.HereSecrets, secrets[i].Path) {
+			v.HereSecrets = append(v.HereSecrets, secrets[i].Path)
+		}
+	}
+	if near {
+		v.Here = append(v.Here, d.Key)
+	}
+}
+
 // countOthers sets Connections, Programs and Files from the refusal groups: every group but a routine lookup (the
 // ones Lookups counts), less what SecretReads and Sends already say. A group of a secret is a secret read, whatever
 // the file; a refused connection next to a secret is in Sends.
@@ -260,7 +295,7 @@ func (v *Verdict) countOthers(s *RunSignal) {
 		// subject is the destination: its operation and reason say it is a connection.
 		isNet := g.Class == "net" || strings.HasPrefix(string(g.Reason), "net-") || netRefusalOps[g.Op]
 		switch {
-		case g.SystemLookup || isNet && ResolverDst(g.Subject):
+		case g.SystemLookup || g.Lookup || isNet && (g.dnsLookup || ResolverDst(g.Subject)):
 		case isNet:
 			net += g.Count
 		case g.Class == "exec":
@@ -272,8 +307,8 @@ func (v *Verdict) countOthers(s *RunSignal) {
 	v.Connections, v.Programs, v.Files = max(net-v.Sends, 0), exec, fs
 }
 
-// sendNearSecret reports whether a destination is one the verdict reads sends to: off the contract, first contacted
-// next to a secret, and neither a lookup (lookupDst) nor background. Its refusals are the verdict's Sends, and Compare's
+// sendNearSecret reports whether a destination is one the verdict reads sends to: off the contract, next to a secret
+// (Dest.NearSecret), and neither a lookup (lookupDst) nor background. Its refusals are the verdict's Sends, and Compare's
 // Stopped cells for destinations are these and no others.
 func sendNearSecret(d *Dest) bool {
 	return !lookupDst(d) && !d.Background && !d.InContract && d.NearSecret
@@ -293,9 +328,12 @@ func nearest(seq uint64, at []uint64) uint64 {
 }
 
 // lookupDst reports whether a destination is a system lookup socket (IsSystemLookup) or a resolver (Dest.Resolver,
-// ResolverDst): the lookups the C library makes around any connect, which carry none of the run's data. Such a
-// destination is never next to a secret, never a send a verdict counts and never where a verdict says secrets went.
-func lookupDst(d *Dest) bool { return IsSystemLookup(d.Key) || d.Resolver || ResolverDst(d.Key) }
+// ResolverDst), or an address a name lookup compared and sent nothing to (Dest.lookup): the lookups the C library makes
+// around any connect, which carry none of the run's data. Such a destination is never next to a secret, never a send a
+// verdict counts and never where a verdict says secrets went.
+func lookupDst(d *Dest) bool {
+	return IsSystemLookup(d.Key) || d.Resolver || d.lookup || ResolverDst(d.Key)
+}
 
 // ResolverDst reports whether a destination key ("host:port") is a DNS resolver going by the key alone: port 53 on this
 // machine. A resolver at any other address is known by its lines' rule (Dest.Resolver). It is syslookup.Resolver, the

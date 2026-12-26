@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package adoptionmeta projects embedded ELF specifications into the metadata
 // needed to validate pinned objects. Its output cannot create kernel objects.

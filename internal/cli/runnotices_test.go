@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -112,14 +112,25 @@ func TestRunNoticesInATerminal(t *testing.T) {
 	old := stderrIsTerminal
 	t.Cleanup(func() { stderrIsTerminal = old })
 	ds := []agent.Diagnostic{
-		{Code: agent.CodeUnenforced, Message: "argv is copied", Severity: agent.SeverityWarning},
-		{Code: agent.CodeExecRuleCoverage, Message: "every image's #! line", Severity: agent.SeverityWarning},
+		{Code: agent.CodeUnenforced, Message: "argv is copied", Severity: agent.SeverityWarning, OfLevel: true},
+		{Code: agent.CodeExecRuleCoverage, Message: "every image's #! line", Severity: agent.SeverityWarning, OfLevel: true},
 	}
 	stderrIsTerminal = func() bool { return true }
 	var out bytes.Buffer
-	writeRunNotices(&out, ds, false)
-	if got := out.String(); got != "! 2 notes on how exactly this protection level enforces these rules: run with -v to see them\n" {
+	writeRunNotices(&out, ds, runOptions{})
+	if got := out.String(); got != "! 2 notes on how exactly this protection level enforces these rules. To read them: run with -v\n" {
 		t.Errorf("terminal:\n%s", got)
+	}
+	// What switches a protection off is printed whole beside the count, though its code may be one of the counted ones'.
+	out.Reset()
+	writeRunNotices(&out, []agent.Diagnostic{ds[0],
+		{File: "agent.yaml", Code: agent.CodeDenyReadDisabled, Message: "deny_read: [] disables the built-in list", Severity: agent.SeverityWarning},
+		{File: "agent.yaml", Code: agent.CodeUnenforced, Message: "relaxes the built-in deny_read entry", Severity: agent.SeverityWarning},
+	}, runOptions{})
+	for _, want := range []string{"! 1 note on how", "deny_read: [] disables the built-in list", "relaxes the built-in deny_read entry"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("terminal lacks %q:\n%s", want, &out)
+		}
 	}
 	for _, c := range []struct {
 		name     string
@@ -128,9 +139,83 @@ func TestRunNoticesInATerminal(t *testing.T) {
 	}{{"-v", true, true}, {"piped", false, false}} {
 		stderrIsTerminal = func() bool { return c.terminal }
 		out.Reset()
-		writeRunNotices(&out, ds, c.verbose)
+		writeRunNotices(&out, ds, runOptions{verbose: c.verbose})
 		if !strings.Contains(out.String(), "argv is copied") || !strings.Contains(out.String(), "#! line") {
 			t.Errorf("%s:\n%s", c.name, &out)
+		}
+	}
+}
+
+// TestRunNoticesSayTheNetDefaultInATerminal: the net-default warning is the one line that says why a run of a contract
+// with no net: section has its connects refused and how to open them (ADR 0179), so a terminal's quiet start prints it
+// whole, beside the count of the other warnings, where every other warning is counted alone.
+func TestRunNoticesSayTheNetDefaultInATerminal(t *testing.T) {
+	old := stderrIsTerminal
+	t.Cleanup(func() { stderrIsTerminal = old })
+	stderrIsTerminal = func() bool { return true }
+	ds := []agent.Diagnostic{
+		{File: "agent.yaml", Code: agent.CodeNetDefault, Message: "no net: section, so every connection is refused", Severity: agent.SeverityWarning},
+		{Code: agent.CodeUnenforced, Message: "argv is copied", Severity: agent.SeverityWarning, OfLevel: true},
+	}
+	var out bytes.Buffer
+	writeRunNotices(&out, ds, runOptions{})
+	want := "warning: agent.yaml: no net: section, so every connection is refused [net-default]\n" +
+		"! 1 note on how exactly this protection level enforces these rules. To read it: run with -v\n"
+	if got := out.String(); got != want {
+		t.Errorf("terminal:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestRunNoticesSayAKeyThatDoesNothingInATerminal: rules that reach the model directly carry no request through Tego, so
+// a limit counted from the requests does nothing. A terminal's quiet start prints each such key, not only a count.
+func TestRunNoticesSayAKeyThatDoesNothingInATerminal(t *testing.T) {
+	old := stderrIsTerminal
+	t.Cleanup(func() { stderrIsTerminal = old })
+	stderrIsTerminal = func() bool { return true }
+	c, _, err := agent.LoadBytes("c.yaml", []byte("version: 0\nname: n\ncommand: [\"/bin/true\"]\ncapture: off\nnet:\n  allow: [\"api.anthropic.com:443\"]\n"+
+		"limits:\n  tokens: 1000\n  window: 24h\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ds, err := agent.Compile(c, config.Builtin(), agent.Offline())
+	if err != nil {
+		t.Fatalf("compile: %v %v", err, ds)
+	}
+	var out bytes.Buffer
+	writeRunNotices(&out, agent.ForTier(ds, "landlock"), runOptions{})
+	for _, want := range []string{"c.yaml:8", "limits.tokens budget never trips", "c.yaml:9", "limits.window has nothing to add up"} {
+		if strings.Count(out.String(), want) != 1 {
+			t.Errorf("the start says %q %d times, want once:\n%s", want, strings.Count(out.String(), want), &out)
+		}
+	}
+}
+
+// NixOS row, round nineteen: a plain `sudo ... tego run` in a dev shell failed with "Package zlib was not found" (exit 127) and the
+// run printed nothing, because the sudo finding was a note and a quiet start leaves notes out. It is a warning now, so the quiet
+// start prints it (and -v too), exactly once.
+func TestRunNoticesPrintsTheDevShellSudoWarningAtAQuietStart(t *testing.T) {
+	src := profileSources(config.Builtin())
+	c, _, err := agent.LoadBytes("c.yaml", []byte("version: 0\nname: n\nextends: [tego/no-secrets, tego/nix-dev-shell]\ncommand: [\"/bin/true\"]\n"), src)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	// the environment a run started through sudo has: SUDO_UID kept, the shell's variables gone
+	_, ds, err := agent.Compile(c, config.Builtin(), agent.Offline(), agent.WithEnviron([]string{"PATH=/usr/bin", "HOME=/root", "SUDO_UID=1000"}))
+	if err != nil {
+		t.Fatalf("compile: %v %v", err, ds)
+	}
+	for _, verbose := range []bool{false, true} {
+		n := 0
+		for _, d := range runNotices(ds, verbose) {
+			if d.Code == agent.CodeDevShellSudo {
+				n++
+				if d.Severity != agent.SeverityWarning || d.Class() != "warning" {
+					t.Errorf("verbose %v: printed as %q", verbose, d.Class())
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("verbose %v: the sudo warning is printed %d times, want once:\n%+v", verbose, n, ds)
 		}
 	}
 }

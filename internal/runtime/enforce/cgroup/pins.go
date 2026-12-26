@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -213,6 +213,9 @@ func checkBPFFS(bpffs string) error {
 	return nil
 }
 
+// CheckBPFFS is checkBPFFS of the place every run's pins go, for the machine check.
+func CheckBPFFS() error { return checkBPFFS(DefaultBPFFS) }
+
 // create makes the shared base directory, this build's directory and its three subdirectories, in that order:
 // bpffs creates one level at a time, so a MkdirAll would fail on it. An EEXIST is the expected concurrent
 // case, not a failure — several launchers of one build create the same layout.
@@ -242,7 +245,6 @@ func (p pinLayout) remove() error {
 // descriptors of the build, waits once it has closed them (bpfKernel.close). The planes' links go first (R20), not
 // the tracing links perf-cold C3 put first: the wait covers every recorded program, so the order leaves the same.
 func (p pinLayout) removeAll(td *teardown) error {
-	var errs []error
 	// The build's decision planes first, beside it as <hash>-<mode> (plane.go): their links detach with their pins,
 	// and a plane pinned without the build it was loaded over reads maps that are gone. A plane that could not be
 	// removed keeps the build's maps too: unpinned under it, the next launcher's run set would be a new map its
@@ -250,24 +252,17 @@ func (p pinLayout) removeAll(td *teardown) error {
 	if err := removePlaneDirs(p.Base, filepath.Base(p.Root), td); err != nil {
 		return err
 	}
-	// The capture probes pinned per library (ADR 0026 (7)): one directory per library, detaching ones
-	// included, each holding link pins only.
-	uprobes := filepath.Join(p.Root, uprobePins)
-	if libs, err := os.ReadDir(uprobes); err == nil {
-		for _, lib := range libs {
-			errs = append(errs, removePinDir(filepath.Join(uprobes, lib.Name()), td.unpinLink, nil)...)
-		}
-		if err := os.Remove(uprobes); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, fmt.Errorf("cgroup: remove %s: %w", uprobes, err))
-		}
+	if err := p.unpinProbes(td); err != nil {
+		return err
 	}
 	// The links first, then the programs, then the maps, and a link that cannot be unpinned keeps the programs and
 	// maps it runs over: a removal killed or failing part way then leaves links over maps still pinned, which the
 	// next launcher adopts whole. Maps first would leave links over maps no launcher holds any more, which the next one,
 	// re-creating the maps, would adopt (attachShared refuses them).
 	if err := p.unpinLinks(td); err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
+	var errs []error
 	for _, dir := range []string{p.Progs, p.Maps} {
 		errs = append(errs, removePinDir(dir, os.Remove, nil)...)
 	}
@@ -275,6 +270,33 @@ func (p pinLayout) removeAll(td *teardown) error {
 		errs = append(errs, fmt.Errorf("cgroup: remove %s: %w", p.Root, err))
 	}
 	return errors.Join(errs...)
+}
+
+// unpinProbes unpins the capture probes pinned per library (ADR 0026 (7)), one directory per library, detaching ones
+// included, each holding link pins only, their programs recorded in td. An error means a probe may still be pinned:
+// the caller then leaves the build's other links, programs and maps as they are, so that the probe keeps the maps it
+// writes to, the next launcher adopts the build whole, and the next removal finishes this one.
+func (p pinLayout) unpinProbes(td *teardown) error {
+	probes := filepath.Join(p.Root, uprobePins)
+	libs, err := os.ReadDir(probes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var errs []error
+	if err != nil {
+		errs = append(errs, fmt.Errorf("cgroup: list %s: %w", probes, err))
+	}
+	for _, lib := range libs {
+		errs = append(errs, removePinDir(filepath.Join(probes, lib.Name()), td.unpinLink, nil)...)
+	}
+	if err := os.Remove(probes); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("cgroup: remove %s: %w", probes, err))
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cgroup: capture probes are left pinned under %s, and the build's other links, programs and maps at %s stay with them: %w",
+		probes, p.Root, errors.Join(errs...))
 }
 
 // unpinLinks unpins every link of the build and removes its links directory: the host-wide ones and what runs

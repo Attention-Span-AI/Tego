@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proc
 
@@ -154,8 +154,6 @@ var startSites = []startSite{
 		when: "project path validation shares the bounded child launcher; callers declare when they validate"},
 	{file: "internal/control/rules/check.go", fn: "Service.check", call: "draftcompile.Check", n: 1, rel: guarded,
 		when: "the dashboard contract checker; its callers run in tego-control without fanotify marks"},
-	{file: "internal/control/rules/check.go", fn: "Service.relaxes", call: "draftcompile.Check", n: 1, rel: guarded,
-		when: "the dashboard compiled read-relaxation checker; its callers run in tego-control without fanotify marks"},
 	{file: "internal/control/rules/new.go", fn: "Service.fromPresets", call: "draftcompile.Compose", n: 1, rel: guarded,
 		when: "the dashboard preset composer; its caller runs in tego-control without fanotify marks"},
 	{file: "internal/control/rules/new.go", fn: "Service.projectDir", call: "draftcompile.ProjectDirectory", n: 1, rel: guarded,
@@ -168,8 +166,10 @@ var startSites = []startSite{
 		when: "the dashboard publication dependency check; its callers run in tego-control without fanotify marks"},
 	{file: "internal/control/rules/change.go", fn: "Service.apply", call: "rules.verifySources", n: 1, rel: beforeArm,
 		when: "dashboard publication runs in tego-control, which holds no fanotify group"},
-	{file: "internal/control/rules/revert.go", fn: "Service.Revert", call: "rules.check", n: 1, rel: beforeArm,
+	{file: "internal/control/rules/revert.go", fn: "Service.revert", call: "rules.check", n: 1, rel: beforeArm,
 		when: "dashboard revert runs in tego-control, which holds no fanotify group"},
+	{file: "internal/control/rules/revert.go", fn: "Service.revert", call: "rules.verifySources", n: 1, rel: beforeArm,
+		when: "dashboard and tego rules undo write the undo from tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/new.go", fn: "Service.CreateNew", call: "rules.verifySources", n: 1, rel: beforeArm,
 		when: "dashboard project publication runs in tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/new.go", fn: "Service.DescribeNew", call: "rules.newSnapshot", n: 1, rel: beforeArm,
@@ -186,6 +186,8 @@ var startSites = []startSite{
 		when: "dashboard compiled comparison runs in tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/source_compare.go", fn: "Service.CompareSource", call: "rules.compareSnapshots", n: 1, rel: beforeArm,
 		when: "dashboard comparison of a run's saved contract with the file now runs in tego-control, which holds no fanotify group"},
+	{file: "internal/control/rules/undodir.go", fn: "Service.compareUndo", call: "rules.compareSnapshots", n: 1, rel: beforeArm,
+		when: "dashboard and tego rules undo comparison of the file now with the text an undo gives back runs in tego-control, which holds no fanotify group"},
 
 	{
 		file: "internal/doctor/planeexecpin.go", fn: "exercisePlaneExecPin", call: "doctor.startPinGate", n: 1, rel: beforeArm,
@@ -258,9 +260,9 @@ var startSites = []startSite{
 			"with ErrArmed while this process holds marks",
 	},
 	{
-		file: "internal/cli/asknotice.go", fn: "desktopNotice.send", call: "cli.startNotifier", n: 1, rel: beforeArm,
-		when: "a held ask's notice during the run, wired only for a tier-landlock run of a non-root launcher (askNotices): " +
-			"that launcher holds no fanotify group, since only enforce/cgroup's listener (tiers cgroup and bpflsm) calls proc.Arm",
+		file: "internal/cli/asknotice.go", fn: "runNotifier", call: "cli.startNotifier", n: 1, rel: beforeArm,
+		when: "the desktop notice's start, in a check helper of this program (notifyOperation): a helper marks nothing, so it " +
+			"never arms",
 	},
 	{
 		file: "internal/cli/setup_guide_process.go", fn: "startGuideCommand", call: "proc.Start", n: 1, rel: guarded,
@@ -271,39 +273,25 @@ var startSites = []startSite{
 		when: "the installer, version and systemd probes during setup, which starts no run and holds no fanotify group",
 	},
 	{
-		file: "internal/cli/setup_guide_process.go", fn: "guideSetupToken", call: "proc.Start", n: 1, rel: guarded,
-		when: "the agent's own login (claude setup-token), under script(1) when it is there, in " +
-			"tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's listener in a launcher calls proc.Arm",
+		file: "internal/cli/setup_guide_process.go", fn: "runOnTerminal", call: "proc.Start", n: 1, rel: guarded,
+		when: "a program the guide puts on its own terminal: its callers' rows say which, and all are reached through the " +
+			"guide's terminal handoff (walk.handoff) in tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's listener in a launcher calls proc.Arm",
 	},
 	{
-		file: "internal/cli/setup_guide_process.go", fn: "guideDemoRun", call: "proc.Start", n: 1, rel: guarded,
-		when: "the demonstration run, `tego run` of the demonstration agent as a child process of tego start's guide on the " +
-			"guide's terminal, in tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's " +
+		file: "internal/cli/setup_guide_process.go", fn: "guideKeptSignIn", call: "cli.runOnTerminal", n: 1, rel: beforeArm,
+		when: "the agent's own login into a folder of its own (codex login), in tego start's guide, a command that starts no " +
+			"run: its process holds no fanotify group (runOnTerminal's own row)",
+	},
+	{
+		file: "internal/cli/setup_guide_process.go", fn: "guideSetupToken", call: "cli.runOnTerminal", n: 2, rel: beforeArm,
+		when: "the agent's own login (claude setup-token), under script(1) when it is there, in tego start's guide, a command " +
+			"that starts no run: its process holds no fanotify group (runOnTerminal's own row)",
+	},
+	{
+		file: "internal/cli/setup_guide_process.go", fn: "guideRun", call: "cli.runOnTerminal", n: 1, rel: beforeArm,
+		when: "`tego run` of the demonstration agent, or of the person's agent when they say yes to starting it, as a child " +
+			"process of tego start's guide on the guide's terminal, in tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's " +
 			"listener in a launcher calls proc.Arm (the child is a launcher of its own and arms in its own process, after its own starts)",
-	},
-	{
-		file: "internal/cli/setup_guide.go", fn: "walk.firstRun", call: "cli.guideDemoRun", n: 1, rel: beforeArm,
-		when: "the demonstration run, through the guide's terminal handoff, in tego start's guide, a command that starts no run: " +
-			"its process holds no fanotify group (guideDemoRun's own row says why its start is before any mark)",
-	},
-	{
-		file: "internal/cli/setup_guide_dashboard.go", fn: "guideDashboard", call: "cli.startGuideCommand", n: 1, rel: beforeArm,
-		when: "systemctl and systemd-run, which start the dashboard as a user unit, in " +
-			"tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's listener in a launcher calls proc.Arm",
-	},
-	{
-		file: "internal/cli/setup_input.go", fn: "walk.setupToken", call: "cli.guideSetupToken", n: 1, rel: beforeArm,
-		when: "the agent's own login, through the guide's terminal handoff (which runs it with or without the guide's own terminal reader), in tego start's guide, a command that starts no run: its process holds no fanotify group",
-	},
-	{
-		file: "internal/cli/rules_edit.go", fn: "cmdRulesEdit", call: "cli.editCopy", n: 1, rel: beforeArm,
-		when: "tego rules edit, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's " +
-			"listener in a launcher calls proc.Arm",
-	},
-	{
-		file: "internal/cli/rules_edit.go", fn: "editCopy", call: "proc.Start", n: 1, rel: guarded,
-		when: "tego rules edit's $EDITOR, in a command that starts no run: its process holds no fanotify group, since only " +
-			"enforce/cgroup's listener in a launcher calls proc.Arm",
 	},
 	{
 		file: "internal/cli/mcp_relay.go", fn: "startRelayedServer", call: "proc.Start", n: 1, rel: guarded,
@@ -311,8 +299,8 @@ var startSites = []startSite{
 			"Start refuses it with ErrArmed while this process holds marks",
 	},
 	{
-		file: "internal/cli/mcp.go", fn: "cmdMCP", call: "cli.startRelayedServer", n: 1, rel: beforeArm,
-		when: "`tego mcp relay`, a process of its own inside a run that only relays lines: it places no fanotify mark, since " +
+		file: "internal/cli/mcp_relay.go", fn: "startOwnServer", call: "cli.startRelayedServer", n: 1, rel: beforeArm,
+		when: "the server of `tego mcp relay`, a process of its own inside a run that only relays lines: it places no fanotify mark, since " +
 			"only enforce/cgroup's listener in a launcher calls proc.Arm",
 	},
 	{
@@ -479,14 +467,29 @@ var startSites = []startSite{
 		when: "the dashboard shared edit snapshot; its callers run in tego-control without fanotify marks"},
 	{file: "internal/control/rules/change.go", fn: "Service.editChecks", call: "rules.check", n: 1, rel: guarded,
 		when: "dashboard planning runs in tego-control, which holds no fanotify group"},
-	{file: "internal/control/rules/change.go", fn: "Service.editChecks", call: "rules.relaxes", n: 1, rel: guarded,
-		when: "dashboard planning runs in tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/new.go", fn: "Service.planReview", call: "rules.newSnapshot", n: 1, rel: beforeArm,
 		when: "dashboard new-contract planning runs in tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/new.go", fn: "Service.planWhere", call: "rules.projectDir", n: 1, rel: beforeArm,
 		when: "dashboard preflight runs in tego-control, which holds no fanotify group"},
 	{file: "internal/control/rules/change.go", fn: "Service.planEdits", call: "rules.editChecks", n: 1, rel: beforeArm,
 		when: "dashboard planning runs in tego-control, which holds no fanotify group"},
+	{file: "internal/control/rules/check.go", fn: "Service.checkHeld", call: "draftcompile.Check", n: 1, rel: guarded,
+		when: "the dashboard contract checker with a read-back probe, as Service.check; its callers run in tego-control without fanotify marks"},
+	{file: "internal/control/rules/check.go", fn: "Service.checkHeld", call: "rules.check", n: 1, rel: guarded,
+		when: "the test-compiler fallback of the dashboard checker; its callers' rows say when they call it"},
+	{file: "internal/control/rules/act.go", fn: "actRun.offerChoices", call: "rules.checkHeld", n: 1, rel: beforeArm,
+		when: "dashboard planning runs in tego-control, which holds no fanotify group"},
+	{file: "internal/cli/rules_edit.go", fn: "runEditor", call: "proc.Start", n: 1, rel: guarded,
+		when: "tego rules edit's $EDITOR (or vi, then nano), in a command that starts no run: its process holds no fanotify group, since only " +
+			"enforce/cgroup's listener in a launcher calls proc.Arm"},
+	{file: "internal/cli/setup_guide_dashboard.go", fn: "startDashboardUnit", call: "cli.startGuideCommand", n: 1, rel: beforeArm,
+		when: "systemctl and systemd-run, which start the dashboard as a user unit, in " +
+			"tego start's guide, a command that starts no run: its process holds no fanotify group, since only enforce/cgroup's listener in a launcher calls proc.Arm"},
+	{file: "internal/cli/rules_edit.go", fn: "editCopy", call: "cli.runEditor", n: 2, rel: beforeArm,
+		when: "tego rules edit, a command that starts no run (the editor, then nano when there is no vi): its process holds no fanotify group, since only " +
+			"enforce/cgroup's listener in a launcher calls proc.Arm"},
+	{file: "internal/control/rules/applynow.go", fn: "Service.pendingFacts", call: "rules.compareSnapshots", n: 1, rel: beforeArm,
+		when: "dashboard comparison for a pending change's live blocks runs in tego-control, which holds no fanotify group"},
 }
 
 // siteFunc splits a row's fn into the function's own name and whether it is a method.

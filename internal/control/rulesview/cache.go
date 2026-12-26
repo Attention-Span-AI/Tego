@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -35,6 +35,8 @@ const maxResults = 64
 type learnKey struct {
 	anchor   string
 	anchorAt fileStamp
+	// machine is the machine config a learn proposal's names were checked on (zero for a drift, which has its own).
+	machine [sha256.Size]byte
 }
 
 type driftKey struct {
@@ -64,13 +66,15 @@ func machineSum(m *config.Machine) [sha256.Size]byte {
 }
 
 // cachedLearn is Learn through the cache.
-func cachedLearn(ctx context.Context, root, anchor, id string) *Learned {
+func cachedLearn(ctx context.Context, root, anchor, id string, o Options) *Learned {
 	run, ok := ledgerview.StampRun(root, id)
 	if !ok {
-		return learnRun(ctx, root, anchor, id)
+		return learnRun(ctx, root, anchor, id, o)
 	}
-	return learned.Get(resultSlot(root, id), run, learnKey{anchor: anchor, anchorAt: stampOf(anchor)}, func() (*Learned, bool) {
-		l := learnRun(ctx, root, anchor, id)
+	// The names a proposal writes depend on the machine config and on the files its compile reads, as Drift's do.
+	k := learnKey{anchor: anchor, anchorAt: stampOf(anchor), machine: machineSum(o.Machine)}
+	return learned.Get(resultSlot(root, id), run, k, func() (*Learned, bool) {
+		l := learnRun(ctx, root, anchor, id, o)
 		return l, l.Err == "" && ctx.Err() == nil
 	})
 }

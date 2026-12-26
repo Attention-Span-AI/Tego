@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // A person is never offered Allow once beside a request they cannot read in full there (ADR 0123, "Request sentence
@@ -15,6 +16,9 @@ import (
 // and never clamped. LONG is used where the sentence passes a width's bound: the server shortens the target in the
 // middle, keeping the parts a decision turns on, and the place that shows it offers one action, Review request, in
 // place of Allow once and Deny. The request's own card on Approvals always shows the FULL form with its answers.
+//
+// Where a yes also covers the write of the name anew (record.CoversCreateWords), that sentence stands whole beside the
+// answers, on a line of its own. A phone's banner has no room for it, so its form is LONG there.
 //
 // The bounds count characters. They were measured in headless Chrome by filling the real banners with host, path and
 // command sentences of every length from 60 to 320 characters, two agent names, and counting line boxes: at 320 px
@@ -31,6 +35,11 @@ const (
 	// An agent's name is cut only when it alone passes its own bound.
 	phoneAgentBound = 40
 	wideAgentBound  = 60
+	// A phone's banner keeps its sentence to two lines at 320 px: the same bounds with fewer characters. A request whose
+	// sentence passes them is LONG in the banner only (Review request); its row on Approvals and its card are still FULL.
+	bandRequestBound = 70
+	bandAgentBound   = 14
+	bandTargetLeast  = 20
 	// requestTargetLeast is the least of a LONG target kept, whatever the name and verb take.
 	requestTargetLeast = 32
 )
@@ -46,17 +55,17 @@ type requestForm struct {
 type requestView struct {
 	ledgerview.Ask
 	// Full is the complete sentence: the accessible name carries it in both forms.
-	Full        string
-	Phone, Wide requestForm
+	Full              string
+	Band, Phone, Wide requestForm
 }
 
 // Quick reports whether the quick answers may be in the markup at all: never when the wide form is LONG (the phone
 // form is then LONG too).
 func (v requestView) Quick() bool { return !v.Wide.Long }
 
-// QuickClass hides the quick answers on a phone when only the phone form is LONG; Review request takes their place.
+// QuickClass hides a banner's quick answers on a phone when its form there (Band) is LONG; Review request takes their place.
 func (v requestView) QuickClass() string {
-	if v.Phone.Long {
+	if v.Band.Long {
 		return " desktop-only"
 	}
 	return ""
@@ -78,7 +87,7 @@ func (v requestView) Named(named bool) requestNamed { return requestNamed{v, nam
 // the two verbs a request is shown with (askVerb, bandVerb) and the target as that form writes it.
 func requestOf(a ledgerview.Ask, run any) requestView {
 	// The ledger's text is valid UTF-8; anything else becomes the replacement character before a cut can split it.
-	agent, target := strings.ToValidUTF8(a.Agent, "\uFFFD"), strings.ToValidUTF8(a.Target, "\uFFFD")
+	agent, target := strings.ToValidUTF8(a.Agent, "\uFFFD"), strings.ToValidUTF8(record.AskTargetWords(a.Rule, a.Target), "\uFFFD")
 	if agent == "" {
 		agent = "An agent"
 	}
@@ -93,10 +102,15 @@ func requestOf(a ledgerview.Ask, run any) requestView {
 	fixed := utf8.RuneCountInString(" wants to  ") + max(utf8.RuneCountInString(verb), utf8.RuneCountInString(bandVerb(a.Op, a.Rule, a.Hold)))
 	m := metaOf(run)
 	agent = visibleText(agent)
-	v.Phone = requestFormOf(a.Op, a.Hold, agent, visibleText(target), fixed, phoneRequestBound, phoneAgentBound)
+	v.Band = requestFormOf(a.Op, a.Hold, agent, visibleText(target), fixed, bandRequestBound, bandAgentBound, bandTargetLeast)
+	v.Phone = requestFormOf(a.Op, a.Hold, agent, visibleText(target), fixed, phoneRequestBound, phoneAgentBound, requestTargetLeast)
 	// The wide bounds are the larger and a wide target is never longer, so a LONG wide form always has a LONG phone
 	// form (TestRequestFormsOrdered).
-	v.Wide = requestFormOf(a.Op, a.Hold, agent, visibleText(requestShown(target, m.Home, m.Cwd)), fixed, wideRequestBound, wideAgentBound)
+	v.Wide = requestFormOf(a.Op, a.Hold, agent, visibleText(requestShown(target, m.Home, m.Cwd)), fixed, wideRequestBound, wideAgentBound, requestTargetLeast)
+	if covers := record.CoversCreateWords(a.Op, a.CoversCreate); covers != "" {
+		v.Full += ". " + covers
+		v.Band.Long = true
+	}
 	return v
 }
 
@@ -114,7 +128,7 @@ func requestShown(target, home, cwd string) string {
 	return strings.Join(names, " → ")
 }
 
-func requestFormOf(op, hold, agent, target string, fixed, bound, agentBound int) requestForm {
+func requestFormOf(op, hold, agent, target string, fixed, bound, agentBound, least int) requestForm {
 	n := utf8.RuneCountInString
 	whole := n(target)
 	if target == "" {
@@ -126,7 +140,7 @@ func requestFormOf(op, hold, agent, target string, fixed, bound, agentBound int)
 	if n(agent) > agentBound {
 		agent = cutMiddle(agent, agentBound)
 	}
-	room := max(bound-fixed-n(agent), requestTargetLeast)
+	room := max(bound-fixed-n(agent), least)
 	return requestForm{Long: true, Agent: agent, Target: cutTarget(op, hold, target, room)}
 }
 

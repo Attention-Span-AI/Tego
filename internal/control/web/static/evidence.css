@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Page rules loaded only with their owning page. */
 
 /* The Detections page (detections.tmpl). */
@@ -48,6 +48,8 @@
 
 @media screen and (max-width: 1099px) {
   .dt-desktop { display: none; }
+  /* The channel tabs are all this head shows: with them gone it keeps no band of its own. */
+  .panel-head:has(> .dt-desktop) { padding: 0; border-bottom: 0; }
 }
 
 @media screen and (max-width: 600px) {

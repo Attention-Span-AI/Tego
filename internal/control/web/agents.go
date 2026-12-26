@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentid"
 	"github.com/attention-span-ai/tego/internal/control/agents"
+	"github.com/attention-span-ai/tego/internal/guide"
 )
 
 // AgentsService supplies private agent evidence. The service opens saved results
@@ -243,6 +246,37 @@ func agentScanClass(status string) string {
 		return "b-broken"
 	}
 	return "b-outside"
+}
+
+// agentSub is the quiet second line of an Agents row on a phone, what tells two agents of one name apart: the file
+// name of the contract the run was started with and the last part of its project folder, both from what the row
+// already holds; a row with neither says its program.
+func agentSub(a agentid.Agent) string {
+	var parts []string
+	if a.ContractPath != "" {
+		parts = append(parts, path.Base(a.ContractPath))
+	}
+	if a.Folder != "" {
+		if last := path.Base(a.Folder); last != "/" && last != "." {
+			parts = append(parts, last)
+		}
+	}
+	if len(parts) == 0 {
+		return a.Command
+	}
+	return strings.Join(parts, " · ")
+}
+
+// agentsNextSentence is what the next-step card says before its command: the guide's own sentence, written for the
+// terminal's "next:" line, except where the machine has no usable check, which it answers by what the command does.
+func agentsNextSentence(n guide.Next) string {
+	switch n.Rule {
+	case guide.RuleCheckTodo:
+		return "This command checks this machine and saves what it finds."
+	case guide.RuleCheckNotKnown:
+		return "This command checks this machine again and saves what it finds."
+	}
+	return n.Text
 }
 
 // agentTime is a time as the page writes it: local, to the minute, with the zone.

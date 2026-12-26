@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Supply-chain demo — real agent, poisoned package, split screen
 
 > **To run it, follow [RUNBOOK.md](RUNBOOK.md).** It drives everything through one script,
@@ -15,6 +15,13 @@ on the right. Same project, same package, same prompt; only the behavior differs
 anything bad, and the attack is ordinary Python that fires on import, as a real one does.
 
 Any other agent works the same way; this demo uses Codex because it is common.
+
+## On NixOS
+
+The kit needs `python3`, `watch` (procps), `notify-send` (libnotify), `systemd-run` and your agent on `PATH`. NixOS has
+`systemd-run` on its system path (measured); `python3` is the one most likely missing (the live installer image has none): `nix-shell -p python3 libnotify procps`, or the same packages in
+`environment.systemPackages`. For Claude Code, the nixpkgs package `claude-code` or `programs.nix-ld.enable = true;` before the vendor's installer
+([nixos.md](../../docs/user/nixos.md), "Getting an agent"). This kit has not been run on NixOS; the lines above are what it asks for.
 
 ## Safety on your own laptop
 

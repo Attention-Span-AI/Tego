@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -32,6 +32,7 @@ func TestEveryNotifiedSyscallHasAHandler(t *testing.T) {
 		{50, 1, 0x1000},         // the process-scope arm: prlimit64 with a new limit, setpriority of a group
 		{3, 6, 31},              // setsockopt(SOL_TCP, TCP_ULP), the socket arm's ULP refusal (ADR 0018 (7))
 		{3, 17, 1}, {3, 136, 1}, // setsockopt(UDP_CORK) at SOL_UDP and SOL_UDPLITE, R11d's pending-frame arm
+		{3, 1, 15}, {3, 6, 30}, // setsockopt(SO_REUSEPORT) and TCP_FASTOPEN_CONNECT, the own-servers arm
 		{3, 0, 0, 0x8000, 0, 0},                // a sendto with no address and MSG_MORE, R11d's
 		{0xffffffff, 0xffffffff, 0xffffffffff}, // everything set
 	}
@@ -42,7 +43,7 @@ func TestEveryNotifiedSyscallHasAHandler(t *testing.T) {
 					for _, o := range []filterOpts{{}, {socket: SocketArm{Restricted: true}},
 						{socket: SocketArm{Restricted: true, ICMP: true}, signals: true, procScope: true}, {signals: true}, {procScope: true},
 						{gateWrite: true}, {gateRead: true}, {frames: true}, {socket: SocketArm{Restricted: true}, frames: true},
-						{watches: true}} {
+						{watches: true}, {guardAttrs: true}, {traceme: true}, {ownServers: true}} {
 						o.full, o.abi, o.memfd = full, abi, m
 						sa := o.socket
 						insts, err := buildFilter(arch, o)

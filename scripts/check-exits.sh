@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-exits.sh — the two exit-code rules kept as CI checks, I6 (nothing but cmd/
 # ends the process) and I9 (internal/cli returns no bare non-zero integer). The checks are tools/checkexits's,

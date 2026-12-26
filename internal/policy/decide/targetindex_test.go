@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
 import (
 	"math/rand/v2"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,7 +153,15 @@ func TestTargetIndexMatchesScan(t *testing.T) {
 				res = ""
 			}
 			rt.FS = append(rt.FS, agent.FSRule{Kind: kinds[r.IntN(len(kinds))], Path: p, Resolved: res, Unenforced: r.IntN(3) > 0})
-			rt.DenyWrite = append(rt.DenyWrite, agent.FSRule{Kind: agent.FSDenyWrite, Path: randPath(r), Resolved: randPath(r), BuiltIn: true, Unenforced: true})
+			dw := agent.FSRule{Kind: agent.FSDenyWrite, Path: randPath(r), Resolved: randPath(r), BuiltIn: true, Unenforced: true}
+			if r.IntN(3) == 0 { // one of the contract's own (ADR 0071), which a write entry beneath it reopens
+				dw.BuiltIn, dw.Raw = false, "own"+strconv.Itoa(len(rt.DenyWrite))
+			}
+			for range r.IntN(3) {
+				// The names held on the way (ADR 0177): a link matches its own name, a missing one what lies beneath too.
+				dw.Names = append(dw.Names, agent.HeldName{Path: randPath(r), Missing: r.IntN(2) == 0})
+			}
+			rt.DenyWrite = append(rt.DenyWrite, dw)
 		}
 		ix := NewFSIndex(rt)
 		for range 30 {
@@ -160,12 +169,19 @@ func TestTargetIndexMatchesScan(t *testing.T) {
 			for _, anc := range []bool{false, true} {
 				want, wok := rt.DenyWriteTarget(p, anc)
 				got, gok := ix.DenyWriteTarget(p, anc)
-				if gok != wok || got != want {
+				if gok != wok || !reflect.DeepEqual(got, want) {
 					t.Fatalf("seed %d: DenyWriteTarget(%q, %v) = %+v %v, scan %+v %v\ntable %+v", seed, p, anc, got, gok, want, wok, rt.DenyWrite)
+				}
+				if p != "" {
+					want, wok = rt.DenyWriteNameTarget(p)
+					got, gok = ix.DenyWriteNameTarget(p)
+					if gok != wok || !reflect.DeepEqual(got, want) {
+						t.Fatalf("seed %d: DenyWriteNameTarget(%q) = %+v %v, scan %+v %v\ntable %+v", seed, p, got, gok, want, wok, rt.DenyWrite)
+					}
 				}
 				want, wok = rt.DenyReadMoveTarget(p, anc)
 				got, gok = ix.DenyReadMoveTarget(p, anc)
-				if gok != wok || got != want {
+				if gok != wok || !reflect.DeepEqual(got, want) {
 					t.Fatalf("seed %d: DenyReadMoveTarget(%q, %v) = %+v %v, scan %+v %v\ntable %+v", seed, p, anc, got, gok, want, wok, rt.FS)
 				}
 			}

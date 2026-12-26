@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -146,9 +146,14 @@ func validateCredentialEnv(ds *diags, c *Contract, cr Credential, pos Pos, envs 
 		ds.errorf(c.origins["env.set."+cr.Env], CodeContradiction, "env.set %s is credential %q's variable: a real key in the contract", cr.Env, cr.Name).
 			fix("remove %s from env.set: credential %s's value never goes in a contract", cr.Env, cr.Name)
 	}
-	if slices.Contains(c.Env.Pass, cr.Env) {
-		ds.warnf(pos, CodeRedundantRule, "env.pass %s is credential %q's variable: the run does not get the value it inherited", cr.Env, cr.Name).
-			fix("drop %s from env.pass", cr.Env)
+	for _, list := range []struct {
+		key   string
+		names []string
+	}{{"pass", c.Env.Pass}, {"keep", c.Env.Keep}} {
+		if slices.Contains(list.names, cr.Env) {
+			ds.warnf(pos, CodeRedundantRule, "env.%s %s is credential %q's variable: the run does not get the value it inherited", list.key, cr.Env, cr.Name).
+				fix("drop %s from env.%s", cr.Env, list.key)
+		}
 	}
 }
 

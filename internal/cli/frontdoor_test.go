@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -97,18 +97,24 @@ func TestBlockPathHintsAreLiteral(t *testing.T) {
 }
 
 func TestServiceStopExit(t *testing.T) {
+	full := errors.New("disk full")
 	for _, tc := range []struct {
 		reason     string
+		asked      bool
 		code, want int
 		err        error
 	}{
-		{record.RunEndStopped, 137, 143, nil}, {record.RunEndStopped, 143, 143, nil},
-		{record.RunEndOOM, 137, 137, nil}, {record.RunEndPids, 137, 137, nil},
-		{record.RunEndLimit, 124, 124, nil}, {record.RunEndExit, 7, 7, nil},
-		{record.RunEndStopped, 137, 125, errors.New("disk full")},
+		{record.RunEndStopped, true, 137, 143, nil}, {record.RunEndStopped, true, 143, 143, nil},
+		{record.RunEndOOM, false, 137, 137, nil}, {record.RunEndPids, false, 137, 137, nil},
+		{record.RunEndLimit, false, 124, 124, nil}, {record.RunEndExit, false, 7, 7, nil},
+		{record.RunEndStopped, true, 137, 125, full},
+		// Asked to stop, but something else ended the run first: started again, the stop would have been for nothing.
+		{record.RunEndOOM, true, 137, 143, nil}, {record.RunEndPids, true, 137, 143, nil},
+		{record.RunEndLimit, true, 124, 143, nil}, {record.RunEndExit, true, 7, 143, nil},
+		{record.RunEndOOM, true, 137, 125, full}, {record.RunEndError, true, 125, 125, nil},
 	} {
 		var errs bytes.Buffer
-		res := tegoruntime.Result{Reason: tc.reason, ExitCode: tc.code, RecordErr: tc.err}
+		res := tegoruntime.Result{Reason: tc.reason, StopRequested: tc.asked, ExitCode: tc.code, RecordErr: tc.err}
 		if got := serviceExitCode(&errs, "tego run", res, true); got != tc.want {
 			t.Errorf("%+v: %d", tc, got)
 		}

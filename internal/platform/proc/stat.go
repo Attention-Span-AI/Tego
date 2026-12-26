@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proc
 
@@ -74,8 +74,12 @@ const statFieldNumThreads = 20
 // statFieldFlags is flags, field 9: the task's PF_* flags.
 const statFieldFlags = 9
 
-// pfExiting is PF_EXITING (include/linux/sched.h), set as do_exit begins, before exit_notify makes the task a zombie.
-const pfExiting = 0x00000004
+// The PF_* flags read here (include/linux/sched.h): PF_EXITING is set as do_exit begins, before exit_notify makes the
+// task a zombie, and stays set; PF_KTHREAD marks a kernel thread.
+const (
+	pfExiting = 0x00000004
+	pfKthread = 0x00200000
+)
 
 // statFirstFieldAfterComm is state, field 3: the first field of the space-separated tail that
 // follows the parenthesised comm. Field n of proc(5) is tail[n-statFirstFieldAfterComm].
@@ -100,6 +104,9 @@ type Stat struct {
 // Exiting reports a task in do_exit that has not yet passed exit_notify (PF_EXITING): its exit code is fixed and its
 // exit event, if any, is still to be filled.
 func (s Stat) Exiting() bool { return s.Flags&pfExiting != 0 }
+
+// KernelThread reports a thread of the kernel, which runs no program and has no memory of its own.
+func (s Stat) KernelThread() bool { return s.Flags&pfKthread != 0 }
 
 // StartBootNS is the process start time in nanoseconds since boot, the last component of an exec id
 // (spec/identity/RUN-IDENTITY.md), at /proc's resolution: the kernel rounds task->start_boottime

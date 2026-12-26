@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -18,11 +18,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/attention-span-ai/tego/internal/handoff"
 	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/runlock"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -51,16 +51,10 @@ func TestServeUsesOneMachineSnapshot(t *testing.T) {
 	var so, se syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- cmdServe().Run(ctx, []string{"--addr", "127.0.0.1:0"}, &so, &se) }()
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(se.String(), "chains:") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
+	awaitServeStart(t, &se, done)
 	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("serve: %d %s", code, se.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop")
+	if code := testutil.Await(t, done, "serve stops"); code != 0 {
+		t.Fatalf("serve: %d %s", code, se.String())
 	}
 	if loads.Load() != 1 || !strings.Contains(se.String(), "ledger: "+first.LedgerRoot.Value) ||
 		!strings.Contains(se.String(), filepath.Join(first.Home, ".tego", "chain.log")) || strings.Contains(se.String(), second.Home) {
@@ -122,16 +116,16 @@ func TestServeListensOnIPv6Loopback(t *testing.T) {
 	var so, se syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- cmdServe().Run(ctx, []string{"--addr", "[::1]:0", "--ledger", t.TempDir()}, &so, &se) }()
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(se.String(), "chains:") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
+	awaitServeStart(t, &se, done)
 	link := strings.TrimSpace(strings.TrimPrefix(so.String(), "Tego dashboard: "))
 	origin, _, ok := strings.Cut(link, "/?t=")
 	if !ok || !strings.HasPrefix(origin, "http://[::1]:") {
 		cancel()
 		t.Fatalf("stdout %q, stderr %q: want the link to [::1]", so.String(), se.String())
 	}
-	noFollow := &http.Client{Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// No client timeout: how fast serve answers on a busy machine is not what this checks, and a hang ends in the
+	// test's deadline.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for _, c := range []struct {
 		url  string
 		want int
@@ -147,13 +141,8 @@ func TestServeListensOnIPv6Loopback(t *testing.T) {
 		}
 	}
 	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Errorf("serve exited %d: %s", code, se.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop")
+	if code := testutil.Await(t, done, "serve stops"); code != 0 {
+		t.Errorf("serve exited %d: %s", code, se.String())
 	}
 }
 
@@ -178,16 +167,13 @@ func TestServeSaysWhatItServes(t *testing.T) {
 	var so, se syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- cmdServe().Run(ctx, []string{"--addr", "127.0.0.1:0", "--ledger", ledger}, &so, &se) }()
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(se.String(), "chains:") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
+	awaitServeStart(t, &se, done)
 	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("serve exited %d: %s", code, se.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop")
+	if code := testutil.Await(t, done, "serve stops"); code != 0 {
+		t.Fatalf("serve exited %d: %s", code, se.String())
+	}
+	if !strings.HasSuffix(se.String(), handoff.StoppedLine) {
+		t.Errorf("a dashboard told to stop does not say so as it ends:\n%s", se.String())
 	}
 	lines := strings.Split(strings.TrimSpace(so.String()), "\n")
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "Tego dashboard: http://127.0.0.1:") {
@@ -279,10 +265,9 @@ func TestServeStartsDegradedWithASkippedConfig(t *testing.T) {
 		var so, se syncBuffer
 		done := make(chan int, 1)
 		go func() { done <- cmdServe().Run(ctx, []string{"--addr", "127.0.0.1:0"}, &so, &se) }()
-		for end := time.Now().Add(5 * time.Second); !strings.Contains(se.String(), "chains:") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		}
+		awaitServeStart(t, &se, done)
 		cancel()
-		if code := <-done; code != 0 || !strings.HasPrefix(so.String(), "Tego dashboard: ") || !strings.Contains(se.String(), "baseline UNKNOWN") || !strings.Contains(se.String(), path) {
+		if code := testutil.Await(t, done, "serve stops"); code != 0 || !strings.HasPrefix(so.String(), "Tego dashboard: ") || !strings.Contains(se.String(), "baseline UNKNOWN") || !strings.Contains(se.String(), path) {
 			t.Fatalf("%s: %d %q %q", path, code, so.String(), se.String())
 		}
 	}
@@ -299,14 +284,64 @@ func TestServeDoesNotNameOtherLayerFailureAsEnvSkip(t *testing.T) {
 
 // syncBuffer is a bytes.Buffer safe for the serve goroutine to write while the test reads it.
 type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+	mu      sync.Mutex
+	b       bytes.Buffer
+	waiting []seenWaiter
+}
+
+// seenWaiter is a Seen call whose text has not been written yet.
+type seenWaiter struct {
+	text string
+	ch   chan struct{}
 }
 
 func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.b.Write(p)
+	n, err := s.b.Write(p)
+	all := s.b.String()
+	kept := s.waiting[:0]
+	for _, w := range s.waiting {
+		if strings.Contains(all, w.text) {
+			close(w.ch)
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	s.waiting = kept
+	return n, err
+}
+
+// Seen returns a channel that is closed once text has been written: an event to wait on instead of a poll of String.
+func (s *syncBuffer) Seen(text string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := make(chan struct{})
+	if strings.Contains(s.b.String(), text) {
+		close(ch)
+	} else {
+		s.waiting = append(s.waiting, seenWaiter{text, ch})
+	}
+	return ch
+}
+
+// awaitServeStart returns once serve has printed its chains line, which it does after it listens. A serve that ends
+// first fails the test with what it said. Neither the start nor the stop is what these tests time: they wait for as
+// long as the test may run.
+func awaitServeStart(t *testing.T, se *syncBuffer, done <-chan int) {
+	t.Helper()
+	outcome := make(chan string, 1)
+	go func() {
+		select {
+		case <-se.Seen("chains:"):
+			outcome <- ""
+		case code := <-done:
+			outcome <- fmt.Sprintf("serve ended with %d before it listened: %s", code, se.String())
+		}
+	}()
+	if msg := testutil.Await(t, outcome, "serve listens"); msg != "" {
+		t.Fatal(msg)
+	}
 }
 
 func (s *syncBuffer) String() string {
@@ -338,20 +373,14 @@ func TestServeHoldsTheDashboardLockWhileItServes(t *testing.T) {
 	var so, se syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- cmdServe().Run(ctx, []string{"--addr", "127.0.0.1:0"}, &so, &se) }()
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(se.String(), "chains:") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
+	awaitServeStart(t, &se, done)
 	if pid, ok := runlock.DashboardPID(m.Home); !ok || pid != os.Getpid() {
 		cancel()
 		t.Fatalf("while serving, DashboardPID = %d, %v; want this process %d (stderr %q)", pid, ok, os.Getpid(), se.String())
 	}
 	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("serve: %d %s", code, se.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop")
+	if code := testutil.Await(t, done, "serve stops"); code != 0 {
+		t.Fatalf("serve: %d %s", code, se.String())
 	}
 	if pid, ok := runlock.DashboardPID(m.Home); ok {
 		t.Fatalf("after serve stopped DashboardPID = %d, true; want none", pid)

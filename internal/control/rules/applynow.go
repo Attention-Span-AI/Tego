@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/attention-span-ai/tego/internal/control/runact"
+	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 )
 
@@ -72,7 +72,7 @@ type ApplyNowReq struct {
 // ErrNotPending.
 func (s *Service) ApplyNow(ctx context.Context, r ApplyNowReq) ([]LiveResult, error) {
 	if s.remote() {
-		return remoteService[[]LiveResult](s, ctx, "ApplyNow", struct{ R ApplyNowReq }{r})
+		return remoteWrite[[]LiveResult](s, ctx, "ApplyNow", struct{ R ApplyNowReq }{r}, LostWrite{})
 	}
 
 	p, err := s.pendingOn(ctx, r.Run, r.ID)
@@ -139,22 +139,43 @@ func (s *Service) pendingOn(ctx context.Context, run, id string) (PendingNow, er
 		cwd = filepath.Dir(st.Contract)
 	}
 	p := PendingNow{ID: id}
+	adds, _ := s.blocksOn(run) // an overlay that cannot be read holds nothing that is known
+	holds := func(block string) bool { _, ok := adds[block]; return ok }
 	for _, l := range e.Live {
-		if l.Run == run && l.Placed() && !slices.Contains(p.Placed, l.Block) {
+		placed := l.Placed() || l.PlacingBegun() && holds(l.Block) // begun, its answer lost: the overlay says it was made
+		if l.Run == run && placed && !slices.Contains(p.Placed, l.Block) {
 			p.Placed = append(p.Placed, l.Block)
 		}
 	}
-	inOverlay := map[string]bool{}
-	if lb, err := runact.Live(s.Ledger, run); err == nil {
-		for _, b := range lb.Blocks {
-			inOverlay[b.Key()] = true
-		}
-	}
-	for _, o := range s.nowOptions(ctx, []string{run}, rawChanges(old, nw), cwd, s.restOf(cur.Text, cwd)) {
-		if o.Block != "" && (slices.Contains(p.Placed, o.Block) || inOverlay[o.Block]) {
+	for _, o := range s.nowOptions(ctx, []string{run}, rawChanges(old, nw), cwd, s.restOf(cur.Text, cwd), s.pendingFacts(ctx, st, cwd, old, nw, cur.Text)) {
+		if o.Block != "" && (slices.Contains(p.Placed, o.Block) || holds(o.Block)) {
 			continue // placed already: its state is the run's, not an offer
 		}
 		p.Options = append(p.Options, o)
 	}
 	return p, nil
+}
+
+// pendingFacts is the reading a pending change's live blocks are dropped by: the file as it stands now, compared with the
+// text the change started from (changed is the text it made), compiled as the run's own context, asked once and only
+// when a block would be dropped. nil where there is no compiler to ask; a compile that does not answer
+// leaves every block the file's own reading names an offer (a fact never takes one away).
+func (s *Service) pendingFacts(ctx context.Context, st start, cwd string, before, changed, now []byte) allowedAfter {
+	if s.noRealCompiler() {
+		return nil
+	}
+	var read allowedAfter
+	return func(run, key, entry string) bool { // asked only when the file's own reading would drop a block
+		if read == nil {
+			read = func(string, string, string) bool { return false }
+			cc := CheckContext{Contract: st.Contract, Cwd: cwd, Tier: st.Tier, RunCommandGrant: st.Grant}
+			p := &ChangePlan{ask: s.askFactsOf(cc, rawChanges(before, changed), s.restOf(now, cwd))}
+			if _, err := s.compareSnapshots(draftcompile.WithBudget(ctx), cc, before, now, p); err == nil {
+				if r := p.allowedAfterFor(s); r != nil {
+					read = r
+				}
+			}
+		}
+		return read(run, key, entry)
+	}
 }

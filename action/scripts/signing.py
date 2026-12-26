@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Signer inputs from authenticated runner channels. Never execute evidence."""
 import base64
 import hashlib

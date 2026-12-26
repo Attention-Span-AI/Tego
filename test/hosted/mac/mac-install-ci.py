@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Hosted Mac infrastructure: bounded subprocesses, real PTYs and redacted logs.
 # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
 import os
@@ -72,20 +72,32 @@ def number_of(label):
     return pick
 
 
+# The guide's questions in the order they come, each with its answer; internal/cli/hosted_drivers_test.go holds them to the
+# guide's own. The VM has no agent that is installed and signed in, so the demonstration agent stands first and "Another
+# program" after the agents: its number is read from the list.
+GUIDE = [(b'Which agent do you want to supervise?', number_of(b'Another program')),
+         (b'What command starts it?', b'/bin/sh\n'),
+         (b'Which project should', b'1\n'),
+         (b'Enter starts it', b'c\n'),
+         (b'What do you want to change?', number_of(b"Don't start now"))]
+
+
+def end_group(pid):
+    # A Mac answers EPERM, not ESRCH, for a group whose last process has ended and was not waited for.
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def terminal(seconds, path, mode, command):
     require_hosted()
     # TERM=dumb chooses the guide's accessible prompts, as runGuide in
     # internal/cli/setup_guide_test.go does. It remains a real terminal, so the
     # guide starts the real dashboard, and limactl allocates the guest terminal.
-    # The VM has no agent installed and signed in, so the guide lists its demonstration agent first and
-    # "Another program" fourth; internal/cli/hosted_drivers_test.go keeps that number equal to the guide's.
     actions = {
         'install': [],
-        'guide': [(b'Which agent do you want to supervise?', number_of(b'Another program')),
-                  (b'What command starts it?', b'/bin/sh\n'),
-                  (b'Which project should', b'1\n'),
-                  (b'Which rules should', b'1\n'),
-                  (b'TEGO_CI_PROJECT_SHELL>', b'pwd; test -f README.md && echo CHECK_PROJECT_FILES; exit\n')],
+        'guide': [*GUIDE, (b'TEGO_CI_PROJECT_SHELL>', b'pwd; test -f README.md && echo CHECK_PROJECT_FILES; exit\n')],
         'shell': [(b'TEGO_CI_PROJECT_SHELL>', b'pwd; test -f README.md && echo CHECK_PROJECT_FILES; exit\n')],
         'dashboard': [(b'Open it, or start a new one?', b'1\n')],
     }[mode]
@@ -130,7 +142,7 @@ def terminal(seconds, path, mode, command):
                     # Each prompt in this sequence is unique.
         else:
             output.extend(b'\nCHECK terminal deadline expired\n')
-            os.killpg(pid, signal.SIGKILL)
+            end_group(pid)
         # EOF alone does not prove exit: a child can close its terminal and
         # keep running. Join it only until the same operation deadline.
         while time.monotonic() < deadline:
@@ -139,10 +151,7 @@ def terminal(seconds, path, mode, command):
                 break
             time.sleep(.05)
         else:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            end_group(pid)
             _, status = os.waitpid(pid, 0)
         restored = termios.tcgetattr(fd) == before
     finally:
@@ -180,28 +189,6 @@ def collect(destination):
     print('CHECK upload contains only scrubbed text logs, including serial logs')
 
 
-def dispatch(args):
-    require_hosted()
-    # Test-only seam. The product does not read these variables or reference this
-    # helper. No template bytes/digests are changed. Only the fixture directory is
-    # mounted read-only; no Mac home or project folders are shared.
-    real = os.environ['MAC_CI_LIMACTL']
-    if args and args[0] == 'start' and '--name=tego' in args:
-        driver = os.environ.get('MAC_CI_DRIVER', '')
-        if driver:
-            args.append('--vm-type=' + driver)
-            if driver == 'qemu':
-                args.append('--mount-type=9p')
-        args = [x for x in args if x != '--mount-none']
-        args.append('--mount=' + os.environ['MAC_CI_ASSETS'])
-        record = 'CHECK CI-only Lima overrides: ' + ' '.join(args)
-        print(record, flush=True)
-        if os.environ.get('MAC_CI_LOGS'):
-            with (Path(os.environ['MAC_CI_LOGS']) / 'lima-launch.txt').open('a') as log:
-                log.write(record + '\n')
-    os.execv(real, [real] + args)
-
-
 if __name__ == '__main__':
     op, *args = sys.argv[1:]
     if op == 'bound':
@@ -210,7 +197,5 @@ if __name__ == '__main__':
         sys.exit(terminal(int(args[0]), Path(args[1]), args[2], args[3:]))
     elif op == 'collect':
         collect(Path(args[0]))
-    elif op == 'dispatch':
-        dispatch(args)
     else:
         raise SystemExit('unknown operation: ' + op)

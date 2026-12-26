@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -172,6 +172,9 @@ func (r *runner) emitAsk(e ask.Event) error {
 		return ask.ErrUnavailable
 	}
 	ev := &record.Event{V: record.Version, TS: r.deps.Clock.Now(), MonoNS: r.deps.Clock.MonoNS(), PID: e.Request.PID, TID: e.Request.TID, Cgroup: r.cg.ID, Source: record.SourceSupervisor}
+	if e.Kind == "forget" {
+		return r.emitForget(e)
+	}
 	if e.Kind == "ask" {
 		ev.Kind = record.KindAsk
 		if err := ev.SetPayload(struct {
@@ -182,7 +185,7 @@ func (r *runner) emitAsk(e ask.Event) error {
 			AskRule  string `json:"ask_rule"`
 			Score    *int   `json:"score,omitempty"`
 			GateRule string `json:"gate_rule,omitempty"`
-		}{record.AskPayload{AskID: e.Request.AskID, Hold: e.Request.Hold}, e.Request.Op, askclient.LedgerTarget(e.Request.Op, e.Request.Target), e.Request.Target2, e.Request.Rule, e.Request.Score, e.Request.GateRule}); err != nil {
+		}{record.AskPayload{AskID: e.Request.AskID, Hold: e.Request.Hold, CoversCreate: e.Request.CoversCreate}, e.Request.Op, askclient.LedgerTarget(e.Request.Op, e.Request.Target), e.Request.Target2, e.Request.Rule, e.Request.Score, e.Request.GateRule}); err != nil {
 			return err
 		}
 	} else {
@@ -198,10 +201,12 @@ func (r *runner) emitAsk(e ask.Event) error {
 			Score        *int   `json:"score,omitempty"`
 			GateRule     string `json:"gate_rule,omitempty"`
 			AnswerReason string `json:"answer_reason,omitempty"`
+			// StandingRun is the run a person gave the standing answer in, when this use of it is in a later run.
+			StandingRun string `json:"standing_run,omitempty"`
 			// The file a person named in place of the target and its identity (ADR 0057 D1, record_minor 9):
 			// approved false, no answer_reason, and the delivered open's fs line names the file with alternate_for.
 			record.AnswerAlternate
-		}{record.AnswerPayload{AskID: e.Request.AskID, By: e.Decision.By, AfterS: e.Decision.AfterS}, e.Decision.AnswerAuthority, e.Decision.Approved, e.Request.Op, askclient.LedgerTarget(e.Request.Op, e.Request.Target), e.Request.Target2, e.Request.Rule, e.Request.Score, e.Request.GateRule, e.Decision.Reason,
+		}{record.AnswerPayload{AskID: e.Request.AskID, By: e.Decision.By, AfterS: e.Decision.AfterS}, e.Decision.AnswerAuthority, e.Decision.Approved, e.Request.Op, askclient.LedgerTarget(e.Request.Op, e.Request.Target), e.Request.Target2, e.Request.Rule, e.Request.Score, e.Request.GateRule, e.Decision.Reason, e.Decision.StandingRun,
 			record.AnswerAlternate{Alternate: e.Decision.Alternate, AlternateDev: e.Decision.AlternateDev, AlternateIno: e.Decision.AlternateIno}}); err != nil {
 			return err
 		}
@@ -217,10 +222,11 @@ func (r *runner) emitAsk(e ask.Event) error {
 		r.ledgerFailed(err)
 		return err
 	}
-	if e.Kind == "answer" && e.Request.Hold == "first_write" && !e.Decision.Approved {
+	if e.Kind == "answer" && e.Request.Hold == "first_write" && !e.Decision.Approved && e.Decision.By != "cancelled" {
 		// The original connect already completed into the private relay. Its
 		// denied first delivery has no pending notification to emit a refusal.
-		if err := r.appendFirstWrite(r.firstWriteRefusal(e.Request, e.Decision.Reason)); err != nil {
+		// A request taken back is refused by emitFirstWrite, which knows whether a block took it.
+		if err := r.appendFirstWrite(r.firstWriteRefusal(e.Request, e.Decision.Reason, e.Request.AskID)); err != nil {
 			return err
 		}
 	}
@@ -232,26 +238,37 @@ func (r *runner) emitAsk(e ask.Event) error {
 
 // firstWriteRefusal is the refused line of a first delivery the relay reset:
 // its connect was allowed into the relay, so no notification refuses it.
-func (r *runner) firstWriteRefusal(req ask.Request, reason string) (*record.Event, error) {
+func (r *runner) firstWriteRefusal(req ask.Request, reason, askID string) (*record.Event, error) {
 	ev := &record.Event{V: record.Version, TS: r.deps.Clock.Now(), MonoNS: r.deps.Clock.MonoNS(), PID: req.PID, TID: req.TID, Cgroup: r.cg.ID, Source: record.SourceSupervisor, Kind: record.KindRefused, Rule: req.Rule, Reason: record.Reason(reason)}
 	if ev.Reason == "" {
 		ev.Reason = record.ReasonAskUnavailable
 	}
-	return firstWritePayload(ev, req)
+	return firstWritePayload(ev, req, askID)
 }
 
 // firstWriteBlocked is the refused line of a first delivery a live block refused (ask.Delivery.Blocked): under the
 // block's rule, refused net-not-allowed, as the supervisor refuses a connect the block names (liveNet), never the ask's.
-func (r *runner) firstWriteBlocked(req ask.Request, rule string) (*record.Event, error) {
+func (r *runner) firstWriteBlocked(req ask.Request, rule, askID string) (*record.Event, error) {
 	ev := &record.Event{V: record.Version, TS: r.deps.Clock.Now(), MonoNS: r.deps.Clock.MonoNS(), PID: req.PID, TID: req.TID, Cgroup: r.cg.ID, Source: record.SourceSupervisor, Kind: record.KindRefused, Rule: rule, Reason: record.ReasonNetNotAllowed}
-	return firstWritePayload(ev, req)
+	return firstWritePayload(ev, req, askID)
+}
+
+// askedBy puts askID, if any, into ev's payload (ask_id, record revision 43): the ask the line records the outcome of.
+func askedBy(ev *record.Event, askID string) error {
+	if askID == "" {
+		return nil
+	}
+	return ev.SetAskID(askID)
 }
 
 // firstWritePayload sets a first-write refused line's payload: the target in its ledger form, askclient.LedgerTarget's
 // alone (askclient TestLedgerTargetSingleSource counts the call sites), so a reset and a blocked first delivery name the
 // target alike.
-func firstWritePayload(ev *record.Event, req ask.Request) (*record.Event, error) {
-	return ev, ev.SetPayload(record.RefusedPayload{Op: "first_write", Target: askclient.LedgerTarget(req.Op, req.Target), Rule: ev.Rule, Reason: ev.Reason})
+func firstWritePayload(ev *record.Event, req ask.Request, askID string) (*record.Event, error) {
+	if err := ev.SetPayload(record.RefusedPayload{Op: "first_write", Target: askclient.LedgerTarget(req.Op, req.Target), Rule: ev.Rule, Reason: ev.Reason}); err != nil {
+		return ev, err
+	}
+	return ev, askedBy(ev, askID)
 }
 
 // appendFirstWrite writes a first-write line on emitAsk's synchronous path.
@@ -271,26 +288,27 @@ func (r *runner) appendFirstWrite(ev *record.Event, err error) error {
 // first_write, upstream_connected false). A request that failed before an
 // answer line was accepted (broker capacity, a process no longer in the run,
 // cancellation) is refused here, as a recorded denial is by emitAsk's mirror
-// (SEMANTICS §6). An approval records its outcome as an approved open does:
-// a human-authority net line with upstream_connected and delivered. A
-// delivery a live block refused (d.Blocked) is refused under the block's rule
-// when nobody was asked, the request failed unrecorded, or an approval came
-// back after the block landed; a request the block withdrew was answered
-// ask-unavailable by cancelled, whose line emitAsk's mirror already refused.
+// (SEMANTICS §6), and so is a request taken back, whose answer line says
+// ask-unavailable by cancelled. An approval records its outcome as an approved
+// open does: a human-authority net line with upstream_connected and delivered.
+// A delivery a live block refused (d.Blocked) is refused under the block's
+// rule, unless a person or the timeout refused it first.
 func (r *runner) emitFirstWrite(d ask.Delivery) {
 	if r.writer == nil {
 		return
 	}
+	// A recorded answer with no error stands as the refusal's cause, except one that took the request back.
+	takenBack := d.Decision.By == "cancelled"
 	var err error
 	switch {
-	case d.Blocked != "" && (d.Err != nil || d.Decision.Approved || d.Decision.AskID == ""):
-		err = r.appendFirstWrite(r.firstWriteBlocked(d.Request, d.Blocked))
-	case d.Err != nil:
+	case d.Blocked != "" && (d.Err != nil || takenBack || d.Decision.Approved || d.Decision.AskID == ""):
+		err = r.appendFirstWrite(r.firstWriteBlocked(d.Request, d.Blocked, d.Decision.AskID))
+	case d.Err != nil || takenBack:
 		reason := d.Decision.Reason
 		if errors.Is(d.Err, context.DeadlineExceeded) {
 			reason = ask.ReasonTimeout
 		}
-		err = r.appendFirstWrite(r.firstWriteRefusal(d.Request, reason))
+		err = r.appendFirstWrite(r.firstWriteRefusal(d.Request, reason, d.Decision.AskID))
 	case d.Decision.Approved:
 		if d.Delivered && r.rt.Record == agent.RecordOff {
 			return
@@ -302,6 +320,9 @@ func (r *runner) emitFirstWrite(d ask.Delivery) {
 			UpstreamConnected bool   `json:"upstream_connected"`
 			Delivered         bool   `json:"delivered"`
 		}{record.NetPayload{Op: "first_write", Proto: "tcp", Dst: d.Request.Target}, "first_write", d.Connected, d.Delivered}))
+		if err == nil {
+			err = askedBy(ev, d.Decision.AskID)
+		}
 	default:
 		return
 	}
@@ -333,9 +354,12 @@ func (r *runner) startAsk(ctx context.Context) error {
 		}
 		opts.OwnerOnly = &ask.OwnerOnlyAuthority{AgentUID: r.localAgentUID, Check: r.localAuthority.Check}
 	}
+	r.askBrokerOptions(&opts)
 	if tell := r.deps.AskPending; tell != nil {
 		id := r.id
-		opts.Pending = func(req ask.Request) { tell(AskPending{Run: id, AskID: req.AskID, Op: req.Op}) }
+		opts.Pending = func(req ask.Request) {
+			tell(AskPending{Run: id, AskID: req.AskID, Op: record.AskOpWord(req.Op, req.Rule)})
+		}
 	}
 	b, err := ask.New(r.dir, opts)
 	if err != nil {

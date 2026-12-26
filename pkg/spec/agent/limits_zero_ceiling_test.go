@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -110,6 +110,7 @@ func TestAboveCeilingNamesTheLayer(t *testing.T) {
 // writes, round(cores*100000). Compared in hundredths of a core, "1.014" and a 1.01 ceiling were both 101,
 // so the contract kept 1.014 and the run wrote a 101400 quota over the ceiling's 101000, with no warning.
 func TestCompileCPUCeilingExactQuota(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	m := *f.machine
 	m.Limits.CPU = bounded(1.01)

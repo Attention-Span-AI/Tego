@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -73,6 +73,15 @@ limits:
 record: summary
 `
 
+// lastLines is the last n lines of text: what a run said, kept short in a failure message so the next one carries its cause.
+func lastLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > n {
+		lines = append([]string{fmt.Sprintf("(%d earlier lines left out)", len(lines)-n)}, lines[len(lines)-n:]...)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // until polls cond every 20 ms until it holds or the deadline passes, and fails the test with what it waited for.
 func until(t *testing.T, what string, limit time.Duration, cond func() bool) {
 	t.Helper()
@@ -84,6 +93,23 @@ func until(t *testing.T, what string, limit time.Duration, cond func() bool) {
 			t.Fatalf("timed out after %s waiting for %s", limit, what)
 		}
 	}
+}
+
+// waitForRunStart waits for the start event before interpreting an exited run.
+func waitForRunStart(t *testing.T, w *world, run *exited) string {
+	t.Helper()
+	var id string
+	until(t, "the run's run_start line", hangGuard(t), func() bool {
+		id = runID(w.ledger)
+		if id != "" && len(kindsOf(ledgerOf(t, w.ledger, id), "run_start")) == 1 {
+			return true
+		}
+		if run.over() {
+			t.Fatalf("the run never started: %v\n%s", run.err, lastLines(run.out.String(), 40))
+		}
+		return false
+	})
+	return id
 }
 
 // hangGuard is how long a wait for something that must come may go on before the test calls itself hung: what is left
@@ -451,14 +477,7 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 	cmd.Dir = w.proj
 	cmd.Env = w.env
 	run := start(t, cmd)
-	var id string
-	until(t, "the run's run_start line", hangGuard(t), func() bool {
-		if run.over() {
-			t.Fatalf("tego run ended first: %v\n%s", run.err, run.out.String())
-		}
-		id = runID(w.ledger)
-		return id != "" && len(kindsOf(ledgerOf(t, w.ledger, id), "run_start")) == 1
-	})
+	id := waitForRunStart(t, w, run)
 
 	// The dashboard, on a free loopback port of its own, over that ledger root.
 	serve := exec.Command(w.control, "serve", "--addr", "127.0.0.1:0", "--ledger", w.ledger)
@@ -501,7 +520,7 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 	// Both asks wait: the live state, Overview's banner and Approvals say so.
 	until(t, "two pending asks in status.json", hangGuard(t), func() bool {
 		if run.over() {
-			t.Fatalf("tego run ended before both asks were pending: %v\n%s", run.err, run.out.String())
+			t.Fatalf("tego run ended before both asks were pending: %v\n%s", run.err, lastLines(run.out.String(), 40))
 		}
 		return b.status().Pending == 2
 	})
@@ -597,9 +616,9 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(page, "Allowed once: write to ") {
 		t.Fatalf("Allow: %d\n%s", code, page)
 	}
-	until(t, "no pending ask in status.json", 10*time.Second, func() bool { return b.status().Pending == 0 })
+	until(t, "no pending ask in status.json", hangGuard(t), func() bool { return b.status().Pending == 0 })
 	out := func(name string) string { return readTrim(filepath.Join(w.proj, "out", name)) }
-	until(t, "the agent's two results", 20*time.Second, func() bool { return out("rc_read") != "" && out("rc_write") != "" && out("rc_first") != "" })
+	until(t, "the agent's two results", hangGuard(t), func() bool { return out("rc_read") != "" && out("rc_write") != "" && out("rc_first") != "" })
 	if out("rc_write") != "0" {
 		t.Errorf("the allowed write exited %q, want 0 (%s)", out("rc_write"), out("werr.txt"))
 	}
@@ -653,7 +672,7 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(page, "Blocked "+form[2]+" on run ") {
 		t.Fatalf("Block now: %d\n%s", code, page)
 	}
-	until(t, "the live-block-added line", 20*time.Second, func() bool {
+	until(t, "the live-block-added line", hangGuard(t), func() bool {
 		for _, g := range kindsOf(ledgerOf(t, w.ledger, id), "gap") {
 			if strings.Contains(g.Raw, "live-block-added") {
 				return true
@@ -662,7 +681,7 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 		return false
 	})
 	write(t, filepath.Join(w.proj, "out", "go"), "", 0o644)
-	until(t, "the agent's second echo", 20*time.Second, func() bool { return out("rc_second") != "" })
+	until(t, "the agent's second echo", hangGuard(t), func() bool { return out("rc_second") != "" })
 	if out("rc_second") == "0" || out("second.txt") != "" {
 		t.Errorf("the blocked program ran: status %q, output %q (%s)", out("rc_second"), out("second.txt"), out("err2.txt"))
 	}
@@ -703,7 +722,7 @@ func TestDashboardJourneyOverALiveRun(t *testing.T) {
 	if end.Payload["reason"] != "stopped" {
 		t.Errorf("run_end %s, want reason stopped", end.Raw)
 	}
-	until(t, "the dashboard to read the run as ended", 10*time.Second, func() bool { return b.status().Live == 0 })
+	until(t, "the dashboard to read the run as ended", hangGuard(t), func() bool { return b.status().Live == 0 })
 	_, runPage := b.get("/runs/" + id)
 	badge := regexp.MustCompile(`class="b b-origin b-origin-[a-z]+"[^>]*>([A-Za-z]+)</span>`).FindStringSubmatch(runPage)
 	if !strings.Contains(runPage, ">Stopped</span>") || badge == nil || badge[1] != "Background" {

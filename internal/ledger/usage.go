@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -24,6 +24,9 @@ type TokenUsage struct {
 	// Modified is usage.modified: billed under a modifier (fast speed, a priority tier, geo pinning, extra
 	// iterations) the token counters do not show. The price table cannot price it.
 	Modified bool
+	// InputBound is usage.input_bound: In is an upper bound, not a count the model reported, so what each of
+	// those tokens was billed as is not known.
+	InputBound bool
 }
 
 // Usage is the token accounting of e: ok is true exactly
@@ -50,6 +53,7 @@ func Usage(e *record.Event) (TokenUsage, bool) {
 		In:    nonNegative(u.Input), Out: nonNegative(u.Output),
 		CacheRead: nonNegative(u.CacheRead), CacheWrite: nonNegative(u.CacheWrite),
 		CacheWrite1h: nonNegative(u.CacheWrite1h), ServerTool: u.ServerTool, Modified: u.Modified,
+		InputBound: u.InputBound,
 	}
 	t.CacheWrite = max(t.CacheWrite, t.CacheWrite1h)
 	return t, true

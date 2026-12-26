@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -53,11 +53,11 @@ func reportFixture(t *testing.T, allowText string) (string, string) {
 
 const serveAllowed = servePath + ".Serve\tplaceholder\tADR 0015 deferred server\n"
 
-// TestProfilesAreTheFourTagSetsOnBothArchitectures: plain, integration, tegobpf and both, on amd64 and arm64.
-func TestProfilesAreTheFourTagSetsOnBothArchitectures(t *testing.T) {
+// TestProfilesAreBothTagSetsOnBothArchitectures: plain and integration, on amd64 and arm64.
+func TestProfilesAreBothTagSetsOnBothArchitectures(t *testing.T) {
 	want := []string{
-		"linux-amd64-plain", "linux-amd64-integration", "linux-amd64-tegobpf", "linux-amd64-integration-tegobpf",
-		"linux-arm64-plain", "linux-arm64-integration", "linux-arm64-tegobpf", "linux-arm64-integration-tegobpf",
+		"linux-amd64-plain", "linux-amd64-integration",
+		"linux-arm64-plain", "linux-arm64-integration",
 	}
 	if strings.Join(profiles[:], " ") != strings.Join(want, " ") {
 		t.Fatalf("profiles = %v; want %v", profiles, want)
@@ -113,12 +113,12 @@ func TestRatchet(t *testing.T) {
 	})
 	t.Run("unavailable profile fails", func(t *testing.T) {
 		dir, allow := reportFixture(t, askAllowed)
-		writeProfile(t, dir, "linux-amd64-tegobpf", 124, nil)
+		writeProfile(t, dir, "linux-amd64-integration", 124, nil)
 		data, problems, err := render(dir, allow)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 1 || !strings.Contains(problems[0], "linux-amd64-tegobpf unavailable (tool exit 124)") {
+		if len(problems) != 1 || !strings.Contains(problems[0], "linux-amd64-integration unavailable (tool exit 124)") {
 			t.Fatalf("problems = %q", problems)
 		}
 		if !strings.Contains(string(data), "Unavailable (tool exit 124)") || strings.Count(string(data), "2 unreachable functions") != len(profiles)-1 {

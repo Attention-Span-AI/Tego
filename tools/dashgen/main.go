@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // dashgen writes a big ledger root for measuring the dashboard (docs/DASHBOARD.md "Read model"): -runs ended runs
 // of -lines lines each, one run of -big lines, and one live run, every one through the ledger's own Writer and

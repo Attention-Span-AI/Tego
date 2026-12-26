@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A loopback sink for the demo's "without Tego" scene.
 
 It binds 127.0.0.1 only, so no byte can leave this machine. It is a visual stand-in for a place an

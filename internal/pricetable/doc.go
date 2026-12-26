@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package pricetable is the price table of spec/config/v0's `prices` setting: the versioned list of what each model
 // costs per million tokens, its load under the machine config's trust rule (FromMachine), and the one lookup that

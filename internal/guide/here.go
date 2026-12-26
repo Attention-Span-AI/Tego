@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package guide
 
@@ -90,7 +90,7 @@ type Opening struct {
 
 // OpenScope is the command that opens a shell in the invoking user's user manager's cgroup from this process, where
 // tier 1 starts its runs (DefaultScope, with $SHELL's name in place of bash when it is one of scopeShells and on PATH),
-// or "" and why none is known to work from here: systemd-run is absent from /usr/bin and /bin, or the user manager
+// or "" and why none is known to work from here: systemd-run is absent from /usr/bin, /bin and /run/current-system/sw/bin (NixOS), or the user manager
 // cannot be reached from this shell (systemd-run --user connects through $XDG_RUNTIME_DIR, which su and sudo -u leave unset or another
 // user's). There, when the user's own logind folder (/run/user/<uid>, a directory the user owns) holds its manager's
 // socket, as after loginctl enable-linger, the command names that folder: XDG_RUNTIME_DIR=/run/user/<uid> before

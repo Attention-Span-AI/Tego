@@ -380,7 +380,10 @@ the names that matter are the ones that exist when compile runs.
    Ownership of the merged paths gives no exemption and no assurance about hidden
    backing directories. Relative layers and unnamed backing trees have the stated limit below. A present place that
    cannot be examined, a place the table shows no mount holding, or a closure past its bounds still refuses every
-   write grant.
+   write grant, with one exception (ADR 0174 D16, 2026-12-09): a mapped candidate that cannot be examined because a
+   folder only root can search lies on its way, inside a tmpfs or ramfs row with no other row beneath that folder, is
+   a stated limit when no write or ask entry is at, over or inside the folder and every other condition of that
+   decision holds.
 3. **Names compile cannot list fail closed.** A tego binary with more than one hard link refuses every write entry that
    reaches its filesystem (the entry lies on its device, or a mount of that device lies at or beneath the entry): the
    other names could be anywhere there, and a write through one rewrites what the next run runs. The fix installs a

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -259,13 +259,13 @@ func validateGate(ds *diags, c *Contract, at func(string) Pos) {
 	if p.MayAsk(gate.Exec) {
 		ds.warnf(at("gate"), CodeUnenforced, "gate exec approvals have no safe completion and fail closed; configure denial scores above the ask threshold")
 	}
-	// ADR 0041 D6: with no net: section the gate is the run's only network control. Its IP connects and sends
+	// ADR 0041 D6: under net: {mode: open} the gate is the run's only network control. Its IP connects and sends
 	// are relayed by the supervisor so a sibling cannot rewrite the scored address, and the unix connects and
 	// datagrams it scores are continued best effort (D1).
 	if p.Has(gate.Net) && c.Net == nil {
-		ds.warnf(at("gate"), CodeUnenforced, "a net gate under a contract with no net: section is the run's only network control: "+
+		ds.warnf(at("gate"), CodeUnenforced, "a net gate under net: {mode: open} is the run's only network control: "+
 			"every IP connect and addressed send is relayed by the supervisor (up to its relay ceiling), and unix connects and datagrams the gate scores are best effort; "+
-			"declare a net: section for a kernel network floor")
+			"declare the hosts in a net: section for a kernel network floor")
 	}
 }
 

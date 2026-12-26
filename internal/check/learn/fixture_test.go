@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -158,7 +158,6 @@ func TestCodexStartupProposal(t *testing.T) {
 	}
 	nets := entries(c, "net")
 	for _, want := range []string{
-		"unix:/var/run/nscd/socket",
 		"unix:/home/user/.cache/tego-workdir/poc-run/home-codex/.codex/app-server-control/app-server-control.sock", // made by the run
 	} {
 		if !slices.Contains(nets, want) {

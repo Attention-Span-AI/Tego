@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package agentid projects recorded runs and reported program observations into
 // separate rows. It makes no filesystem, process or network reads. Callers
