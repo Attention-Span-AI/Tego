@@ -19,9 +19,9 @@ import (
 )
 
 // wantReset is the sequence a run sends the terminal after a full-screen agent died (G1): kitty keyboard
-// flags popped on the alternate screen, the alternate screen left, the flags popped on the main screen, the
-// cursor shown, every mouse mode, bracketed paste and focus events off.
-const wantReset = "\x1b[<u\x1b[?1049l\x1b[<u\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l"
+// flags popped on the alternate screen, the cursor's place saved, the alternate screen left, the flags popped on
+// the main screen, the cursor shown, every mouse mode, bracketed paste and focus events off.
+const wantReset = "\x1b[<u\x1b7\x1b[?1049l\x1b[<u\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l"
 
 // A full-screen agent that put the terminal in raw mode, on the alternate screen with the mouse reported, and
 // was then SIGKILLed leaves it that way: nothing of the agent is left to undo it, and the shell sees only

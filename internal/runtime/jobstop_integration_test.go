@@ -279,13 +279,17 @@ func startLauncher(t *testing.T, p *pty, shell string) (dir string) {
 // TestIntegrationALauncherThatCannotStopLetsItsAgentGoOn: Ctrl-Z typed at a run of the cgroup level stopped the agent and not
 // tego, whose listener answers for the whole machine. No shell prompt came back and no key did anything. The agent goes
 // on now, and a line on the terminal says so, once for a Ctrl-Z that is held down. A stand-in for the level needs no root.
+//
+// The agent's main process only waits, and a child of it starts the programs: a shell that has just started one with vfork
+// waits in the kernel until the program runs, and when Ctrl-Z stops the child in that moment the shell itself never stops.
 func TestIntegrationALauncherThatCannotStopLetsItsAgentGoOn(t *testing.T) {
 	if dir := os.Getenv(launcherDirEnv); dir != "" {
 		contract := strings.Replace(contractFor("iheld", []string{"/bin/sh"},
 			[]string{"/bin/sh", "/usr/bin/sh", "/bin/sleep", "/usr/bin/sleep"}), "tier: landlock\n", "", 1)
 		runAsLauncher(t, dir, contract, func(f *fixture) enforce.Backend { return tier2Standin{inner: f.backend} }, `trap 'n=$((n+1)); : > out/on$n' CONT
+/bin/sh -c 'until [ -e out/done ]; do /bin/sleep 0.05; done' &
 echo $$ > out/pid
-until [ -e out/done ]; do /bin/sleep 0.05; done
+until [ -e out/done ]; do wait; done
 exit 7`)
 		return
 	}
